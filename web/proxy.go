@@ -77,7 +77,7 @@ func (p Proxies) apply(hr *http.Request) (ip string, secure bool) {
 
 	if !isAddress || !p.trusts(peer) {
 		for _, name := range forwardedHeaders {
-			hr.Header.Del(name)
+			delete(hr.Header, name)
 		}
 	} else {
 		if client, ok := p.client(hr.Header.Values("X-Forwarded-For"), peer); ok {
@@ -182,15 +182,7 @@ func isValidHost(value string) bool {
 		return true
 	}
 
-	digits := strings.TrimPrefix(port, ":")
-	if !strings.HasPrefix(port, ":") || len(digits) < 1 || len(digits) > 5 {
-		return false
-	}
-	for _, char := range []byte(digits) {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
+	digits, colon := strings.CutPrefix(port, ":")
 
-	return true
+	return colon && len(digits) >= 1 && len(digits) <= 5 && strings.Trim(digits, "0123456789") == ""
 }

@@ -38,6 +38,7 @@ func openWriter(cfg Config, driver Driver) (*sql.DB, Dialect, error) {
 // entry names one.
 func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 	var base *url.URL
+	var basePort string
 	var readers []*sql.DB
 	for _, entry := range cfg.ReadHosts {
 		replica := cfg
@@ -50,8 +51,9 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 					return nil, fmt.Errorf("db: the read host %s needs a database server's URL to take the rest of its URL from, such as postgres://user@primary/app, but the URL is %s", entry, redact(cfg.URL))
 				}
 				base = u
+				basePort = u.Port()
 			}
-			base.Host = withPort(entry, cfg.URL)
+			base.Host = withPort(entry, basePort)
 			replica.URL = base.String()
 		}
 		pool, _, err := openEndpoint(replica, driver)
@@ -65,15 +67,14 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 	return readers, nil
 }
 
-// withPort returns host with rawURL's port when host names none, so a replica
-// listed as replica-1 shares the primary's port.
-func withPort(host, rawURL string) string {
-	u, _ := url.Parse(rawURL)
-	if (&url.URL{Host: host}).Port() != "" || u.Port() == "" {
+// withPort returns host with port when host names none, so a replica listed
+// as replica-1 shares the primary's port.
+func withPort(host, port string) string {
+	if (&url.URL{Host: host}).Port() != "" || port == "" {
 		return host
 	}
 
-	return net.JoinHostPort(strings.Trim(host, "[]"), u.Port())
+	return net.JoinHostPort(strings.Trim(host, "[]"), port)
 }
 
 // openEndpoint opens cfg.URL with driver, which must handle its scheme, since
@@ -127,7 +128,7 @@ func Writer(ctx context.Context) context.Context {
 // tracking enabled, so call TrackWrites only for custom long-lived loops such
 // as a message consumer.
 func TrackWrites(ctx context.Context) context.Context {
-	return context.WithValue(ctx, writesKey{}, &writes{pools: map[*sql.DB]bool{}})
+	return context.WithValue(ctx, writesKey{}, &writes{})
 }
 
 // ReadFromWriter forces all subsequent reads on every connection in ctx's
@@ -172,6 +173,9 @@ func writesIn(ctx context.Context) *writes {
 // a sticky connection, even on a [DB.Writer] handle without replicas, so
 // later reads through the connection's replicas see it.
 func (d *DB) reader(ctx context.Context, query string) *sql.DB {
+	if len(d.readers) == 0 && !d.sticky {
+		return d.pool
+	}
 	if !isSelect(query) {
 		d.wrote(ctx)
 		return d.pool
@@ -201,6 +205,9 @@ func (d *DB) wrote(ctx context.Context) {
 	}
 	if w := writesIn(ctx); w != nil {
 		w.mu.Lock()
+		if w.pools == nil {
+			w.pools = map[*sql.DB]bool{}
+		}
 		w.pools[d.pool] = true
 		w.mu.Unlock()
 	}
@@ -236,8 +243,44 @@ func isSelect(query string) bool {
 	if len(query) < 6 || !strings.EqualFold(query[:6], "select") {
 		return false
 	}
+	if !containsFoldASCII(query[6:], "for") && !containsFoldASCII(query[6:], "lock") {
+		return true
+	}
 
 	return !locking.MatchString(query)
+}
+
+// containsFoldASCII reports whether s contains the lowercase ASCII needle
+// case-insensitively, without allocating.
+func containsFoldASCII(s, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	firstLo := needle[0]
+	firstHi := firstLo - ('a' - 'A')
+	for i := 0; i <= len(s)-n; i++ {
+		c := s[i]
+		if c != firstLo && c != firstHi {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+
+	return false
 }
 
 // locking matches the lock clauses of PostgreSQL, MySQL, and MariaDB. A

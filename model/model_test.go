@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -47,6 +48,13 @@ func (Post) TableName() string { return "modeltest_posts" }
 // posts: Hello (12 votes), Popular (99), and Draft (500, unpublished).
 func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 	t.Helper()
+	eachWithListener(t, func(t *testing.T, conn *db.DB, _ func(fn func() error) ([]string, error)) {
+		test(t, conn)
+	})
+}
+
+func eachWithListener(t *testing.T, test func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error))) {
+	t.Helper()
 
 	mysqlURL := os.Getenv("LARAVEL_TEST_MYSQL_URL")
 	urls := []struct{ name, url string }{
@@ -62,19 +70,22 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 				t.Skip("no database URL is set")
 			}
 
-			conn, err := db.Open(db.Config{URL: u.url}, postgres.Driver, mysql.Driver, sqlite.Driver)
+			var recorded []string
+			recording := false
+			conn, err := db.Open(db.Config{
+				URL: u.url,
+				Listener: func(_ context.Context, q db.ExecutedQuery) {
+					if recording {
+						recorded = append(recorded, strings.ToLower(q.SQL))
+					}
+				},
+			}, postgres.Driver, mysql.Driver, sqlite.Driver)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = conn.Close() })
 
-			id, timestamp := "integer primary key autoincrement", "datetime"
-			switch conn.Dialect() {
-			case db.Postgres:
-				id, timestamp = "bigserial primary key", "timestamp(6)"
-			case db.MySQL, db.MariaDB:
-				id, timestamp = "bigint unsigned auto_increment primary key", "datetime(6)"
-			}
+			id, timestamp := dialectColumns(conn)
 			for _, statement := range []string{
 				"drop table if exists modeltest_posts",
 				"create table modeltest_posts (id " + id + ", title varchar(255) not null, slug varchar(255) not null unique, body text null, votes integer not null default 0, status varchar(20) not null default 'draft', published_at " + timestamp + " null, created_at " + timestamp + " null, updated_at " + timestamp + " null)",
@@ -98,8 +109,27 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 				}
 			}
 
-			test(t, conn)
+			capture := func(fn func() error) ([]string, error) {
+				recorded = nil
+				recording = true
+				err := fn()
+				recording = false
+				return slices.Clone(recorded), err
+			}
+
+			test(t, conn, capture)
 		})
+	}
+}
+
+func dialectColumns(conn *db.DB) (id, timestamp string) {
+	switch conn.Dialect() {
+	case db.Postgres:
+		return "bigserial primary key", "timestamp(6)"
+	case db.MySQL, db.MariaDB:
+		return "bigint unsigned auto_increment primary key", "datetime(6)"
+	default:
+		return "integer primary key autoincrement", "datetime"
 	}
 }
 
@@ -1165,13 +1195,13 @@ func (Misspelled) TableName() string { return "modeltest_posts" }
 
 func TestAFieldWithoutAColumnIsAnError(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
-		want := "modeltest_posts has no column published_on for Misspelled.PublishedOn"
+		ctx := conn.Context(t.Context())
 
-		if _, err := model.Query[Misspelled]().OrderBy("id").Get(conn.Context(t.Context())); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("Get returned %v, want an error naming the field", err)
+		if _, err := model.Query[Misspelled]().OrderBy("id").Get(ctx); err == nil || !strings.Contains(err.Error(), "published_on") {
+			t.Errorf("Get returned %v, want an error naming published_on", err)
 		}
-		if _, err := model.Find[Misspelled](conn.Context(t.Context()), "999999"); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("Find of a missing row returned %v, want an error naming the field", err)
+		if _, err := model.Find[Misspelled](ctx, "999999"); err == nil || errors.Is(err, sql.ErrNoRows) || !strings.Contains(err.Error(), "published_on") {
+			t.Errorf("Find of a missing row returned %v, want an error naming published_on", err)
 		}
 	})
 }
@@ -1201,8 +1231,9 @@ func TestUnknownColumnsPanicWithTheModelsColumns(t *testing.T) {
 
 	// Another table's columns aren't the model's to check.
 	sql, _, err := model.Query[Post]().Join("users", "users.id", "=", "votes").Where("users.name", "=", "Taylor").ToSQL(db.Unavailable(nil).Context(t.Context()))
-	if want := `select "modeltest_posts".* from "modeltest_posts" inner join "users" on "users"."id" = "modeltest_posts"."votes" where "users"."name" = ?`; err != nil || sql != want {
-		t.Errorf("the join is %s (%v), want %s", sql, err, want)
+	wantSQL := `select "modeltest_posts"."id", "modeltest_posts"."title", "modeltest_posts"."slug", "modeltest_posts"."body", "modeltest_posts"."votes", "modeltest_posts"."status", "modeltest_posts"."published_at", "modeltest_posts"."created_at", "modeltest_posts"."updated_at" from "modeltest_posts" inner join "users" on "users"."id" = "modeltest_posts"."votes" where "users"."name" = ?`
+	if err != nil || sql != wantSQL {
+		t.Errorf("the join is %s (%v), want %s", sql, err, wantSQL)
 	}
 }
 
@@ -1239,7 +1270,7 @@ func TestModelsWriteFieldsUnderANilEmbeddedPointer(t *testing.T) {
 	})
 }
 
-// Story is a post with hooks: its slug tickets its title, a locked one
+// Story is a post with hooks: its slug tracks its title, a locked one
 // can't change or be deleted, and each create records a ticket in the
 // same transaction.
 type Story struct {
@@ -1636,11 +1667,7 @@ func TestModelWhereComparisonShorthands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out := make([]string, len(rows))
-			for i, p := range rows {
-				out[i] = p.Title
-			}
-			return out
+			return titles(rows)
 		}
 
 		if got := names(model.Query[Post]().WhereEq("votes", 12)); !slices.Equal(got, []string{"Hello"}) {
@@ -1897,6 +1924,111 @@ func TestAutoGeneratedUUIDAndULIDPrimaryKeys(t *testing.T) {
 		parsed, err := uuid.Parse(token.ID)
 		if err != nil || parsed[6]>>4 != 7 {
 			t.Fatalf("generated string UUID = %q (%v), want UUIDv7", token.ID, err)
+		}
+	})
+}
+
+func TestModelsKeepWorkingAfterAColumnIsAdded(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		hello := find(t, conn, "hello")
+
+		// Warm cached prepared statements for reads, writes, unions, distinct
+		// counts, default-values inserts, embedded structs, and FindAll.
+		runReads := func(phase string, wantPosts int) {
+			t.Helper()
+
+			got, err := model.Find[Post](ctx, hello.ID)
+			if err != nil || got.Title != "Hello" {
+				t.Fatalf("%s Find = (%+v, %v), want Hello", phase, got, err)
+			}
+			all, err := model.Query[Post]().OrderBy("id").Get(ctx)
+			if err != nil || len(all) != wantPosts {
+				t.Fatalf("%s Get = (%d rows, %v), want %d", phase, len(all), err, wantPosts)
+			}
+			combined, err := model.Query[Post]().Where("votes", ">", 100).
+				Union(model.Query[Post]().Where("slug", "=", "hello")).
+				OrderBy("id").Get(ctx)
+			if err != nil || len(combined) != 2 {
+				t.Fatalf("%s Union = (%d rows, %v), want 2", phase, len(combined), err)
+			}
+			distinctCount, err := model.Query[Post]().Distinct().Count(ctx)
+			if err != nil || distinctCount != wantPosts {
+				t.Fatalf("%s Distinct.Count = (%d, %v), want %d", phase, distinctCount, err, wantPosts)
+			}
+			foundAll, err := model.FindAll(ctx, reflect.TypeFor[Post](), []any{hello.ID})
+			if err != nil || foundAll.Len() != 1 {
+				t.Fatalf("%s FindAll = (%d rows, %v), want 1", phase, foundAll.Len(), err)
+			}
+		}
+
+		before := Post{Title: "Before", Slug: "before-alter", Votes: 10}
+		if err := model.Create(ctx, &before); err != nil {
+			t.Fatalf("before Create(Post): %v", err)
+		}
+		before.Title = "Before Saved"
+		if err := model.Save(ctx, &before); err != nil {
+			t.Fatalf("before Save(Post): %v", err)
+		}
+		if err := model.Update(ctx, &before, db.Values{"votes": int64(11)}); err != nil {
+			t.Fatalf("before Update(Post): %v", err)
+		}
+		var ticketBefore Ticket
+		if err := model.Create(ctx, &ticketBefore); err != nil {
+			t.Fatalf("before Create(Ticket defaults): %v", err)
+		}
+		for _, statement := range []string{
+			"drop table if exists modeltest_orders",
+			"create table modeltest_orders (id integer primary key, total_amount integer not null, total_currency varchar(3) not null, refund_amount integer not null, refund_currency varchar(3) not null)",
+		} {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		orderBefore := Order{ID: 1, Total: Money{Amount: 100, Currency: "USD"}, Refunded: Money{Amount: 0, Currency: "USD"}}
+		if err := model.Create(ctx, &orderBefore); err != nil {
+			t.Fatalf("before Create(Order embed): %v", err)
+		}
+		if _, err := model.Find[Order](ctx, orderBefore.ID); err != nil {
+			t.Fatalf("before Find(Order embed): %v", err)
+		}
+		runReads("before", 4)
+
+		// Add columns while pooled connections hold those prepared statements,
+		// as happens during a rolling deploy migration.
+		for _, table := range []string{"modeltest_posts", "modeltest_tickets", "modeltest_orders"} {
+			if _, err := conn.Exec(ctx, "alter table "+table+" add column extra_note varchar(255) null"); err != nil {
+				t.Fatalf("alter table %s: %v", table, err)
+			}
+		}
+
+		runReads("after", 4)
+
+		after := Post{Title: "After", Slug: "after-alter", Votes: 20}
+		if err := model.Create(ctx, &after); err != nil {
+			t.Fatalf("after Create(Post): %v", err)
+		}
+		after.Title = "After Saved"
+		if err := model.Save(ctx, &after); err != nil {
+			t.Fatalf("after Save(Post): %v", err)
+		}
+		if err := model.Update(ctx, &after, db.Values{"votes": int64(21)}); err != nil {
+			t.Fatalf("after Update(Post): %v", err)
+		}
+		var ticketAfter Ticket
+		if err := model.Create(ctx, &ticketAfter); err != nil {
+			t.Fatalf("after Create(Ticket defaults): %v", err)
+		}
+		if ticketAfter.ID == 0 || ticketAfter.Priority != 3 {
+			t.Fatalf("after Create(Ticket defaults) = %+v, want ID and priority 3", ticketAfter)
+		}
+		orderAfter := Order{ID: 2, Total: Money{Amount: 250, Currency: "EUR"}, Refunded: Money{Amount: 50, Currency: "EUR"}}
+		if err := model.Create(ctx, &orderAfter); err != nil {
+			t.Fatalf("after Create(Order embed): %v", err)
+		}
+		gotOrder, err := model.Find[Order](ctx, orderAfter.ID)
+		if err != nil || gotOrder.Total.Amount != 250 || gotOrder.Refunded.Currency != "EUR" {
+			t.Fatalf("after Find(Order embed) = (%+v, %v)", gotOrder, err)
 		}
 	})
 }

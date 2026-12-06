@@ -42,6 +42,7 @@ import (
 // user type, such as middleware.
 type current interface {
 	authguard.Guard
+	userType() string
 	userID() string
 	attempt(ctx context.Context, login, password string, remember bool) error
 	logout(ctx context.Context) error
@@ -156,7 +157,6 @@ func currentFor[U any](ctx context.Context) current {
 	return c
 }
 
-// currentOf returns the request's guard. It panics when there is none.
 func currentOf(ctx context.Context) current {
 	c, ok := find(ctx)
 	if !ok {
@@ -166,11 +166,8 @@ func currentOf(ctx context.Context) current {
 	return c
 }
 
-// noUserOutsideRequests ends the panic for a context without
-// authentication.
 const noUserOutsideRequests = "a queued job, a command, and a scheduled task have no logged-in user, so pass one with auth.WithUser(ctx, &user)"
 
-// find returns the guard of the innermost middleware or WithUser call.
 func find(ctx context.Context) (current, bool) {
 	c, ok := authguard.Find(ctx).(current)
 
@@ -192,7 +189,6 @@ func WithUser[U Authenticatable[U]](ctx context.Context, user *U) context.Contex
 	return authguard.With(ctx, &guard[U]{user: user, acting: true})
 }
 
-// actingAs returns the user WithUser logged in, when it's a U.
 func actingAs[U Authenticatable[U]](ctx context.Context) (*U, bool) {
 	g, ok := authguard.Find(ctx).(*guard[U])
 	if !ok || !g.acting {

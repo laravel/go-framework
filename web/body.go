@@ -255,13 +255,17 @@ func (in *input) jsonNumbers() json.Options {
 			return err
 		}
 		text := string(raw)
-		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-			*value = integer
-			return nil
-		}
-		if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
-			*value = unsigned
-			return nil
+		if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
+			if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+				*value = integer
+				return nil
+			}
+			if text[0] != '-' {
+				if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+					*value = unsigned
+					return nil
+				}
+			}
 		}
 
 		number, err := strconv.ParseFloat(text, 64)
@@ -392,10 +396,10 @@ func pointerOf(segments []string) jsontext.Pointer {
 func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload {
 	counts := map[jsontext.Pointer]int{}
 	for key := range files {
-		last := key.LastToken()
-		parent := key.Parent()
-		if i, err := strconv.Atoi(last); parent != "" && err == nil && strconv.Itoa(i) == last {
-			counts[parent]++
+		if parent := key.Parent(); parent != "" {
+			if _, ok := parseIndex(key.LastToken()); ok {
+				counts[parent]++
+			}
 		}
 	}
 	lists := slices.SortedFunc(maps.Keys(counts), func(a, b jsontext.Pointer) int {
