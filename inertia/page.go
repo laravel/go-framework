@@ -244,7 +244,7 @@ type Root struct {
 	// Body contains the mount element and embedded page JSON payload, or the
 	// HTML returned by server-side rendering.
 	Body template.HTML
-	// SSR reports whether Body was produced by the server-side rendering server.
+	// SSR reports whether Body was produced by a server-side renderer.
 	SSR bool
 	// Data holds per-request values passed to [ViewData] for the root template
 	// only, such as {{.Data.theme}}. These values are not sent to the client page.
@@ -261,7 +261,7 @@ func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded
 	var body string
 	ssr := false
 	if !st.noSSR {
-		rendered, body, ssr = serverRender(r, encoded)
+		rendered, body, ssr = st.serverRenderer(r, encoded)
 	}
 	if !ssr {
 		id := html.EscapeString(st.rootID)

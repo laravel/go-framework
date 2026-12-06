@@ -34,6 +34,11 @@ import (
 	"go.laravel.com/web"
 )
 
+// ServerRenderer is a function type for rendering an Inertia page on the server.
+// The encoded argument contains the page JSON.
+// Return nil, "", false for client-side rendering.
+type ServerRenderer func(r *web.Request, encoded []byte) (head []string, body string, ok bool)
+
 // Middleware enables Inertia responses on the routes it wraps. Append it to
 // the web middleware group:
 //
@@ -80,20 +85,25 @@ type Middleware struct {
 	// {"$bigint": "digits"}, which the client decodes into a BigInt instead of
 	// rounding them.
 	PreserveBigIntegers bool
+	// ServerRenderer renders full page visits unless the page calls [WithoutSSR].
+	// A custom renderer decides whether to render. When nil, Middleware uses
+	// the HTTP SSR server if INERTIA_SSR is enabled.
+	ServerRenderer ServerRenderer
 }
 
 type contextKey struct{}
 
 // state is what the middleware shares with the pages of one request.
 type state struct {
-	view     string
-	rootID   string
-	shared   Props
-	version  string
-	encrypt  bool
-	bigInts  bool
-	noSSR    bool
-	viewData map[string]any
+	view           string
+	rootID         string
+	shared         Props
+	version        string
+	encrypt        bool
+	bigInts        bool
+	noSSR          bool
+	viewData       map[string]any
+	serverRenderer ServerRenderer
 }
 
 // from returns the state of the request's pages, and fails, naming the
@@ -133,13 +143,18 @@ func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
 		return web.Fail(err)
 	}
 	st := &state{
-		view:     m.RootView,
-		rootID:   cmp.Or(m.RootID, "app"),
-		shared:   shared,
-		version:  version,
-		encrypt:  m.EncryptHistory,
-		bigInts:  m.PreserveBigIntegers,
-		viewData: map[string]any{},
+		view:           m.RootView,
+		rootID:         cmp.Or(m.RootID, "app"),
+		shared:         shared,
+		version:        version,
+		encrypt:        m.EncryptHistory,
+		bigInts:        m.PreserveBigIntegers,
+		viewData:       map[string]any{},
+		serverRenderer: m.ServerRenderer,
+	}
+	if st.serverRenderer == nil {
+		// Use the default server renderer.
+		st.serverRenderer = serverRender
 	}
 
 	r = r.WithContext(context.WithValue(r.Context(), contextKey{}, st))

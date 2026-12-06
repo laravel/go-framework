@@ -780,6 +780,28 @@ func TestServerSideRenderingFillsTheRootView(t *testing.T) {
 	}
 }
 
+func TestACustomServerRendererReceivesTheEncodedPage(t *testing.T) {
+	var received string
+	client := inertiaApp(t, inertiaOptions{
+		middleware: inertia.Middleware{
+			ServerRenderer: func(_ *web.Request, encoded []byte) ([]string, string, bool) {
+				received = string(encoded)
+				return []string{`<meta name="custom-ssr">`}, `<div id="app">Welcome from SSR</div>`, true
+			},
+		},
+		routes: func(route *routing.Router, _ *config.Config) {
+			route.Inertia("/", "Welcome")
+		},
+	})
+
+	client.Get("/").AssertOK().
+		AssertSee(`<meta name="custom-ssr">`).
+		AssertSee(`<div id="app">Welcome from SSR</div>`)
+	if !strings.Contains(received, `"component":"Welcome"`) {
+		t.Errorf("the renderer received %q, want the Welcome page", received)
+	}
+}
+
 type orderUpdated struct{ ID int64 }
 
 func (e orderUpdated) BroadcastOn() []broadcast.Channel {
