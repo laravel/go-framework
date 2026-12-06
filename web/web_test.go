@@ -125,9 +125,13 @@ func TestServerErrorsAreHiddenAndReported(t *testing.T) {
 
 func TestAnErrorfFromBelowTheHandlerRespondsWithItsStatusAndMessage(t *testing.T) {
 	timeout := errors.New("i/o timeout")
+	declined := errors.New("card declined")
 	resolve := func(ticket int) error {
 		if ticket == 7 {
 			return web.Errorf(http.StatusConflict, "Ticket #%d is already resolved.", ticket)
+		}
+		if ticket == 9 {
+			return web.Errorf(http.StatusInternalServerError, "Charging ticket %d: %w: %w", ticket, timeout, declined)
 		}
 
 		return web.Errorf(http.StatusBadGateway, "The CRM is down: %w", timeout)
@@ -146,9 +150,10 @@ func TestAnErrorfFromBelowTheHandlerRespondsWithItsStatusAndMessage(t *testing.T
 
 	client.GetJSON("/?ticket=7").AssertStatus(http.StatusConflict).AssertJSONPath("message", "Ticket #7 is already resolved.")
 	client.GetJSON("/?ticket=8").AssertStatus(http.StatusBadGateway).AssertJSONPath("message", "Server Error")
+	client.GetJSON("/?ticket=9").AssertStatus(http.StatusInternalServerError).AssertJSONPath("message", "Server Error")
 
-	if len(reported) != 1 || !errors.Is(reported[0], timeout) {
-		t.Errorf("reported %v, want only the fault with a cause, which wraps the timeout", reported)
+	if len(reported) != 2 || !errors.Is(reported[0], timeout) || !errors.Is(reported[1], timeout) || !errors.Is(reported[1], declined) {
+		t.Errorf("reported %v, want the faults with one cause and two causes", reported)
 	}
 }
 
