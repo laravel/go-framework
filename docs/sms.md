@@ -4,6 +4,7 @@
 - [Configuration](#configuration)
     - [Telnyx](#telnyx)
     - [Adding senders](#adding-senders)
+    - [Defining your own senders](#defining-your-own-senders)
 - [Sending messages](#sending-messages)
     - [Phone numbers](#phone-numbers)
     - [Queueing messages](#queueing-messages)
@@ -72,6 +73,29 @@ To send through the `alerts` sender, name it with `sms.Use`. It works with `Send
 ```go
 err := sms.Use("alerts").To("+15555550123").Send(ctx, "The deploy finished.")
 ```
+
+<a name="defining-your-own-senders"></a>
+### Defining your own senders
+
+To send through a gateway Laravel doesn't include, write a type with a `Send(ctx context.Context, message sms.Message) error` method and register it in your options' `Register` function in `bootstrap/app.go`, under the name you'll send through:
+
+```go
+// bootstrap/app.go
+func Options() laravel.Options {
+	return laravel.Options{
+		Register: func(app *laravel.Registrar) error {
+			app.SMSSender("gateway", &texts.Gateway{
+				Key: app.Env().String("SMS_GATEWAY_KEY", ""),
+			})
+
+			return nil
+		},
+		// ...
+	}
+}
+```
+
+Then select it with `SMS_SENDER=gateway`, or name it with `sms.Use("gateway")`. A sender registered under a built-in name, such as `telnyx`, replaces the built-in sender.
 
 <a name="sending-messages"></a>
 ## Sending messages

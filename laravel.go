@@ -530,7 +530,7 @@ func New(options Options) (*App, error) {
 	namespaces := viewNamespaces(packages.views)
 	appViews, viewsErr := newViews(cfg, namespaces, packages.viewFuncs, options)
 	mailer, mailErr := newMailer(cfg, logger, disks, app, packages.mailers, appViews, options)
-	texter, smsErr := sms.New(sms.Options{Config: cfg.SMS, Queue: app.queueSMS, Logger: logger})
+	texter, smsErr := sms.New(sms.Options{Config: cfg.SMS, Senders: packages.smsSenders, Queue: app.queueSMS, Logger: logger})
 	bot, slackErr := slack.New(slack.Options{Actions: slices.Concat(packages.slackActions, options.SlackActions), Queue: app.queueSlackAction, Logger: logger})
 	notifier, notifierErr := notification.New(notification.Options{
 		Mailer:   mailer,
