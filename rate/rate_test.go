@@ -302,3 +302,32 @@ func TestOnReportsTheWaitAsAFieldError(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseRestoresCapacityForEverySuppliedLimit(t *testing.T) {
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		const key = "conditional"
+		short, long := rate.PerMinute(1), rate.PerDay(1)
+		for range 2 {
+			if _, err := rate.Attempt(ctx, key, short, long); err != nil {
+				t.Fatal(err)
+			}
+			if err := rate.Release(ctx, key, short, long); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Buckets that are already full cannot accumulate extra capacity.
+		if err := rate.Release(ctx, key, short, long); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rate.Attempt(ctx, key, short, long); err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []rate.Limit{short, long} {
+			_, err := rate.Check(ctx, key, limit)
+			if _, ok := errors.AsType[*rate.TooManyAttemptsError](err); !ok {
+				t.Fatalf("check for %v: got %v, want a refusal", limit, err)
+			}
+		}
+	})
+}

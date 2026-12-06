@@ -4,7 +4,8 @@
 //
 // [Attempt] records an attempt for a key and checks whether it falls within a
 // [Limit]. When you want to count only some attempts, such as failed logins,
-// use [Check], [Hit], and [Clear] instead. Counts live in the application's
+// reserve capacity with [Attempt] and return it with [Release] when the
+// attempt should not count. Counts live in the application's
 // default cache, so every server sharing that cache store shares the same
 // limits. Pass the request or application context to each function:
 //
@@ -179,10 +180,23 @@ func Attempt(ctx context.Context, key string, limit Limit, more ...Limit) (Quota
 	return count(ctx, cacheOf(ctx, "rate.Attempt"), key, append([]Limit{limit}, more...), ifAllowed)
 }
 
+// Release returns one attempt's capacity to every supplied limit on key, up
+// to each bucket's full capacity. Use it once after a successful [Attempt]
+// with the same key and limits when the attempt should not count. Release
+// credits the current buckets, so call it before the buckets can naturally
+// refill or be cleared and reused.
+func Release(ctx context.Context, key string, limit Limit, more ...Limit) error {
+	_, err := count(ctx, cacheOf(ctx, "rate.Release"), key, append([]Limit{limit}, more...), giveBack)
+
+	return err
+}
+
 // Check reports whether an attempt for key would fall within limit without
 // recording one. It returns the remaining [Quota], a [*TooManyAttemptsError]
 // if the limit is exhausted, or a cache error. Call [Hit] afterward to record
-// the attempt. Check panics if ctx does not carry an application scope.
+// the attempt. Use [Attempt] and [Release] when the check must reserve
+// capacity under concurrency. Check panics if ctx does not carry an
+// application scope.
 func Check(ctx context.Context, key string, limit Limit) (Quota, error) {
 	return count(ctx, cacheOf(ctx, "rate.Check"), key, []Limit{limit}, never)
 }
@@ -222,6 +236,7 @@ const (
 	ifAllowed take = iota
 	never
 	always
+	giveBack
 )
 
 // cacheKey is where the cache keeps a key's buckets. The limits aren't part
@@ -254,8 +269,18 @@ func count(ctx context.Context, c *cache.Cache, key string, limits []Limit, take
 			return Quota{}, err
 		}
 
-		buckets, quota, refused := tally(stored, limits, now, take != never)
-		if take == always || take == ifAllowed && refused == nil {
+		var buckets []bucket
+		var quota Quota
+		var refused *TooManyAttemptsError
+		if take == giveBack {
+			buckets = refund(stored, limits, now)
+			if slices.Equal(buckets, stored) {
+				return Quota{}, nil
+			}
+		} else {
+			buckets, quota, refused = tally(stored, limits, now, take != never)
+		}
+		if take == giveBack || take == always || take == ifAllowed && refused == nil {
 			var old any
 			if found {
 				old = stored
@@ -279,6 +304,21 @@ func count(ctx context.Context, c *cache.Cache, key string, limits []Limit, take
 	}
 
 	return Quota{}, fmt.Errorf("rate: the count %s kept changing while it was counted", key)
+}
+
+// refund returns a copy with one attempt credited to each matching bucket.
+func refund(stored []bucket, limits []Limit, now int64) []bucket {
+	buckets := slices.Clone(stored)
+	for _, limit := range limits {
+		at, ok := slices.BinarySearchFunc(buckets, limit.span.Milliseconds(), func(b bucket, span int64) int {
+			return cmp.Compare(b.Span, span)
+		})
+		if ok && buckets[at].Full > now {
+			buckets[at].Full = max(buckets[at].Full-int64(limit.interval()), now)
+		}
+	}
+
+	return buckets
 }
 
 // tally returns a copy of the stored buckets, with one for each of the
