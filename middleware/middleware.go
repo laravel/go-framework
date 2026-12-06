@@ -1,8 +1,9 @@
 // Package middleware provides the HTTP middleware that Laravel applications
 // run by default, including [EncryptCookies], [StartSession],
 // [ValidateCSRFToken], [TrustHosts], [HandleCORS], [SpoofMethods],
-// [TrimStrings], [ConvertEmptyStrings], [ValidateSignature], [CacheHeaders],
-// [Throttle], [SecurityHeaders], and [RequireFeature].
+// [TrimStrings], [ConvertEmptyStrings], [ValidateSignature], [VerifyHMAC],
+// [Idempotent], [CacheHeaders], [Throttle], [SecurityHeaders], and
+// [RequireFeature].
 //
 // Each configurable middleware is a struct whose zero value applies the
 // default settings:
