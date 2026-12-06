@@ -37,6 +37,13 @@ func Dispatch(ctx context.Context, job any) (JobID, error) {
 	return from(ctx, "queue.Dispatch").Dispatch(ctx, job)
 }
 
+// DispatchInTransaction inserts job into the application queue's jobs table
+// in the transaction carried by ctx, matching [Queue.DispatchInTransaction].
+// It panics if ctx does not carry an application scope.
+func DispatchInTransaction(ctx context.Context, job any) (JobID, error) {
+	return from(ctx, "queue.DispatchInTransaction").DispatchInTransaction(ctx, job)
+}
+
 // DispatchSync runs job immediately in the current process using the
 // application queue carried by ctx and returns its error. DispatchSync panics
 // if ctx does not carry an application scope.
@@ -85,8 +92,8 @@ func NewBatch(jobs ...any) *PendingBatch {
 // PendingDispatch builds dispatch routing and timing options for the
 // application queue carried by ctx. Start a chain with [OnConnection],
 // [OnQueue], [Delay], [DelayUntil], [OnGroup], or [DeduplicationID], and
-// finish with [PendingDispatch.Dispatch], [PendingDispatch.Bulk],
-// [PendingDispatch.Chain], or [PendingDispatch.Batch]:
+// finish with [PendingDispatch.Dispatch], [PendingDispatch.DispatchInTransaction],
+// [PendingDispatch.Bulk], [PendingDispatch.Chain], or [PendingDispatch.Batch]:
 //
 //	_, err := queue.OnConnection("reports").OnQueue("podcasts").Delay(10*time.Minute).Dispatch(r, job)
 //
@@ -190,6 +197,13 @@ func (p *PendingDispatch) DeduplicationID(id string) *PendingDispatch {
 // scope or if p names an unknown connection.
 func (p *PendingDispatch) Dispatch(ctx context.Context, job any) (JobID, error) {
 	return from(ctx, "queue.Dispatch").with(p.settings).Dispatch(ctx, job)
+}
+
+// DispatchInTransaction inserts job into ctx's transaction using p's routing
+// and timing settings, matching [Queue.DispatchInTransaction]. It panics if
+// ctx does not carry an application scope or p names an unknown connection.
+func (p *PendingDispatch) DispatchInTransaction(ctx context.Context, job any) (JobID, error) {
+	return from(ctx, "queue.DispatchInTransaction").with(p.settings).DispatchInTransaction(ctx, job)
 }
 
 // Bulk dispatches multiple jobs onto the application queue carried by ctx

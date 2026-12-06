@@ -632,6 +632,207 @@ func TestTheWorkerRunsTheJobsOnADatabaseQueue(t *testing.T) {
 	})
 }
 
+func TestDispatchInTransaction(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		jobs := db.Table("apptest_jobs")
+		teams := db.Table("apptest_teams")
+		key := noteKey(t)
+
+		t.Run("commit", func(t *testing.T) {
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if err := teams.Insert(ctx, db.Values{"name": "provisioned"}); err != nil {
+					return err
+				}
+				id, err := queue.DispatchInTransaction(ctx, noteJob{Key: key, Note: "provisioned"})
+				if err != nil || id == "" {
+					return fmt.Errorf("dispatch returned %q, %v", id, err)
+				}
+				if count, err := jobs.Count(ctx); err != nil || count != 1 {
+					return fmt.Errorf("inside the transaction, jobs = %d (%v), want 1", count, err)
+				}
+				if count, err := jobs.On(conn).Count(ctx); err != nil || count != 0 {
+					return fmt.Errorf("from another connection before commit, jobs = %d (%v), want 0", count, err)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.AssertDatabaseHas("apptest_teams", db.Values{"name": "provisioned"})
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			if got := noted(key); !slices.Equal(got, []string{"provisioned"}) {
+				t.Errorf("the worker ran %q, want the committed job", got)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+
+		t.Run("rollback", func(t *testing.T) {
+			declined := errors.New("declined")
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if err := teams.Insert(ctx, db.Values{"name": "declined"}); err != nil {
+					return err
+				}
+				if _, err := queue.DispatchInTransaction(ctx, noteJob{Key: key, Note: "declined"}); err != nil {
+					return err
+				}
+				return declined
+			})
+			if !errors.Is(err, declined) {
+				t.Fatal(err)
+			}
+			client.AssertDatabaseMissing("apptest_teams", db.Values{"name": "declined"})
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+
+		t.Run("savepoint rollback", func(t *testing.T) {
+			declined := errors.New("declined")
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				inner := db.Transaction(ctx, func(ctx context.Context) error {
+					if _, err := queue.DispatchInTransaction(ctx, noteJob{Key: key, Note: "declined"}); err != nil {
+						return err
+					}
+					return declined
+				})
+				if !errors.Is(inner, declined) {
+					return fmt.Errorf("savepoint returned %v, want declined", inner)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+
+		t.Run("enqueue failure", func(t *testing.T) {
+			if err := conn.Schema().Alter(ctx, "apptest_jobs", func(table *db.Blueprint) {
+				table.Check("apptest_jobs_queue_check", "queue <> 'rejected'")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if err := teams.Insert(ctx, db.Values{"name": "rejected"}); err != nil {
+					return err
+				}
+				id, err := queue.OnQueue("rejected").DispatchInTransaction(ctx, noteJob{Key: key, Note: "rejected"})
+				if id != "" {
+					t.Errorf("failed dispatch returned a job ID, %q", id)
+				}
+				return err
+			})
+			if db.FailureOf(err) != db.CheckViolation {
+				t.Fatalf("transaction returned %v, want the queue insert's check violation", err)
+			}
+			client.AssertDatabaseMissing("apptest_teams", db.Values{"name": "rejected"})
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+	})
+}
+
+func TestDispatchInTransactionRejectsIncompatibleTargets(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, other *db.DB) {
+		ctx := client.Context()
+		job := noteJob{Note: "skipped"}
+		if _, err := queue.DispatchInTransaction(ctx, job); err == nil || !strings.Contains(err.Error(), "active database transaction") {
+			t.Errorf("dispatch outside a transaction returned %v", err)
+		}
+		err := db.Transaction(other.Context(ctx), func(ctx context.Context) error {
+			_, err := queue.DispatchInTransaction(ctx, job)
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "needs the database connection") {
+			t.Errorf("dispatch in another database connection's transaction returned %v", err)
+		}
+		synchronous, err := queue.New(queue.Config{
+			Default:     "sync",
+			Connections: map[string]queue.Connection{"sync": {Driver: queue.SyncDriver}},
+			Jobs:        testJobs,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			_, err := synchronous.DispatchInTransaction(ctx, job)
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "needs a database queue") {
+			t.Errorf("dispatch to a synchronous queue returned %v", err)
+		}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			_, err := queue.DispatchInTransaction(ctx, debouncedJob{})
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "debounced job") {
+			t.Errorf("dispatch of a debounced job returned %v", err)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 0)
+	})
+}
+
+func TestDispatchInTransactionRecordsFakedJobsAtCommit(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, _ *db.DB) {
+		fake := queuetest.New(client)
+		declined := errors.New("declined")
+		var ended context.Context
+		err := db.Transaction(client.Context(), func(ctx context.Context) error {
+			ended = ctx
+			inner := db.Transaction(ctx, func(ctx context.Context) error {
+				if _, err := queue.DispatchInTransaction(ctx, noteJob{Note: "declined"}); err != nil {
+					return err
+				}
+				return declined
+			})
+			if !errors.Is(inner, declined) {
+				return fmt.Errorf("savepoint returned %v, want declined", inner)
+			}
+			if _, err := queue.DispatchInTransaction(ctx, noteJob{Note: "committed"}); err != nil {
+				return err
+			}
+			fake.AssertNothingPushed()
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queue.DispatchInTransaction(ended, noteJob{Note: "too late"}); !errors.Is(err, db.ErrTransactionEnded) {
+			t.Errorf("dispatch on a committed transaction returned %v, want ErrTransactionEnded", err)
+		}
+		fake.AssertPushedTimes[noteJob](1)
+		fake.AssertPushed(func(job queuetest.Job[noteJob]) bool { return job.Job.Note == "committed" })
+		client.AssertDatabaseCount("apptest_jobs", 0)
+	})
+}
+
+func TestDispatchInTransactionRecordsFakedJobsWhenAnAfterCommitCallbackFails(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, _ *db.DB) {
+		fake := queuetest.New(client)
+		failed := errors.New("the first after-commit callback failed")
+		var laterRan bool
+		err := db.Transaction(client.Context(), func(ctx context.Context) error {
+			if err := db.AfterCommit(ctx, func(context.Context) error { return failed }); err != nil {
+				return err
+			}
+			if _, err := queue.DispatchInTransaction(ctx, noteJob{Note: "committed"}); err != nil {
+				return err
+			}
+			return db.AfterCommit(ctx, func(context.Context) error {
+				laterRan = true
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.AssertReported(failed)
+		if laterRan {
+			t.Error("a later AfterCommit callback ran after an earlier one failed")
+		}
+		fake.AssertPushedTimes[noteJob](1)
+		fake.AssertPushed(func(job queuetest.Job[noteJob]) bool { return job.Job.Note == "committed" })
+	})
+}
+
 func TestDelayedBulkJobsWaitOutTheirDelay(t *testing.T) {
 	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		key := noteKey(t)

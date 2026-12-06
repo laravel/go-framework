@@ -6,6 +6,10 @@ import (
 	"sync/atomic"
 )
 
+// DatabaseCommitObserver marks an AfterCommit registration that observes a
+// successful commit even when an earlier callback returns an error.
+type DatabaseCommitObserver struct{ context.Context }
+
 type databaseWritesKey struct{}
 
 // DatabaseWrites tracks writes to one connection during a request. It also

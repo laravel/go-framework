@@ -484,6 +484,22 @@ err := db.Transaction(r, func(ctx context.Context) error {
 
 Inside the transaction, `Dispatch` returns the `JobID` immediately and pushes the job once the transaction commits. `Bulk`, [chains](#job-chains), and [batches](#job-batches) wait for the commit too. If pushing to the queue fails after the commit, your data stays committed, and `db.Transaction` reports the error rather than returning it, as described in [work after the commit](database.md#after-commit-work).
 
+To store a job and its data in the same transaction, use `DispatchInTransaction` with a `database` queue that uses the same database connection. For example, this saves both a podcast and the job that processes it:
+
+```go
+err := db.Transaction(r, func(ctx context.Context) error {
+	podcast := models.Podcast{Title: form.Title}
+	if err := model.Create(ctx, &podcast); err != nil {
+		return err
+	}
+
+	_, err := queue.OnConnection("database").DispatchInTransaction(ctx, jobs.ProcessPodcast{PodcastID: podcast.ID})
+	return err
+})
+```
+
+The job becomes visible to workers when the outermost transaction commits. A rollback discards the job and its accompanying writes. An insert failure is returned by `DispatchInTransaction`, so returning that error from the transaction callback rolls back the other writes. Delays start when the job is inserted. Use `Dispatch` for debounced jobs, which also need to write to a cache.
+
 [Events](events.md#database-transactions) dispatched inside a transaction also wait until the transaction commits before running.
 
 <a name="synchronous-dispatching"></a>
@@ -1621,6 +1637,8 @@ func TestUploadingAPodcastQueuesItForProcessing(t *testing.T) {
 The match function receives a `queuetest.Job`, which holds the job in `Job` along with its `ID`, `Connection`, `Queue`, and `Delay`. `Connection` reflects the connection requested at dispatch, and `Delay` is a `time.Duration`, so you may compare it directly (`job.Delay == 10*time.Minute`). You may also assert with `AssertNotPushed[T]()`, which takes the same optional match function, and `AssertNothingPushed()`, and `Pushed[T]()` returns the recorded jobs of a type.
 
 The fake respects database transactions and records jobs only after commit. It also stores and reads back each job as the queue would, so a job the queue can't store fails your test immediately.
+
+When testing `DispatchInTransaction`, select a database queue with `laraveltest.Queue("database")`. The queue must use the same database connection as the transaction, even when the fake intercepts the job.
 
 To fake only specific job types, or fake everything except certain jobs, pass `queuetest.Only` or `queuetest.Except` with a value of each type. Unfaked jobs dispatch normally:
 

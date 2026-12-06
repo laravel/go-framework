@@ -70,6 +70,11 @@ func (q *Queue) recorded(out routed, delay time.Duration) bool {
 	if !ok || !fake.Records(out.value) {
 		return false
 	}
+	q.record(fake, out, delay)
+	return true
+}
+
+func (q *Queue) record(fake Recorder, out routed, delay time.Duration) {
 	p := out.p
 	job, err := q.readBack(p.Job, p.Data, out.value)
 	if err != nil {
@@ -84,8 +89,6 @@ func (q *Queue) recorded(out routed, delay time.Duration) bool {
 		Chain:      q.readBackChain(p.Chain),
 		Batch:      p.Batch,
 	})
-
-	return true
 }
 
 func (q *Queue) readBackChain(c chain) []any {

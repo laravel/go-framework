@@ -433,11 +433,15 @@ func (d *DB) guard(ctx context.Context) {
 // AfterCommit returns an error if called on a transaction that has already
 // rolled back.
 func AfterCommit(ctx context.Context, fn func(ctx context.Context) error) error {
+	observer, observesCommit := ctx.(scope.DatabaseCommitObserver)
+	if observesCommit {
+		ctx = observer.Context
+	}
 	ctx, conn := Outside(ctx), inside(ctx)
 	if conn == nil || conn.tx == nil {
 		return fn(ctx)
 	}
-	now, err := conn.tx.frame.hold(work{ctx: ctx, fn: fn})
+	now, err := conn.tx.frame.hold(work{ctx: ctx, fn: fn, observesCommit: observesCommit})
 	if err != nil || !now {
 		return err
 	}
@@ -500,8 +504,9 @@ const (
 )
 
 type work struct {
-	ctx context.Context
-	fn  func(ctx context.Context) error
+	ctx            context.Context
+	fn             func(ctx context.Context) error
+	observesCommit bool
 }
 
 // hold keeps w until the commit. It reports whether w should run now,
@@ -557,17 +562,21 @@ func (f *frame) commit() error {
 	}
 	f.mu.Unlock()
 
+	var firstErr error
 	for _, w := range held {
+		if firstErr != nil && !w.observesCommit {
+			continue
+		}
 		now, err := f.parent.hold(w)
 		if err == nil && now {
 			err = w.fn(w.ctx)
 		}
-		if err != nil {
-			return &AfterCommitError{Err: err}
+		if err != nil && firstErr == nil {
+			firstErr = &AfterCommitError{Err: err}
 		}
 	}
 
-	return nil
+	return firstErr
 }
 
 // rollBack discards the frame's work, unless it has already ended.

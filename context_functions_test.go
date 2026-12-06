@@ -41,7 +41,7 @@ func TestEveryContextMethodOfAHandleHasAPackageFunction(t *testing.T) {
 			pkg: "queue",
 			typ: reflect.TypeFor[*queue.Queue](),
 			functions: map[string]any{
-				"Dispatch": queue.Dispatch, "DispatchSync": queue.DispatchSync, "Bulk": queue.Bulk,
+				"Dispatch": queue.Dispatch, "DispatchInTransaction": queue.DispatchInTransaction, "DispatchSync": queue.DispatchSync, "Bulk": queue.Bulk,
 				"FindBatch": queue.FindBatch, "CancelBatch": queue.CancelBatch, "RetryBatch": queue.RetryBatch, "PruneBatches": queue.PruneBatches,
 				"Clear": queue.Clear, "Retry": queue.Retry,
 			},
