@@ -355,6 +355,31 @@ func WordWrap(s string, width int) string {
 	return strings.Join(lines, "\n")
 }
 
+// Wrap surrounds s with before and an optional trailing delimiter. When after is
+// omitted, before is used on both sides. For example, Wrap("Laravel", `"`)
+// returns `"Laravel"`, and Wrap("is", "This ", "!") returns "This is!".
+func Wrap(s, before string, after ...string) string {
+	suffix := before
+	if len(after) > 0 {
+		suffix = after[0]
+	}
+
+	return before + s + suffix
+}
+
+// Unwrap removes a single leading before and trailing delimiter from s when
+// present. When after is omitted, before is used on both sides. For example,
+// Unwrap(`"Laravel"`, `"`) returns "Laravel", and
+// Unwrap("{framework: 'Laravel'}", "{", "}") returns "framework: 'Laravel'".
+func Unwrap(s, before string, after ...string) string {
+	suffix := before
+	if len(after) > 0 {
+		suffix = after[0]
+	}
+
+	return strings.TrimSuffix(strings.TrimPrefix(s, before), suffix)
+}
+
 // PadStart prepends pad runes to s until it is at least width characters long.
 // For example, PadStart("42", 5, '0') returns "00042".
 func PadStart(s string, width int, pad rune) string {

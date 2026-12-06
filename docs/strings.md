@@ -135,6 +135,10 @@ When you show a long post or comment in a list, you'll want a preview that fits.
 | `str.Excerpt("This is my name", "my", 3)` | `"...is my na..."`, `true` |
 | `str.WordWrap("The quick brown fox", 10)` | `The quick\nbrown fox` |
 | `str.WordCount("Hello   world")` | `2` |
+| `str.Wrap("Laravel", "\"")` | `"Laravel"` |
+| `str.Wrap("is", "This ", "!")` | `This is!` |
+| `str.Unwrap("\"Laravel\"", "\"")` | `Laravel` |
+| `str.Unwrap("{Laravel}", "{", "}")` | `Laravel` |
 
 `str.Limit` and `str.Words` add the ending only when they cut the string, and the ending doesn't count toward the limit. `str.Excerpt` returns the first match of the phrase, ignoring case, with up to that many characters on each side. It reports `false` when the phrase isn't there, so a search results page may fall back to a preview:
 
