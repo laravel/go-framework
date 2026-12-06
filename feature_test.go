@@ -3,6 +3,7 @@ package laravel_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -717,6 +718,18 @@ type authFlagUser struct {
 	Password      string
 	RememberToken string
 	Admin         bool
+}
+
+func (a authFlagUser) AuthIdentifier() string { return fmt.Sprint(a.ID) }
+
+func (a authFlagUser) AuthPassword() string { return a.Password }
+
+func (a authFlagUser) AuthRememberToken() string { return a.RememberToken }
+
+func (a authFlagUser) WithAuthRememberToken(token string) authFlagUser {
+	a.RememberToken = token
+
+	return a
 }
 
 func (u *authFlagUser) AuthID() string       { return strconv.FormatInt(u.ID, 10) }
