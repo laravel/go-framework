@@ -7,11 +7,14 @@ import (
 )
 
 func TestMariaDBClientsMatchTheDriversTLS(t *testing.T) {
-	for url, plain := range map[string]bool{
-		"mariadb://root@127.0.0.1/app":               true,
-		"mysql://root@127.0.0.1/app?tls=false":       true,
-		"mariadb://root@127.0.0.1/app?tls=true":      false,
-		"mysql://root@127.0.0.1/app?tls=skip-verify": false,
+	for url, want := range map[string]string{
+		"mariadb://root@127.0.0.1/app":               "[client-mariadb]\nssl=0\n",
+		"mysql://root@127.0.0.1/app?tls=false":       "[client-mariadb]\nssl=0\n",
+		"mysql://root@127.0.0.1/app?tls=0":           "[client-mariadb]\nssl=0\n",
+		"mysql://root@127.0.0.1/app?tls=skip-verify": "[client-mariadb]\nssl-verify-server-cert=0\n",
+		"mariadb://root@127.0.0.1/app?tls=preferred": "[client-mariadb]\nssl-verify-server-cert=0\n",
+		"mariadb://root@127.0.0.1/app?tls=true":      "",
+		"mysql://root@127.0.0.1/app?tls=custom":      "",
 	} {
 		path, _, err := (&DB{database: &database{url: url}}).mysqlOptions()
 		if err != nil {
@@ -22,8 +25,12 @@ func TestMariaDBClientsMatchTheDriversTLS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(string(options), "[client-mariadb]\nssl=0\n"); got != plain {
-			t.Errorf("%s: the option file turns TLS off for MariaDB's clients = %v, want %v:\n%s", url, got, plain, options)
+		_, got, _ := strings.Cut(string(options), "[client-mariadb]\n")
+		if got != "" {
+			got = "[client-mariadb]\n" + got
+		}
+		if got != want {
+			t.Errorf("%s: the option file's client-mariadb group is %q, want %q", url, got, want)
 		}
 	}
 }

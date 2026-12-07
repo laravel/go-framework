@@ -246,12 +246,16 @@ func (d *DB) mysqlOptions() (path, database string, err error) {
 	// to localhost.
 	options := fmt.Sprintf("[client]\nprotocol=tcp\nhost=%s\nport=%s\nuser=%s\npassword=%s\n",
 		optionValue(cmp.Or(u.Hostname(), "127.0.0.1")), optionValue(cmp.Or(u.Port(), "3306")), optionValue(user), optionValue(password))
-	// The driver connects without TLS unless the URL asks for it, but
-	// MariaDB's clients since 11.4 require TLS by default, which a server
-	// without a certificate, such as MariaDB 10.11's default install, refuses.
-	// MySQL's clients don't read the client-mariadb group.
-	if tls := u.Query().Get("tls"); tls == "" || tls == "false" {
+	// MariaDB's clients since 11.4 require TLS and check the server's
+	// certificate by default, so they follow the driver's tls option
+	// instead: no TLS unless the URL asks for it, and no certificate check
+	// for skip-verify or preferred. MySQL's clients don't read the
+	// client-mariadb group.
+	switch strings.ToLower(u.Query().Get("tls")) {
+	case "", "0", "false":
 		options += "[client-mariadb]\nssl=0\n"
+	case "skip-verify", "preferred":
+		options += "[client-mariadb]\nssl-verify-server-cert=0\n"
 	}
 
 	file, err := os.CreateTemp("", "laravel-mysql-*.cnf")
