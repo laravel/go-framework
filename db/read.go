@@ -430,13 +430,31 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 			sb.WriteString(c.boolean)
 			sb.WriteByte(' ')
 		}
-		if c.kind == condFragment {
+		switch c.kind {
+		case condFragment, condLike, condBetween:
 			expr, err := c.sql(conn)
 			if err != nil {
 				return nil, err
 			}
 			sb.WriteString(expr.SQL)
 			args = append(args, expr.Args...)
+			continue
+		case condGroup:
+			sb.WriteByte('(')
+			var err error
+			if args, err = writeConditions(sb, args, conn, c.group); err != nil {
+				return nil, err
+			}
+			sb.WriteByte(')')
+			continue
+		case condNull:
+			sql, err := d.column(c.column)
+			if err != nil {
+				return nil, err
+			}
+			sb.WriteString(sql)
+			sb.WriteByte(' ')
+			sb.WriteString(c.op)
 			continue
 		}
 
@@ -576,6 +594,13 @@ func (q *Query) query(ctx context.Context, kind holdKind) (*rows, source, error)
 	if err != nil {
 		return nil, source{}, err
 	}
+	if conn.source != nil {
+		plan, err := q.Plan()
+		if err != nil {
+			return nil, source{}, err
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceSelect, plan: plan})
+	}
 	rows, err := conn.rows(ctx, kind, conn.rebind(sql), args...)
 
 	return rows, q.source(conn), err
@@ -651,7 +676,7 @@ func (q *Query) grouped() *Query {
 		return q
 	}
 	c := q.clone()
-	c.wheres = []condition{{boolean: "and", sql: parenthesized(q.wheres)}}
+	c.wheres = []condition{groupOf("and", q.wheres)}
 	c.scope = nil
 
 	return c
@@ -777,6 +802,14 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
+	if conn.source != nil {
+		plan, err := q.Limit(1).Plan()
+		if err != nil {
+			return false, err
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceSelect, plan: plan})
+	}
+
 	rows, err := conn.rows(ctx, statementHold, conn.rebind(sql), args...)
 	if err != nil {
 		return false, err
@@ -890,6 +923,19 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 	}
 	if outer != "" {
 		sql = "select " + outer + " from (" + sql + ") as laravel_aggregate"
+	}
+	if conn.source != nil {
+		plan, err := q.Plan()
+		if err != nil {
+			return err
+		}
+		plan.Orders = nil
+		plan.Aggregate = aggregateOf(format, column)
+		kind := sourceSelect
+		if format == "count(*)" {
+			kind = sourceCount
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: kind, plan: plan})
 	}
 
 	rows, err := conn.rows(ctx, statementHold, conn.rebind(sql), args...)

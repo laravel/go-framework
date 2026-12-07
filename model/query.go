@@ -548,6 +548,13 @@ func (b *Builder[T]) ToSQL(ctx context.Context) (string, []any, error) {
 	return b.query.ToSQL(b.context(ctx))
 }
 
+// Plan returns the query as data, without writing its SQL, as [db.Query.Plan]
+// does. Relationships that [Builder.With] loads aren't part of it: each loads
+// with a query of its own.
+func (b *Builder[T]) Plan() (db.Plan, error) {
+	return b.query.Plan()
+}
+
 // Get executes the query and returns all matching models along with any
 // relationships requested via [Builder.With]. When no rows match, Get returns
 // an empty non-nil slice so JSON encoding produces [].

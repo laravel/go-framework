@@ -306,6 +306,8 @@ type database struct {
 	// outside a transaction, whose connections are a [preparer].
 	preparing *sql.DB
 	morphs    []any
+	// source runs the connection's queries in place of SQL, or is nil.
+	source Source
 	// err is the error that every query fails with, for a database that
 	// [Unavailable] returns.
 	err error
@@ -374,6 +376,7 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 		precision:           cmp.Or(cfg.TimePrecision, time.Microsecond),
 		digits:              digits,
 		statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
+		source:              sourceOf(pool),
 	}}
 	d.preparing = sql.OpenDB(preparer{d})
 

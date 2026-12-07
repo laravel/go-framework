@@ -132,6 +132,12 @@ const (
 	condFragment condKind = iota
 	condCompare
 	condIn
+	condNull
+	condGroup
+	// condLike and condBetween are written by their sql, and described by
+	// their other fields for Query.Plan.
+	condLike
+	condBetween
 )
 
 type condition struct {
@@ -142,6 +148,17 @@ type condition struct {
 	op      string
 	value   any
 	values  []any
+	// caseSensitive is whether a condLike distinguishes case.
+	caseSensitive bool
+	// group holds the conditions of a condGroup, which are written in
+	// parentheses.
+	group []condition
+}
+
+// groupOf returns conditions as one condition in parentheses, joined to the
+// conditions before it with boolean.
+func groupOf(boolean string, conditions []condition) condition {
+	return condition{boolean: boolean, kind: condGroup, group: conditions}
 }
 
 // An order sorts the rows by its SQL. For cursor pagination, column and
@@ -533,6 +550,19 @@ func (q *Query) add(boolean string, sql fragment) *Query {
 	return c
 }
 
+// addDescribed adds a condition that sql writes and described describes,
+// for [Query.Plan]. described's boolean defaults to and.
+func (q *Query) addDescribed(described condition, sql fragment) *Query {
+	if described.boolean == "" {
+		described.boolean = "and"
+	}
+	described.sql = sql
+	c := q.clone()
+	c.wheres = append(c.wheres, described)
+
+	return c
+}
+
 // WhereGroup wraps the conditions built inside group in parentheses and joins
 // them to prior conditions with AND:
 //
@@ -558,7 +588,10 @@ func (q *Query) group(boolean string, group func(q *Query) *Query) *Query {
 		return q
 	}
 
-	return q.add(boolean, parenthesized(inner.wheres))
+	c := q.clone()
+	c.wheres = append(c.wheres, groupOf(boolean, inner.wheres))
+
+	return c
 }
 
 // WhereGroupOn defers building a parenthesized AND condition group until the
@@ -598,7 +631,7 @@ func (q *Query) Scope(scope func(q *Query) *Query) *Query {
 	before := slices.Clone(q.wheres)
 	segment := before[parentFloor:]
 	if slices.ContainsFunc(segment[min(1, len(segment)):], func(c condition) bool { return c.boolean == "or" }) {
-		before = append(before[:parentFloor:parentFloor], condition{boolean: "and", sql: parenthesized(segment)})
+		before = append(before[:parentFloor:parentFloor], groupOf("and", slices.Clone(segment)))
 	}
 
 	frame := &scopeFrame{floor: len(before)}
@@ -627,7 +660,7 @@ func (q *Query) Scope(scope func(q *Query) *Query) *Query {
 		return c
 	}
 
-	c.wheres = append(slices.Clone(before), condition{boolean: "and", sql: parenthesized(slices.Clone(added))})
+	c.wheres = append(slices.Clone(before), groupOf("and", slices.Clone(added)))
 
 	return c
 }
@@ -692,26 +725,24 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 
 // WhereNull filters rows where column is NULL.
 func (q *Query) WhereNull(column string) *Query {
-	return q.addColumn(column, "%s is null")
+	return q.whereNull(column, "is null")
 }
 
 // WhereNotNull filters rows where column is not NULL.
 func (q *Query) WhereNotNull(column string) *Query {
-	return q.addColumn(column, "%s is not null")
+	return q.whereNull(column, "is not null")
 }
 
-// addColumn adds a condition on a column, which format places.
-func (q *Query) addColumn(column, format string) *Query {
-	return q.add("and", func(conn *DB) (Expr, error) {
-		d := conn.dialect
-		sql, err := d.column(column)
-		return Expr{SQL: fmt.Sprintf(format, sql)}, err
-	})
+func (q *Query) whereNull(column, operator string) *Query {
+	c := q.clone()
+	c.wheres = append(c.wheres, condition{boolean: "and", kind: condNull, column: column, op: operator})
+
+	return c
 }
 
 // WhereBetween filters rows where column is between low and high, inclusive.
 func (q *Query) WhereBetween(column string, low, high any) *Query {
-	return q.add("and", func(conn *DB) (Expr, error) {
+	return q.addDescribed(condition{kind: condBetween, column: column, op: "between", values: []any{low, high}}, func(conn *DB) (Expr, error) {
 		d := conn.dialect
 		left, bind, err := d.compared(column, low, high)
 		if err != nil {
@@ -890,7 +921,13 @@ func (q *Query) like(boolean, column, pattern string, caseSensitive, negated boo
 		not = " not"
 	}
 
-	return q.add(boolean, func(conn *DB) (Expr, error) {
+	op := "like"
+	if negated {
+		op = "not like"
+	}
+	described := condition{boolean: boolean, kind: condLike, column: column, op: op, value: pattern, caseSensitive: caseSensitive}
+
+	return q.addDescribed(described, func(conn *DB) (Expr, error) {
 		d := conn.dialect
 		left, err := d.column(column)
 		if err != nil {

@@ -47,7 +47,9 @@ func (q *Query) InsertGetID(ctx context.Context, values Values) (int64, error) {
 		return 0, err
 	}
 
-	if conn.dialect == Postgres {
+	if conn.source != nil {
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceInsert, table: q.tableName(), rows: resolveRows([]Values{values})})
+	} else if conn.dialect == Postgres {
 		rows, err := conn.rows(ctx, statementHold, conn.rebind(sql+" returning "+conn.quote("id")), args...)
 		if err != nil {
 			return 0, err
@@ -219,6 +221,11 @@ func (q *Query) insert(ctx context.Context, verb, suffix string, rows []Values) 
 	if err != nil {
 		return 0, err
 	}
+	// A plain insert goes to the Source's Insert. Others, such as upserts,
+	// run as SQL, which only a SQLRunner runs.
+	if conn.source != nil && verb == "insert into" && suffix == "" {
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceInsert, table: q.tableName(), rows: resolveRows(rows)})
+	}
 
 	return affected(ctx, conn, sql+suffix, args)
 }
@@ -331,6 +338,13 @@ func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	statement, args, err := q.updateSQL(conn, values)
 	if err != nil {
 		return 0, err
+	}
+	if conn.source != nil {
+		plan, err := q.Plan()
+		if err != nil {
+			return 0, err
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceUpdate, plan: plan, set: values})
 	}
 
 	return affected(ctx, conn, statement, args)
@@ -447,6 +461,13 @@ func (q *Query) Delete(ctx context.Context) (int64, error) {
 	statement, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
 	if err != nil {
 		return 0, err
+	}
+	if conn.source != nil {
+		plan, err := q.Plan()
+		if err != nil {
+			return 0, err
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceDelete, plan: plan})
 	}
 
 	return affected(ctx, conn, statement, args)
@@ -582,6 +603,13 @@ func (q *Query) InsertReturningInto(ctx context.Context, dst any, rows ...Values
 	if err != nil {
 		return err
 	}
+	if conn.source != nil {
+		plan, err := q.Plan()
+		if err != nil {
+			return err
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceInsert, plan: plan, table: q.tableName(), rows: resolveRows(rows)})
+	}
 
 	return q.returning(ctx, conn, "insert", sql, args, dst)
 }
@@ -612,6 +640,13 @@ func (q *Query) UpdateReturningInto(ctx context.Context, dst any, values Values)
 	sql, args, err := q.updateSQL(conn, values)
 	if err != nil {
 		return err
+	}
+	if conn.source != nil {
+		plan, err := q.Plan()
+		if err != nil {
+			return err
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceUpdate, plan: plan, set: values})
 	}
 
 	return q.returning(ctx, conn, "update", sql, args, dst)
@@ -698,6 +733,13 @@ func (q *Query) DeleteReturningInto(ctx context.Context, dst any) error {
 	sql, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
 	if err != nil {
 		return err
+	}
+	if conn.source != nil {
+		plan, err := q.Plan()
+		if err != nil {
+			return err
+		}
+		ctx = conn.withSourceOp(ctx, sourceOp{kind: sourceDelete, plan: plan})
 	}
 
 	return q.returning(ctx, conn, "delete", sql, args, dst)
