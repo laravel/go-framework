@@ -152,9 +152,9 @@ func (rs *resolver) props(ctx context.Context, props map[string]any, prefix stri
 		if err := prop.checkLive(path); err != nil {
 			return nil, err
 		}
-		rawMap, wasMap := asMap(raw)
+		_, wasMap := asMap(raw)
 		included := rs.reload == nil || prop.load == loadAlways || parentResolved || rs.reload.wants(path)
-		if !included && (!wasMap || len(rawMap) == 0) {
+		if !included && !wasMap {
 			continue
 		}
 
