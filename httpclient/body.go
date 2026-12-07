@@ -96,11 +96,12 @@ type outgoing struct {
 
 // body returns the body c sends, or nil when it sends none.
 func (c *Client) body() (*outgoing, error) {
-	if len(c.attachments) > 0 {
+	p := c.payload
+	if len(c.attachments) > 0 || (c.asMultipart && (p.form != nil || p.bytes != nil || p.file != "")) {
 		return c.multipart()
 	}
 
-	switch p := c.payload; {
+	switch {
 	case p.form != nil:
 		encoded := []byte(p.form.Encode())
 		return bytesBody(encoded, "application/x-www-form-urlencoded"), nil
@@ -134,6 +135,9 @@ func bytesBody(body []byte, contentType string) *outgoing {
 // which streams the files as the request is sent.
 func (c *Client) multipart() (*outgoing, error) {
 	if c.payload.bytes != nil || c.payload.file != "" {
+		if len(c.attachments) == 0 {
+			return nil, errors.New("httpclient: a JSON or raw body can't be sent as a multipart form: give the fields to Form instead")
+		}
 		return nil, errors.New("httpclient: files can't be attached to a JSON or raw body: give the other fields to Form instead")
 	}
 	for _, file := range c.attachments {

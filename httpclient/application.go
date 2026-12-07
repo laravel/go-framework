@@ -182,6 +182,12 @@ func Form(values url.Values) *Client {
 	return application().Form(values)
 }
 
+// AsMultipart returns an application-scoped [Client] configured with
+// [Client.AsMultipart].
+func AsMultipart() *Client {
+	return application().AsMultipart()
+}
+
 // Body returns an application-scoped [Client] configured with [Client.Body].
 func Body(body []byte, contentType string) *Client {
 	return application().Body(body, contentType)
