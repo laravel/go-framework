@@ -229,6 +229,64 @@ func TestANestedPropJoinsASharedProp(t *testing.T) {
 	}
 }
 
+func TestNestedAlwaysPropsLoadOnPartialReloads(t *testing.T) {
+	var runs atomic.Int32
+	client := inertiaApp(t, inertiaOptions{
+		middleware: inertia.Middleware{Share: func(*web.Request) (inertia.Props, error) {
+			return inertia.Props{
+				"auth.user": inertia.Always("Taylor"),
+				"auth.team": inertia.Lazy(func(context.Context) (string, error) {
+					runs.Add(1)
+					return "Laravel", nil
+				}),
+			}, nil
+		}},
+		routes: func(route *routing.Router, _ *config.Config) {
+			route.Get("/posts", func(*web.Request) *web.Response {
+				return inertia.Render("Posts/Index", inertia.Props{
+					"auth.can": []string{"create"},
+					"flash": inertia.Props{
+						"notice": inertia.Always("Saved"),
+						"detail": "ignored",
+					},
+					"meta.build.version": inertia.Always(2),
+					"meta.build.commit":  "abc123",
+					"filters":            map[string]any{"sort": "newest"},
+					"posts":              []int{1},
+				})
+			})
+		},
+	})
+
+	page := client.Get("/posts").AssertOK().
+		AssertProp("auth", map[string]any{"user": "Taylor", "team": "Laravel", "can": []string{"create"}}).
+		AssertProp("flash", map[string]any{"notice": "Saved", "detail": "ignored"}).
+		AssertProp("meta", map[string]any{"build": map[string]any{"version": 2, "commit": "abc123"}})
+	if got := runs.Swap(0); got != 1 {
+		t.Fatalf("the shared Lazy prop ran %d times on full visit, want 1", got)
+	}
+
+	page.ReloadOnly("posts").AssertOK().
+		AssertProp("posts", []int{1}).
+		AssertProp("auth", map[string]any{"user": "Taylor"}).
+		AssertProp("flash", map[string]any{"notice": "Saved"}).
+		AssertProp("meta", map[string]any{"build": map[string]any{"version": 2}}).
+		AssertPropMissing("filters")
+	if got := runs.Swap(0); got != 0 {
+		t.Errorf("ReloadOnly ran the unrequested Lazy sibling %d times, want 0", got)
+	}
+
+	page.ReloadExcept("auth", "flash", "meta", "head").AssertOK().
+		AssertProp("posts", []int{1}).
+		AssertProp("auth", map[string]any{"user": "Taylor"}).
+		AssertProp("flash", map[string]any{"notice": "Saved"}).
+		AssertProp("meta", map[string]any{"build": map[string]any{"version": 2}}).
+		AssertProp("filters", map[string]any{"sort": "newest"})
+	if got := runs.Swap(0); got != 0 {
+		t.Errorf("ReloadExcept ran the excluded Lazy sibling %d times, want 0", got)
+	}
+}
+
 func TestAnInertiaVisitReceivesThePageAsJSON(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
 		route.Inertia("/about", "About")

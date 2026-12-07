@@ -152,7 +152,9 @@ func (rs *resolver) props(ctx context.Context, props map[string]any, prefix stri
 		if err := prop.checkLive(path); err != nil {
 			return nil, err
 		}
-		if rs.reload != nil && prop.load != loadAlways && !parentResolved && !rs.reload.wants(path) {
+		rawMap, wasMap := asMap(raw)
+		included := rs.reload == nil || prop.load == loadAlways || parentResolved || rs.reload.wants(path)
+		if !included && (!wasMap || len(rawMap) == 0) {
 			continue
 		}
 
@@ -165,10 +167,14 @@ func (rs *resolver) props(ctx context.Context, props map[string]any, prefix stri
 		}
 
 		if nested, ok := asMap(value); ok {
-			// A reload takes a Func's map whole.
-			_, wasMap := asMap(raw)
-			if result[key], err = rs.props(ctx, nested, path, parentResolved || !wasMap); err != nil {
+			// A reload takes a Func's map whole, while unrequested plain maps
+			// still descend for nested Always props without keeping empties.
+			children, err := rs.props(ctx, nested, path, parentResolved || !wasMap)
+			if err != nil {
 				return nil, err
+			}
+			if included || len(children) > 0 {
+				result[key] = children
 			}
 			continue
 		}
