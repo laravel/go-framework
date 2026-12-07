@@ -179,13 +179,26 @@ func TestPlurals(t *testing.T) {
 		}
 	}
 
-	// An acronym inside a mixed-case name takes a lowercase "s".
-	for singular, plural := range map[string]string{"UserID": "UserIDs", "PhotoURL": "PhotoURLs", "user_ID": "user_IDs"} {
+	for singular, plural := range map[string]string{
+		"UserID":     "UserIDs",
+		"PhotoURL":   "PhotoURLs",
+		"user_ID":    "user_IDs",
+		"UserAPI":    "UserAPIs",
+		"UserCPU":    "UserCPUs",
+		"UserBUS":    "UserBUSES",
+		"user_CHILD": "user_CHILDREN",
+	} {
 		if got := str.Plural(singular); got != plural {
 			t.Errorf("Plural(%q) = %q, want %q", singular, got, plural)
 		}
 		if got := str.Singular(plural); got != singular {
 			t.Errorf("Singular(%q) = %q, want %q", plural, got, singular)
+		}
+	}
+
+	for _, word := range []string{"UserIDS", "UserSMS", "UserNEWS"} {
+		if got := str.Plural(word); got != word {
+			t.Errorf("Plural(%q) = %q, want it unchanged", word, got)
 		}
 	}
 

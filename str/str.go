@@ -181,22 +181,12 @@ func inflect(name string, plural bool) string {
 	last := words[len(words)-1]
 	i := strings.LastIndex(name, last)
 
-	// A plural acronym such as "APIs" or "IDs" is already plural, and its
-	// singular drops the "s". Its tail must not be inflected as a word,
-	// since "Is" and "Us" are irregular pronouns ("is" -> "are").
 	if stem, ok := strings.CutSuffix(last, "s"); ok && isAcronym(stem) {
 		if plural {
 			return name
 		}
 
 		return name[:i] + stem + name[i+len(last):]
-	}
-
-	// An acronym inside a name with lowercase letters, such as the "ID" of
-	// "UserID", takes a lowercase "s". A name in capitals throughout, such
-	// as "CHILD", is a shouted word and inflects as one.
-	if plural && isAcronym(last) && strings.ContainsFunc(name, unicode.IsLower) {
-		return name[:i] + last + "s" + name[i+len(last):]
 	}
 
 	lower := strings.ToLower(last)
@@ -207,19 +197,19 @@ func inflect(name string, plural bool) string {
 		changed = pluralizer().Singular(lower)
 	}
 
+	if plural && changed == lower+"s" && isAcronym(last) && strings.ContainsFunc(name, unicode.IsLower) {
+		return name[:i] + last + "s" + name[i+len(last):]
+	}
+
 	return name[:i] + matchCase(changed, last) + name[i+len(last):]
 }
 
-// isAcronym reports whether word is two or more capital letters, such as
-// "ID" or "API".
 func isAcronym(word string) bool {
 	return utf8.RuneCountInString(word) >= 2 && !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsUpper(r) })
 }
 
-// pluralizesAcronym reports whether the capital at runes[i] and the "s" after
-// it end the plural of the acronym in word, as the "Ds" of "UserIDs" does.
 func pluralizesAcronym(runes []rune, i int, word []rune) bool {
-	if i+1 >= len(runes) || runes[i+1] != 's' || i+2 < len(runes) && unicode.IsLower(runes[i+2]) {
+	if runes[i+1] != 's' || i+2 < len(runes) && unicode.IsLower(runes[i+2]) {
 		return false
 	}
 	for _, r := range word {
@@ -244,11 +234,8 @@ func matchCase(word, like string) string {
 	return word
 }
 
-// split breaks a name into its words, at spaces, underscores, dashes, and
-// where a capital starts a word: "BlogPost", "blog_post", and "blog post"
-// are all "blog" and "post". Capitals in a row stay together, so "UserID"
-// is "User" and "ID", and so does a plural acronym's "s", so "UserIDs" is
-// "User" and "IDs".
+// split breaks s into words at separators and camelCase boundaries, keeping
+// acronyms ("UserID") and plural acronyms ("UserIDs") together.
 func split(s string) []string {
 	var words []string
 	var word []rune
