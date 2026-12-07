@@ -274,7 +274,7 @@ func TestAnOutputAssertionNamesTheStreamThatHasTheText(t *testing.T) {
 	}
 }
 
-type tenantKey struct{}
+type commandTenantKey struct{}
 
 type showContext struct{}
 
@@ -282,7 +282,7 @@ func (showContext) Name() string        { return "context:show" }
 func (showContext) Description() string { return "Show the tenant and the faker's seed" }
 
 func (showContext) Run(ctx context.Context, c *console.Console) error {
-	tenant, _ := ctx.Value(tenantKey{}).(string)
+	tenant, _ := ctx.Value(commandTenantKey{}).(string)
 	c.Linef("tenant=%s seed=%d", tenant, factory.FakerOf(ctx).Seed)
 
 	return nil
@@ -291,7 +291,7 @@ func (showContext) Run(ctx context.Context, c *console.Console) error {
 func TestACommandRunsWithTheClientsContext(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{showContext{}}}).
 		WithContext(func(ctx context.Context) context.Context {
-			return context.WithValue(ctx, tenantKey{}, "acme")
+			return context.WithValue(ctx, commandTenantKey{}, "acme")
 		})
 
 	want := fmt.Sprintf("tenant=acme seed=%d", client.Faker().Seed)

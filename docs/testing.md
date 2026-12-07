@@ -1124,7 +1124,7 @@ For code that reads the logged-in user with `auth.User`, take the context from a
 <a name="testing-console-commands"></a>
 ## Testing console commands
 
-To run a [console command](console.md) in a test, call the client's `Command` with the command line as you'd type it after `laravel`. The command runs in the client's application and transaction, and Laravel captures its output and exit status for you to check:
+To run a [console command](console.md) in a test, call the client's `Command` with the command line as you'd type it after `laravel`. The command runs in the client's application, transaction, and context (with the client's faker and any `ActingAs` or `WithContext`), and Laravel captures its output and exit status for you to check:
 
 ```go
 func TestStaleDraftsArePruned(t *testing.T) {
