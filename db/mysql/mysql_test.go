@@ -1,10 +1,13 @@
 package mysql_test
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"testing"
 
@@ -77,5 +80,47 @@ func TestTLSChecksTheCertificateAgainstTheURLsHost(t *testing.T) {
 		}
 	default:
 		t.Error("the client sent no TLS hello")
+	}
+}
+
+func TestAMySQLURLThatReachesMariaDBWarnsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, url string
+		warnings  int
+	}{
+		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL"), 0},
+		{"mariadb", strings.Replace(os.Getenv("LARAVEL_TEST_MARIADB_URL"), "mariadb://", "mysql://", 1), 1},
+		{"mariadb scheme", os.Getenv("LARAVEL_TEST_MARIADB_URL"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.url == "" {
+				t.Skip("no database URL is set")
+			}
+			var logs bytes.Buffer
+			defer slog.SetDefault(slog.Default())
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+
+			conn, err := db.Open(db.Config{URL: tc.url, Name: "reporting"}, mysql.Driver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			// Two connections at once, so the pool dials twice.
+			tx, err := conn.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := conn.Exec(t.Context(), "select 1"); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := strings.Count(logs.String(), "use mariadb://"); got != tc.warnings {
+				t.Errorf("logged %d warnings, want %d:\n%s", got, tc.warnings, logs.String())
+			}
+			if tc.warnings > 0 && !strings.Contains(logs.String(), "connection=reporting") {
+				t.Errorf("the warning doesn't name the connection:\n%s", logs.String())
+			}
+		})
 	}
 }

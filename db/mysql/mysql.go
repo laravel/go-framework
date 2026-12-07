@@ -12,15 +12,18 @@
 package mysql
 
 import (
+	"context"
 	"database/sql"
 	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -80,15 +83,66 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	pool := sql.OpenDB(cfg.WrapConnector(connector))
-	cfg.Apply(pool)
 
 	dialect := db.MySQL
+	var conns sqldriver.Connector = connector
 	if strings.EqualFold(u.Scheme, "mariadb") {
 		dialect = db.MariaDB
+	} else {
+		conns = &mariadbCheck{Connector: connector, name: cfg.Name}
 	}
+	pool := sql.OpenDB(cfg.WrapConnector(conns))
+	cfg.Apply(pool)
 
 	return pool, dialect, nil
+}
+
+// A mariadbCheck warns once when a mysql:// URL reaches a MariaDB server. The
+// dialect comes from the scheme, so such a pool sends MySQL's SQL, such as the
+// upsert's row alias and FOR SHARE, which MariaDB rejects.
+type mariadbCheck struct {
+	sqldriver.Connector
+	name string
+	once sync.Once
+}
+
+func (c *mariadbCheck) Connect(ctx context.Context) (sqldriver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.once.Do(func() {
+		if version := serverVersion(ctx, conn); strings.Contains(strings.ToLower(version), "mariadb") {
+			slog.WarnContext(ctx, "db: a mysql:// URL reached a MariaDB server, so queries use MySQL's SQL: use mariadb:// instead", "connection", c.name, "version", version)
+		}
+	})
+
+	return conn, nil
+}
+
+// serverVersion returns the server's version, or "" when it can't be read.
+func serverVersion(ctx context.Context, conn sqldriver.Conn) string {
+	queryer, ok := conn.(sqldriver.QueryerContext)
+	if !ok {
+		return ""
+	}
+	rows, err := queryer.QueryContext(ctx, "select version()", nil)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	dest := make([]sqldriver.Value, 1)
+	if rows.Next(dest) != nil {
+		return ""
+	}
+	switch v := dest[0].(type) {
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	}
+
+	return ""
 }
 
 func (driver) Code(err error) string {
