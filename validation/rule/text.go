@@ -635,6 +635,22 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 			if db, ok := bi.(numeric.Decimal); ok {
 				return da.Equal(db)
 			}
+			if bv.Type() == plainStringType {
+				parsed, err := numeric.Parse(bv.String())
+				return err == nil && da.Equal(parsed)
+			}
+		}
+		if db, ok := bi.(numeric.Decimal); ok && av.Type() == plainStringType {
+			parsed, err := numeric.Parse(av.String())
+			return err == nil && db.Equal(parsed)
+		}
+		if ba, ok := ai.(big.Int); ok && bv.Type() == plainStringType {
+			var parsed big.Int
+			return parsed.UnmarshalText([]byte(bv.String())) == nil && ba.Cmp(&parsed) == 0
+		}
+		if bb, ok := bi.(big.Int); ok && av.Type() == plainStringType {
+			var parsed big.Int
+			return parsed.UnmarshalText([]byte(av.String())) == nil && bb.Cmp(&parsed) == 0
 		}
 		if ra, okA := numericRat(ai); okA {
 			if rb, okB := numericRat(bi); okB {
