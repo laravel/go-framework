@@ -131,7 +131,7 @@ func (c *Client) CommandArgs(args []string, options ...CommandOption) *CommandRe
 		cons.Signals = signals
 	}
 
-	err := c.app.Call(c.t.Context(), cons, args...)
+	err := c.app.Call(c.Context(), cons, args...)
 	for _, left := range run.answers {
 		c.t.Errorf("the command didn't ask %q, which the test answers", left.question)
 	}
