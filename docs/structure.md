@@ -257,7 +257,7 @@ func From(ctx context.Context) *Services {
 }
 ```
 
-Here `app/billing` stands for a package of your own. `bootstrap/app.go` passes `New` to Laravel through `laravel.BuildServices`, and Laravel calls `New` once, while it builds your application. Every request shares the services that `New` built, so each service must be safe to use from several goroutines at once.
+Here `app/billing` stands for a package of your own. `bootstrap/app.go` passes `New` to Laravel through `laravel.BuildServices`, and Laravel calls `New` once, while it builds your application. Every request shares the services that `New` built, so each service must be safe to use from several goroutines at once. Pass per-request values (such as the logged-in user or a tenant ID) as method arguments or store them on `context.Context` rather than storing them in a service's fields, and run `go test -race ./...` to catch accidental shared-state mutations.
 
 `From` returns the services of the application that a [context carries](context.md#the-application). A [handler](handlers.md#handlers-with-dependencies) or a middleware passes its request, and a [job](queues.md#services-in-jobs), a command, a listener, or a scheduled task passes the `ctx` it received:
 
