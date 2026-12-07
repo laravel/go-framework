@@ -218,6 +218,12 @@ func (c *Client) Delete(path string) *Response {
 	return c.send(http.MethodDelete, path, "", nil)
 }
 
+// Query sends form encoded as application/x-www-form-urlencoded in an HTTP QUERY
+// request to path.
+func (c *Client) Query(path string, form url.Values) *Response {
+	return c.form("QUERY", path, form)
+}
+
 // Post sends form encoded as application/x-www-form-urlencoded in an HTTP POST
 // request to path.
 func (c *Client) Post(path string, form url.Values) *Response {
@@ -234,6 +240,13 @@ func (c *Client) Put(path string, form url.Values) *Response {
 // PATCH request to path.
 func (c *Client) Patch(path string, form url.Values) *Response {
 	return c.form(http.MethodPatch, path, form)
+}
+
+// QueryJSON marshals body as JSON, sets Content-Type and Accept to
+// application/json, and sends an HTTP QUERY request to path. It fails the test
+// if body cannot be encoded as JSON.
+func (c *Client) QueryJSON(path string, body any) *Response {
+	return c.json("QUERY", path, body)
 }
 
 // PostJSON marshals body as JSON, sets Content-Type and Accept to
@@ -255,6 +268,12 @@ func (c *Client) PutJSON(path string, body any) *Response {
 // if body cannot be encoded as JSON.
 func (c *Client) PatchJSON(path string, body any) *Response {
 	return c.json(http.MethodPatch, path, body)
+}
+
+// QueryBody sends raw body bytes with the given contentType in an HTTP QUERY
+// request to path.
+func (c *Client) QueryBody(path, contentType string, body []byte) *Response {
+	return c.send("QUERY", path, contentType, bytes.NewReader(body))
 }
 
 // PostBody sends raw body bytes with the given contentType in an HTTP POST

@@ -88,6 +88,35 @@ func kernel(handler web.Handler, router *routing.Router) *web.Kernel {
 	}
 }
 
+func TestQueryRoute(t *testing.T) {
+	type criteria struct {
+		Term string `json:"term"`
+	}
+	client := serve(t, func(route *routing.Router) {
+		route.Query("/search", func(r *web.Request) *web.Response {
+			body, err := r.Bind[criteria]()
+			if err != nil {
+				return web.Fail(err)
+			}
+			params, err := r.Query[criteria]()
+			if err != nil {
+				return web.Fail(err)
+			}
+			return web.Text(body.Term + "/" + params.Term)
+		})
+		route.Any("/any", say("any"))
+		route.Redirect("/old", "/search")
+	})
+	const path = "/search?term=url"
+	client.Query(path, url.Values{"term": {"form"}}).AssertOK().AssertSee("form/url")
+	client.QueryJSON(path, criteria{Term: "json"}).AssertOK().AssertSee("json/url")
+	client.QueryBody(path, "application/json", []byte(`{"term":"raw"}`)).AssertOK().AssertSee("raw/url")
+	client.Get(path).AssertMethodNotAllowed().AssertHeader("Allow", "QUERY")
+	client.Do(httptest.NewRequest(http.MethodOptions, path, nil)).AssertOK().AssertHeader("Allow", "QUERY")
+	client.Query("/any", nil).AssertOK().AssertSee("any")
+	client.Query("/old", nil).AssertRedirect("/search")
+}
+
 func TestRoutesMatchByMethodAndPath(t *testing.T) {
 	client := serve(t, func(route *routing.Router) {
 		route.Get("/", say("home"))

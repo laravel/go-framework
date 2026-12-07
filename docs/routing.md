@@ -157,11 +157,18 @@ The router has a method for each HTTP method:
 
 ```go
 route.Get(uri, handler)
+route.Query(uri, handler)
 route.Post(uri, handler)
 route.Put(uri, handler)
 route.Patch(uri, handler)
 route.Delete(uri, handler)
 route.Options(uri, handler)
+```
+
+Use `Query` for a read-only search that accepts criteria in the request body. The handler can use `r.Bind` to read form or JSON criteria and `r.Query` to read URL query parameters. Web routes apply the usual [CSRF protection](csrf.md).
+
+```go
+route.Query("/products/search", products.Search)
 ```
 
 A `Get` route also answers `HEAD` requests. To answer several methods, use `Match`. To answer every method, use `Any`:

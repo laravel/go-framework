@@ -29,6 +29,7 @@ func serveCSRF(t *testing.T, protect middleware.ValidateCSRFToken) *webtest.Clie
 		saved := text("saved")
 		route = route.Middleware(middleware.EncryptCookies{}, middleware.StartSession{}, protect)
 		route.Get("/profile", saved)
+		route.Query("/profile", saved)
 		route.Post("/profile", saved)
 		route.Post("/webhooks/stripe", saved)
 		route.Handle("POST /uploads", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,13 @@ func TestRequestsThatChangeStateNeedTheSessionsToken(t *testing.T) {
 	client.Post("/profile?_token="+url.QueryEscape(token), nil).AssertStatus(419)
 	client.PostJSON("/profile", map[string]string{"_token": token}).AssertOK()
 	client.WithHeader("X-CSRF-TOKEN", token).Post("/profile", nil).AssertOK()
+}
+
+func TestQueryRequiresTheSessionsToken(t *testing.T) {
+	client := serveCSRF(t, middleware.ValidateCSRFToken{})
+	token := csrfToken(client)
+	client.Query("/profile", nil).AssertStatus(419)
+	client.Query("/profile", url.Values{"_token": {token}}).AssertOK().AssertSee("saved")
 }
 
 func TestProtectLeavesAStandardHandlersBodyUnread(t *testing.T) {

@@ -96,6 +96,11 @@ func (rt *Router) Get(uri string, handler web.Handler) *Route {
 	return rt.Match([]string{http.MethodGet}, uri, handler)
 }
 
+// Query registers a route for QUERY requests.
+func (rt *Router) Query(uri string, handler web.Handler) *Route {
+	return rt.Match([]string{"QUERY"}, uri, handler)
+}
+
 // Post registers a route for POST requests.
 func (rt *Router) Post(uri string, handler web.Handler) *Route {
 	return rt.Match([]string{http.MethodPost}, uri, handler)
