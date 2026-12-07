@@ -2865,3 +2865,142 @@ func TestRelationshipAggregateQueryShapes(t *testing.T) {
 		}
 	})
 }
+
+type existsFlag bool
+
+type taylorScopedArticle struct {
+	ID     int64
+	UserID int64
+	Title  string
+}
+
+func (taylorScopedArticle) TableName() string { return "modeltest_articles" }
+
+func (taylorScopedArticle) ByTaylor(q *model.Builder[taylorScopedArticle]) *model.Builder[taylorScopedArticle] {
+	return q.Join("modeltest_users", "modeltest_users.id", "=", "user_id").Where("modeltest_users.name", "=", "Taylor")
+}
+
+type scopedExistsUser struct {
+	ID          int64
+	Name        string
+	Articles    []taylorScopedArticle `model:"has_many,foreign_key=user_id,scope=ByTaylor"`
+	HasArticles *bool                 `model:"exists=articles"`
+}
+
+func (scopedExistsUser) TableName() string { return "modeltest_users" }
+
+type nullableLocalKeyArticle struct {
+	ID                int64
+	EditorID          *int64
+	Title             string
+	EditorComments    []Comment `model:"has_many,foreign_key=user_id,local_key=editor_id"`
+	HasEditorComments *bool     `model:"exists=editor_comments"`
+}
+
+func (nullableLocalKeyArticle) TableName() string { return "modeltest_articles" }
+
+type nullablePtrFlagArticle struct {
+	ID             int64
+	EditorID       *int64
+	EditorComments []Comment   `model:"has_many,foreign_key=user_id,local_key=editor_id"`
+	HasFlag        *existsFlag `model:"exists=editor_comments"`
+}
+
+func (nullablePtrFlagArticle) TableName() string { return "modeltest_articles" }
+
+type nonPtrFlagArticle struct {
+	ID             int64
+	EditorID       *int64
+	EditorComments []Comment  `model:"has_many,foreign_key=user_id,local_key=editor_id"`
+	HasFlag        existsFlag `model:"exists=editor_comments"`
+}
+
+func (nonPtrFlagArticle) TableName() string { return "modeltest_articles" }
+
+func TestInlinedWithExistsHandlesParentJoinsAndNullableLocalKeys(t *testing.T) {
+	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(func() error) ([]string, error)) {
+		ctx := conn.Context(t.Context())
+		related(t, conn)
+
+		// A relation scope that joins the parent table must not shadow the
+		// outer parent row inside a correlated EXISTS subquery.
+		scopedUsers, err := model.Query[scopedExistsUser]().WithExists("articles").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scopedUsers) != 3 || scopedUsers[0].HasArticles == nil || !*scopedUsers[0].HasArticles ||
+			scopedUsers[1].HasArticles == nil || *scopedUsers[1].HasArticles ||
+			scopedUsers[2].HasArticles == nil || *scopedUsers[2].HasArticles {
+			t.Errorf("scoped parent-join WithExists got Taylor=%v Abigail=%v Nuno=%v, want true/false/false",
+				scopedUsers[0].HasArticles, scopedUsers[1].HasArticles, scopedUsers[2].HasArticles)
+		}
+
+		// LoadExists on the same scoped relation must also avoid outer-table shadowing.
+		plainUsers, err := model.Query[scopedExistsUser]().OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.LoadExists(ctx, &plainUsers[1], "articles"); err != nil {
+			t.Fatal(err)
+		}
+		if plainUsers[1].HasArticles == nil || *plainUsers[1].HasArticles {
+			t.Errorf("scoped parent-join LoadExists(Abigail) = %v, want false", plainUsers[1].HasArticles)
+		}
+
+		// Nullable local_key on an inlined has_many WithExists must leave
+		// pointer fields nil (matching LoadExists) and never panic on defined
+		// bool types.
+		articles, err := model.Query[nullableLocalKeyArticle]().WithExists("editor_comments").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(articles) != 3 ||
+			articles[0].HasEditorComments == nil || !*articles[0].HasEditorComments ||
+			articles[1].HasEditorComments != nil {
+			t.Errorf("nullable local_key WithExists got Hello=%v Second=%v, want true and nil",
+				articles[0].HasEditorComments, articles[1].HasEditorComments)
+		}
+
+		ptrFlags, err := model.Query[nullablePtrFlagArticle]().WithExists("editor_comments").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ptrFlags) != 3 ||
+			ptrFlags[0].HasFlag == nil || !bool(*ptrFlags[0].HasFlag) ||
+			ptrFlags[1].HasFlag != nil {
+			t.Errorf("nullable defined *bool WithExists got Hello=%v Second=%v, want true and nil",
+				ptrFlags[0].HasFlag, ptrFlags[1].HasFlag)
+		}
+
+		nonPtr, err := model.Query[nonPtrFlagArticle]().WithExists("editor_comments").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(nonPtr) != 3 || !bool(nonPtr[0].HasFlag) || bool(nonPtr[1].HasFlag) {
+			t.Errorf("defined bool WithExists got Hello=%v Second=%v, want true/false", nonPtr[0].HasFlag, nonPtr[1].HasFlag)
+		}
+
+		// SkipLocked and NoWait imply FOR UPDATE, so they must stay off the
+		// inline aggregate path just like LockForUpdate.
+		for name, lock := range map[string]func(*model.Builder[User]) *model.Builder[User]{
+			"SkipLocked": (*model.Builder[User]).SkipLocked,
+			"NoWait":     (*model.Builder[User]).NoWait,
+		} {
+			var sqls []string
+			err := db.Transaction(ctx, func(tx context.Context) error {
+				var err error
+				sqls, err = capture(func() error {
+					_, err := lock(model.Query[User]().WithExists("articles")).OrderBy("id").Get(tx)
+					return err
+				})
+				return err
+			})
+			if err != nil {
+				t.Fatalf("%s WithExists failed: %v", name, err)
+			}
+			if len(sqls) != 2 || strings.Contains(sqls[0], "exists (") {
+				t.Errorf("%s WithExists should not inline into the locking query: %v", name, sqls)
+			}
+		}
+	})
+}

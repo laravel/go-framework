@@ -287,7 +287,7 @@ func (b *Builder[T]) getInlined(ctx context.Context, q *db.Query, inlined []inli
 			_, hasKey := keyValue(inl.local.Value(m))
 			scanned := row.Field(b.schema.extraField + j)
 			var val reflect.Value
-			ok := !scanned.IsNil()
+			ok := hasKey && !scanned.IsNil()
 			if ok {
 				val = scanned.Elem()
 			}
@@ -311,11 +311,11 @@ func correlatedAggregate(ctx context.Context, parent *schema, r *relation, relat
 
 	switch a.fn {
 	case "exists":
-		q := r.rows(parent, related, nil)
+		q, complexScope := r.scopedQuery(r.base(parent, related), related)
 		if a.query != nil {
 			q, _ = a.query(q)
 		}
-		if shadows {
+		if shadows || complexScope {
 			return existsSubquery(outerLocal, q.Reselect(k.remote+" as laravel_key").Reorder()), true, true
 		}
 

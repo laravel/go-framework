@@ -479,13 +479,13 @@ func (b *Builder[T]) SharedLock() *Builder[T] {
 // SkipLocked skips rows already locked by another transaction (SKIP LOCKED),
 // allowing concurrent workers to claim distinct models.
 func (b *Builder[T]) SkipLocked() *Builder[T] {
-	return b.with(b.query.SkipLocked())
+	return b.withNonInline(b.query.SkipLocked())
 }
 
 // NoWait causes the query to fail immediately if another transaction already
 // holds a lock on a matching row (NOWAIT).
 func (b *Builder[T]) NoWait() *Builder[T] {
-	return b.with(b.query.NoWait())
+	return b.withNonInline(b.query.NoWait())
 }
 
 // When applies fn to the builder if condition is true, and returns b unchanged
