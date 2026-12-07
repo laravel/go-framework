@@ -22,10 +22,12 @@
 package str
 
 import (
-	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gertd/go-pluralize"
 )
 
 // Title capitalizes the first letter of each word in s. For example,
@@ -47,7 +49,12 @@ func UpperFirst(s string) string {
 	return mapFirst(s, unicode.ToTitle)
 }
 
-// mapFirst returns s with its first character changed by change.
+// LowerFirst converts the first character of s to lowercase. For example,
+// LowerFirst("Taylor") returns "taylor".
+func LowerFirst(s string) string {
+	return mapFirst(s, unicode.ToLower)
+}
+
 func mapFirst(s string, change func(rune) rune) string {
 	r, size := utf8.DecodeRuneInString(s)
 	if size == 0 {
@@ -98,12 +105,6 @@ func Camel(s string) string {
 	return LowerFirst(Studly(s))
 }
 
-// LowerFirst converts the first character of s to lowercase. For example,
-// LowerFirst("Taylor") returns "taylor".
-func LowerFirst(s string) string {
-	return mapFirst(s, unicode.ToLower)
-}
-
 // SplitUpper splits s before each uppercase letter. For example,
 // SplitUpper("laravelFramework") returns ["laravel", "Framework"], and
 // SplitUpper("LaravelAPI") returns ["Laravel", "A", "P", "I"].
@@ -134,27 +135,7 @@ func Slug(s string) string {
 // SlugWith converts s into a lowercase URL slug whose words are joined by
 // separator. For example, SlugWith("Hello World", "_") returns "hello_world".
 func SlugWith(s, separator string) string {
-	var words []string
-	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return !isWordRune(r) }) {
-		words = append(words, strings.ToLower(word))
-	}
-
-	return strings.Join(words, separator)
-}
-
-// Limit truncates s to at most n characters and appends "..." when characters
-// are removed. For example, Limit("The quick brown fox", 9) returns
-// "The quick...". To use a custom suffix, call [LimitWith].
-func Limit(s string, n int) string {
-	return LimitWith(s, n, "...")
-}
-
-// Words truncates s to at most n whitespace-separated words and appends "..."
-// when words are removed. For example,
-// Words("Perfectly balanced, as all things should be.", 3) returns
-// "Perfectly balanced, as...". To use a custom suffix, call [WordsWith].
-func Words(s string, n int) string {
-	return WordsWith(s, n, "...")
+	return joinLower(strings.FieldsFunc(s, func(r rune) bool { return !isWordRune(r) }), separator)
 }
 
 // Squish trims leading and trailing whitespace from s and collapses every
@@ -164,8 +145,12 @@ func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+var pluralizer = sync.OnceValue(pluralize.NewClient)
+
 // Plural returns the English plural form of word, such as "categories" for
-// "category" or "children" for "child". When an optional count is provided,
+// "category" or "children" for "child". Words that are already plural,
+// uncountable words such as "sheep", and words ending in a non-ASCII letter
+// such as "café" are returned unchanged. When an optional count is provided,
 // Plural returns word unchanged if count is 1 or -1 and its plural otherwise:
 //
 //	fmt.Sprintf("%d %s", len(comments), str.Plural("comment", len(comments)))
@@ -177,78 +162,66 @@ func Plural(word string, count ...int) string {
 		return word
 	}
 
-	return inflect(word, pluralOf)
+	return inflect(word, true)
 }
 
 // Singular returns the English singular form of word. For example,
 // Singular("people") returns "person", and Singular("blog_posts") returns
 // "blog_post".
 func Singular(word string) string {
-	return inflect(word, singularOf)
+	return inflect(word, false)
 }
 
 // inflect changes the last word of a name, and keeps its case.
-func inflect(name string, change func(word string) string) string {
+func inflect(name string, plural bool) string {
 	words := split(name)
 	if len(words) == 0 {
 		return name
 	}
 	last := words[len(words)-1]
 	i := strings.LastIndex(name, last)
-	changed := change(strings.ToLower(last))
+
+	// split breaks pluralized acronyms before their final capital ("APIs" ->
+	// "AP", "Is"; "CPUs" -> "CP", "Us"), whose tail collides with irregular
+	// pronouns ("is" -> "are", "us" -> "me"). Treat an adjacent uppercase run
+	// plus trailing "s" as an already-plural acronym.
+	if len(words) >= 2 && isPluralAcronym(name, i, words[len(words)-2], last) {
+		if plural {
+			return name
+		}
+
+		return name[:i+len(last)-1] + name[i+len(last):]
+	}
+
+	lower := strings.ToLower(last)
+	var changed string
+	if plural {
+		changed = pluralizer().Plural(lower)
+	} else {
+		changed = pluralizer().Singular(lower)
+	}
 
 	return name[:i] + matchCase(changed, last) + name[i+len(last):]
 }
 
-var irregular = [][2]string{
-	{"person", "people"}, {"child", "children"}, {"man", "men"}, {"woman", "women"},
-	{"mouse", "mice"}, {"foot", "feet"}, {"tooth", "teeth"}, {"goose", "geese"},
-	{"status", "statuses"}, {"alias", "aliases"}, {"bus", "buses"},
-}
-
-var uncountable = []string{"data", "equipment", "fish", "information", "media", "metadata", "news", "series", "sheep", "species", "staff"}
-
-func pluralOf(word string) string {
-	if slices.Contains(uncountable, word) {
-		return word
+// isPluralAcronym reports whether prev and last sit side by side in name as an
+// all-caps acronym with a lowercase plural "s", such as "AP"+"Is" in "APIs" or
+// "I"+"Ds" in "UserIDs".
+func isPluralAcronym(name string, lastIndex int, prev, last string) bool {
+	if lastIndex < len(prev) || name[lastIndex-len(prev):lastIndex] != prev {
+		return false
 	}
-	for _, pair := range irregular {
-		if word == pair[0] || len(pair[0]) > 3 && strings.HasSuffix(word, pair[0]) {
-			return strings.TrimSuffix(word, pair[0]) + pair[1]
+	runes := []rune(last)
+	if len(runes) != 2 || !unicode.IsUpper(runes[0]) || runes[1] != 's' {
+		return false
+	}
+	for _, r := range prev {
+		if !unicode.IsUpper(r) {
+			return false
 		}
 	}
 
-	switch {
-	case strings.HasSuffix(word, "sis"):
-		return strings.TrimSuffix(word, "is") + "es"
-	case strings.HasSuffix(word, "y") && len(word) > 1 && !strings.ContainsRune("aeiou", rune(word[len(word)-2])):
-		return strings.TrimSuffix(word, "y") + "ies"
-	case strings.HasSuffix(word, "s"), strings.HasSuffix(word, "x"), strings.HasSuffix(word, "z"),
-		strings.HasSuffix(word, "ch"), strings.HasSuffix(word, "sh"):
-		return word + "es"
-	}
-
-	return word + "s"
-}
-
-func singularOf(word string) string {
-	if slices.Contains(uncountable, word) {
-		return word
-	}
-	for _, pair := range irregular {
-		if word == pair[1] || len(pair[1]) > 3 && strings.HasSuffix(word, pair[1]) {
-			return strings.TrimSuffix(word, pair[1]) + pair[0]
-		}
-	}
-	for _, rule := range [][2]string{
-		{"ies", "y"}, {"yses", "ysis"}, {"sses", "ss"}, {"ches", "ch"}, {"shes", "sh"}, {"xes", "x"}, {"ss", "ss"}, {"us", "us"}, {"is", "is"}, {"s", ""},
-	} {
-		if stem, ok := strings.CutSuffix(word, rule[0]); ok && stem != "" {
-			return stem + rule[1]
-		}
-	}
-
-	return word
+	return prev != ""
 }
 
 // matchCase gives word the case of like: all capitals, a capital first, or
@@ -277,7 +250,7 @@ func split(s string) []string {
 			words, word = flush(words, word), nil
 			continue
 		}
-		startsWord := unicode.IsUpper(r) && i > 0 && len(word) > 0 &&
+		startsWord := unicode.IsUpper(r) && len(word) > 0 &&
 			(unicode.IsLower(runes[i-1]) || unicode.IsDigit(runes[i-1]) || i+1 < len(runes) && unicode.IsLower(runes[i+1]))
 		if startsWord {
 			words, word = flush(words, word), nil

@@ -20,6 +20,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/head"
+	"go.laravel.com/internal/inertiadevtools"
 	"go.laravel.com/view"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
@@ -170,13 +171,12 @@ func render(r *web.Request, res *web.Response, component string, props Props) er
 		res.Body = encoded
 		res.Header.Set("Content-Type", "application/json")
 		res.Header.Set(headerInertia, "true")
-
-		return nil
+	} else if res.Body, err = st.rootView(r, p, resolved, encoded); err != nil {
+		return err
 	}
+	inertiadevtools.Page(r, component, encoded)
 
-	res.Body, err = st.rootView(r, p, resolved, encoded)
-
-	return err
+	return nil
 }
 
 func (st *state) page(r *web.Request, component string, props Props) (*page, error) {
@@ -251,7 +251,6 @@ type Root struct {
 	Data map[string]any
 }
 
-// rootView renders the root view around the encoded page.
 func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded []byte) ([]byte, error) {
 	tags, err := head.Tags(r.Context())
 	if err != nil {
@@ -268,6 +267,7 @@ func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded
 		id := html.EscapeString(st.rootID)
 		body = `<script data-page="` + id + `" type="application/json">` + string(encoded) + `</script><div id="` + id + `"></div>`
 	}
+	body += inertiadevtools.Discovery(r)
 	tags = append(tags, foreign(tags, rendered)...)
 
 	return view.Render(r, cmp.Or(st.view, "app"), Root{
@@ -311,8 +311,7 @@ func foreign(tags, rendered []string) []string {
 // visits it returns a 409 Conflict with an X-Inertia-Location header. For
 // standard requests it returns a 302 redirect.
 func Location(url string) *web.Response {
-	return web.HTML("").Then(func(r *web.Request, res *web.Response) error {
-		res.Body = nil
+	return web.NoContent().Then(func(r *web.Request, res *web.Response) error {
 		if r.Header.Get(headerInertia) != "" {
 			res.Status = http.StatusConflict
 			res.Header.Set(headerLocation, url)
@@ -320,7 +319,6 @@ func Location(url string) *web.Response {
 			res.Status = http.StatusFound
 			res.Header.Set("Location", url)
 		}
-		res.Header.Del("Content-Type")
 
 		return nil
 	})
@@ -447,7 +445,6 @@ func serverRender(r *web.Request, encoded []byte) (head []string, body string, o
 	return rendered.Head, rendered.Body, true
 }
 
-// ssrPage is what the SSR server renders a page into.
 type ssrPage struct {
 	Head []string `json:"head"`
 	Body string   `json:"body"`
@@ -522,8 +519,6 @@ func bigIntegers(value any) (jsontext.Value, error) {
 	return bytes.TrimSpace(out.Bytes()), nil
 }
 
-// unsafeInteger reports whether a JSON number is an integer beyond
-// JavaScript's safe range.
 func unsafeInteger(number string) bool {
 	digits := strings.TrimPrefix(number, "-")
 	if strings.ContainsFunc(digits, func(c rune) bool { return c < '0' || c > '9' }) {

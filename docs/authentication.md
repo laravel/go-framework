@@ -8,6 +8,7 @@
     - [Naming pages](#naming-pages)
 - [Logging users in](#logging-users-in)
     - [Attempting a login](#attempting-a-login)
+    - [Throttling login attempts](#throttling-login-attempts)
     - [Remembering users](#remembering-users)
     - [Logging in a user you already have](#logging-in-a-user-you-already-have)
     - [Handling a failed login yourself](#handling-a-failed-login-yourself)
@@ -24,7 +25,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most web applications let their users log in, and keep some pages, such as a dashboard or account settings, for logged-in users. Laravel checks passwords, keeps users logged in with the [session](session.md) and a "remember me" cookie, [resets forgotten passwords](passwords.md), and [verifies email addresses](verification.md). Your application provides the pages and the forms. If you'd like users to log in with Google, GitHub, or Microsoft, check out the [social login guide](social-login.md).
+Laravel includes session-based authentication for checking passwords, keeping users logged in with the [session](session.md) and a "remember me" cookie, [resetting forgotten passwords](passwords.md), and [verifying email addresses](verification.md). Your application provides the pages and forms. If you'd like users to log in with Google, GitHub, or Microsoft, check out the [social login guide](social-login.md).
 
 Authentication works through middleware and a set of user queries. The `auth.Session` middleware identifies the user for each request from the session cookie on `web` routes, while the queries load that user from storage, typically your `users` table. For API clients that send a token instead of a session cookie, you may write a [request guard](#stateless-authentication).
 
@@ -33,7 +34,7 @@ Once authentication determines who the user is, [authorization](authorization.md
 <a name="setting-up"></a>
 ## Setting up
 
-New applications include a `User` model, a migration for the `users` table, and the session middleware in `bootstrap/app.go`, while leaving the login, registration, and logout routes up to your application. The sections below walk through each piece so you can customize them, such as logging users in by username instead of email.
+New applications include a `User` model, a migration for the `users` table, and the session middleware in `bootstrap/app.go`, while leaving the login, registration, and logout routes up to your application. The sections below walk through each piece so you can customize them (for example, logging users in by username instead of email).
 
 <a name="your-user-type"></a>
 ### Your user type
@@ -102,20 +103,20 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-The type parameter names your user type. Without other settings, `auth.Session` finds users in that model's table, and users log in with their email address. To log them in by another column, such as a username, set `Username`:
+The type parameter names your user type. Without other settings, `auth.Session` finds users in that model's table, and users log in with their email address. To log them in by another column, like a username, set `Username`:
 
 ```go
 m.Web.Append(auth.Session[models.User]{Username: "username"})
 ```
 
-If you need to keep specific accounts out of your application, such as suspended users, you may [find users yourself](#finding-users-yourself) or check their account status during [login](#handling-a-failed-login-yourself).
+If you need to keep specific accounts (like suspended users) out of your application, you may [find users yourself](#finding-users-yourself) or check their account status during [login](#handling-a-failed-login-yourself).
 
 An application has one `auth.Session` middleware, for one user type. For roles such as administrators, store the role on your `User` model and check it in an [ability](authorization.md).
 
 <a name="finding-users-yourself"></a>
 ### Finding users yourself
 
-Laravel finds the user who logs in, loads the logged-in user on each request, and stores new passwords with `auth.ModelUsers`, which reads and writes your user model's table. If you need to customize those queries, such as to keep suspended accounts from logging in, write a type that embeds `auth.ModelUsers` and replaces the methods you need. For example, if your `users` table has a nullable `suspended_at` column, this type in `models/users.go` excludes suspended accounts:
+Laravel finds the user who logs in, loads the logged-in user on each request, and stores new passwords with `auth.ModelUsers`, which reads and writes your user model's table. If you need to customize those queries, write a type that embeds `auth.ModelUsers` and replaces the methods you need. For example, if your `users` table has a nullable `suspended_at` column, this type in `models/users.go` excludes suspended accounts:
 
 ```go
 package models
@@ -228,8 +229,51 @@ On success, `Attempt` gives the session a new ID and stores the user in it. `aut
 
 Laravel hashes passwords with bcrypt. When you raise `BCRYPT_ROUNDS`, `Attempt` hashes the user's password again with the new rounds the next time they log in, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
 
-> [!NOTE]
-> Throttle your login route, so an attacker can't try thousands of passwords a minute. [Rate limiting](rate-limiting.md#counting-only-some-attempts) shows a login handler that allows 5 failed attempts a minute.
+<a name="throttling-login-attempts"></a>
+### Throttling login attempts
+
+Throttle your login handler so an attacker can't try thousands of passwords a minute. To count only failed attempts and clear the counter once the user signs in, check the [rate limit](rate-limiting.md#counting-only-some-attempts) before calling `auth.Attempt` and call `rate.Hit` only on failure:
+
+```go
+package sessions
+
+import (
+	"errors"
+	"strings"
+
+	"go.laravel.com/auth"
+	"go.laravel.com/rate"
+	"go.laravel.com/web"
+)
+
+func Store(r *web.Request) *web.Response {
+	form, err := r.Validate[Login]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	limit := rate.PerMinute(5)
+	key := "login:" + strings.ToLower(form.Email) + "|" + r.IP()
+
+	if _, err := rate.Check(r, key, limit); err != nil {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+			return web.Fail(tooMany.On("email", "Too many login attempts. Please try again later."))
+		}
+
+		return web.Fail(err)
+	}
+
+	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
+		_, _ = rate.Hit(r, key, limit)
+
+		return web.Fail(err)
+	}
+
+	_ = rate.Clear(r, key)
+
+	return auth.RedirectIntendedRoute("dashboard")
+}
+```
 
 <a name="remembering-users"></a>
 ### Remembering users
@@ -247,7 +291,7 @@ A remembered user gets an encrypted cookie, `remember_web`, that lasts 400 days.
 <a name="logging-in-a-user-you-already-have"></a>
 ### Logging in a user you already have
 
-To log in a user without checking a password, such as immediately after registration, pass them to `auth.Login`. The last argument says whether to remember them:
+To log in a user without checking a password (for example, right after registration), pass them to `auth.Login`. The last argument says whether to remember them:
 
 ```go
 package registrations
@@ -352,7 +396,7 @@ func Store(r *web.Request) *web.Response {
 <a name="retrieving-the-logged-in-user"></a>
 ## Retrieving the logged-in user
 
-Most pages need the user who's looking at them, to greet them by name or to show their own orders. In a handler, `r.User` returns the logged-in user, or nil for a guest. Name your user type in brackets:
+In a handler, call `r.User` with your user type to retrieve the logged-in user, or `nil` for a guest:
 
 ```go
 package dashboard
@@ -417,9 +461,9 @@ if id := auth.ID(r); id != "" {
 
 Both take the context too, so they work in [middleware](middleware.md) and in the code your handlers call.
 
-Your pages' layout usually shows the user too, such as in a navigation bar. You may share the logged-in user with every Inertia page from the `share` function in `bootstrap/app.go`, as the `auth.user` prop, so each handler doesn't pass it in. To learn more, check out the Inertia guide's section on [shared data](inertia.md#shared-data). In a [view](templates.md), the `user` function returns the logged-in user, as the templates guide's section on [users and abilities](templates.md#users-and-abilities) describes.
+Your pages' layout usually shows the user too, like in a navigation bar. You may share the logged-in user with every Inertia page from the `share` function in `bootstrap/app.go`, as the `auth.user` prop, so each handler doesn't pass it in. To learn more, check out the Inertia guide's section on [shared data](inertia.md#shared-data). In a [view](templates.md), the `user` function returns the logged-in user, as the templates guide's section on [users and abilities](templates.md#users-and-abilities) describes.
 
-A [queued job](queues.md), a command, and a scheduled task have no logged-in user, so `auth.User` panics there. Give a job the user it acts for in a [model field](queues.md#models-in-jobs) instead. If the job runs code that reads the logged-in user from its context, such as a listener that records who published a post, log the user in with `auth.WithUser`. It returns a copy of the context in which the user is logged in, so `auth.User`, `auth.Check`, and `auth.Authorize` work as they do in a request:
+A [queued job](queues.md), a command, and a scheduled task have no logged-in user, so `auth.User` panics there. Give a job the user it acts for in a [model field](queues.md#models-in-jobs) instead. If the job runs code that reads the logged-in user from its context, like a listener that records who published a post, log the user in with `auth.WithUser`. It returns a copy of the context in which the user is logged in, so `auth.User`, `auth.Check`, and `auth.Authorize` work as they do in a request:
 
 ```go
 package jobs
@@ -482,7 +526,7 @@ A handler or a form may also send a guest to the login page by failing with `aut
 <a name="pages-for-guests-only"></a>
 ### Pages for guests only
 
-The `auth.RedirectIfAuthenticated` middleware sends logged-in users to the route named `dashboard`, or else `home`, or else `/`. Use it for pages that only guests need, such as the login page:
+The `auth.RedirectIfAuthenticated` middleware sends logged-in users to the route named `dashboard`, or else `home`, or else `/`. Use it for guest-only pages like the login page:
 
 ```go
 route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Router) {
@@ -615,7 +659,7 @@ func Update(r *web.Request) *web.Response {
 
 The form's [`Authorize`](validation.md#authorizing-the-request) method sends a guest to the login page before the form is validated, and `hash.Password` keeps passwords within what bcrypt [reads](hashing.md#password-length).
 
-Changing a password logs the user out of every other session and "remember me" cookie, including any an attacker is using. This happens whenever the stored hash changes, even when you store it another way, such as from a command.
+Changing a password logs the user out of every other session and "remember me" cookie, including any an attacker is using. This happens whenever the stored hash changes, even when you store it another way, like from a command.
 
 <a name="stateless-authentication"></a>
 ## Stateless authentication
@@ -711,7 +755,7 @@ func TestUsersCanLogIn(t *testing.T) {
 }
 ```
 
-`AssertAuthenticated` checks that the session has a logged-in user once the request has finished, `AssertAuthenticatedAs(&user)` checks which user, and `AssertGuest` checks that it has none, such as after a failed login. To check that a login remembered the user, use `AssertCookiePresent("remember_web")`.
+`AssertAuthenticated` checks that the session has a logged-in user once the request has finished, `AssertAuthenticatedAs(&user)` checks which user, and `AssertGuest` checks that it has none (after a failed login, for example). To check that a login remembered the user, use `AssertCookiePresent("remember_web")`.
 
 > [!NOTE]
 > The authentication assertions read the session, and `ActingAs` logs its user in without it. A request sent with `ActingAs` counts as a guest in these assertions unless the handler logs a user in.

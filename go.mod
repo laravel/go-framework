@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/gabriel-vasile/mimetype v1.4.16
+	github.com/gertd/go-pluralize v0.2.1
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/google/go-cmp v0.7.0
 	github.com/jackc/pgx/v5 v5.12.0

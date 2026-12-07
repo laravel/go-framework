@@ -44,6 +44,103 @@ func TestScopedKeepsAnOrAmongTheConditionsItAdds(t *testing.T) {
 	})
 }
 
+func TestNestedScopesPreserveConditionsAndOuterVisibility(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		posts := db.Table("dbtest_posts").On(conn)
+		onlyPublished := func(q *db.Query) *db.Query {
+			return q.WhereNotNull("published_at")
+		}
+		hasVotes := func(q *db.Query) *db.Query {
+			return q.Where("votes", ">", 0)
+		}
+
+		draftOrHello := posts.Where("title", "=", "Draft").OrWhere("title", "=", "Hello")
+
+		for _, c := range []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{
+				"inner scope followed by condition",
+				draftOrHello.Scope(func(q *db.Query) *db.Query {
+					return q.Scope(onlyPublished).Where("votes", ">", 0)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"composed inner scopes",
+				draftOrHello.Scope(func(q *db.Query) *db.Query {
+					return q.Scope(onlyPublished).Scope(hasVotes)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"inner scope followed by or after three top-level conditions",
+				posts.Where("title", "=", "Hello").OrWhere("votes", "=", 12).OrWhere("votes", "=", 0).
+					Scope(func(q *db.Query) *db.Query {
+						return q.Scope(onlyPublished).OrWhere("title", "=", "Draft")
+					}),
+				[]string{"Hello"},
+			},
+			{
+				"condition before inner scope",
+				draftOrHello.Scope(func(q *db.Query) *db.Query {
+					return q.Where("votes", "<", 100).Scope(hasVotes)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"or inside outer scope before inner scope",
+				posts.Where("votes", "<", 100).Scope(func(q *db.Query) *db.Query {
+					return q.Where("title", "=", "Hello").OrWhere("title", "=", "Draft").Scope(hasVotes)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"scope adding only order and limit preserves prior wheres",
+				posts.WhereNotNull("published_at").Scope(func(q *db.Query) *db.Query {
+					return q.OrderByDesc("votes").Limit(1)
+				}),
+				[]string{"Popular"},
+			},
+			{
+				"subquery derived from q inside scope keeps outer wheres",
+				posts.WhereNotNull("published_at").Scope(func(q *db.Query) *db.Query {
+					return q.WhereIn("votes", q.SelectRaw("max(votes)"))
+				}),
+				[]string{"Popular"},
+			},
+			{
+				"union derived from q inside scope keeps outer wheres and groups prior OR",
+				posts.Select("title").Where("title", "=", "Draft").OrWhere("title", "=", "Popular").
+					Scope(func(q *db.Query) *db.Query {
+						return q.Where("votes", "=", 99).Union(q.Where("votes", "<", 100))
+					}).OrderBy("title"),
+				[]string{"Popular"},
+			},
+			{
+				"scope returning a fresh query preserves outer wheres",
+				posts.WhereNotNull("published_at").Scope(func(*db.Query) *db.Query {
+					return db.Table("dbtest_posts").On(conn).Where("votes", ">", 50)
+				}),
+				[]string{"Popular"},
+			},
+		} {
+			if got := titles(t, c.query); !slices.Equal(got, c.want) {
+				t.Errorf("%s: kept %v, want %v", c.name, got, c.want)
+			}
+		}
+
+		failed := posts.Where("votes", "~~", 1).Scope(func(*db.Query) *db.Query {
+			return db.Table("dbtest_posts").On(conn).Where("votes", ">", 50)
+		})
+		if _, err := failed.Count(t.Context()); err == nil {
+			t.Error("scope returning a fresh query dropped an earlier error")
+		}
+	})
+}
+
 func TestUnionsCombineRowsUnderTheFirstQuerysOrderAndLimit(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1281,43 +1378,28 @@ func TestListenersSeeTheConnectionsName(t *testing.T) {
 
 func TestWhereComparisonShorthands(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
-		posts := db.Table("dbtest_posts").On(conn)
-
-		if got := titles(t, posts.WhereEq("votes", 12)); !slices.Equal(got, []string{"Hello"}) {
-			t.Errorf("WhereEq returned %v, want [Hello]", got)
-		}
-		if got := titles(t, posts.WhereNe("votes", 12).OrderBy("votes")); !slices.Equal(got, []string{"Popular", "Draft"}) {
-			t.Errorf("WhereNe returned %v, want [Popular Draft]", got)
-		}
-		if got := titles(t, posts.WhereGt("votes", 99)); !slices.Equal(got, []string{"Draft"}) {
-			t.Errorf("WhereGt returned %v, want [Draft]", got)
-		}
-		if got := titles(t, posts.WhereGe("votes", 99).OrderBy("votes")); !slices.Equal(got, []string{"Popular", "Draft"}) {
-			t.Errorf("WhereGe returned %v, want [Popular Draft]", got)
-		}
-		if got := titles(t, posts.WhereLt("votes", 99)); !slices.Equal(got, []string{"Hello"}) {
-			t.Errorf("WhereLt returned %v, want [Hello]", got)
-		}
-		if got := titles(t, posts.WhereLe("votes", 99).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Popular"}) {
-			t.Errorf("WhereLe returned %v, want [Hello Popular]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 12).OrWhereEq("votes", 500).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereEq returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereLt("votes", 20).OrWhereGt("votes", 200).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereGt returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereLe("votes", 12).OrWhereGe("votes", 500).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereGe returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 500).OrWhereLt("votes", 20).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereLt returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 500).OrWhereLe("votes", 12).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereLe returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 12).OrWhereNe("title", "Popular").OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereNe returned %v, want [Hello Draft]", got)
+		posts := db.Table("dbtest_posts").On(conn).OrderBy("votes")
+		for _, tc := range []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{"WhereEq", posts.WhereEq("votes", 12), []string{"Hello"}},
+			{"WhereNe", posts.WhereNe("votes", 12), []string{"Popular", "Draft"}},
+			{"WhereGt", posts.WhereGt("votes", 99), []string{"Draft"}},
+			{"WhereGe", posts.WhereGe("votes", 99), []string{"Popular", "Draft"}},
+			{"WhereLt", posts.WhereLt("votes", 99), []string{"Hello"}},
+			{"WhereLe", posts.WhereLe("votes", 99), []string{"Hello", "Popular"}},
+			{"OrWhereEq", posts.WhereEq("votes", 12).OrWhereEq("votes", 500), []string{"Hello", "Draft"}},
+			{"OrWhereGt", posts.WhereLt("votes", 20).OrWhereGt("votes", 200), []string{"Hello", "Draft"}},
+			{"OrWhereGe", posts.WhereLe("votes", 12).OrWhereGe("votes", 500), []string{"Hello", "Draft"}},
+			{"OrWhereLt", posts.WhereEq("votes", 500).OrWhereLt("votes", 20), []string{"Hello", "Draft"}},
+			{"OrWhereLe", posts.WhereEq("votes", 500).OrWhereLe("votes", 12), []string{"Hello", "Draft"}},
+			{"OrWhereNe", posts.WhereEq("votes", 12).OrWhereNe("title", "Popular"), []string{"Hello", "Draft"}},
+		} {
+			if got := titles(t, tc.query); !slices.Equal(got, tc.want) {
+				t.Errorf("%s returned %v, want %v", tc.name, got, tc.want)
+			}
 		}
 	})
 }
@@ -1365,6 +1447,185 @@ func TestSometimesValuesAreUnwrappedAndOmittedInDBWrites(t *testing.T) {
 		}
 		if got, err := posts.WhereEq("title", "Inserted").Value[int](ctx, "votes"); err != nil || got != 7 {
 			t.Errorf("inserted row votes = %d (%v), want 7", got, err)
+		}
+	})
+}
+
+func TestLockedAggregatesLockTheRowsTheyRead(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		published := func(q *db.DB) *db.Query {
+			return db.Table("dbtest_posts").On(q).WhereNotNull("published_at")
+		}
+		assertLocked := func(t *testing.T, label string) {
+			t.Helper()
+			if conn.Dialect() == db.SQLite {
+				return
+			}
+			other, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Rollback(ctx)
+			if _, err := published(other).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+				t.Errorf("%s: competing NoWait Count returned %v, want LockTimeout", label, err)
+			}
+		}
+
+		// Each aggregate runs in its own transaction so its lock is tested on its own.
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := published(tx).LockForUpdate().Count(ctx); err != nil || count != 2 {
+			t.Errorf("LockForUpdate Count = (%d, %v), want 2", count, err)
+		}
+		assertLocked(t, "Count")
+		_ = tx.Rollback(ctx)
+
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if maxVotes, err := published(tx).LockForUpdate().Max[*int64](ctx, "votes"); err != nil || maxVotes == nil || *maxVotes != 99 {
+			t.Errorf("LockForUpdate Max = (%v, %v), want 99", maxVotes, err)
+		}
+		assertLocked(t, "Max")
+		_ = tx.Rollback(ctx)
+
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if distinctVotes, err := published(tx).LockForUpdate().CountDistinct(ctx, "votes"); err != nil || distinctVotes != 2 {
+			t.Errorf("LockForUpdate CountDistinct = (%d, %v), want 2", distinctVotes, err)
+		}
+		assertLocked(t, "CountDistinct")
+		_ = tx.Rollback(ctx)
+
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sumVotes, err := published(tx).SharedLock().Sum[int64](ctx, "votes"); err != nil || sumVotes != 111 {
+			t.Errorf("SharedLock Sum = (%d, %v), want 111", sumVotes, err)
+		}
+		if conn.Dialect() != db.SQLite {
+			other, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A shared lock allows another shared lock without waiting.
+			if count, err := published(other).SharedLock().Count(ctx); err != nil || count != 2 {
+				t.Errorf("competing SharedLock Count = (%d, %v), want 2", count, err)
+			}
+			if _, err := published(other).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+				t.Errorf("SharedLock Sum: competing LockForUpdate returned %v, want LockTimeout", err)
+			}
+			_ = other.Rollback(ctx)
+		}
+		_ = tx.Rollback(ctx)
+
+		// Prior Select projections must not change what a plain locked aggregate reads.
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if maxVotes, err := published(tx).Select("id").LockForUpdate().Max[*int64](ctx, "votes"); err != nil || maxVotes == nil || *maxVotes != 99 {
+			t.Errorf("Select(id) LockForUpdate Max = (%v, %v), want 99", maxVotes, err)
+		}
+		if maxVotes, err := published(tx).Select("id as votes").LockForUpdate().Max[*int64](ctx, "votes"); err != nil || maxVotes == nil || *maxVotes != 99 {
+			t.Errorf("Select(id as votes) LockForUpdate Max = (%v, %v), want 99", maxVotes, err)
+		}
+		if count, err := published(tx).SelectRaw("sum(votes) as total").LockForUpdate().Count(ctx); err != nil || count != 2 {
+			t.Errorf("SelectRaw(sum) LockForUpdate Count = (%d, %v), want 2", count, err)
+		}
+	})
+}
+
+func TestLockedAggregatesKeepTheLockOnDerivedQueries(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+
+		// Limited locked count locks only the limited rows.
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := db.Table("dbtest_posts").On(tx).OrderBy("id").Limit(2).LockForUpdate().Count(ctx); err != nil || count != 2 {
+			t.Errorf("limited LockForUpdate Count = (%d, %v), want 2", count, err)
+		}
+		if conn.Dialect() != db.SQLite {
+			other, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count, err := db.Table("dbtest_posts").On(other).WhereEq("id", 3).LockForUpdate().NoWait().Count(ctx); err != nil || count != 1 {
+				t.Errorf("row 3 past the limit returned (%d, %v), want 1", count, err)
+			}
+			if _, err := db.Table("dbtest_posts").On(other).WhereEq("id", 1).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+				t.Errorf("row 1 should be locked by limited Count, got %v", err)
+			}
+			_ = other.Rollback(ctx)
+		}
+		_ = tx.Rollback(ctx)
+
+		grouped := func(q *db.DB) *db.Query { return db.Table("dbtest_posts").On(q).GroupBy("user_id").LockForUpdate() }
+		distinct := func(q *db.DB) *db.Query {
+			return db.Table("dbtest_posts").On(q).Select("user_id").Distinct().SharedLock()
+		}
+		having := func(q *db.DB) *db.Query {
+			return db.Table("dbtest_posts").On(q).SelectRaw("sum(votes) as total").Having("sum(votes)", ">", 100).LockForUpdate()
+		}
+
+		if conn.Dialect() == db.Postgres {
+			// PostgreSQL rejects row locks with GROUP BY, DISTINCT, and HAVING, just as on Get.
+			for name, q := range map[string]*db.Query{
+				"grouped":  grouped(conn),
+				"distinct": distinct(conn),
+				"having":   having(conn),
+			} {
+				if _, err := q.Count(ctx); err == nil {
+					t.Errorf("%s locked Count succeeded on PostgreSQL, want an error", name)
+				}
+			}
+		} else {
+			for _, tc := range []struct {
+				name  string
+				query func(*db.DB) *db.Query
+				want  int
+			}{
+				{"grouped", grouped, 1},
+				{"distinct", distinct, 1},
+				{"having", having, 1},
+			} {
+				tx, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := tc.query(tx).Count(ctx); err != nil || got != tc.want {
+					t.Errorf("%s locked Count = (%d, %v), want %d", tc.name, got, err, tc.want)
+				}
+				if conn.Dialect() != db.SQLite {
+					other, err := conn.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := db.Table("dbtest_posts").On(other).WhereEq("id", 1).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+						t.Errorf("%s locked Count did not lock row 1: %v", tc.name, err)
+					}
+					_ = other.Rollback(ctx)
+				}
+				_ = tx.Rollback(ctx)
+			}
+		}
+
+		// Union queries can't lock rows on any dialect, including SQLite.
+		a := db.Table("dbtest_posts").On(conn).Select("id").WhereLt("votes", 50)
+		b := db.Table("dbtest_posts").On(conn).Select("id").WhereGt("votes", 100)
+		if _, err := a.Union(b).LockForUpdate().Count(ctx); err == nil || !strings.Contains(err.Error(), "can't lock its rows") {
+			t.Errorf("locked union Count returned %v, want union lock error", err)
 		}
 	})
 }

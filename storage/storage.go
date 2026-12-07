@@ -39,6 +39,7 @@ import (
 	"unicode"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/aws"
 	"go.laravel.com/urls"
 )
 
@@ -328,10 +329,10 @@ func (d *Disk) JSON[T any](ctx context.Context, path string) (T, error) {
 	return value, err
 }
 
-// Metadata returns the size, content type, and last-modified time of the file
-// at path. It returns an error matching [fs.ErrNotExist] if the file does not
+// Stat returns the size, content type, and last-modified time of the file at
+// path. It returns an error matching [fs.ErrNotExist] if the file does not
 // exist.
-func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
+func (d *Disk) Stat(ctx context.Context, path string) (Metadata, error) {
 	d = d.in(ctx)
 	path, err := clean("stat", path, false)
 	if err != nil {
@@ -343,7 +344,7 @@ func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
 
 // Exists reports whether a file exists at path.
 func (d *Disk) Exists(ctx context.Context, path string) (bool, error) {
-	_, err := d.Metadata(ctx, path)
+	_, err := d.Stat(ctx, path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -360,14 +361,14 @@ func (d *Disk) Missing(ctx context.Context, path string) (bool, error) {
 
 // Size returns the size in bytes of the file at path.
 func (d *Disk) Size(ctx context.Context, path string) (int64, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.Size, err
 }
 
 // LastModified returns the last modification time of the file at path.
 func (d *Disk) LastModified(ctx context.Context, path string) (time.Time, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.LastModified, err
 }
@@ -376,7 +377,7 @@ func (d *Disk) LastModified(ctx context.Context, path string) (time.Time, error)
 // extension or storage service metadata rather than file contents. It returns
 // an empty string if neither provides a content type.
 func (d *Disk) MimeType(ctx context.Context, path string) (string, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.ContentType, err
 }
@@ -492,7 +493,9 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 			return "", fmt.Errorf("storage: the %s disk is a private bucket, so its files have only temporary URLs: %w", d.label(), errors.ErrUnsupported)
 		}
 
-		return store.publicURL() + "/" + escapePath(path), nil
+		// S3 reads a + in a path as a space, so the key is escaped as the
+		// requests the disk signs escape it.
+		return store.publicURL() + "/" + aws.Escape(path, true), nil
 	case unavailable:
 		return "", store.err
 	}
