@@ -19,7 +19,9 @@ Before you start, set up [authentication](authentication.md), so users can log i
 <a name="setting-up-verification"></a>
 ## Setting up verification
 
-To enable email verification, implement `auth.MustVerifyEmail` on your `User` model on top of [`auth.Authenticatable`](authentication.md#your-user-type). `HasVerifiedEmail` reports whether the user has verified their address, and `EmailForVerification` returns the address to verify. New applications already include the `Email` and `EmailVerifiedAt` fields on `User` in `models/user.go` and create the nullable `email_verified_at` column in the `users` migration, so add both methods with value receivers to `models/user.go`:
+To enable email verification, implement `auth.MustVerifyEmail` on your `User` model on top of [`auth.Authenticatable`](authentication.md#your-user-type). `HasVerifiedEmail` reports whether the user has verified their address, and `EmailForVerification` returns the address to verify.
+
+New applications already include the `Email` and `EmailVerifiedAt` fields on `User` in `models/user.go` and create the nullable `email_verified_at` column in the `users` migration. If your application doesn't have these methods, add both to `models/user.go`:
 
 ```go
 package models
