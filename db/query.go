@@ -585,11 +585,20 @@ type scopeFrame struct {
 	floor int
 }
 
-// Scope applies scope to q and parenthesizes any conditions scope adds so an
-// [Query.OrWhere] inside scope cannot broaden conditions outside it. If q
-// already contains top-level OR conditions, Scope parenthesizes them too so
-// the scoped conditions constrain all prior branches.
-func (q *Query) Scope(scope func(q *Query) *Query) *Query {
+// Scope applies each scope to q in order and parenthesizes the conditions each
+// one adds so an [Query.OrWhere] inside a scope cannot broaden conditions
+// outside it. If q already contains top-level OR conditions, Scope
+// parenthesizes them too so the scoped conditions constrain all prior
+// branches.
+func (q *Query) Scope(scopes ...func(q *Query) *Query) *Query {
+	for _, scope := range scopes {
+		q = q.addScope(scope)
+	}
+
+	return q
+}
+
+func (q *Query) addScope(scope func(q *Query) *Query) *Query {
 	parentFloor := 0
 	if q.scope != nil {
 		parentFloor = q.scope.floor

@@ -540,20 +540,27 @@ func Published(q *model.Builder[Post]) *model.Builder[Post] {
 
 ```go
 posts, err := model.Query[models.Post]().
-	Scope(models.Popular).
-	Scope(models.Published).
+	Scope(models.Popular, models.Published).
 	Latest("published_at").
 	Get(r)
 ```
 
-For parameterized scopes, return a scope function:
+`Scope` applies its scopes in order and keeps the conditions of each one in their own parentheses, so `Scope(models.Popular, models.Published)` builds the same query as `Scope(models.Popular).Scope(models.Published)`.
+
+For parameterized scopes, return a `model.Scope`:
 
 ```go
-func By(userID int64) func(*model.Builder[Post]) *model.Builder[Post] {
+func By(userID int64) model.Scope[Post] {
 	return func(q *model.Builder[Post]) *model.Builder[Post] {
 		return q.WhereEq("user_id", userID)
 	}
 }
+```
+
+```go
+posts, err := model.Query[models.Post]().
+	Scope(models.Published, models.By(user.ID)).
+	Get(r)
 ```
 
 To apply a clause conditionally based on runtime input, use `When`:

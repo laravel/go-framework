@@ -672,6 +672,8 @@ posts := db.Table("posts").Scope(published).Latest("published_at").Limit(10)
 count, err := db.Table("posts").Scope(published).WhereEq("user_id", 42).Count(ctx)
 ```
 
+`Scope` also takes several scopes, and applies them in order: `db.Table("posts").Scope(published, featured)`.
+
 <a name="joins"></a>
 ## Joins
 
