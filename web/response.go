@@ -124,8 +124,9 @@ func RedirectRoute(name string, params ...any) *Response {
 }
 
 // Back returns a 302 Found redirect [*Response] to the visitor's previous
-// page: the request's Referer header, falling back to the session's previous
-// URL, and finally to the application root ("/").
+// page: the request's Referer header when it stays on the same origin (or is
+// a root-relative path), falling back to the session's previous URL, and
+// finally to the application root ("/").
 func Back() *Response {
 	return Redirect("").Then(func(r *Request, res *Response) error {
 		res.Header.Set("Location", r.previousURL())
@@ -135,16 +136,80 @@ func Back() *Response {
 }
 
 func (r *Request) previousURL() string {
-	if referer := r.Header.Get("Referer"); referer != "" {
+	if referer := r.Header.Get("Referer"); r.isSameOriginReferer(referer) {
 		return referer
 	}
 	if r.HasSession() {
-		if previous := r.Session().PreviousURL(); previous != "" {
+		if previous := r.Session().PreviousURL(); previous != "" && !strings.ContainsAny(previous, "\r\n\x00") {
 			return previous
 		}
 	}
 
 	return r.Root() + "/"
+}
+
+// isSameOriginReferer reports whether referer is safe for Back to redirect to:
+// either a root-relative path on this application or an HTTP(S) URL whose
+// scheme, host, and effective port match r.
+func (r *Request) isSameOriginReferer(referer string) bool {
+	if referer == "" || strings.TrimSpace(referer) != referer || strings.ContainsAny(referer, "\r\n\x00") {
+		return false
+	}
+	if strings.HasPrefix(referer, "/") {
+		if len(referer) > 1 && (referer[1] == '/' || referer[1] == '\\') {
+			return false
+		}
+		u, err := url.Parse(referer)
+
+		return err == nil && u.Scheme == "" && u.Host == "" && u.Opaque == "" && u.User == nil
+	}
+
+	u, err := url.Parse(referer)
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || strings.Contains(u.Host, "\\") {
+		return false
+	}
+	wantScheme := scheme(r.IsSecure())
+	if !equalFoldASCII(u.Scheme, wantScheme) {
+		return false
+	}
+	wantHost, err := url.Parse("//" + r.Host)
+	if err != nil || wantHost.Host == "" {
+		return false
+	}
+
+	return equalFoldASCII(u.Hostname(), wantHost.Hostname()) &&
+		effectivePort(wantScheme, u.Port()) == effectivePort(wantScheme, wantHost.Port())
+}
+
+func effectivePort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	if scheme == "https" {
+		return "443"
+	}
+
+	return "80"
+}
+
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+
+	return true
 }
 
 // Then registers a finalization hook that runs when the response meets its
