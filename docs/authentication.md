@@ -77,8 +77,6 @@ func (u User) AuthRememberToken() string {
 }
 ```
 
-The methods have value receivers, so `User` itself implements the interface. The compiler checks the methods wherever authentication logs in your user type, such as `auth.Session[models.User]`, `auth.Via`, `auth.Login`, and `laravel.Users`, so a missing method or a pointer receiver stops the build rather than the first login.
-
 The `json:"-"` tags keep the password hash and the remember token out of every page and JSON response that holds a user, so keep them when you add fields of your own.
 
 The `users` table needs a `password` column and a nullable `remember_token` column. The [migration](migrations.md) in new applications creates both:
