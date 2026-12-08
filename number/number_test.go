@@ -1,6 +1,8 @@
 package number_test
 
 import (
+	"math"
+	"strings"
 	"testing"
 
 	"go.laravel.com/number"
@@ -19,8 +21,25 @@ func TestNumbers(t *testing.T) {
 		{"Format keeps every signed digit", number.Format(int64(-9007199254740993), 2), "-9,007,199,254,740,993.00"},
 		{"Format keeps every unsigned digit", number.Format(^uint64(0)), "18,446,744,073,709,551,615"},
 		{"Format rounds to tens beyond uint64", number.Format(^uint64(0), -1), "18,446,744,073,709,551,620"},
+		{"Format rounds floats with negative decimals without binary noise", number.Format(100_000.0, -5), "100,000"},
+		{"Format rounds float halves away from zero with negative decimals", number.Format(1250.0, -2), "1,300"},
+		{"Format rounds negative float halves away from zero with negative decimals", number.Format(-1250.0, -2), "-1,300"},
+		{"Format carries when negative decimals match the float width", number.Format(500.0, -3), "1,000"},
+		{"Format drops sign when negative decimals round a float to zero", number.Format(-499.9, -3), "0"},
+		{"Format rounds floats to zero beyond float64 exponent range", number.Format(1234.5, -325), "0"},
+		{"Format handles MinInt decimals on floats", number.Format(1234.5, math.MinInt), "0"},
+		{"Format carries across integer digits when rounding fractional places", number.Format(9.995, 2), "10.00"},
+		{"Format rounds decimal halves away from zero without float scaling error", number.Format(1.005, 2), "1.01"},
+		{"Format keeps large floats finite with positive decimals", number.Format(1e307, 2), "10" + strings.Repeat(",000", 102) + ".00"},
+		{"Format pads decimals beyond float64 exponent range", number.Format(1234.5, 309), "1,234.5" + strings.Repeat("0", 308)},
+		{"Format preserves positive infinity without grouping", number.Format(math.Inf(1)), "+Inf"},
+		{"Format preserves negative infinity", number.Format(math.Inf(-1)), "-Inf"},
+		{"Format preserves NaN", number.Format(math.NaN()), "NaN"},
 		{"Format drops the sign of what rounds to zero", number.Format(-0.004, 2), "0.00"},
 		{"Currency drops the sign of what rounds to zero", number.Currency(-0.004, "USD"), "$0.00"},
+		{"Currency places sign before symbol for positive infinity", number.Currency(math.Inf(1), "USD"), "+$Inf"},
+		{"Currency places sign before symbol for negative infinity", number.Currency(math.Inf(-1), "USD"), "-$Inf"},
+		{"Currency preserves positive infinity without a symbol", number.Currency(math.Inf(1), "CHF"), "+Inf CHF"},
 		{"Currency with a sign", number.Currency(1999.5, "USD"), "$1,999.50"},
 		{"Currency below zero", number.Currency(-5, "usd"), "-$5.00"},
 		{"Currency without a sign", number.Currency(1999.5, "CHF"), "1,999.50 CHF"},

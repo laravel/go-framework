@@ -43,7 +43,7 @@ func Format[N Number](n N, decimals ...int) string {
 		places = decimals[0]
 	}
 	if reflect.ValueOf(n).CanFloat() {
-		return grouped(strconv.FormatFloat(round(float64(n), places), 'f', places, 64))
+		return formatFloat(float64(n), places)
 	}
 	sign, magnitude := signMagnitude(n)
 	var tail string
@@ -66,6 +66,70 @@ func Format[N Number](n N, decimals ...int) string {
 	return sign + grouped(strconv.FormatUint(magnitude, 10)+tail)
 }
 
+func formatFloat(n float64, places int) string {
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return strconv.FormatFloat(n, 'f', 0, 64)
+	}
+
+	sign := ""
+	if n < 0 {
+		sign = "-"
+	}
+	whole, frac, _ := strings.Cut(strconv.FormatFloat(math.Abs(n), 'f', -1, 64), ".")
+
+	if places < 0 {
+		if places < -len(whole) {
+			return "0"
+		}
+		shift := -places
+		keep := len(whole) - shift
+		rounded := roundDigits(whole[:keep], whole[keep] >= '5')
+		if rounded == "" {
+			return "0"
+		}
+
+		return sign + grouped(rounded+strings.Repeat("0", shift))
+	}
+
+	if places < len(frac) {
+		digits := whole + frac
+		keep := len(whole) + places
+		rounded := roundDigits(digits[:keep], digits[keep] >= '5')
+		if strings.Trim(rounded, "0") == "" {
+			sign = ""
+		}
+		if places == 0 {
+			return sign + grouped(rounded)
+		}
+
+		split := len(rounded) - places
+		return sign + grouped(rounded[:split]) + "." + rounded[split:]
+	}
+
+	if places == 0 {
+		return sign + grouped(whole)
+	}
+
+	return sign + grouped(whole) + "." + frac + strings.Repeat("0", places-len(frac))
+}
+
+func roundDigits(digits string, up bool) string {
+	if !up {
+		return digits
+	}
+
+	b := []byte(digits)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < '9' {
+			b[i]++
+			return string(b)
+		}
+		b[i] = '0'
+	}
+
+	return "1" + string(b)
+}
+
 func signMagnitude[N Number](integer N) (string, uint64) {
 	if integer < 0 {
 		return "-", -uint64(integer)
@@ -77,6 +141,8 @@ func grouped(text string) string {
 	sign := ""
 	if unsigned, ok := strings.CutPrefix(text, "-"); ok {
 		sign, text = "-", unsigned
+	} else if unsigned, ok := strings.CutPrefix(text, "+"); ok {
+		sign, text = "+", unsigned
 	}
 	whole, fraction, hasFraction := strings.Cut(text, ".")
 
@@ -121,6 +187,8 @@ func money(text, currency string) string {
 	sign := ""
 	if unsigned, ok := strings.CutPrefix(text, "-"); ok {
 		sign, text = "-", unsigned
+	} else if unsigned, ok := strings.CutPrefix(text, "+"); ok {
+		sign, text = "+", unsigned
 	}
 	if symbol, ok := symbols[currency]; ok {
 		return sign + symbol + text
