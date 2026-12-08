@@ -124,8 +124,8 @@ func RedirectRoute(name string, params ...any) *Response {
 }
 
 // Back returns a 302 Found redirect [*Response] to the visitor's previous
-// page: the request's Referer header when it stays on the same origin (or is
-// a root-relative path), falling back to the session's previous URL, and
+// page: the request's Referer header when it's a path or a URL on the
+// application's origin, falling back to the session's previous URL, and
 // finally to the application root ("/").
 func Back() *Response {
 	return Redirect("").Then(func(r *Request, res *Response) error {
@@ -136,7 +136,8 @@ func Back() *Response {
 }
 
 func (r *Request) previousURL() string {
-	if referer := r.Header.Get("Referer"); r.isSameOriginReferer(referer) {
+	root := r.Root() + "/"
+	if referer := r.Header.Get("Referer"); strings.HasPrefix(referer, root) || isLocalPath(referer) {
 		return referer
 	}
 	if r.HasSession() {
@@ -145,44 +146,15 @@ func (r *Request) previousURL() string {
 		}
 	}
 
-	return r.Root() + "/"
+	return root
 }
 
-// isSameOriginReferer reports whether referer stays on r's origin: either a
-// root-relative path or an HTTP(S) URL with the same scheme, host, and port.
-func (r *Request) isSameOriginReferer(referer string) bool {
-	if referer == "" {
-		return false
-	}
-	u, err := url.Parse(referer)
-	if err != nil {
-		return false
-	}
-	if strings.HasPrefix(referer, "/") {
-		return len(referer) == 1 || referer[1] != '/' && referer[1] != '\\'
-	}
-
-	origin, err := url.Parse(r.Root())
-	if err != nil || origin.Host == "" {
-		return false
-	}
-	if u.Scheme != origin.Scheme || u.User != nil || !isValidHost(u.Host) {
-		return false
-	}
-
-	return strings.EqualFold(u.Hostname(), origin.Hostname()) &&
-		defaultPort(origin.Scheme, u.Port()) == defaultPort(origin.Scheme, origin.Port())
-}
-
-func defaultPort(scheme, port string) string {
-	if port != "" {
-		return port
-	}
-	if scheme == "https" {
-		return "443"
-	}
-
-	return "80"
+// isLocalPath reports whether browsers read path as a path on this host. They
+// read "//evil.example" and "/\evil.example" as another host, and drop tabs
+// and newlines first, so "/\t/evil.example" is one too.
+func isLocalPath(path string) bool {
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") && !strings.HasPrefix(path, `/\`) &&
+		!strings.ContainsAny(path, "\t\r\n")
 }
 
 // Then registers a finalization hook that runs when the response meets its
