@@ -84,24 +84,25 @@ func CreateMany[T any](ctx context.Context, models []T) error {
 	return createAll(ctx, models, Create[T])
 }
 
-// CreateRelated inserts related through one of m's relationships, setting its
-// foreign key (and morph type for polymorphic relationships) from m before
-// inserting it with [Create]:
+// CreateRelated inserts related through the relationship of m that field
+// points to, setting its foreign key (and morph type for polymorphic
+// relationships) from m before inserting it with [Create]:
 //
 //	comment := models.Comment{UserID: user.ID, Body: form.Body}
-//	err := model.CreateRelated(ctx, &post, "comments", &comment)
+//	err := model.CreateRelated(ctx, &post, &post.Comments, &comment)
 //
 // For a belongs_to_many or morph_to_many relationship, CreateRelated inserts
 // both the related model and the join table row in one transaction:
 //
 //	tag := models.Tag{Name: "Go"}
-//	err := model.CreateRelated(ctx, &post, "tags", &tag)
+//	err := model.CreateRelated(ctx, &post, &post.Tags, &tag)
 //
 // CreateRelated runs [CreatingHook] and dispatches [Created] for related. It
-// returns an error if m has a zero ID, and panics if relation is belongs_to,
-// morph_to, read-only, or does not hold type R.
-func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related *R) error {
-	create, err := creator[T, R](m, relation, "CreateRelated")
+// returns an error if m has a zero ID, and panics if field doesn't point to a
+// relationship field of m, or if the relationship is belongs_to, morph_to,
+// read-only, or does not hold type R.
+func CreateRelated[T, R, F any](ctx context.Context, m *T, field *F, related *R) error {
+	create, err := creator[T, R](m, relationOf(m, field, "CreateRelated"), "CreateRelated")
 	if err != nil {
 		return err
 	}
@@ -109,14 +110,15 @@ func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related
 	return create(ctx, related)
 }
 
-// CreateManyRelated inserts every element of related through one of m's
-// relationships in a single transaction, as described by [CreateRelated]. If
-// any insert fails, the transaction rolls back and related is left unchanged:
+// CreateManyRelated inserts every element of related through the
+// relationship of m that field points to, in a single transaction, as
+// described by [CreateRelated]. If any insert fails, the transaction rolls
+// back and related is left unchanged:
 //
 //	tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
-//	err := model.CreateManyRelated(ctx, &post, "tags", tags)
-func CreateManyRelated[T, R any](ctx context.Context, m *T, relation string, related []R) error {
-	create, err := creator[T, R](m, relation, "CreateManyRelated")
+//	err := model.CreateManyRelated(ctx, &post, &post.Tags, tags)
+func CreateManyRelated[T, R, F any](ctx context.Context, m *T, field *F, related []R) error {
+	create, err := creator[T, R](m, relationOf(m, field, "CreateManyRelated"), "CreateManyRelated")
 	if err != nil {
 		return err
 	}

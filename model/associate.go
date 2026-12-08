@@ -6,21 +6,22 @@ import (
 	"strings"
 )
 
-// Associate sets m's belongs_to or morph_to foreign key (and morph type for
-// morph_to) from parent and stores a copy of parent in m's relationship field
-// without writing to the database:
+// Associate sets the foreign key (and morph type for morph_to) of the
+// belongs_to or morph_to relationship of m that field points to, from parent,
+// and stores a copy of parent in that field without writing to the database:
 //
-//	model.Associate(&post, "user", &user)
+//	model.Associate(&post, &post.User, &user)
 //	err := model.Create(ctx, &post)
 //
 // For a morph_to relationship, pass any model (value or pointer) whose pointer
 // implements the relationship interface:
 //
-//	model.Associate(&comment, "commentable", &video)
+//	model.Associate(&comment, &comment.Commentable, &video)
 //
-// Associate panics if relation is not a belongs_to or morph_to relationship on
-// T, or if parent is not a matching model type.
-func Associate[T any](m *T, relation string, parent any) {
+// Associate panics if field doesn't point to a belongs_to or morph_to
+// relationship field of m, or if parent is not a matching model type.
+func Associate[T, F any](m *T, field *F, parent any) {
+	relation := relationOf(m, field, "Associate")
 	s, r := parentOf[T](relation, "Associate")
 	if r.kind == morphTo {
 		s.associateMorph(reflect.ValueOf(m).Elem(), r, parent)
@@ -53,10 +54,15 @@ func Associate[T any](m *T, relation string, parent any) {
 	v.FieldByIndex(r.index).Set(copied)
 }
 
-// Associated reports whether m's belongs_to or morph_to relationship currently
-// has a non-zero, non-NULL foreign key value. Associated panics if relation is
-// not a belongs_to or morph_to relationship on T.
-func Associated[T any](m *T, relation string) bool {
+// Associated reports whether the belongs_to or morph_to relationship of m
+// that field points to currently has a non-zero, non-NULL foreign key value.
+// Associated panics if field doesn't point to a belongs_to or morph_to
+// relationship field of m.
+func Associated[T, F any](m *T, field *F) bool {
+	return associated(m, relationOf(m, field, "Associated"))
+}
+
+func associated[T any](m *T, relation string) bool {
 	s, r := parentOf[T](relation, "Associated")
 	var column field
 	if r.kind == morphTo {
@@ -70,16 +76,19 @@ func Associated[T any](m *T, relation string) bool {
 }
 
 // Relate sets related's foreign key (and morph type for morph_one or
-// morph_many) from m's local key in memory without saving related:
+// morph_many) from m's local key, through the relationship of m that field
+// points to, in memory without saving related:
 //
-//	err := model.Relate(&post, "comments", &comment)
+//	err := model.Relate(&post, &post.Comments, &comment)
 //
 // For join-table relationships (belongs_to_many, morph_to_many, and
 // morphed_by_many), Relate is a no-op because the link lives in the join
 // table. Relate returns an error if m's local key is NULL, and panics if
-// relation is belongs_to, morph_to, read-only, or does not hold type R.
-func Relate[T, R any](m *T, relation string, related *R) error {
+// field doesn't point to a relationship field of m, or if the relationship is
+// belongs_to, morph_to, read-only, or does not hold type R.
+func Relate[T, R, F any](m *T, field *F, related *R) error {
 	s := writeSchema[T]("Relate")
+	relation := relationOf(m, field, "Relate")
 	r := s.relation(relation)
 	if r.kind == belongsTo || r.kind == morphTo {
 		panic(fmt.Sprintf("model: Relate sets a foreign key that refers to the %s, but %s's %s is the %s's own foreign key: use Associate", s.name, s.name, relation, s.name))

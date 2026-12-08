@@ -350,7 +350,7 @@ var Admin = User.AfterCreating(func(ctx context.Context, user *models.User) erro
 		return err
 	}
 
-	return model.Attach(ctx, user, "roles", role)
+	return model.Attach(ctx, user, &user.Roles, role)
 })
 ```
 

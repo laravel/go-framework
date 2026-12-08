@@ -748,7 +748,7 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
+	post, err := model.Related[models.Post](&user, &user.Posts).FromRoute(r, "post")
 	if err != nil {
 		return web.Fail(err)
 	}

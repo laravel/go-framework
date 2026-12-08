@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/relationname"
 )
 
 // A relation is a relationship field of a model, which a model tag
@@ -321,6 +322,39 @@ func (s *schema) relation(name string) *relation {
 		names[i] = r.name
 	}
 	panic(fmt.Sprintf("model: %s has no relationship %q: its relationships are %s", s.name, name, strings.Join(names, ", ")))
+}
+
+// relationOf returns the name of the relationship of m that field points to,
+// found by the field's address. It panics when field isn't one of them.
+func relationOf[T, F any](m *T, field *F, operation string) string {
+	if name, ok := any(field).(*relationname.Name); ok {
+		return string(*name)
+	}
+	s := schemaOf[T]()
+	if m == nil || field == nil {
+		panic(fmt.Sprintf("model: %s takes a pointer to the %s and a pointer to one of its relationship fields, not nil", operation, s.name))
+	}
+	v, p, t := reflect.ValueOf(m).Elem(), reflect.ValueOf(field).Pointer(), reflect.TypeFor[F]()
+	at := func(f reflect.Value) bool { return f.Addr().Pointer() == p && f.Type() == t }
+	for _, r := range s.relations {
+		if at(v.FieldByIndex(r.index)) {
+			return r.name
+		}
+	}
+
+	if len(s.relations) == 0 {
+		panic(fmt.Sprintf("model: %s takes a pointer to a relationship field, but %s has none: tag a field such as model:\"has_many\"", operation, v.Type().Name()))
+	}
+	names := make([]string, len(s.relations))
+	for i, r := range s.relations {
+		names[i] = r.fieldName
+	}
+	for i := range v.NumField() {
+		if at(v.Field(i)) {
+			panic(fmt.Sprintf("model: %s was given &%s.%s, which isn't a relationship: its relationships are %s", operation, v.Type().Name(), v.Type().Field(i).Name, strings.Join(names, ", ")))
+		}
+	}
+	panic(fmt.Sprintf("model: %s was given a %T that doesn't point into the %s it was given: pass a pointer to one of that %[3]s's relationships, %s", operation, field, v.Type().Name(), strings.Join(names, ", ")))
 }
 
 // path splits a dotted relationship name, such as comments.user, and checks
@@ -1056,22 +1090,25 @@ func compareCount(n int, operator string, count int) bool {
 	return n >= count
 }
 
-// Related returns a [Builder] scoped to m's related models of type R on
-// relation:
+// Related returns a [Builder] scoped to m's related models of type R through
+// the relationship of m that field points to:
 //
-//	comments, err := model.Related[Comment](&post, "comments").Latest("id").Get(ctx)
+//	comments, err := model.Related[Comment](&post, &post.Comments).Latest("id").Get(ctx)
 //
-// Any additional clauses chain onto the relationship filter with AND, so wrap
-// OR conditions in [Builder.WhereGroup]:
+// R may also be an element type that holds the model with its join row. Any
+// additional clauses chain onto the relationship filter
+// with AND, so wrap OR conditions in [Builder.WhereGroup]:
 //
-//	model.Related[Comment](&post, "comments").WhereGroup(func(q *model.Builder[Comment]) *model.Builder[Comment] {
+//	model.Related[Comment](&post, &post.Comments).WhereGroup(func(q *model.Builder[Comment]) *model.Builder[Comment] {
 //		return q.Where("approved", "=", true).OrWhere("user_id", "=", user.ID)
 //	})
 //
-// Related panics if relation is a morph_to relationship (use [Load] or
-// [FindMorph] instead) or does not hold type R.
-func Related[R, T any](m *T, relation string) *Builder[R] {
+// Related panics if field doesn't point to a relationship field of m, if the
+// relationship is a morph_to relationship (use [Load] or [FindMorph]
+// instead), or if it doesn't hold type R.
+func Related[R, T, F any](m *T, field *F) *Builder[R] {
 	s := schemaOf[T]()
+	relation := relationOf(m, field, "Related")
 	r := s.relation(relation)
 	if r.kind == morphTo {
 		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, relation))

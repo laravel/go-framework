@@ -46,6 +46,7 @@ import (
 	"slices"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/relationname"
 	"go.laravel.com/model"
 )
 
@@ -146,7 +147,7 @@ func (f *Factory[M]) Sequence(state func(fake *Faker, m *M, i int)) *Factory[M] 
 // For panics if relation is not a belongs_to or morph_to relationship on M, or
 // if of is neither a factory nor a persisted model with a non-zero ID.
 func (f *Factory[M]) For(relation string, of any) *Factory[M] {
-	model.Associated(new(M), relation)
+	model.Associated(new(M), relationname.Of(relation))
 
 	p := parent{relation: relation}
 	if maker, ok := of.(creator); ok {
@@ -175,7 +176,7 @@ func (f *Factory[M]) For(relation string, of any) *Factory[M] {
 //
 // Has panics if relation is not a valid relationship from M to R.
 func (f *Factory[M]) Has[R any](relation string, count int, children *Factory[R]) *Factory[M] {
-	_ = model.Relate(new(M), relation, new(R))
+	_ = model.Relate(new(M), relationname.Of(relation), new(R))
 
 	return f.has(relation, count, children, nil)
 }
@@ -200,8 +201,8 @@ func (f *Factory[M]) HasOne[R any](relation string, child *Factory[R]) *Factory[
 //
 // HasWith panics if relation is not a belongs_to_many relationship from M to R.
 func (f *Factory[M]) HasWith[R any](relation string, count int, children *Factory[R], values func(i int) db.Values) *Factory[M] {
-	_ = model.Relate(new(M), relation, new(R))
-	_ = model.AttachWith(context.Background(), new(M), relation, map[any]db.Values{})
+	_ = model.Relate(new(M), relationname.Of(relation), new(R))
+	_ = model.AttachWith(context.Background(), new(M), relationname.Of(relation), map[any]db.Values{})
 
 	return f.has(relation, count, children, values)
 }
@@ -212,11 +213,11 @@ func (f *Factory[M]) has[R any](relation string, count int, children *Factory[R]
 		loads: append([]string{relation}, prefixed(relation, children.loads())...),
 		create: func(ctx context.Context, fake *Faker, recycled pool, m *M) error {
 			recycled = recycled.with(children.recycled)
-			relate := func(r *R) error { return model.Relate(m, relation, r) }
+			relate := func(r *R) error { return model.Relate(m, relationname.Of(relation), r) }
 			for i := range count {
 				insert := func(ctx context.Context, r *R) error {
 					if values == nil {
-						return model.CreateRelated(ctx, m, relation, r)
+						return model.CreateRelated(ctx, m, relationname.Of(relation), r)
 					}
 					return createAttached(ctx, m, relation, r, values(i))
 				}
@@ -240,7 +241,7 @@ func createAttached[M, R any](ctx context.Context, m *M, relation string, r *R, 
 	}
 	key := reflect.ValueOf(r).Elem().FieldByName("ID").Interface()
 
-	return model.AttachWith(ctx, m, relation, map[any]db.Values{key: values})
+	return model.AttachWith(ctx, m, relationname.Of(relation), map[any]db.Values{key: values})
 }
 
 // Attach returns a new [Factory] that attaches existing related records with
@@ -252,7 +253,7 @@ func createAttached[M, R any](ctx context.Context, m *M, relation string, r *R, 
 //	posts, err := factories.Post.Attach("tags", goTag.ID, laravelTag.ID).CreateMany(ctx, 5)
 func (f *Factory[M]) Attach[K any](relation string, keys ...K) *Factory[M] {
 	return f.child(relation, func(ctx context.Context, m *M) error {
-		return model.Attach(ctx, m, relation, keys...)
+		return model.Attach(ctx, m, relationname.Of(relation), keys...)
 	})
 }
 
@@ -261,7 +262,7 @@ func (f *Factory[M]) Attach[K any](relation string, keys ...K) *Factory[M] {
 // extra join table columns for each key using model.AttachWith.
 func (f *Factory[M]) AttachWith[K comparable](relation string, links map[K]db.Values) *Factory[M] {
 	return f.child(relation, func(ctx context.Context, m *M) error {
-		return model.AttachWith(ctx, m, relation, links)
+		return model.AttachWith(ctx, m, relationname.Of(relation), links)
 	})
 }
 
@@ -442,7 +443,7 @@ func (f *Factory[M]) build(ctx context.Context, fake *Faker, recycled pool, i in
 	}
 
 	for _, p := range f.parents {
-		if model.Associated(&m, p.relation) {
+		if model.Associated(&m, relationname.Of(p.relation)) {
 			continue
 		}
 		parent, err := p.resolve(ctx, fake, recycled, how)
@@ -450,7 +451,7 @@ func (f *Factory[M]) build(ctx context.Context, fake *Faker, recycled pool, i in
 			return m, err
 		}
 		if parent != nil {
-			model.Associate(&m, p.relation, parent)
+			model.Associate(&m, relationname.Of(p.relation), parent)
 		}
 	}
 	for _, callback := range f.making {

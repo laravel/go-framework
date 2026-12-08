@@ -47,7 +47,7 @@ func FromRouteBy[T any](r Request, param, column string) (T, error) {
 // {post:slug}) or the model's route key. Scoping through a query or
 // relationship ensures a nested route returns 404 for another parent's child:
 //
-//	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
+//	post, err := model.Related[models.Post](&user, &user.Posts).FromRoute(r, "post")
 func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
 	if fielded, ok := r.(interface{ RouteField(string) string }); ok {
 		if column := fielded.RouteField(param); column != "" {

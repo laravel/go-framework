@@ -1782,10 +1782,10 @@ func TestSometimesAndAttachModels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := model.Attach(ctx, &post, "tags", goTag, webTag); err != nil {
+	if err := model.Attach(ctx, &post, &post.Tags, goTag, webTag); err != nil {
 		t.Fatal(err)
 	}
-	if err := model.UpdateJoinRow(ctx, &post, "tags", &goTag, db.Values{
+	if err := model.UpdateJoinRow(ctx, &post, &post.Tags, &goTag, db.Values{
 		"role":   validation.Sometimes[string]{Value: "primary", Present: true},
 		"pinned": validation.Sometimes[bool]{Value: true, Present: false},
 	}); err != nil {
@@ -1804,7 +1804,7 @@ func TestSometimesAndAttachModels(t *testing.T) {
 		}
 	}
 
-	changes, err := model.SyncWith(ctx, &post, "tags", map[int64]db.Values{
+	changes, err := model.SyncWith(ctx, &post, &post.Tags, map[int64]db.Values{
 		goTag.ID:  {"role": validation.Sometimes[string]{Present: false}},
 		webTag.ID: {"pinned": validation.Sometimes[bool]{Value: true, Present: true}},
 	})
@@ -1815,7 +1815,7 @@ func TestSometimesAndAttachModels(t *testing.T) {
 		t.Errorf("SyncWith Updated = %v, want [%d]", changes.Updated, webTag.ID)
 	}
 
-	removed, err := model.Detach(ctx, &post, "tags", webTag)
+	removed, err := model.Detach(ctx, &post, &post.Tags, webTag)
 	if err != nil || removed != 1 {
 		t.Fatalf("Detach(model) = %d, %v", removed, err)
 	}

@@ -227,7 +227,7 @@ type Invoice struct {
 func TestAssociateCopiesAKeyThatIsADriverValuer(t *testing.T) {
 	account := Account{ID: AccountID{0xca, 0xfe, 0xf0, 0x0d}}
 	var invoice Invoice
-	model.Associate(&invoice, "account", &account)
+	model.Associate(&invoice, &invoice.Account, &account)
 
 	if invoice.AccountID != account.ID || invoice.Account == nil || *invoice.Account != account {
 		t.Errorf("the invoice is %+v, want account_id %v and the account", invoice, account.ID)
@@ -253,8 +253,8 @@ func TestAssociateConvertsKeysIntoNullableFields(t *testing.T) {
 	team := CodedTeam{ID: 7, Code: "core"}
 	var member TeamMember
 
-	model.Associate(&member, "team", &team)
-	model.Associate(&member, "by_code", &team)
+	model.Associate(&member, &member.Team, &team)
+	model.Associate(&member, &member.ByCode, &team)
 	if member.TeamID == nil || *member.TeamID != 7 || member.TeamCode == nil || *member.TeamCode != "core" {
 		t.Errorf("the member is %+v, want team_id 7 and team_code core", member)
 	}

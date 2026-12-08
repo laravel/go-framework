@@ -127,7 +127,7 @@ func TestForGivesAMorphToRelationshipItsParent(t *testing.T) {
 		if err := notes.For("notable", video).InsertMany(ctx, 3); err != nil {
 			t.Fatal(err)
 		}
-		onVideoCount, err := model.Related[Note](&video, "notes").Count(ctx)
+		onVideoCount, err := model.Related[Note](&video, &video.Notes).Count(ctx)
 		if err != nil || onVideoCount != 5 {
 			t.Errorf("the video has %d notes (%v), want 5", onVideoCount, err)
 		}

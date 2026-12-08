@@ -37,6 +37,11 @@
 //
 //	posts, err := model.Query[Post]().With("user", "comments.user").Get(ctx)
 //
+// A function that takes a model and one of its relationships takes a pointer
+// to the relationship's field, so the compiler checks it:
+//
+//	comments, err := model.Related[Comment](&post, &post.Comments).Latest("id").Get(ctx)
+//
 // A belongs_to_many relationship can also include columns from the join table
 // by using a wrapper struct that embeds the related model alongside a struct
 // field tagged model:"join":
@@ -48,7 +53,7 @@
 //		} `json:"join" model:"join"`
 //	}
 //
-//	tags, err := model.Related[PostTag](&post, "tags").Where("post_tag.pinned", "=", true).Get(ctx)
+//	tags, err := model.Related[PostTag](&post, &post.Tags).Where("post_tag.pinned", "=", true).Get(ctx)
 //
 // Polymorphic relationships point to models of multiple types. A field tagged
 // model:"morph_to" holds an interface implemented by those models and reads

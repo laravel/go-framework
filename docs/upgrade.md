@@ -6,6 +6,39 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="unreleased"></a>
+## Unreleased
+
+### Breaking API changes
+
+#### Functions that take a model take a pointer to its relationship field
+
+`model.Related`, `model.CreateRelated`, `model.CreateManyRelated`, `model.Relate`, `model.Associate`, `model.Associated`, `model.Attach`, `model.AttachWith`, `model.UpdateJoinRow`, `model.Detach`, `model.Sync`, `model.SyncWith`, and `model.Toggle` now take a pointer to the relationship's field, such as `&post.Tags`, instead of the relationship's name. The compiler now checks the field, so a misspelled or renamed relationship stops the build rather than panicking at the first call. Queries, loads, and factories still name relationships, so `With("tags")`, `Has("tags")`, `model.Load(r, &post, "tags")`, and `factories.Post.For("user", user)` don't change.
+
+**What to search for:** `model.Related[`, `model.CreateRelated(`, `model.CreateManyRelated(`, `model.Relate(`, `model.Associate(`, `model.Associated(`, `model.Attach(`, `model.AttachWith(`, `model.UpdateJoinRow(`, `model.Detach(`, `model.Sync(`, `model.SyncWith(`, and `model.Toggle(`. Each call that still passes a name fails to compile.
+
+Replace the name with a pointer to the field of the model you pass:
+
+```go
+// Before
+projects, err := model.Related[models.Project](&organization, "projects").Get(r)
+err = model.CreateRelated(r, &post, "comments", &comment)
+err = model.Attach(r, &post, "tags", tag.ID)
+model.Associate(&post, "user", &author)
+
+// After
+projects, err := model.Related[models.Project](&organization, &organization.Projects).Get(r)
+err = model.CreateRelated(r, &post, &post.Comments, &comment)
+err = model.Attach(r, &post, &post.Tags, tag.ID)
+model.Associate(&post, &post.User, &author)
+```
+
+When the model is a pointer, such as the user from `r.User[models.User]()`, take the field through it, as in `model.Related[models.Post](user, &user.Posts)`. The field must belong to the model you pass, so give a model written in place, such as `&models.User{ID: id}`, a variable first.
+
+`model.Related` keeps its type argument, because the type it reads may differ from the field's: a query of a user's roles may read `models.UserRole` values with their join rows through a field that holds plain `[]Role`.
+
+---
+
 <a name="v0-3-0"></a>
 ## v0.3.0
 

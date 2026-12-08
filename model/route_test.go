@@ -142,12 +142,12 @@ func TestNestedRoutesFindTheParentsOwnChild(t *testing.T) {
 		ctx := conn.Context(t.Context())
 
 		mine := request{ctx, map[string]string{"article": strconv.FormatInt(b.hello.ID, 10)}}
-		article, err := model.Related[Article](&b.taylor, "articles").FromRoute(mine, "article")
+		article, err := model.Related[Article](&b.taylor, &b.taylor.Articles).FromRoute(mine, "article")
 		if err != nil || article.ID != b.hello.ID {
 			t.Errorf("Taylor's article route found %+v (%v), want Hello", article, err)
 		}
 		theirs := request{ctx, map[string]string{"article": strconv.FormatInt(b.guest.ID, 10)}}
-		if _, err := model.Related[Article](&b.taylor, "articles").FromRoute(theirs, "article"); !errors.Is(err, sql.ErrNoRows) {
+		if _, err := model.Related[Article](&b.taylor, &b.taylor.Articles).FromRoute(theirs, "article"); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("Taylor's article route found Abigail's article (%v), want not found", err)
 		}
 	})

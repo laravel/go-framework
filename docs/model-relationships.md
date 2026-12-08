@@ -126,10 +126,16 @@ Each kind of relationship holds either one related model or many of them. For ex
 
 The `morph` kinds are [polymorphic relationships](#polymorphic-relationships), which refer to more than one kind of model, such as a comment on either a post or a video.
 
-A relationship field isn't a database column, so a query leaves the field empty until you ask for the relationship with [eager loading](#eager-loading). A relationship's name is its field's name in snake case, as a column's name is, so `Comments` is `comments` and `BlogPosts` is `blog_posts`. You pass that name to `With`, `Has`, and the other methods on this page. If you misspell a relationship's name, Laravel panics and lists the relationships the model does have:
+A relationship field isn't a database column, so a query leaves the field empty until you ask for the relationship with [eager loading](#eager-loading). A relationship's name is its field's name in snake case, as a column's name is, so `Comments` is `comments` and `BlogPosts` is `blog_posts`. You pass that name to `With`, `Has`, `model.Load`, and [factories](factories.md), as you pass a column's name to `Where`. If you misspell a relationship's name, Laravel panics and lists the relationships the model does have:
 
 ```text
 model: Post has no relationship "coments": its relationships are user, comments
+```
+
+The functions that take a model and act on one of its relationships, such as [`model.Related`](#querying-related-models), [`model.CreateRelated`](#creating-related-models), `model.Associate`, and [`model.Attach`](#attaching-and-syncing-join-rows), take a pointer to the relationship's field instead, such as `&post.Comments`. The compiler checks that the field exists, so a misspelled field stops the build, and renaming the field in your editor updates these calls, though not the names you pass to `With`. If the pointer points to a field that isn't a relationship, Laravel panics and lists the model's relationship fields:
+
+```text
+model: Related was given &Post.Title, which isn't a relationship: its relationships are User, Comments
 ```
 
 Relationships follow Laravel's naming conventions for keys and tables. If your columns have other names, you may name them in the tag after the kind and a comma, as in `model:"belongs_to,foreign_key=author_id"`.
@@ -333,12 +339,12 @@ LatestDeployment *Deployment `json:"latest_deployment,omitzero" model:"has_one_t
 You may use a through relationship with `With`, `WithCount`, `Has`, `WhereHas`, and `model.Related`, as you would a `has_many` or `has_one` relationship. Its query joins the intermediate table, so you may also filter by that table's columns. For example, this query reads only the project's production deployments:
 
 ```go
-deployments, err := model.Related[models.Deployment](&project, "deployments").
+deployments, err := model.Related[models.Deployment](&project, &project.Deployments).
 	WhereEq("environments.name", "production").
 	Get(r)
 ```
 
-A through relationship is read-only, because Laravel can't tell which environment a new deployment should belong to. Create the deployment through its environment instead: `model.CreateRelated(r, &environment, "deployments", &deployment)`. If you call `model.CreateRelated` through the project's `deployments` relationship, Laravel panics and points you to `Environment`'s `deployments` relationship.
+A through relationship is read-only, because Laravel can't tell which environment a new deployment should belong to. Create the deployment through its environment instead: `model.CreateRelated(r, &environment, &environment.Deployments, &deployment)`. If you call `model.CreateRelated` through the project's `deployments` relationship, Laravel panics and points you to `Environment`'s `deployments` relationship.
 
 <a name="filtered-relationships"></a>
 ### Filtered relationships
@@ -389,10 +395,10 @@ AdminRoles []Role `json:"admin_roles,omitzero" model:"belongs_to_many,table=role
 
 #### Creating and updating through filtered relationships
 
-A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, "published_posts", &post)` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.Attach(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with [`model.AttachWith`](#writing-join-row-columns):
+A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, &user.PublishedPosts, &post)` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.Attach(r, &user, &user.AdminRoles, role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with [`model.AttachWith`](#writing-join-row-columns):
 
 ```go
-err := model.AttachWith(r, &user, "admin_roles", map[int64]db.Values{
+err := model.AttachWith(r, &user, &user.AdminRoles, map[int64]db.Values{
 	role.ID: {"level": "admin"},
 })
 ```
@@ -400,13 +406,13 @@ err := model.AttachWith(r, &user, "admin_roles", map[int64]db.Values{
 When you [sync join rows](#attaching-and-syncing-join-rows) through a filtered `belongs_to_many` relationship, `model.Detach`, `Sync`, `Toggle`, and `UpdateJoinRow` change only the join rows of the roles that the scope keeps. So this call replaces the user's admin roles and leaves their other roles alone:
 
 ```go
-_, err := model.Sync(r, &user, "admin_roles", form.RoleIDs)
+_, err := model.Sync(r, &user, &user.AdminRoles, form.RoleIDs)
 ```
 
 Because a user has only one `role_user` row for each role, attaching a role that the user already holds at another level fails on the join table's unique index. To promote an existing membership instead, update its join row through the unfiltered relationship:
 
 ```go
-err := model.UpdateJoinRow(r, &user, "roles", role.ID, db.Values{"level": "admin"})
+err := model.UpdateJoinRow(r, &user, &user.Roles, role.ID, db.Values{"level": "admin"})
 ```
 
 #### Combining filters with other relationships
@@ -421,18 +427,18 @@ LatestPublishedPost *Post `json:"latest_published_post,omitzero" model:"has_one,
 PublishedComments []Comment `json:"published_comments,omitzero" model:"has_many_through,through=published_posts.comments"`
 ```
 
-A [nested route](models.md#nested-models) that finds a model through a filtered relationship (`model.Related[models.Post](&user, "published_posts").FromRoute(r, "post")`) also finds only the rows the scope keeps.
+A [nested route](models.md#nested-models) that finds a model through a filtered relationship (`model.Related[models.Post](&user, &user.PublishedPosts).FromRoute(r, "post")`) also finds only the rows the scope keeps.
 
 <a name="querying-related-models"></a>
 ## Querying related models
 
-Sometimes you want one model's related models with clauses of their own. `model.Related` starts a query of one model's related models. Its type argument is the related model, and it takes a pointer to the model and the relationship's name. For example, `model.Related[models.Post](user, "posts")` returns a [model query](models.md#retrieving-models) that already keeps only that user's posts, so you may use every clause and read method on it. This handler returns the signed-in user's drafts, newest first:
+Sometimes you want one model's related models with clauses of their own. `model.Related` starts a query of one model's related models. Its type argument is the related model, and it takes a pointer to the model and a pointer to the relationship's field. For example, `model.Related[models.Post](user, &user.Posts)` returns a [model query](models.md#retrieving-models) that already keeps only that user's posts, so you may use every clause and read method on it. This handler returns the signed-in user's drafts, newest first:
 
 ```go
 func Drafts(r *web.Request) *web.Response {
 	user := r.User[models.User]()
 
-	drafts, err := model.Related[models.Post](user, "posts").
+	drafts, err := model.Related[models.Post](user, &user.Posts).
 		WhereNull("published_at").
 		Latest("created_at").
 		Get(r)
@@ -447,15 +453,15 @@ func Drafts(r *web.Request) *web.Response {
 Counting and deleting related rows follow the same pattern:
 
 ```go
-count, err := model.Related[models.Post](user, "posts").Count(r)
+count, err := model.Related[models.Post](user, &user.Posts).Count(r)
 
-deleted, err := model.Related[models.Post](user, "posts").WhereLt("votes", -10).Delete(r)
+deleted, err := model.Related[models.Post](user, &user.Posts).WhereLt("votes", -10).Delete(r)
 ```
 
 Laravel joins your conditions to the condition that keeps this user's posts with `and`. A condition that you add with `OrWhere` would be joined with `or` instead, and would match other users' posts too. To combine conditions with `or`, put them in a `WhereGroup`. For example, this query reads the user's popular posts and their posts titled "Hello", and never another user's post:
 
 ```go
-posts, err := model.Related[models.Post](user, "posts").
+posts, err := model.Related[models.Post](user, &user.Posts).
 	WhereGroup(func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
 		return q.WhereGt("votes", 100).OrWhereEq("title", "Hello")
 	}).
@@ -465,7 +471,7 @@ posts, err := model.Related[models.Post](user, "posts").
 `model.Related` works with every kind of relationship except `morph_to`. Through a `belongs_to_many` relationship, the query reads the related models through the join table. For example, this query reads a post's tags in alphabetical order:
 
 ```go
-tags, err := model.Related[models.Tag](&post, "tags").OrderBy("name").Get(r)
+tags, err := model.Related[models.Tag](&post, &post.Tags).OrderBy("name").Get(r)
 ```
 
 <a name="filtering-by-related-models"></a>
@@ -828,7 +834,7 @@ A count or an aggregate fills only its own field. For example, `WithCount("comme
 <a name="creating-related-models"></a>
 ## Creating and updating related models
 
-When a reader comments on a post, the new comment's `post_id` column must hold the post's ID. Rather than set the ID yourself, you may create the comment through the post's `comments` relationship. Pass `model.CreateRelated` the post, the relationship's name, and the comment, and Laravel sets `post_id` before it creates the comment, as [`model.Create`](models.md#creating-models) would:
+When a reader comments on a post, the new comment's `post_id` column must hold the post's ID. Rather than set the ID yourself, you may create the comment through the post's `comments` relationship. Pass `model.CreateRelated` the post, a pointer to its `Comments` field, and the comment, and Laravel sets `post_id` before it creates the comment, as [`model.Create`](models.md#creating-models) would:
 
 ```go
 type StoreComment struct {
@@ -853,7 +859,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	comment := models.Comment{UserID: r.User[models.User]().ID, Body: form.Body}
-	if err := model.CreateRelated(r, &post, "comments", &comment); err != nil {
+	if err := model.CreateRelated(r, &post, &post.Comments, &comment); err != nil {
 		return web.Fail(err)
 	}
 
@@ -867,7 +873,7 @@ Through a `belongs_to_many` relationship, `model.CreateRelated` inserts the rela
 
 ```go
 tag := models.Tag{Name: "Go"}
-if err := model.CreateRelated(r, &post, "tags", &tag); err != nil {
+if err := model.CreateRelated(r, &post, &post.Tags, &tag); err != nil {
 	return web.Fail(err)
 }
 ```
@@ -876,7 +882,7 @@ To create several related models at once, pass a slice to `model.CreateManyRelat
 
 ```go
 tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
-if err := model.CreateManyRelated(r, &post, "tags", tags); err != nil {
+if err := model.CreateManyRelated(r, &post, &post.Tags, tags); err != nil {
 	return web.Fail(err)
 }
 ```
@@ -887,7 +893,7 @@ A `belongs_to` relationship works the other way, because the foreign key is on t
 
 ```go
 post := models.Post{Title: "Release notes"}
-model.Associate(&post, "user", r.User[models.User]())
+model.Associate(&post, &post.User, r.User[models.User]())
 
 if err := model.Create(r, &post); err != nil {
 	return web.Fail(err)
@@ -897,7 +903,7 @@ if err := model.Create(r, &post); err != nil {
 To move a post that already exists to another author (for example, when an editor transfers it), associate the new author and save the post with [`model.Save`](models.md#saving-every-column):
 
 ```go
-model.Associate(&post, "user", &author)
+model.Associate(&post, &post.User, &author)
 
 if err := model.Save(r, &post); err != nil {
 	return web.Fail(err)
@@ -907,7 +913,7 @@ if err := model.Save(r, &post); err != nil {
 <a name="attaching-and-syncing-join-rows"></a>
 ## Attaching and syncing join rows
 
-Unlike a `has_many` relationship, whose foreign key lives on the related table, a `belongs_to_many` relationship stores its links in a join table, such as `post_tag` between `posts` and `tags`. Rather than insert and delete those rows yourself, you may attach, detach, sync, and toggle them with the functions in the `model` package. Each function takes a context, a pointer to the model, the relationship's name, and the related models or their IDs.
+Unlike a `has_many` relationship, whose foreign key lives on the related table, a `belongs_to_many` relationship stores its links in a join table, such as `post_tag` between `posts` and `tags`. Rather than insert and delete those rows yourself, you may attach, detach, sync, and toggle them with the functions in the `model` package. Each function takes a context, a pointer to the model, a pointer to the relationship's field, and the related models or their IDs.
 
 To link related models to a model, pass them (or their IDs) to `model.Attach`. For example, a tag picker that saves each click might add one tag to a post from a route like `/posts/{post}/tags/{tag}`:
 
@@ -923,7 +929,7 @@ func AddTag(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if err := model.Attach(r, &post, "tags", tag); err != nil {
+	if err := model.Attach(r, &post, &post.Tags, tag); err != nil {
 		return web.Fail(err)
 	}
 
@@ -931,12 +937,12 @@ func AddTag(r *web.Request) *web.Response {
 }
 ```
 
-`Attach` takes any number of persisted models or IDs: `model.Attach(r, &post, "tags", tag1, tag2)` or `model.Attach(r, &post, "tags", 1, 2)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index. If some of the tags may already be linked, use `Sync` instead.
+`Attach` takes any number of persisted models or IDs: `model.Attach(r, &post, &post.Tags, tag1, tag2)` or `model.Attach(r, &post, &post.Tags, 1, 2)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index. If some of the tags may already be linked, use `Sync` instead.
 
 To remove links without deleting the related models themselves, pass the models or IDs to `model.Detach`. It returns the number of join rows it deleted:
 
 ```go
-removed, err := model.Detach(r, &post, "tags", tag)
+removed, err := model.Detach(r, &post, &post.Tags, tag)
 ```
 
 When a form sends the complete set of related models that a model should have (like the tags picked when the author edits a post), use `model.Sync`. It attaches the IDs that aren't linked yet and detaches the linked IDs that aren't in the list, in a transaction. To detach every tag, sync an empty list:
@@ -963,7 +969,7 @@ func UpdateTags(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if _, err := model.Sync(r, &post, "tags", form.TagIDs); err != nil {
+	if _, err := model.Sync(r, &post, &post.Tags, form.TagIDs); err != nil {
 		return web.Fail(err)
 	}
 
@@ -974,13 +980,13 @@ func UpdateTags(r *web.Request) *web.Response {
 If you'd like to flip the links of some related models, detaching the ones that are linked and attaching the ones that aren't, use `model.Toggle`:
 
 ```go
-_, err := model.Toggle(r, &post, "tags", []int64{tutorial.ID, release.ID})
+_, err := model.Toggle(r, &post, &post.Tags, []int64{tutorial.ID, release.ID})
 ```
 
 `Sync` and `Toggle` return a `model.Changes`, whose `Attached` and `Detached` fields list the IDs that the call linked and unlinked. Its `Updated` field lists the already linked IDs whose join rows [`SyncWith`](#writing-join-row-columns) wrote. For example, you might notify the followers of each newly added tag:
 
 ```go
-changes, err := model.Sync(r, &post, "tags", form.TagIDs)
+changes, err := model.Sync(r, &post, &post.Tags, form.TagIDs)
 if err != nil {
 	return web.Fail(err)
 }
@@ -1019,7 +1025,7 @@ func Grant(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	err = model.AttachWith(r, &user, "roles", map[int64]db.Values{
+	err = model.AttachWith(r, &user, &user.Roles, map[int64]db.Values{
 		form.RoleID: {"level": form.Level},
 	})
 	if err != nil {
@@ -1033,7 +1039,7 @@ func Grant(r *web.Request) *web.Response {
 `SyncWith` writes each ID's column values to the join rows it inserts and to the join rows it keeps. So a form that sends every role with its level both links the roles and updates their levels. Like `Sync`, `SyncWith` returns a `model.Changes`, and its `Updated` field lists the roles the user already held, whose levels it wrote. In this example, `owner` and `editor` are `models.Role` values:
 
 ```go
-changes, err := model.SyncWith(r, &user, "roles", map[int64]db.Values{
+changes, err := model.SyncWith(r, &user, &user.Roles, map[int64]db.Values{
 	owner.ID:  {"level": "owner"},
 	editor.ID: {"level": "member"},
 })
@@ -1049,7 +1055,7 @@ for _, roleID := range changes.Updated {
 To change the columns of one join row without attaching or detaching anything, pass the related model (or its ID) and the new column values to `model.UpdateJoinRow`. If the user doesn't hold the role, `UpdateJoinRow` changes nothing:
 
 ```go
-err := model.UpdateJoinRow(r, &user, "roles", owner, db.Values{"level": "member"})
+err := model.UpdateJoinRow(r, &user, &user.Roles, owner, db.Values{"level": "member"})
 ```
 
 To create a new role and grant it in one step, so that a failed grant doesn't leave a role behind, wrap both writes in a [transaction](database.md#transactions). Pass the transaction's `ctx` to each write:
@@ -1061,7 +1067,7 @@ err := db.Transaction(r, func(ctx context.Context) error {
 		return err
 	}
 
-	return model.AttachWith(ctx, &user, "roles", map[int64]db.Values{
+	return model.AttachWith(ctx, &user, &user.Roles, map[int64]db.Values{
 		role.ID: {"level": "owner"},
 	})
 })
@@ -1143,7 +1149,7 @@ To pass a role to a function that takes a `models.Role`, or to a write like `mod
 Sometimes you want a user's roles with their join rows without loading the roles into the user, to show one page of a long list. Pass the element type to `model.Related`. For example, this query paginates the user's roles 15 at a time, ordered by when each membership was created, and returns each role with its `Membership`:
 
 ```go
-roles, err := model.Related[models.UserRole](&user, "roles").
+roles, err := model.Related[models.UserRole](&user, &user.Roles).
 	Latest("role_user.created_at").
 	Paginate(r, r.Page(15))
 ```
@@ -1151,7 +1157,7 @@ roles, err := model.Related[models.UserRole](&user, "roles").
 The query reads the `roles` table, but its read methods, such as `Get`, `First`, `Find`, `ChunkByID`, and the paginators, return `UserRole` values. `Find` reads one linked role with its join row by the role's ID, and returns a `*db.NotFoundError` when the user doesn't hold that role:
 
 ```go
-role, err := model.Related[models.UserRole](&user, "roles").Find(r, 2)
+role, err := model.Related[models.UserRole](&user, &user.Roles).Find(r, 2)
 ```
 
 This works on every `belongs_to_many` relationship, including one whose field holds plain `[]Role`. So if only a few pages need the join rows, the relationship field may stay `[]Role`, and `model.Related[models.Role]` reads plain roles.
@@ -1182,7 +1188,7 @@ owners, err := model.Query[models.User]().
 To check one user's level without loading their roles (for example, in an [ability that queries the database](authorization.md#abilities-that-query-the-database)), filter the relationship's query and call `Exists`. This query checks whether the user owns the `billing` role:
 
 ```go
-isOwner, err := model.Related[models.Role](&user, "roles").
+isOwner, err := model.Related[models.Role](&user, &user.Roles).
 	WhereEq("name", "billing").
 	WhereEq("role_user.level", "owner").
 	Exists(r)
@@ -1301,7 +1307,7 @@ if err != nil {
 	return web.Fail(err)
 }
 
-recent, err := model.Related[models.Comment](&post, "comments").Latest("created_at").Limit(10).Get(r)
+recent, err := model.Related[models.Comment](&post, &post.Comments).Latest("created_at").Limit(10).Get(r)
 ```
 
 On a `morph_one` relationship, you may also use [`of_many`](#has-one-of-many) to pick a single standout record (like a post's latest image):
@@ -1396,7 +1402,7 @@ To find the comments on one model you already have, pass the parent to `WhereBel
 comments, err := model.Query[models.Comment]().WhereBelongsTo("commentable", &post).Get(r)
 ```
 
-`model.Related[models.Comment](&post, "comments")` reads the same rows from the parent's side.
+`model.Related[models.Comment](&post, &post.Comments)` reads the same rows from the parent's side.
 
 To filter by the kind of parent without a model in hand, compare the type column with the morph name that `model.MorphName` returns. This query finds every comment on a video:
 
@@ -1413,7 +1419,7 @@ When you [create a comment through its parent's relationship](#creating-related-
 
 ```go
 comment := models.Comment{Body: form.Body}
-if err := model.CreateRelated(r, &post, "comments", &comment); err != nil {
+if err := model.CreateRelated(r, &post, &post.Comments, &comment); err != nil {
 	return web.Fail(err)
 }
 ```
@@ -1422,7 +1428,7 @@ To set the parent directly, pass any model that implements the interface to `mod
 
 ```go
 comment := models.Comment{Body: "Great video!"}
-model.Associate(&comment, "commentable", &video)
+model.Associate(&comment, &comment.Commentable, &video)
 
 if err := model.Create(r, &comment); err != nil {
 	return web.Fail(err)
@@ -1462,7 +1468,7 @@ func UpdateOwner(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	model.Associate(&image, "imageable", owner)
+	model.Associate(&image, &image.Imageable, owner)
 
 	if err := model.Save(r, &image); err != nil {
 		return web.Fail(err)
@@ -1513,11 +1519,11 @@ By default, the join table's name is `name` made plural, so `taggable` becomes `
 These relationships work as [`belongs_to_many`](#belongs-to-many) relationships do, including an element type that [holds the join row](#defining-join-row-models). They read only the join rows that hold the model's morph name. `model.Attach`, `Detach`, `Sync`, `Toggle`, `UpdateJoinRow`, and `CreateRelated` write the `taggable_type` column for you, so syncing a post's tags never touches a video's tags:
 
 ```go
-if _, err := model.Sync(r, &post, "tags", form.TagIDs); err != nil {
+if _, err := model.Sync(r, &post, &post.Tags, form.TagIDs); err != nil {
 	return web.Fail(err)
 }
 
-if err := model.Attach(r, &video, "tags", tag.ID); err != nil {
+if err := model.Attach(r, &video, &video.Tags, tag.ID); err != nil {
 	return web.Fail(err)
 }
 ```
