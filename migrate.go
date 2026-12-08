@@ -286,10 +286,12 @@ func (m *makeMigrationCommand) Run(_ context.Context, c *console.Console) error 
 }
 
 // A migrationTarget is the database that a migrate command runs on: the
-// default database, or the connection that --database names.
+// default database, or the connection that --database names, on its
+// MigrateURL when it has one.
 type migrationTarget struct {
 	conn *db.DB
-	// url is the writer's URL, where a missing database is created.
+	// url is the URL that the commands use, where a missing database is
+	// created.
 	url string
 	// connection is the connection's name: the one --database gives, the
 	// configured default, or default. Its schema dump is named for it.
@@ -302,7 +304,7 @@ type migrationTarget struct {
 func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	if name == "" {
 		database := a.Config().Database
-		return migrationTarget{a.db, cmp.Or(database.WriteURL, database.URL), cmp.Or(database.Default, "default")}, nil
+		return migrationTarget{cmp.Or(a.migrating[""], a.db), cmp.Or(database.MigrateURL, database.WriteURL, database.URL), cmp.Or(database.Default, "default")}, nil
 	}
 	connection, ok := a.Config().Database.Connections[name]
 	if !ok {
@@ -313,8 +315,12 @@ func (a *App) migrationTarget(name string) (migrationTarget, error) {
 
 		return migrationTarget{}, fmt.Errorf("database connection `%s` isn't defined; the connections are `%s`", name, strings.Join(names, "`, `"))
 	}
+	conn := a.migrating[name]
+	if conn == nil {
+		conn = a.connection(name)
+	}
 
-	return migrationTarget{a.connection(name), cmp.Or(connection.WriteURL, connection.URL), name}, nil
+	return migrationTarget{conn, cmp.Or(connection.MigrateURL, connection.WriteURL, connection.URL), name}, nil
 }
 
 // schemaDump returns the schema dump that migrate loads into the target

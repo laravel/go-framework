@@ -81,6 +81,7 @@ Each part of the framework has a section of `config.Config`, and each of its fie
 | `Server.Port` | `SERVER_PORT` | `8000` | The port the server listens on. |
 | `Database.URL` | `DATABASE_URL` | none | The [database](database.md#configuration) to connect to. |
 | `Database.WriteURL` | `DB_WRITE_URL` | `DATABASE_URL` | The database that writes and transactions use when the connection has [read replicas](database.md#read-and-write-connections). |
+| `Database.MigrateURL` | `DB_MIGRATE_URL` | `DB_WRITE_URL` | The database that `migrate`, `migrate:status`, `schema:dump`, and `db:seed` use, such as the direct URL [behind a pooler](database.md#connection-poolers). |
 | `Database.ReadHosts` | `DB_READ_HOSTS` | none | The [read replicas](database.md#read-and-write-connections), as hosts or full URLs separated by commas. |
 | `Database.Sticky` | `DB_STICKY` | `config.StickyAfterWrites` | Whether reads after a write use the primary [for the rest of the request](database.md#read-and-write-connections). Setting `DB_STICKY` to `false` sets it to `config.NeverSticky`. |
 | `Session.Driver` | `SESSION_DRIVER` | `cookie` | Where [session](session.md#configuration) data is kept. |

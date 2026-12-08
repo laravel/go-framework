@@ -122,10 +122,10 @@ func TestDatabaseURLInterpretsCloudCredentialSpacesOnlyOnCloud(t *testing.T) {
 		{"no credentials", "1", noCredentials, noCredentials},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			env := config.NewEnv(map[string]string{"LARAVEL_CLOUD": tt.cloud, "DATABASE_URL": tt.input, "DB_WRITE_URL": url})
+			env := config.NewEnv(map[string]string{"LARAVEL_CLOUD": tt.cloud, "DATABASE_URL": tt.input, "DB_MIGRATE_URL": tt.input, "DB_WRITE_URL": url})
 			database := config.FromEnv(env).Database
-			if database.URL != tt.want || database.WriteURL != url {
-				t.Errorf("URL = %q, WriteURL = %q; want %q, %q", database.URL, database.WriteURL, tt.want, url)
+			if database.URL != tt.want || database.MigrateURL != tt.want || database.WriteURL != url {
+				t.Errorf("URL = %q, MigrateURL = %q, WriteURL = %q; want %q, %q, %q", database.URL, database.MigrateURL, database.WriteURL, tt.want, tt.want, url)
 			}
 		})
 	}
