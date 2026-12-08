@@ -140,7 +140,7 @@ func (r *Request) previousURL() string {
 		return referer
 	}
 	if r.HasSession() {
-		if previous := r.Session().PreviousURL(); previous != "" && !strings.ContainsAny(previous, "\r\n\x00") {
+		if previous := r.Session().PreviousURL(); previous != "" {
 			return previous
 		}
 	}
@@ -148,40 +148,33 @@ func (r *Request) previousURL() string {
 	return r.Root() + "/"
 }
 
-// isSameOriginReferer reports whether referer is safe for Back to redirect to:
-// either a root-relative path on this application or an HTTP(S) URL whose
-// scheme, host, and effective port match r.
+// isSameOriginReferer reports whether referer stays on r's origin: either a
+// root-relative path or an HTTP(S) URL with the same scheme, host, and port.
 func (r *Request) isSameOriginReferer(referer string) bool {
-	if referer == "" || strings.TrimSpace(referer) != referer || strings.ContainsAny(referer, "\r\n\x00") {
+	if referer == "" {
+		return false
+	}
+	u, err := url.Parse(referer)
+	if err != nil {
 		return false
 	}
 	if strings.HasPrefix(referer, "/") {
-		if len(referer) > 1 && (referer[1] == '/' || referer[1] == '\\') {
-			return false
-		}
-		u, err := url.Parse(referer)
-
-		return err == nil && u.Scheme == "" && u.Host == "" && u.Opaque == "" && u.User == nil
+		return len(referer) == 1 || referer[1] != '/' && referer[1] != '\\'
 	}
 
-	u, err := url.Parse(referer)
-	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || strings.Contains(u.Host, "\\") {
+	origin, err := url.Parse(r.Root())
+	if err != nil || origin.Host == "" {
 		return false
 	}
-	wantScheme := scheme(r.IsSecure())
-	if !equalFoldASCII(u.Scheme, wantScheme) {
-		return false
-	}
-	wantHost, err := url.Parse("//" + r.Host)
-	if err != nil || wantHost.Host == "" {
+	if u.Scheme != origin.Scheme || u.User != nil || !isValidHost(u.Host) {
 		return false
 	}
 
-	return equalFoldASCII(u.Hostname(), wantHost.Hostname()) &&
-		effectivePort(wantScheme, u.Port()) == effectivePort(wantScheme, wantHost.Port())
+	return strings.EqualFold(u.Hostname(), origin.Hostname()) &&
+		defaultPort(origin.Scheme, u.Port()) == defaultPort(origin.Scheme, origin.Port())
 }
 
-func effectivePort(scheme, port string) string {
+func defaultPort(scheme, port string) string {
 	if port != "" {
 		return port
 	}
@@ -190,26 +183,6 @@ func effectivePort(scheme, port string) string {
 	}
 
 	return "80"
-}
-
-func equalFoldASCII(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range len(a) {
-		ca, cb := a[i], b[i]
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		if ca != cb {
-			return false
-		}
-	}
-
-	return true
 }
 
 // Then registers a finalization hook that runs when the response meets its

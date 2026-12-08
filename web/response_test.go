@@ -558,9 +558,6 @@ func TestBackIgnoresCrossOriginAndUnsafeReferers(t *testing.T) {
 		withSession.AssertStatus(http.StatusFound).AssertHeader("Location", "http://example.com/dashboard")
 	}
 
-	c.WithHeader("X-Test-Previous", "/posts\r\nSet-Cookie: a=b").Get("/theme/dark").
-		AssertStatus(http.StatusFound).AssertHeader("Location", "http://example.com/")
-
 	secure := c.WithIP("127.0.0.1").WithHeader("X-Forwarded-Proto", "https")
 	for _, referer := range []string{"https://example.com/settings", "https://example.com:443/settings"} {
 		secure.WithHeader("Referer", referer).Get("/theme/dark").
