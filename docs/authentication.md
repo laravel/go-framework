@@ -75,15 +75,9 @@ func (u User) AuthRememberToken() string {
 
 	return *u.RememberToken
 }
-
-func (u User) WithAuthRememberToken(token string) User {
-	u.RememberToken = &token
-
-	return u
-}
 ```
 
-The methods have value receivers, so `User` itself implements the interface. `WithAuthRememberToken` returns a changed copy of the user instead of changing it in place. The compiler checks the methods wherever authentication logs in your user type, such as `auth.Session[models.User]`, `auth.Via`, `auth.Login`, and `laravel.Users`, so a missing method or a pointer receiver stops the build rather than the first login.
+The methods have value receivers, so `User` itself implements the interface. The compiler checks the methods wherever authentication logs in your user type, such as `auth.Session[models.User]`, `auth.Via`, `auth.Login`, and `laravel.Users`, so a missing method or a pointer receiver stops the build rather than the first login.
 
 The `json:"-"` tags keep the password hash and the remember token out of every page and JSON response that holds a user, so keep them when you add fields of your own.
 

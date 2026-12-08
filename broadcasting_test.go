@@ -59,12 +59,6 @@ func (c channelUser) AuthPassword() string { return c.Password }
 
 func (c channelUser) AuthRememberToken() string { return c.RememberToken }
 
-func (c channelUser) WithAuthRememberToken(token string) channelUser {
-	c.RememberToken = token
-
-	return c
-}
-
 func channelsApp(t *testing.T, cfg *config.Config, channels func(channel *routing.Channels)) *laraveltest.Client {
 	t.Helper()
 

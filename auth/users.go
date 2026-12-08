@@ -20,7 +20,7 @@ import (
 // Find and FindForLogin must return nil, nil when no user matches. Every
 // method receives the request context so queries run against the application's
 // database.
-type Users[U any] interface {
+type Users[U Authenticatable] interface {
 	// Find returns the user with the given string ID, or nil, nil if none
 	// matches. [Session] calls Find on every request using the ID stored in
 	// the session or remember cookie, so omitting a user signs them out.
@@ -32,8 +32,7 @@ type Users[U any] interface {
 	// UpdatePassword persists the bcrypt hash for user and updates the field
 	// on user.
 	UpdatePassword(ctx context.Context, user *U, hash string) error
-	// UpdateRememberToken persists the remember token for user and updates
-	// the field on user.
+	// UpdateRememberToken persists the remember token for user in storage.
 	UpdateRememberToken(ctx context.Context, user *U, token string) error
 }
 
@@ -60,7 +59,7 @@ type EmailVerifier[U any] interface {
 //		user, err := model.Query[models.User]().WhereNull("suspended_at").Find(ctx, id)
 //		return auth.Found(&user, err)
 //	}
-type ModelUsers[U Authenticatable[U]] struct {
+type ModelUsers[U Authenticatable] struct {
 	// Username is the column queried by [ModelUsers.FindForLogin]. An empty
 	// string defaults to "email".
 	Username string
@@ -98,7 +97,6 @@ func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token s
 	if _, err := model.Query[U]().Where("id", "=", (*user).AuthIdentifier()).Update(ctx, values); err != nil {
 		return err
 	}
-	*user = (*user).WithAuthRememberToken(token)
 
 	return nil
 }
@@ -136,15 +134,7 @@ func Found[U any](user *U, err error) (*U, error) {
 //		}
 //		return *u.RememberToken
 //	}
-//
-//	func (u User) WithAuthRememberToken(token string) User {
-//		u.RememberToken = &token
-//		return u
-//	}
-//
-// The type parameter is the user type itself, so WithAuthRememberToken returns
-// a changed copy instead of changing the user in place.
-type Authenticatable[U any] interface {
+type Authenticatable interface {
 	// AuthIdentifier returns the user's ID as text, as a route parameter
 	// holds it. [Users.Find] receives it back, and [ModelUsers] matches it
 	// against the id column, so return the primary key unless your own
@@ -157,9 +147,6 @@ type Authenticatable[U any] interface {
 	// AuthRememberToken returns the user's remember token, or "" if they
 	// have none.
 	AuthRememberToken() string
-	// WithAuthRememberToken returns a copy of the user with token as their
-	// remember token.
-	WithAuthRememberToken(token string) U
 }
 
 // MustVerifyEmail is an [Authenticatable] user type whose email address can be
@@ -167,8 +154,8 @@ type Authenticatable[U any] interface {
 //
 //	func (u User) HasVerifiedEmail() bool       { return u.EmailVerifiedAt != nil }
 //	func (u User) EmailForVerification() string { return u.Email }
-type MustVerifyEmail[U any] interface {
-	Authenticatable[U]
+type MustVerifyEmail interface {
+	Authenticatable
 	// HasVerifiedEmail reports whether the user verified their email
 	// address.
 	HasVerifiedEmail() bool

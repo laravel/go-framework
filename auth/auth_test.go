@@ -61,12 +61,6 @@ func (u User) AuthRememberToken() string {
 	return *u.RememberToken
 }
 
-func (u User) WithAuthRememberToken(token string) User {
-	u.RememberToken = &token
-
-	return u
-}
-
 func (u User) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
 
 func (u User) EmailForVerification() string { return u.Email }
@@ -759,8 +753,6 @@ func (a Admin) AuthIdentifier() string { return fmt.Sprint(a.ID) }
 func (a Admin) AuthPassword() string { return "" }
 
 func (a Admin) AuthRememberToken() string { return "" }
-
-func (a Admin) WithAuthRememberToken(string) Admin { return a }
 
 func TestRequiringAVerifiedEmailNamesTheMethodsAUserTypeLacks(t *testing.T) {
 	// Admin can log in, but has no way to report a verified email.

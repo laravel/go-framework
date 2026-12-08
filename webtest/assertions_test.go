@@ -344,12 +344,6 @@ func (m member) AuthPassword() string { return m.Password }
 
 func (m member) AuthRememberToken() string { return m.RememberToken }
 
-func (m member) WithAuthRememberToken(token string) member {
-	m.RememberToken = token
-
-	return m
-}
-
 // members finds the one member, Taylor.
 type members struct{}
 

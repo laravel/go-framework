@@ -27,7 +27,7 @@ var ErrInvalidVerificationLink error = &web.Error{Status: http.StatusForbidden, 
 // "verification.verify". That route must declare {id} and {hash} parameters
 // holding the user's ID and a hash of their email address, so changing the
 // email invalidates existing links.
-func VerificationLink[U MustVerifyEmail[U]](r *web.Request, user *U) (string, error) {
+func VerificationLink[U MustVerifyEmail](r *web.Request, user *U) (string, error) {
 	return urls.TemporarySignedRoute(r, "verification.verify", verificationLifetime, "id", (*user).AuthIdentifier(), "hash", emailHash((*user).EmailForVerification()))
 }
 
@@ -38,7 +38,7 @@ func VerificationLink[U MustVerifyEmail[U]](r *web.Request, user *U) (string, er
 //
 // Queuing lets a background worker send the email without blocking the HTTP
 // request. To send a custom mailable, use [SendVerificationLinkWith].
-func SendVerificationLink[U MustVerifyEmail[U], P interface {
+func SendVerificationLink[U MustVerifyEmail, P interface {
 	*U
 	mail.Recipient
 }](r *web.Request, user P) error {
@@ -53,7 +53,7 @@ func SendVerificationLink[U MustVerifyEmail[U], P interface {
 //	err := auth.SendVerificationLinkWith(r, user, func(ctx context.Context, user *models.User, link string) error {
 //		return mail.To(user).Send(ctx, mails.VerifyEmail{Link: link})
 //	})
-func SendVerificationLinkWith[U MustVerifyEmail[U]](r *web.Request, user *U, send func(ctx context.Context, user *U, link string) error) error {
+func SendVerificationLinkWith[U MustVerifyEmail](r *web.Request, user *U, send func(ctx context.Context, user *U, link string) error) error {
 	if (*user).HasVerifiedEmail() {
 		return nil
 	}
@@ -99,7 +99,7 @@ type linkEmail struct {
 // The application's [Users] provider for U must implement [EmailVerifier], as
 // [ModelUsers] does. VerifyEmail panics if r has no authentication guard for
 // type U.
-func VerifyEmail[U MustVerifyEmail[U]](r *web.Request) (*U, error) {
+func VerifyEmail[U MustVerifyEmail](r *web.Request) (*U, error) {
 	ctx := r.Context()
 	g := guardOf[U](ctx)
 	user := g.currentUser()

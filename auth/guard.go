@@ -54,7 +54,7 @@ const (
 // Session loads the authenticated user before the handler runs so subsequent
 // reads with [User] or r.User cannot fail. Any database error during loading
 // fails the request immediately.
-type Session[U Authenticatable[U]] struct {
+type Session[U Authenticatable] struct {
 	// Username is the login identifier field used for failed [Attempt]
 	// validation errors and as the default [ModelUsers] lookup column. An empty
 	// string defaults to "email".
@@ -128,7 +128,7 @@ func Attempt(r *web.Request, login, password string, remember bool) error {
 // sign-in flows. Validate upgrades outdated password hashes and works on both
 // session and stateless routes using the application's configured [Users]
 // provider.
-func Validate[U Authenticatable[U]](r *web.Request, login, password string) (*U, error) {
+func Validate[U Authenticatable](r *web.Request, login, password string) (*U, error) {
 	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
 		return g.accounts.validate(r.Context(), login, password)
 	}
@@ -141,7 +141,7 @@ func Validate[U Authenticatable[U]](r *web.Request, login, password string) (*U,
 // remember is true, Login also issues a remember cookie. It returns an error
 // on routes without [Session], and panics if r has no authentication guard for
 // type U.
-func Login[U Authenticatable[U]](r *web.Request, user *U, remember bool) error {
+func Login[U Authenticatable](r *web.Request, user *U, remember bool) error {
 	return guardOf[U](r.Context()).login(r.Context(), user, remember)
 }
 
@@ -175,7 +175,7 @@ func UpdatePassword(r *web.Request, password string) error {
 
 // accounts finds and updates users of type U, and signs and hashes for
 // them.
-type accounts[U Authenticatable[U]] struct {
+type accounts[U Authenticatable] struct {
 	users Users[U]
 	// signer signs password fingerprints and reset tokens.
 	signer signer
@@ -184,7 +184,7 @@ type accounts[U Authenticatable[U]] struct {
 
 // usersOf returns the application's Users for U, or else ModelUsers that
 // finds users by the username column.
-func usersOf[U Authenticatable[U]](ctx context.Context, username string) Users[U] {
+func usersOf[U Authenticatable](ctx context.Context, username string) Users[U] {
 	if app, ok := scope.Find[interface {
 		Users(user reflect.Type) (any, bool)
 	}](ctx); ok {
@@ -200,7 +200,7 @@ func usersOf[U Authenticatable[U]](ctx context.Context, username string) Users[U
 // verification use: those of the request's auth.Session, or else the
 // application's Users with its keys and hasher, on routes that auth.Via
 // authenticates or that have no authentication.
-func accountsOf[U Authenticatable[U]](r *web.Request) (accounts[U], error) {
+func accountsOf[U Authenticatable](r *web.Request) (accounts[U], error) {
 	if g, ok := authguard.Find(r).(*guard[U]); ok && g.session != nil {
 		return g.accounts, nil
 	}
@@ -208,7 +208,7 @@ func accountsOf[U Authenticatable[U]](r *web.Request) (accounts[U], error) {
 	return newAccounts[U](r, "email")
 }
 
-func newAccounts[U Authenticatable[U]](r *web.Request, username string) (accounts[U], error) {
+func newAccounts[U Authenticatable](r *web.Request, username string) (accounts[U], error) {
 	encrypter, err := crypt.From(r)
 	if err != nil {
 		return accounts[U]{}, err
@@ -255,7 +255,7 @@ type remembered struct {
 }
 
 // guard is one request's authentication for users of type U.
-type guard[U Authenticatable[U]] struct {
+type guard[U Authenticatable] struct {
 	// accounts is the zero value on a guard that auth.Via or WithUser made.
 	accounts[U]
 	username string
@@ -472,9 +472,9 @@ func (g *guard[U]) emailVerified() (verified, loggedIn bool) {
 		return false, false
 	}
 
-	verifiable, ok := any(*user).(MustVerifyEmail[U])
+	verifiable, ok := any(*user).(MustVerifyEmail)
 	if !ok {
-		panic(fmt.Sprintf("auth: RequireVerifiedEmail reads whether %s verified their email, but %[1]s doesn't implement auth.MustVerifyEmail: add HasVerifiedEmail and EmailForVerification methods", typeName[U]()))
+		panic(fmt.Sprintf("auth: RequireVerifiedEmail reads whether %s verified their email, but %[1]s doesn't implement auth.MustVerifyEmail: add HasVerifiedEmail and EmailForVerification methods with value receivers", typeName[U]()))
 	}
 
 	return verifiable.HasVerifiedEmail(), true

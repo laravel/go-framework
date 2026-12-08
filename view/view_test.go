@@ -72,8 +72,6 @@ func (v viewUser) AuthPassword() string { return "" }
 
 func (v viewUser) AuthRememberToken() string { return "" }
 
-func (v viewUser) WithAuthRememberToken(string) viewUser { return v }
-
 func (u *viewUser) FeatureScope() string { return feature.KeyOf("User", u.ID) }
 
 type viewTeam struct {

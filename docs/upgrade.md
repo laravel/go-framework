@@ -59,13 +59,11 @@ func (u User) AuthRememberToken() string {
 
 	return *u.RememberToken
 }
+```
 
-func (u User) WithAuthRememberToken(token string) User {
-	u.RememberToken = &token
+If your application uses email verification, also implement `auth.MustVerifyEmail` on `User`:
 
-	return u
-}
-
+```go
 func (u User) HasVerifiedEmail() bool {
 	return u.EmailVerifiedAt != nil
 }

@@ -56,8 +56,6 @@ func (t teller) AuthPassword() string { return "" }
 
 func (t teller) AuthRememberToken() string { return "" }
 
-func (t teller) WithAuthRememberToken(string) teller { return t }
-
 // as names the user that ctx logs in, or "nobody".
 func as(ctx context.Context) string {
 	if auth.ID(ctx) == "" {

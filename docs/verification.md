@@ -19,7 +19,7 @@ Before you start, set up [authentication](authentication.md), so users can log i
 <a name="setting-up-verification"></a>
 ## Setting up verification
 
-Your `User` model implements `auth.MustVerifyEmail`, on top of [`auth.Authenticatable`](authentication.md#your-user-type). `HasVerifiedEmail` reports whether the user verified, and `EmailForVerification` returns the address to verify. Laravel sets the `email_verified_at` column when the user verifies. New applications already have the fields and both methods on `User`, in `models/user.go`, and their `users` migration creates the nullable `email_verified_at` column:
+To enable email verification, implement `auth.MustVerifyEmail` on your `User` model on top of [`auth.Authenticatable`](authentication.md#your-user-type). `HasVerifiedEmail` reports whether the user has verified their address, and `EmailForVerification` returns the address to verify. New applications already include the `Email` and `EmailVerifiedAt` fields on `User` in `models/user.go` and create the nullable `email_verified_at` column in the `users` migration, so add both methods with value receivers to `models/user.go`:
 
 ```go
 package models

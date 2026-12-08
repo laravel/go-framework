@@ -726,12 +726,6 @@ func (a authFlagUser) AuthPassword() string { return a.Password }
 
 func (a authFlagUser) AuthRememberToken() string { return a.RememberToken }
 
-func (a authFlagUser) WithAuthRememberToken(token string) authFlagUser {
-	a.RememberToken = token
-
-	return a
-}
-
 func (u *authFlagUser) AuthID() string       { return strconv.FormatInt(u.ID, 10) }
 func (u *authFlagUser) FeatureScope() string { return feature.KeyOf("User", u.ID) }
 

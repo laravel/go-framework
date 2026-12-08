@@ -49,12 +49,6 @@ func (m Member) AuthPassword() string { return m.Password }
 
 func (m Member) AuthRememberToken() string { return m.RememberToken }
 
-func (m Member) WithAuthRememberToken(token string) Member {
-	m.RememberToken = token
-
-	return m
-}
-
 // UserKey is the context key under which a middleware shares the user.
 type UserKey struct{}
 

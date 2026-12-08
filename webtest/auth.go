@@ -24,7 +24,7 @@ func (res *Response) AssertAuthenticated() *Response {
 // user ID stored in the session, and returns res for chaining:
 //
 //	client.Post("/login", form).AssertAuthenticatedAs(&user)
-func (res *Response) AssertAuthenticatedAs[U auth.Authenticatable[U]](user *U) *Response {
+func (res *Response) AssertAuthenticatedAs[U auth.Authenticatable](user *U) *Response {
 	res.t.Helper()
 
 	want := (*user).AuthIdentifier()

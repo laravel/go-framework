@@ -68,10 +68,10 @@ type current interface {
 // User panics if ctx has no authentication guard or if the guard authenticates
 // a different user type than U.
 func User[U any](ctx context.Context) *U {
-	logged := currentFor[U](ctx).User()
-	user, ok := logged.(*U)
+	c := currentFor[U](ctx)
+	user, ok := c.User().(*U)
 	if !ok {
-		panic(fmt.Sprintf("auth: this route's authentication logs in %s, not %s", reflect.TypeOf(logged).Elem(), typeName[U]()))
+		panic(fmt.Sprintf("auth: this route's authentication logs in %s, not %s", c.userType(), typeName[U]()))
 	}
 
 	return user
@@ -136,11 +136,11 @@ func (unauthenticated) Respond(r *web.Request) *web.Response {
 // guardOf returns the request's guard for users of type U. It panics when
 // there is none, or when it logs in users of another type, since either is
 // a mistake in the program.
-func guardOf[U Authenticatable[U]](ctx context.Context) *guard[U] {
+func guardOf[U Authenticatable](ctx context.Context) *guard[U] {
 	c := currentFor[U](ctx)
 	g, ok := c.(*guard[U])
 	if !ok {
-		panic(fmt.Sprintf("auth: this route's authentication logs in %s, not %s", reflect.TypeOf(c.User()).Elem(), typeName[U]()))
+		panic(fmt.Sprintf("auth: this route's authentication logs in %s, not %s", c.userType(), typeName[U]()))
 	}
 
 	return g
@@ -185,11 +185,11 @@ func find(ctx context.Context) (current, bool) {
 //
 // Test helpers such as laraveltest's ActingAs also use WithUser to send
 // requests as a specific user.
-func WithUser[U Authenticatable[U]](ctx context.Context, user *U) context.Context {
+func WithUser[U Authenticatable](ctx context.Context, user *U) context.Context {
 	return authguard.With(ctx, &guard[U]{user: user, acting: true})
 }
 
-func actingAs[U Authenticatable[U]](ctx context.Context) (*U, bool) {
+func actingAs[U Authenticatable](ctx context.Context) (*U, bool) {
 	g, ok := authguard.Find(ctx).(*guard[U])
 	if !ok || !g.acting {
 		return nil, false
