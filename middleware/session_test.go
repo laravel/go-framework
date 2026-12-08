@@ -228,19 +228,15 @@ func TestADestroyedSessionIDIsNotResurrected(t *testing.T) {
 			kernel := newKernel(settings(), handler, router.Lookup)
 			browser := func() *webtest.Client { return webtest.New(t, kernel) }
 
-			// Sign in / populate cart, capture the encrypted cookie and server-side ID.
 			first := browser().Post("/cart", url.Values{"items": {"3"}})
 			oldCookie := first.Cookie("laravel_session").Value
 			oldID := first.Request.Session().ID()
 
-			// Regenerating destroys oldID in the store.
 			regen := browser().WithCookie("laravel_session", oldCookie).Post("/login", nil)
 			if regen.Request.Session().ID() == oldID {
 				t.Fatal("Regenerate kept the old session ID")
 			}
 
-			// Replaying the old encrypted cookie must start empty with a fresh ID
-			// and must not recreate oldID in the store.
 			replayed := browser().WithCookie("laravel_session", oldCookie).Get("/cart").AssertSee("items= ")
 			if replayed.Request.Session().ID() == oldID {
 				t.Errorf("replaying a destroyed session cookie reused ID %q", oldID)
@@ -266,8 +262,7 @@ func TestAnExpiredStoredSessionGetsAFreshID(t *testing.T) {
 			store := makeStore(t)
 			cfg := settings()
 			cfg.Session.Encrypt = true
-			// Disable GC so the expired entry stays in the store; the next
-			// request must still mint a fresh ID rather than renewing oldID.
+			// Keep the expired entry in the store.
 			cfg.Session.Lottery = lottery.Odds(0, 1)
 
 			client := serve(t, cfg, carts(middleware.EncryptCookies{}, middleware.StartSession{Store: store})).WithoutRedirects()
@@ -276,7 +271,6 @@ func TestAnExpiredStoredSessionGetsAFreshID(t *testing.T) {
 			oldID := first.Request.Session().ID()
 			oldCookie := first.Cookie("laravel_session").Value
 
-			// Advance past the 1-hour session lifetime.
 			clock := scope.ClockOf(first.Request, "test")
 			clock.StopAt(time.Now().Add(2 * time.Hour))
 
