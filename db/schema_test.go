@@ -689,6 +689,9 @@ func TestSchemaInspectionReadsTablesColumnsIndexesAndForeignKeys(t *testing.T) {
 		if !columns[0].AutoIncrement || columns[1].AutoIncrement || columns[1].Nullable || !columns[3].Nullable || !columns[4].Nullable {
 			t.Errorf("columns are %+v, want only id auto-incrementing and the morphs nullable", columns)
 		}
+		if columns[3].Default != nil || columns[4].Default != nil {
+			t.Error("the morphs have defaults, want none")
+		}
 		if conn.Dialect() != db.SQLite && columns[1].Comment != "Where invitations go" {
 			t.Errorf("email's comment is %q, want the one the blueprint gave it", columns[1].Comment)
 		}
