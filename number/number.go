@@ -43,6 +43,15 @@ func Format[N Number](n N, decimals ...int) string {
 		places = decimals[0]
 	}
 	if reflect.ValueOf(n).CanFloat() {
+		// Round n's exact decimal value, since scaling a large n by 10^places
+		// loses its last digits. A float64 needs at most 53-exp decimal places.
+		if places >= 0 {
+			_, exp := math.Frexp(float64(n))
+			exact := strconv.FormatFloat(float64(n), 'f', max(53-exp, 0), 64)
+			if decimal, err := numeric.Parse(exact); err == nil {
+				return grouped(decimal.Round(places).String())
+			}
+		}
 		return grouped(strconv.FormatFloat(round(float64(n), places), 'f', places, 64))
 	}
 	sign, magnitude := signMagnitude(n)

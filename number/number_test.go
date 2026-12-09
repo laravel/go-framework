@@ -19,6 +19,8 @@ func TestNumbers(t *testing.T) {
 		{"Format keeps every signed digit", number.Format(int64(-9007199254740993), 2), "-9,007,199,254,740,993.00"},
 		{"Format keeps every unsigned digit", number.Format(^uint64(0)), "18,446,744,073,709,551,615"},
 		{"Format rounds to tens beyond uint64", number.Format(^uint64(0), -1), "18,446,744,073,709,551,620"},
+		{"Format keeps a large float's cents", number.Format(123456789012345.67, 2), "123,456,789,012,345.67"},
+		{"Format rounds an exact float half away from zero", number.Format(-0.125, 2), "-0.13"},
 		{"Format drops the sign of what rounds to zero", number.Format(-0.004, 2), "0.00"},
 		{"Currency drops the sign of what rounds to zero", number.Currency(-0.004, "USD"), "$0.00"},
 		{"Currency with a sign", number.Currency(1999.5, "USD"), "$1,999.50"},
