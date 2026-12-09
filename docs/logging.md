@@ -315,13 +315,15 @@ A [package](packages.md) may also add a handler with `app.LogHandler` in its `Re
 <a name="sentry"></a>
 ### Sentry
 
-[Sentry](https://sentry.io) collects your application's errors as issues that alert your team, and keeps your log lines alongside them. To send both, add Sentry's Go SDK, its `slog` handler, and its OpenTelemetry module to your application:
+To send errors and logs to [Sentry](https://sentry.io), add Sentry's Go SDK, its `slog` handler, and its OpenTelemetry module to your application:
 
 ```shell
-go get github.com/getsentry/sentry-go github.com/getsentry/sentry-go/slog github.com/getsentry/sentry-go/otel
+go get github.com/getsentry/sentry-go \
+    github.com/getsentry/sentry-go/slog \
+    github.com/getsentry/sentry-go/otel
 ```
 
-Then initialize Sentry and register its handler with the `LogHandler` option in `bootstrap/app.go`:
+Then initialize Sentry and register its `slog` handler with `LogHandler` in `bootstrap/app.go`:
 
 ```go
 package bootstrap
@@ -337,12 +339,14 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/log"
 	"go.laravel.com/web"
 )
 
 func Options() laravel.Options {
 	return laravel.Options{
 		LogHandler: errorTracking,
+		Errors:     web.Errors{Report: reportError},
 
 		// ...
 	}
@@ -372,24 +376,11 @@ func errorTracking(next slog.Handler, env *config.Env) (slog.Handler, error) {
 }
 ```
 
-Initialize Sentry in `LogHandler` rather than in `services.New`. Laravel builds your logger before your services, and Sentry's handler sends through the client that exists when the handler is made. The function receives your `.env` file's values, so `SENTRY_DSN` is read from there. When `SENTRY_DSN` is empty (in development and tests, for example), Sentry sends nothing, and a `SENTRY_DSN` that isn't valid stops your application from starting.
+Initialize Sentry in `LogHandler` rather than `services.New`, because Laravel builds your logger before your services. When `SENTRY_DSN` is empty (in development and tests, for example), Sentry sends nothing. Wrapping Sentry's `slog` handler with `web.LogHandler` attaches the request ID, command, job, or task, and any [context values](#adding-context) to each log line.
 
-Sentry's `slog` handler sends each line at the levels in `LogLevel` to Sentry's logs. It doesn't open issues, so a failure that Laravel logs appears in Sentry as a log line, not as an issue that alerts your team. Wrapping Sentry's handler with `web.LogHandler` gives each line the request ID, the job or task, and the [values you added to the request context](#adding-context).
-
-To open a Sentry issue for each server error, send the error from your [report hook](errors.md#reporting-errors). Laravel calls the hook with each server error that a request, `r.Report`, or `laravel.Report` reports, and with the error that fails a command, a queued job, or a scheduled task. This hook tags the error with the request's ID and the values you added to the request's context:
+Sentry's `slog` handler only records log lines and does not open issues. To open a Sentry issue for each reported failure, forward errors from the [report hook](errors.md#reporting-errors) wired above:
 
 ```go
-package bootstrap
-
-import (
-	"context"
-
-	"github.com/getsentry/sentry-go"
-
-	"go.laravel.com/log"
-	"go.laravel.com/web"
-)
-
 func reportError(ctx context.Context, err error) {
 	hub := sentry.CurrentHub()
 
@@ -406,4 +397,4 @@ func reportError(ctx context.Context, err error) {
 }
 ```
 
-Then set the hook in `bootstrap/app.go` with `Errors: web.Errors{Report: reportError}`. Passing `ctx` in the `EventHint` lets the OpenTelemetry integration you added in `errorTracking` link each issue to the trace of the request, command, or job that failed, so you can open the trace from the issue when you [export traces](tracing.md). The sync transport sends each issue before the hook returns, so an error isn't lost when a deploy stops the server right after it. To export traces to Sentry too, check out the tracing guide's section on [Sentry](tracing.md#sentry).
+Passing `ctx` in `EventHint` lets the OpenTelemetry integration link each issue to the trace of the failing request, command, or job when you [export traces to Sentry](tracing.md#sentry). Using `NewHTTPSyncTransport` ensures each issue finishes sending before the hook returns, so errors aren't dropped during a shutdown or deploy.

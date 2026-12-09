@@ -442,7 +442,7 @@ func reportError(ctx context.Context, err error) {
 }
 ```
 
-If you'd like to send failures to Sentry, check out the logging guide's section on [Sentry](logging.md#sentry), which opens a Sentry issue for each failure from this function.
+To send failures to Sentry, check out the logging guide's section on [Sentry](logging.md#sentry) for a complete `Report` hook example.
 
 A Go error carries no stack trace. To help you find where a failure happened, Laravel adds a `location` field to the log line, holding the file and line where a handler or middleware called `web.Fail`, `web.Abort`, or `web.Abortf`. Every reported error also records its Go `type`:
 
