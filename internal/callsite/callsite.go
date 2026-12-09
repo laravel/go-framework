@@ -7,9 +7,56 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+// maxCallers is the most frames that [Callers] records.
+const maxCallers = 32
+
+// Callers returns the program counters of the calling goroutine's stack,
+// starting skip frames above the function that calls Callers, and then at
+// the first frame outside the framework, so the stack starts where the
+// application called it. A stack that never leaves the framework is kept
+// whole. Callers records the counters without resolving the rest, so a
+// failure pays for its file names and lines only when it's reported.
+func Callers(skip int) []uintptr {
+	var pcs [maxCallers]uintptr
+
+	// Skip runtime.Callers and Callers...
+	stack := pcs[:runtime.Callers(skip+2, pcs[:])]
+	for i := range stack {
+		if frame, _ := runtime.CallersFrames(stack[i : i+1]).Next(); !inFramework(frame.Function) {
+			stack = stack[i:]
+
+			break
+		}
+	}
+
+	return slices.Clone(stack)
+}
+
+// inFramework reports whether fn, a function's full name such as
+// go.laravel.com/db.(*DB).Exec, belongs to one of the framework's packages
+// other than a test package.
+func inFramework(fn string) bool {
+	rest, ok := strings.CutPrefix(fn, "go.laravel.com")
+	if !ok || rest == "" || (rest[0] != '.' && rest[0] != '/') {
+		return false
+	}
+	if rest[0] == '.' {
+		return true
+	}
+
+	// The package's name ends at the first dot after its last slash.
+	pkg := rest
+	if dot := strings.IndexByte(pkg[strings.LastIndexByte(pkg, '/'):], '.'); dot >= 0 {
+		pkg = pkg[:strings.LastIndexByte(pkg, '/')+dot]
+	}
+
+	return !strings.HasSuffix(pkg, "_test")
+}
 
 // Stack returns the recovering goroutine's stack from the frame that
 // panicked. Call it in the deferred function that recovers.

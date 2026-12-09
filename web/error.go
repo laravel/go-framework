@@ -402,6 +402,10 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
 	at := location(caller)
+	if stack := StackOf(err); stack != nil {
+		// Where the failure happened beats where a handler failed with it.
+		at = cmp.Or(location(k.applicationCaller(stack)), at)
+	}
 	panicked, isPanic := errors.AsType[*PanicError](err)
 	if isPanic {
 		at = cmp.Or(at, callsite.Location(panicked.Stack))
@@ -420,6 +424,36 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 	if k.Errors.Report != nil {
 		k.Errors.Report(ctx, err)
 	}
+}
+
+// StackOf returns the program counters that the innermost error in err's
+// chain recorded where it happened, such as a [*db.QueryError]'s, or nil when
+// no error in the chain recorded one. An error records its stack with a
+// StackTrace() []uintptr method, which error trackers such as Sentry also
+// read.
+func StackOf(err error) []uintptr {
+	var stack []uintptr
+	for err != nil {
+		if withStack, ok := err.(interface{ StackTrace() []uintptr }); ok {
+			if pcs := withStack.StackTrace(); len(pcs) > 0 {
+				stack = pcs
+			}
+		}
+		switch wrapped := err.(type) {
+		case interface{ Unwrap() error }:
+			err = wrapped.Unwrap()
+		case interface{ Unwrap() []error }:
+			if joined := wrapped.Unwrap(); len(joined) > 0 {
+				err = joined[0]
+			} else {
+				err = nil
+			}
+		default:
+			err = nil
+		}
+	}
+
+	return stack
 }
 
 // withoutLocation returns slog's key-value pairs and attributes in attrs
