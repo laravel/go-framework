@@ -17,7 +17,7 @@ func TestWhereBelongsToKeepsTheParentsModels(t *testing.T) {
 		b := related(t, conn)
 		ctx := conn.Context(t.Context())
 
-		articles, err := model.Query[Article]().WhereBelongsTo("user", &b.abigail).Get(ctx)
+		articles, err := model.Query[Article]().WhereBelongsTo(&b.abigail, "user").Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -26,12 +26,28 @@ func TestWhereBelongsToKeepsTheParentsModels(t *testing.T) {
 		}
 
 		// A belongs_to with an owner key compares with that column.
-		authored, err := model.Query[Article]().WhereBelongsTo("author", &b.abigail).OrWhereBelongsTo("author", &b.nuno).Get(ctx)
+		authored, err := model.Query[Article]().WhereBelongsTo(&b.abigail, "author").OrWhereBelongsTo(&b.nuno, "author").Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if diff := cmp.Diff([]string{"Second"}, names(authored, articleTitle)); diff != "" {
 			t.Errorf("the articles authored by Abigail or Nuno differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestWhereBelongsToInfersTheRelationshipFromTheParent(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		b := related(t, conn)
+		ctx := conn.Context(t.Context())
+
+		// Comment has one belongs_to relationship to User, so it needs no name.
+		comments, err := model.Query[Comment]().WhereBelongsTo(&b.nuno).OrWhereBelongsTo(&b.abigail).Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Nice", "Spam"}, names(comments, commentBody)); diff != "" {
+			t.Errorf("the comments by Nuno or Abigail differ (-want +got):\n%s", diff)
 		}
 	})
 }
@@ -42,14 +58,14 @@ func TestWhereBelongsToAMorphParentComparesItsType(t *testing.T) {
 		ctx := conn.Context(t.Context())
 
 		// Intro and the clip share an ID, so only the type tells them apart.
-		onIntro, err := model.Query[Remark]().WhereBelongsTo("commentable", &b.intro).Get(ctx)
+		onIntro, err := model.Query[Remark]().WhereBelongsTo(&b.intro, "commentable").Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if diff := cmp.Diff([]string{"First", "Second"}, names(onIntro, remarkBody)); diff != "" {
 			t.Errorf("the remarks on Intro differ (-want +got):\n%s", diff)
 		}
-		onClip, err := model.Query[Remark]().WhereBelongsTo("commentable", &b.clip).Get(ctx)
+		onClip, err := model.Query[Remark]().WhereBelongsTo(&b.clip, "commentable").Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,10 +77,10 @@ func TestWhereBelongsToAMorphParentComparesItsType(t *testing.T) {
 
 func TestWhereBelongsToPanicsOnTheWrongParent(t *testing.T) {
 	for name, call := range map[string]func(){
-		"another model":  func() { model.Query[Article]().WhereBelongsTo("user", &Tag{ID: 1}) },
-		"has_many":       func() { model.Query[User]().WhereBelongsTo("articles", &Article{ID: 1}) },
-		"not a pointer":  func() { model.Query[Article]().WhereBelongsTo("user", User{ID: 1}) },
-		"no morph model": func() { model.Query[Remark]().WhereBelongsTo("commentable", &Tag{ID: 1}) },
+		"another model":  func() { model.Query[Article]().WhereBelongsTo(&Tag{ID: 1}, "user") },
+		"has_many":       func() { model.Query[User]().WhereBelongsTo(&Article{ID: 1}, "articles") },
+		"not a pointer":  func() { model.Query[Article]().WhereBelongsTo(User{ID: 1}, "user") },
+		"no morph model": func() { model.Query[Remark]().WhereBelongsTo(&Tag{ID: 1}, "commentable") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
@@ -73,6 +89,39 @@ func TestWhereBelongsToPanicsOnTheWrongParent(t *testing.T) {
 				}
 			}()
 			call()
+		})
+	}
+}
+
+func TestWhereBelongsToPanicsWhenItCantInferTheRelationship(t *testing.T) {
+	for name, test := range map[string]struct {
+		call func()
+		want string
+	}{
+		"none": {
+			func() { model.Query[Comment]().WhereBelongsTo(&Tag{ID: 1}) },
+			"model: Comment has no belongs_to relationship to a model_test.Tag: add a field such as Tag *Tag `model:\"belongs_to\"`, or pass WhereBelongsTo the relationship's name",
+		},
+		"several": {
+			func() { model.Query[Article]().OrWhereBelongsTo(&User{ID: 1}) },
+			`model: Article has several belongs_to relationships to a model_test.User (user, editor, author), so pass OrWhereBelongsTo one of their names, as in OrWhereBelongsTo(&parent, "user")`,
+		},
+		"morph_to": {
+			func() { model.Query[Remark]().WhereBelongsTo(&Episode{ID: 1}) },
+			"model: Remark has no belongs_to relationship to a model_test.Episode: add a field such as Episode *Episode `model:\"belongs_to\"`, or pass WhereBelongsTo the relationship's name",
+		},
+		"two names": {
+			func() { model.Query[Article]().WhereBelongsTo(&User{ID: 1}, "user", "editor") },
+			`model: WhereBelongsTo takes at most one relationship name, not ["user" "editor"]`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != test.want {
+					t.Errorf("WhereBelongsTo panicked with %v, want %q", got, test.want)
+				}
+			}()
+			test.call()
 		})
 	}
 }
