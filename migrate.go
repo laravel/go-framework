@@ -191,15 +191,17 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 		return nil
 	}
 
-	statuses, err := db.Migrator{DB: target.conn, Migrations: s.app.migrations}.Status(ctx)
+	statuses, err := db.Migrator{DB: target.conn}.Status(ctx)
 	if err != nil {
 		return err
 	}
-	pending := map[string]bool{}
+	ran := make(map[string]bool, len(statuses))
 	for _, status := range statuses {
-		pending[status.Name] = status.Registered && status.Batch == 0
+		if status.Batch > 0 {
+			ran[status.Name] = true
+		}
 	}
-	pruned, err := s.app.pruneMigrations(pending)
+	pruned, err := s.app.pruneMigrations(ran)
 	if err != nil {
 		return err
 	}
@@ -208,16 +210,17 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-// pruneMigrations deletes the Go files of the migrations directory except
-// migrations.go, tests, and pending migrations with the files they may use,
-// and leaves only the pending migrations in All. It returns how many of the
-// deleted files were migrations.
-func (a *App) pruneMigrations(pending map[string]bool) (int, error) {
+// pruneMigrations deletes the migration files that ran on the dumped database,
+// removes them from All in migrations.go, and removes non-migration Go helper
+// files once no migrations remain. It returns how many migration files it
+// deleted.
+func (a *App) pruneMigrations(ran map[string]bool) (int, error) {
 	dir := filepath.Join(a.Config().App.BasePath, migrationsDir)
 	list := filepath.Join(dir, "migrations.go")
 	display := filepath.ToSlash(filepath.Join(migrationsDir, "migrations.go"))
 	source, err := os.ReadFile(list)
-	var emptied, kept []byte
+	var updated []byte
+	keptInAll := false
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -231,16 +234,23 @@ func (a *App) pruneMigrations(pending map[string]bool) (int, error) {
 		if all == nil {
 			return 0, fmt.Errorf("`%s` has no `All` list to empty", display)
 		}
+		var kept []byte
+		prunedFromAll := false
 		for _, entry := range all.Elts {
-			if pending[entryName(entry)] {
-				kept = fmt.Appendf(kept, "\n%s,", source[entry.Pos()-parsed.FileStart:entry.End()-parsed.FileStart])
+			if name := entryName(entry); name != "" && ran[name] {
+				prunedFromAll = true
+				continue
 			}
+			kept = fmt.Appendf(kept, "\n%s,", source[entry.Pos()-parsed.FileStart:entry.End()-parsed.FileStart])
+			keptInAll = true
 		}
-		if kept != nil {
-			kept = append(kept, '\n')
-		}
-		if emptied, err = format.Source(slices.Concat(source[:all.Lbrace-parsed.FileStart+1], kept, source[all.Rbrace-parsed.FileStart:])); err != nil {
-			return 0, fmt.Errorf("`%s` can't be formatted: %w", display, err)
+		if prunedFromAll {
+			if kept != nil {
+				kept = append(kept, '\n')
+			}
+			if updated, err = format.Source(slices.Concat(source[:all.Lbrace-parsed.FileStart+1], kept, source[all.Rbrace-parsed.FileStart:])); err != nil {
+				return 0, fmt.Errorf("`%s` can't be formatted: %w", display, err)
+			}
 		}
 	}
 
@@ -251,6 +261,10 @@ func (a *App) pruneMigrations(pending map[string]bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	keepHelpers := keptInAll || slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		name := entry.Name()
+		return !entry.IsDir() && !strings.HasSuffix(name, "_test.go") && migrationFile.MatchString(name) && !ran[strings.TrimSuffix(name, ".go")]
+	})
 	pruned := 0
 	for _, entry := range entries {
 		name := entry.Name()
@@ -258,7 +272,10 @@ func (a *App) pruneMigrations(pending map[string]bool) (int, error) {
 			continue
 		}
 		migration := migrationFile.MatchString(name)
-		if pending[strings.TrimSuffix(name, ".go")] || (!migration && kept != nil) {
+		if migration && !ran[strings.TrimSuffix(name, ".go")] {
+			continue
+		}
+		if !migration && keepHelpers {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
@@ -269,11 +286,11 @@ func (a *App) pruneMigrations(pending map[string]bool) (int, error) {
 		}
 	}
 
-	if emptied == nil {
+	if updated == nil {
 		return pruned, nil
 	}
 
-	return pruned, os.WriteFile(list, emptied, 0o644)
+	return pruned, os.WriteFile(list, updated, 0o644)
 }
 
 type makeMigrationCommand struct {
@@ -655,8 +672,12 @@ func findAll(file *ast.File) *ast.CompositeLit {
 // string, or "" when it gives none.
 func entryName(entry ast.Expr) string {
 	migration, ok := entry.(*ast.CompositeLit)
-	if !ok {
+	if !ok || len(migration.Elts) == 0 {
 		return ""
+	}
+	if first, ok := migration.Elts[0].(*ast.BasicLit); ok && first.Kind == token.STRING {
+		name, _ := strconv.Unquote(first.Value)
+		return name
 	}
 	for _, field := range migration.Elts {
 		field, ok := field.(*ast.KeyValueExpr)

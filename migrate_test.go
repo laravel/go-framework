@@ -396,7 +396,6 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 		files := map[string]string{
 			"migrations.go": "package migrations\n\nimport \"go.laravel.com/db\"\n\n// All are the migrations.\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_120000_create_users_table\", Run: createUsersTable},\n}\n",
 			"2026_11_10_120000_create_users_table.go": "package migrations\n",
-			"2026_11_10_110000_create_teams_table.go": "package migrations\n",
 			"helpers.go":         "package migrations\n",
 			"migrations_test.go": "package migrations\n",
 			"testdata/keep.sql":  "",
@@ -414,7 +413,7 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 
 		// helpers.go goes too, but isn't a migration, so it isn't counted.
 		_, stderr, err := runCommand(t, app, "schema:dump", "--prune")
-		if err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n2 migrations pruned.\n" {
+		if err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n1 migration pruned.\n" {
 			t.Fatalf("schema:dump --prune printed %q with error %v", stderr, err)
 		}
 		left, _ := filepath.Glob(filepath.Join(migrations, "*"))
@@ -485,32 +484,64 @@ func TestSchemaDumpPruneKeepsTheMigrationsThatHaventRun(t *testing.T) {
 		if err := os.MkdirAll(migrations, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		initialList := "package migrations\n\nimport \"go.laravel.com/db\"\n\nvar All = []db.Migration{\n\t// Users and teams ran.\n\t{Name: \"2026_11_10_120000_create_users_table\", Run: createUsersTable},\n\t{\"2026_11_10_110000_create_teams_table\", createTeamsTable, false},\n\t{Name: \"2026_11_10_130000_create_posts_table\", Run: createPostsTable},\n\t{Name: \"2026_11_10_140000_create_comments_table\", Run: createCommentsTable},\n\tcustomMigration,\n}\n"
 		files := map[string]string{
-			"migrations.go": "package migrations\n\nimport \"go.laravel.com/db\"\n\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_120000_create_users_table\", Run: createUsersTable},\n\t{Name: \"2026_11_10_130000_create_posts_table\", Run: createPostsTable},\n}\n",
-			"2026_11_10_120000_create_users_table.go": "package migrations\n",
-			"2026_11_10_130000_create_posts_table.go": "package migrations\n",
-			"helpers.go": "package migrations\n",
+			"migrations.go": initialList,
+			"2026_11_10_110000_create_teams_table.go":    "package migrations\n",
+			"2026_11_10_120000_create_users_table.go":    "package migrations\n",
+			"2026_11_10_130000_create_posts_table.go":    "package migrations\n",
+			"2026_11_10_140000_create_comments_table.go": "package migrations\n",
+			"2026_11_10_150000_create_tags_table.go":     "package migrations\n",
+			"helpers.go":                                 "package migrations\n",
 		}
 		for name, contents := range files {
 			if err := os.WriteFile(filepath.Join(migrations, name), []byte(contents), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, _, err := runCommand(t, migratingApp(t, dir, databaseURL, config.Local, commandMigrations[:1]), "migrate"); err != nil {
+
+		// Before any migration runs, --prune keeps everything and leaves
+		// migrations.go untouched.
+		app := migratingApp(t, dir, databaseURL, config.Local, commandMigrations)
+		if _, stderr, err := runCommand(t, app, "schema:dump", "--prune"); err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n0 migrations pruned.\n" {
+			t.Fatalf("schema:dump --prune before migrate printed %q with error %v", stderr, err)
+		}
+		if list, _ := os.ReadFile(filepath.Join(migrations, "migrations.go")); string(list) != initialList {
+			t.Errorf("--prune with no ran migrations changed migrations.go to:\n%s", list)
+		}
+
+		ran := []db.Migration{
+			{Name: "2026_11_10_110000_create_teams_table", Run: createTable("teams")},
+			commandMigrations[0],
+		}
+		if _, _, err := runCommand(t, migratingApp(t, dir, databaseURL, config.Local, ran), "migrate"); err != nil {
 			t.Fatal(err)
 		}
 
-		// The posts migration hasn't run, so it isn't in the dump and stays,
-		// along with helpers.go, which it may use.
-		app := migratingApp(t, dir, databaseURL, config.Local, commandMigrations)
-		if _, stderr, err := runCommand(t, app, "schema:dump", "--prune"); err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n1 migration pruned.\n" {
+		// Only teams and users ran. Posts (registered), comments (added to
+		// migrations.go without rebuilding the binary), customMigration
+		// (non-literal entry), and tags (unlisted file on disk) haven't run, so
+		// they stay along with helpers.go.
+		if _, stderr, err := runCommand(t, app, "schema:dump", "--prune"); err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n2 migrations pruned.\n" {
 			t.Fatalf("schema:dump --prune printed %q with error %v", stderr, err)
 		}
 		left, _ := filepath.Glob(filepath.Join(migrations, "*"))
-		if want := []string{"2026_11_10_130000_create_posts_table.go", "helpers.go", "migrations.go"}; len(left) != len(want) || filepath.Base(left[0]) != want[0] || filepath.Base(left[1]) != want[1] || filepath.Base(left[2]) != want[2] {
-			t.Errorf("--prune left %v, want %v", left, want)
+		wantFiles := []string{
+			"2026_11_10_130000_create_posts_table.go",
+			"2026_11_10_140000_create_comments_table.go",
+			"2026_11_10_150000_create_tags_table.go",
+			"helpers.go",
+			"migrations.go",
 		}
-		if list, _ := os.ReadFile(filepath.Join(migrations, "migrations.go")); string(list) != "package migrations\n\nimport \"go.laravel.com/db\"\n\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_130000_create_posts_table\", Run: createPostsTable},\n}\n" {
+		var gotFiles []string
+		for _, path := range left {
+			gotFiles = append(gotFiles, filepath.Base(path))
+		}
+		if strings.Join(gotFiles, ",") != strings.Join(wantFiles, ",") {
+			t.Errorf("--prune left %v, want %v", gotFiles, wantFiles)
+		}
+		wantList := "package migrations\n\nimport \"go.laravel.com/db\"\n\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_130000_create_posts_table\", Run: createPostsTable},\n\t{Name: \"2026_11_10_140000_create_comments_table\", Run: createCommentsTable},\n\tcustomMigration,\n}\n"
+		if list, _ := os.ReadFile(filepath.Join(migrations, "migrations.go")); string(list) != wantList {
 			t.Errorf("--prune left migrations.go as:\n%s", list)
 		}
 	})
