@@ -417,3 +417,58 @@ func TestMetaOpenGraphImageReplacesTheImages(t *testing.T) {
 		}
 	}
 }
+
+func TestAnImageWithoutAURLKeepsTheImagesBelowIt(t *testing.T) {
+	cfg := head.Config{Defaults: head.Head{
+		TwitterCard: "summary_large_image",
+		Images:      []head.Image{{URL: "/images/default.png", Alt: "Laravel", Width: 1200, Height: 630}},
+	}}
+	ctx := head.NewContext(context.Background(), cfg, head.Page{Name: "Laravel", Root: "https://example.com"})
+	head.Merge(ctx, head.Head{Images: []head.Image{{URL: "", Width: 1200, Height: 630}}})
+
+	out, err := head.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Count(out, `property="og:image"`) != 1 {
+		t.Errorf("want the default image alone, got:\n%s", out)
+	}
+	for _, want := range []string{
+		`<meta property="og:image" content="https://example.com/images/default.png">`,
+		`<meta property="og:image:alt" content="Laravel">`,
+		`<meta name="twitter:image" content="https://example.com/images/default.png">`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s in:\n%s", want, out)
+		}
+	}
+}
+
+func TestAPagesImagesWithoutAURLAreLeftOut(t *testing.T) {
+	cfg := head.Config{Defaults: head.Head{TwitterCard: "summary_large_image"}}
+	ctx := head.NewContext(context.Background(), cfg, head.Page{Name: "Laravel", Root: "https://example.com"})
+	images := []head.Image{{Alt: "No photo"}, {URL: "/images/post.png", Alt: "The post"}}
+	head.Merge(ctx, head.Head{Images: images})
+	if images[0].Alt != "No photo" {
+		t.Errorf("want the merged images untouched, got %v", images)
+	}
+
+	out, err := head.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out, `content="https://example.com/"`) || strings.Contains(out, "No photo") || strings.Count(out, `property="og:image"`) != 1 {
+		t.Errorf("want the image with a URL alone, got:\n%s", out)
+	}
+	for _, want := range []string{
+		`<meta property="og:image" content="https://example.com/images/post.png">`,
+		`<meta name="twitter:image" content="https://example.com/images/post.png">`,
+		`<meta name="twitter:image:alt" content="The post">`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s in:\n%s", want, out)
+		}
+	}
+}

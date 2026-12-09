@@ -57,8 +57,9 @@ type Head struct {
 	Type string
 	// SiteName sets og:site_name.
 	SiteName string
-	// Images sets the Open Graph images. A non-empty slice replaces images from
-	// lower layers, and Twitter falls back to the first image.
+	// Images sets the Open Graph images. A layer's images that have a URL
+	// replace the images from lower layers, and Twitter falls back to the first
+	// image. An image without a URL replaces nothing.
 	Images []Image
 	// TwitterCard sets twitter:card, such as "summary" or "summary_large_image".
 	// When set, Twitter title, description, and image tags fall back to the
@@ -386,8 +387,9 @@ func overlay(low, high Head) Head {
 	merged.TwitterCard = cmp.Or(high.TwitterCard, low.TwitterCard)
 	merged.Manifest = cmp.Or(high.Manifest, low.Manifest)
 	merged.Canonical = cmp.Or(high.Canonical, low.Canonical)
-	if len(high.Images) > 0 {
-		merged.Images = slices.Clone(high.Images)
+	images := slices.DeleteFunc(slices.Clone(high.Images), func(image Image) bool { return image.URL == "" })
+	if len(images) > 0 {
+		merged.Images = images
 	}
 
 	merged.ThemeColors = mergeBy(low.ThemeColors, high.ThemeColors, ThemeColor.key)
