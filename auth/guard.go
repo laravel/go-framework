@@ -9,10 +9,12 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"go.laravel.com/cookie"
@@ -20,6 +22,7 @@ import (
 	"go.laravel.com/hash"
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/rate"
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
@@ -33,6 +36,7 @@ const (
 	// fingerprint, next to [session.UserIDKey].
 	fingerprintKey = "_auth.web.fingerprint"
 	failed         = "These credentials do not match our records."
+	throttled      = "Too many login attempts. Please try again later."
 )
 
 // Session is a middleware that authenticates users through the HTTP session.
@@ -118,8 +122,41 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // password hash if its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt
 // returns an error on routes without [Session], and panics if r has no
 // authentication guard.
-func Attempt(r *web.Request, login, password string, remember bool) error {
-	return currentOf(r.Context()).attempt(r.Context(), login, password, remember)
+//
+// Pass [Throttle] to limit failed attempts for each login and IP address.
+func Attempt(r *web.Request, login, password string, remember bool, options ...AttemptOption) error {
+	var o attemptOptions
+	for _, option := range options {
+		option(&o)
+	}
+	if o.throttle != nil {
+		o.key = "login:" + strings.ToLower(login) + "|" + r.IP()
+	}
+
+	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, o)
+}
+
+// AttemptOption configures [Attempt].
+type AttemptOption func(o *attemptOptions)
+
+type attemptOptions struct {
+	// throttle limits failed attempts for key, or is nil.
+	throttle *rate.Limit
+	key      string
+}
+
+// Throttle makes [Attempt] allow only limit failed attempts for each login
+// (case-insensitively) and IP address, and clear the count when the user
+// logs in:
+//
+//	err := auth.Attempt(r, form.Email, form.Password, form.Remember, auth.Throttle(rate.PerMinute(5)))
+//
+// Once the limit is reached, Attempt returns a [*web.InputError] with "Too
+// many login attempts. Please try again later." on [Session.Username]
+// without checking the password. Only wrong credentials count against the
+// limit.
+func Throttle(limit rate.Limit) AttemptOption {
+	return func(o *attemptOptions) { o.throttle = &limit }
 }
 
 // Validate verifies login and password and returns the matching user without
@@ -366,16 +403,34 @@ func (g *guard[U]) userID() string {
 	return (*user).AuthIdentifier()
 }
 
-func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool) error {
+func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool, o attemptOptions) error {
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
+	}
+	if o.throttle != nil {
+		if _, err := rate.Check(ctx, o.key, *o.throttle); err != nil {
+			if _, over := errors.AsType[*rate.TooManyAttemptsError](err); over {
+				return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{throttled}}}}
+			}
+			return err
+		}
 	}
 	user, err := g.accounts.validate(ctx, login, password)
 	if err != nil {
 		return err
 	}
 	if user == nil {
+		if o.throttle != nil {
+			if err := rate.Hit(ctx, o.key, *o.throttle); err != nil {
+				return err
+			}
+		}
 		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{failed}}}}
+	}
+	if o.throttle != nil {
+		if err := rate.Clear(ctx, o.key); err != nil {
+			return err
+		}
 	}
 
 	return g.login(ctx, user, remember)

@@ -173,6 +173,17 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 
 			return auth.RedirectIntended("/dashboard")
 		})
+		route.Post("/login-throttled", func(r *web.Request) *web.Response {
+			form, err := r.Validate[login]()
+			if err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.Attempt(r, form.Email, form.Password, false, auth.Throttle(rate.PerMinute(2))); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Redirect("/dashboard")
+		})
 		route.Post("/login-or-register", func(r *web.Request) *web.Response {
 			form, err := r.ValidateIn[login]("login")
 			if err != nil {
@@ -491,6 +502,39 @@ func TestALoginFormsErrorsStayInItsBag(t *testing.T) {
 	client.Post("/login-or-register", wrong).
 		AssertInvalidMessageIn("login", "email", "Too many login attempts.").
 		AssertValid()
+}
+
+func TestThrottledLoginsLockOutEachLoginAndAddressAfterTooManyFailures(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	createUser(t, client, "Abigail", "abigail@laravel.com", "secret")
+	wrong := url.Values{"email": {"taylor@laravel.com"}, "password": {"wrong"}}
+
+	client.Post("/login-throttled", wrong).AssertInvalidMessage("email", "These credentials do not match our records.")
+	client.Post("/login-throttled", wrong).AssertInvalidMessage("email", "These credentials do not match our records.")
+	client.Post("/login-throttled", wrong).AssertInvalidMessage("email", "Too many login attempts. Please try again later.")
+	client.Post("/login-throttled", url.Values{"email": {"TAYLOR@laravel.com"}, "password": {"secret"}}).
+		AssertInvalidMessage("email", "Too many login attempts. Please try again later.")
+	client.Get("/whoami").AssertSee("guest")
+
+	client.Post("/login-throttled", url.Values{"email": {"abigail@laravel.com"}, "password": {"wrong"}}).
+		AssertInvalidMessage("email", "These credentials do not match our records.")
+	client.WithIP("203.0.113.9").Post("/login-throttled", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).
+		AssertRedirect("/dashboard")
+}
+
+func TestThrottledLoginsClearTheirFailuresOnSuccess(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	wrong := url.Values{"email": {"taylor@laravel.com"}, "password": {"wrong"}}
+
+	client.Post("/login-throttled", wrong).AssertInvalidMessage("email", "These credentials do not match our records.")
+	client.Post("/login-throttled", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+	client.Post("/logout", nil).AssertRedirect("/")
+
+	client.Post("/login-throttled", wrong).AssertInvalidMessage("email", "These credentials do not match our records.")
+	client.Post("/login-throttled", wrong).AssertInvalidMessage("email", "These credentials do not match our records.")
+	client.Post("/login-throttled", wrong).AssertInvalidMessage("email", "Too many login attempts. Please try again later.")
 }
 
 func TestAUserWhoFailsToLoadFailsTheRequestRatherThanBecomingAGuest(t *testing.T) {
