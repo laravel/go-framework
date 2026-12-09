@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
+
 	"go.laravel.com/validation"
 )
 
@@ -58,11 +61,9 @@ func Extensions(extensions ...string) Check {
 // image.DecodeConfig, which reads only the image header without allocating a
 // pixel buffer, making it safe to call before image.Decode on untrusted input.
 //
-// The rule reports a failure when the file cannot be decoded as a recognised
-// image format. The standard library registers JPEG, PNG, and GIF decoders
-// automatically; add a blank import for additional formats when needed:
-//
-//	import _ "golang.org/x/image/webp"
+// Decoders for all five formats accepted by [Image] — JPEG, PNG, GIF, BMP,
+// and WebP — are registered automatically. The rule reports a failure when
+// the file cannot be decoded as a recognised image format.
 func MaxDimensions(maxWidth, maxHeight int) Check {
 	return upload("dimensions", func(file validation.File) bool {
 		rc, err := file.Open()
