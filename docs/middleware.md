@@ -349,7 +349,7 @@ Your `Middleware` function runs after every [package](packages.md#middleware) ad
 <a name="trusting-proxies"></a>
 ### Trusting proxies
 
-When your application runs behind a load balancer that terminates TLS, the load balancer describes the original request in `X-Forwarded-*` headers: the visitor's IP address, and whether they used HTTPS. Any client can send those headers, so Laravel ignores them unless the request came through a proxy you trust. Without a trusted proxy, `r.IP()` returns your load balancer's address, and the URLs your application generates start with `http://`.
+When your application runs behind a load balancer that terminates TLS, the load balancer describes the original request in `X-Forwarded-*` headers: the visitor's IP address, and whether they used HTTPS. Any client can send those headers, so Laravel ignores them unless the request came through a proxy you trust. Without a trusted proxy, `r.IP()` returns your load balancer's address, and URLs generated for plain HTTP requests start with `http://`.
 
 List your load balancer's IP addresses or networks in the `Middleware` option of `bootstrap/app.go`:
 
@@ -365,6 +365,8 @@ On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anyth
 
 > [!WARNING]
 > If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the CDN's address. List the networks of every proxy instead, so Laravel skips them all and finds the visitor.
+
+If your public ingress requires HTTPS and terminates TLS, you may set `SERVER_PUBLIC_HTTPS=true` to make Laravel treat requests as HTTPS. This affects `r.IsSecure()` and request-based URL generation. Proxy trust still controls whether Laravel accepts forwarded client IP and host headers.
 
 <a name="trusting-hosts"></a>
 ### Trusting hosts

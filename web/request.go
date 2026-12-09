@@ -284,8 +284,9 @@ func (r *Request) PathInt(name string) (int64, error) {
 	return value, nil
 }
 
-// IsSecure reports whether the request arrived over HTTPS, either directly or
-// via a trusted proxy's X-Forwarded-Proto header.
+// IsSecure reports whether the request's effective scheme is HTTPS.
+// Laravel determines the scheme from TLS, a trusted proxy's X-Forwarded-Proto
+// header, or the SERVER_PUBLIC_HTTPS setting.
 func (r *Request) IsSecure() bool {
 	return r.state.secure
 }

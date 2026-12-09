@@ -79,6 +79,7 @@ Each part of the framework has a section of `config.Config`, and each of its fie
 | `App.Key` | `APP_KEY` | none | The [encryption key](encryption.md#configuration). |
 | `Server.Host` | `SERVER_HOST` | `127.0.0.1` | The address the server listens on. |
 | `Server.Port` | `SERVER_PORT` | `8000` | The port the server listens on. |
+| `Server.PublicHTTPS` | `SERVER_PUBLIC_HTTPS` | `false` | Treat requests as HTTPS behind an ingress that requires HTTPS and terminates TLS. |
 | `Database.URL` | `DATABASE_URL` | none | The [database](database.md#configuration) to connect to. |
 | `Database.WriteURL` | `DB_WRITE_URL` | `DATABASE_URL` | The database that writes and transactions use when the connection has [read replicas](database.md#read-and-write-connections). |
 | `Database.ReadHosts` | `DB_READ_HOSTS` | none | The [read replicas](database.md#read-and-write-connections), as hosts or full URLs separated by commas. |

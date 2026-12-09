@@ -302,6 +302,7 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 	hrCopy := *hr
 	hr = &hrCopy
 	ip, secure := k.Proxies.apply(hr)
+	secure = secure || cfg.Server.PublicHTTPS
 	k.trimTrailingSlashes(hr)
 	root := scheme(secure) + "://" + hr.Host
 	ctx = head.NewContext(ctx, k.Head, head.Page{Name: cfg.App.Name, Root: root, URL: hr.URL})

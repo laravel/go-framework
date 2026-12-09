@@ -328,6 +328,40 @@ func TestProxiesAreTrustedOnlyWhenListed(t *testing.T) {
 	onCloud.Get("/scheme").AssertSee("https://")
 }
 
+func TestPublicHTTPSUsesHTTPSWithoutTrustingForwardedHeaders(t *testing.T) {
+	routes := laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+		route.Get("/scheme", func(r *web.Request) *web.Response {
+			return web.JSON(map[string]any{
+				"secure": r.IsSecure(),
+				"url":    r.FullURL(),
+				"ip":     r.IP(),
+			})
+		})
+	}}
+
+	for _, tt := range []struct {
+		name, setting, scheme string
+	}{
+		{name: "default", scheme: "http"},
+		{name: "public HTTPS", setting: "true", scheme: "https"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := laraveltest.New(t, laravel.Options{Routes: routes},
+				laraveltest.Env(map[string]string{"SERVER_PUBLIC_HTTPS": tt.setting}),
+			).WithIP("192.0.2.10").
+				WithHeader("X-Forwarded-Proto", "http").
+				WithHeader("X-Forwarded-For", "192.0.2.20").
+				WithHeader("X-Forwarded-Host", "other.test")
+
+			client.Get("http://example.test/scheme").AssertOK().AssertExactJSON(map[string]any{
+				"secure": tt.scheme == "https",
+				"url":    tt.scheme + "://example.test/scheme",
+				"ip":     "192.0.2.10",
+			})
+		})
+	}
+}
+
 func TestPublicFilesAreServedWhenNoRouteMatches(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "public", "robots.txt"), "User-agent: *")

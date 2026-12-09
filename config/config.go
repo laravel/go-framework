@@ -174,6 +174,9 @@ type Server struct {
 	Host string
 	// Port is the TCP port the server listens on, read from SERVER_PORT.
 	Port int
+	// PublicHTTPS treats requests as HTTPS when the public ingress requires
+	// HTTPS and terminates TLS. Read from SERVER_PUBLIC_HTTPS.
+	PublicHTTPS bool
 	// ShutdownTimeout is how long in-flight requests have to finish after the
 	// server receives a shutdown signal, read from SERVER_SHUTDOWN_TIMEOUT in
 	// seconds.
@@ -370,6 +373,7 @@ func serverFromEnv(env *Env, cloud bool) Server {
 	return Server{
 		Host:            env.String("SERVER_HOST", host),
 		Port:            env.Value("SERVER_PORT", port, parsePort),
+		PublicHTTPS:     env.Bool("SERVER_PUBLIC_HTTPS", false),
 		ShutdownTimeout: time.Duration(env.Value("SERVER_SHUTDOWN_TIMEOUT", 20, parseCount)) * time.Second,
 		MaxFileUploads:  env.Value("SERVER_MAX_FILE_UPLOADS", 20, parseCount),
 		MaxInputVars:    env.Value("SERVER_MAX_INPUT_VARS", 1000, parseCount),
