@@ -616,10 +616,11 @@ func checksOf[T any](p *prompt) ([]func(T) error, error) {
 }
 
 // check returns an answer's value, or the message to show when the prompt
-// doesn't accept it.
+// doesn't accept it. An empty answer is the prompt's default, which the
+// prompt checks like an answer that's typed.
 func (p *prompt) check(answer string) (string, error) {
 	if answer == "" && p.fallback != nil {
-		return *p.fallback, nil
+		answer = *p.fallback
 	}
 	if answer == "" && p.required {
 		return "", notAccepted("An answer is required.")

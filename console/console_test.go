@@ -59,6 +59,45 @@ func TestPromptsTakeTheirDefault(t *testing.T) {
 	}
 }
 
+func TestAskChecksADefaultAcceptedWithEnter(t *testing.T) {
+	email := console.Validate(func(answer string) error {
+		if !strings.Contains(answer, "@") {
+			return errors.New("Enter an email address.")
+		}
+
+		return nil
+	})
+
+	c, _, stderr := answering("\ntaylor@laravel.com\n")
+	answer, err := c.Ask(t.Context(), "Email?", console.Default("taylor"), email)
+	if err != nil || answer != "taylor@laravel.com" {
+		t.Errorf("Ask returned %q, %v, want it to ask again after rejecting its default", answer, err)
+	}
+	if want := "Email? [taylor]   Enter an email address.\nEmail? [taylor] \n"; !strings.HasPrefix(stderr.String(), want) {
+		t.Errorf("Ask printed %q, want it to start with %q", stderr.String(), want)
+	}
+
+	c, _, _ = answering("\ntaylor@laravel.com\n")
+	if answer, err := c.Secret(t.Context(), "Email?", console.Default("taylor"), email); err != nil || answer != "taylor@laravel.com" {
+		t.Errorf("Secret returned %q, %v, want it to ask again after rejecting its default", answer, err)
+	}
+
+	c, _, _ = answering("\n")
+	if answer, err := c.Ask(t.Context(), "Email?", console.Default("taylor@laravel.com"), email); err != nil || answer != "taylor@laravel.com" {
+		t.Errorf("Ask returned %q, %v, want a default that passes its checks", answer, err)
+	}
+
+	c, _, _ = answering("\n")
+	if answer, err := c.Ask(t.Context(), "Email?", console.Default("taylor"), email); err == nil || !strings.Contains(err.Error(), "Enter an email address.") {
+		t.Errorf("Ask returned %q, %v, want an error once nobody is left to correct its default", answer, err)
+	}
+
+	c, _, _ = answering("\nlaravel\n")
+	if answer, err := c.Ask(t.Context(), "Name?", console.Default(""), console.Required()); err != nil || answer != "laravel" {
+		t.Errorf("Ask returned %q, %v, want it to ask again for an empty default it requires", answer, err)
+	}
+}
+
 func TestChoiceTakesANameOrANumber(t *testing.T) {
 	c, _, stderr := answering("3\n2\nstaging\n")
 	choices := []string{"production", "staging"}
