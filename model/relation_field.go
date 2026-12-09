@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 )
 
@@ -96,6 +97,7 @@ func names[T any](rels []Relation[T]) []string {
 //	model.Query[Post]().WithRel(PostComments.Then(CommentUser))
 type Path[T, R any] struct {
 	name *lazyName
+	hops []Hop
 }
 
 // Name returns the dotted name, such as comments.user.
@@ -106,13 +108,13 @@ func (Path[T, R]) of(*T) {}
 // Then returns the path through r and then next, a relationship of the
 // model r holds.
 func (r Rel[T, M]) Then[R any](next Rel[M, R]) Path[T, R] {
-	return Path[T, R]{name: lazy(func() string { return r.Name() + "." + next.Name() })}
+	return Path[T, R]{name: lazy(func() string { return r.Name() + "." + next.Name() }), hops: []Hop{r, next}}
 }
 
 // Then returns the path through p and then next, a relationship of the
 // model p ends at.
 func (p Path[T, M]) Then[R any](next Rel[M, R]) Path[T, R] {
-	return Path[T, R]{name: lazy(func() string { return p.Name() + "." + next.Name() })}
+	return Path[T, R]{name: lazy(func() string { return p.Name() + "." + next.Name() }), hops: append(slices.Clone(p.hops), next)}
 }
 
 // lazyName resolves a relationship's name on first use, since reading a

@@ -38,6 +38,8 @@ type relation struct {
 	morph string
 	// owner is the name of the model whose field this is.
 	owner string
+	// custom finds a custom relationship's rows and keys.
+	custom Relationship
 	// scope is the scope option: the related model's method that keeps the
 	// related rows the relationship holds, or "".
 	scope string
@@ -93,6 +95,9 @@ const (
 	morphedByMany  relationKind = "morphed_by_many"
 	hasOneThrough  relationKind = "has_one_through"
 	hasManyThrough relationKind = "has_many_through"
+	// custom is a relationship that a package defines, registered with
+	// CustomMany or CustomOne.
+	custom relationKind = "custom"
 )
 
 // tagOptions are the tag options each kind takes, as in
@@ -150,6 +155,9 @@ func relationsOf(t reflect.Type) []*relation {
 
 		r := &relation{name: db.ColumnName(f.Name), fieldName: f.Name, kind: relationKind(kind), index: f.Index, typ: f.Type, owner: t.Name()}
 		r.related = relatedType(t, f, r.kind)
+		if r.kind == custom {
+			r.custom = customAt(t, f.Index)
+		}
 		for opt := range strings.SplitSeq(opts, ",") {
 			if opt == "" {
 				continue
@@ -271,6 +279,11 @@ func parseOfMany(t reflect.Type, f reflect.StructField, value string) *ofMany {
 func relatedType(t reflect.Type, f reflect.StructField, kind relationKind) reflect.Type {
 	var related reflect.Type
 	switch kind {
+	case custom:
+		if f.Type.Kind() != reflect.Pointer && f.Type.Kind() != reflect.Slice || f.Type.Elem().Kind() != reflect.Struct {
+			panic(fmt.Sprintf("model: %s.%s is a custom relationship, so it's a pointer to a model or a slice of models, but it's a %s", t.Name(), f.Name, f.Type))
+		}
+		related = f.Type.Elem()
 	case morphTo:
 		if f.Type.Kind() != reflect.Interface {
 			panic(fmt.Sprintf("model: %s.%s is a morph_to relationship, so it's an interface that its models implement, such as Commentable, but it's a %s", t.Name(), f.Name, f.Type))
@@ -388,6 +401,9 @@ func (r *relation) keys(parent, related *schema) keys {
 	case hasOneThrough, hasManyThrough:
 		first, intermediate, _ := r.hops(parent, related)
 		return first.keys(parent, intermediate)
+	case custom:
+		local, remote := r.custom.Keys()
+		return keys{local, remote}
 	}
 
 	return keys{local: parent.key.Column, remote: r.joinTable(parent, related) + "." + r.parentColumnFor(parent)}
@@ -434,6 +450,8 @@ func (r *relation) base(parent, related *schema) *db.Query {
 	switch r.kind {
 	case hasOneThrough, hasManyThrough:
 		return r.throughBase(parent, related)
+	case custom:
+		return r.custom.Query()
 	case morphOne, morphMany:
 		return q.Where(related.table+"."+r.morph+"_type", "=", morphNameOf(parent.model))
 	case belongsToMany, morphToMany, morphedByMany:
