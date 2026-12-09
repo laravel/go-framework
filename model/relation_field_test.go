@@ -1,6 +1,7 @@
 package model_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,6 +51,34 @@ func TestRelQueriesLoadsAndEagerLoadsLikeItsName(t *testing.T) {
 		hello.Comments = nil
 		if err := model.LoadRel(ctx, &hello, articleComments); err != nil || len(hello.Comments) != 3 {
 			t.Errorf("LoadRel loaded %d comments (%v), want 3", len(hello.Comments), err)
+		}
+	})
+}
+
+func TestRelFiltersAndCountsLikeItsName(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		byName, err := model.Query[Article]().Has("comments").Pluck[int64](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		byRel, err := model.Query[Article]().HasRel(articleComments).Pluck[int64](ctx, "id")
+		if err != nil || !slices.Equal(byRel, byName) {
+			t.Errorf("HasRel = %v (%v), want %v as Has gives", byRel, err, byName)
+		}
+
+		thanked, err := model.Query[Article]().
+			WhereHasRel(articleComments, func(q *model.Builder[Comment]) *model.Builder[Comment] { return q.Where("body", "=", "Thanks") }).
+			Pluck[int64](ctx, "id")
+		if err != nil || !slices.Contains(thanked, b.hello.ID) {
+			t.Errorf("articles with a Thanks comment = %v (%v), want Hello among them", thanked, err)
+		}
+
+		counted, err := model.Query[Article]().WithCountRel(articleComments).Where("id", "=", b.hello.ID).First(ctx)
+		if err != nil || counted.CommentsCount == nil || *counted.CommentsCount != 3 {
+			t.Errorf("Hello's comment count is %v (%v), want 3", counted.CommentsCount, err)
 		}
 	})
 }

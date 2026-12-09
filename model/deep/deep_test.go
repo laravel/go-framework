@@ -136,12 +136,19 @@ func TestRelatedHasAndCountWorkOnADeepRelationship(t *testing.T) {
 		t.Errorf("Japan's posts but Ramen = %v (%v), want Onsen, Sushi", got, err)
 	}
 
-	with, err := model.Query[Country]().Has(countryComments.Name()).OrderBy("id").Pluck[string](ctx, "name")
+	with, err := model.Query[Country]().HasRel(countryComments).OrderBy("id").Pluck[string](ctx, "name")
 	if err != nil || !slices.Equal(with, []string{"Japan", "France"}) {
 		t.Errorf("countries with comments = %v (%v), want Japan, France", with, err)
 	}
 
-	counted, err := model.Query[Country]().WithCount(countryPosts.Name()).OrderBy("id").Get(ctx)
+	sushi, err := model.Query[Country]().
+		WhereHasRel(countryPosts, func(q *model.Builder[Post]) *model.Builder[Post] { return q.Where("title", "=", "Sushi") }).
+		Pluck[string](ctx, "name")
+	if err != nil || !slices.Equal(sushi, []string{"Japan"}) {
+		t.Errorf("countries with a Sushi post = %v (%v), want Japan", sushi, err)
+	}
+
+	counted, err := model.Query[Country]().WithCountRel(countryPosts).OrderBy("id").Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

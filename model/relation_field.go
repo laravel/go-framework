@@ -76,6 +76,24 @@ func (b *Builder[T]) WithRel(rels ...Relation[T]) *Builder[T] {
 	return b.With(names(rels)...)
 }
 
+// HasRel is [Builder.Has] for a relationship or path that a [Rel] or [Path]
+// names.
+func (b *Builder[T]) HasRel(rel Relation[T]) *Builder[T] {
+	return b.Has(rel.Name())
+}
+
+// WhereHasRel is [Builder.WhereHas] for a relationship that a [Rel] names,
+// so query's model comes from the relationship instead of a type argument.
+func (b *Builder[T]) WhereHasRel[R any](rel Rel[T, R], query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.WhereHas(rel.Name(), query)
+}
+
+// WithCountRel is [Builder.WithCount] for relationships that [Rel] values
+// name.
+func (b *Builder[T]) WithCountRel(rels ...Relation[T]) *Builder[T] {
+	return b.WithCount(names(rels)...)
+}
+
 // LoadRel is [Load] for relationships that [Rel] values name.
 func LoadRel[T any](ctx context.Context, m *T, rels ...Relation[T]) error {
 	return Load(ctx, m, names(rels)...)
