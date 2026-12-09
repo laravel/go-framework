@@ -1644,6 +1644,38 @@ func TestContentNegotiation(t *testing.T) {
 	c.WithHeader("X-Requested-With", "XMLHttpRequest").WithHeader("Accept", "*/*").Get("/").AssertSee("expects=true wants=false")
 }
 
+func TestContentNegotiationRejectsZeroQuality(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		switch r.URL.Path {
+		case "/json":
+			return web.Text(strconv.FormatBool(r.Accepts("application/json")))
+		case "/html":
+			return web.Text(strconv.FormatBool(r.Accepts("text/html")))
+		}
+
+		return web.Text(strconv.FormatBool(r.Accepts("application/json", "text/html")))
+	})
+
+	for _, test := range []struct {
+		accept string
+		path   string
+		want   bool
+	}{
+		{"", "/json", true},
+		{"application/json", "/json", true},
+		{"application/json;q=0", "/json", false},
+		{"*/*;q=0", "/html", false},
+		{"*/*, application/json;q=0", "/json", false},
+		{"*/*, application/json;q=0", "/html", true},
+		{"text/*, text/html;q=0", "/html", false},
+	} {
+		got := c.WithHeader("Accept", test.accept).Get(test.path).Body
+		if want := strconv.FormatBool(test.want); got != want {
+			t.Errorf("Accept %q with %s gives accepts=%s, want %s", test.accept, test.path, got, want)
+		}
+	}
+}
+
 func TestPrefetchRequests(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response { return web.Text(strconv.FormatBool(r.IsPrefetch())) })
 

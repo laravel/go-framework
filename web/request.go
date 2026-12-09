@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -442,20 +443,24 @@ func (r *Request) ExpectsJSON() bool {
 // WantsJSON reports whether JSON is the highest-priority media type in the
 // request's Accept header.
 func (r *Request) WantsJSON() bool {
-	accepted := r.accepted()
-
-	return len(accepted) > 0 && isJSON(accepted[0])
+	return isJSON(topSpec(r.acceptSpecs()).mediaType)
 }
 
 // Accepts reports whether the request's Accept header permits any of
 // contentTypes. Requests without an Accept header accept all content types.
+// A media range with a zero quality value, such as "application/json;q=0",
+// rejects the media types it matches, and a more specific range overrides a
+// wildcard.
 func (r *Request) Accepts(contentTypes ...string) bool {
-	accepted := r.accepted()
+	specs := r.acceptSpecs()
+	if len(specs) == 0 {
+		return true
+	}
 
-	return len(accepted) == 0 || slices.ContainsFunc(accepted, func(accept string) bool {
-		return slices.ContainsFunc(contentTypes, func(contentType string) bool {
-			return acceptMatches(accept, contentType)
-		})
+	return slices.ContainsFunc(contentTypes, func(contentType string) bool {
+		quality, _, matched := specificMatch(specs, contentType, false)
+
+		return matched && quality > 0
 	})
 }
 
@@ -463,36 +468,54 @@ func (r *Request) Accepts(contentTypes ...string) bool {
 // the request's Accept header, or "" if none match. A request with no Accept
 // header returns contentTypes[0].
 func (r *Request) Prefers(contentTypes ...string) string {
-	accepted := r.accepted()
-	if len(accepted) == 0 {
+	specs := r.acceptSpecs()
+	if len(specs) == 0 {
 		return contentTypes[0]
 	}
 
-	for _, accept := range accepted {
-		for _, contentType := range contentTypes {
-			if acceptMatches(accept, contentType) || acceptMatches(contentType, accept) {
-				return contentType
-			}
+	preferred, at := "", len(specs)
+	quality := 0.0
+	for _, contentType := range contentTypes {
+		matchedQuality, matchedAt, matched := acceptMatch(specs, contentType)
+		if !matched || matchedQuality <= 0 {
+			continue
+		}
+		if matchedQuality > quality || (matchedQuality == quality && matchedAt < at) {
+			preferred, quality, at = contentType, matchedQuality, matchedAt
 		}
 	}
 
-	return ""
+	return preferred
 }
 
 func (r *Request) acceptsAnything() bool {
-	accepted := r.accepted()
+	specs := r.acceptSpecs()
+	if len(specs) == 0 {
+		return true
+	}
 
-	return len(accepted) == 0 || accepted[0] == "*/*" || accepted[0] == "*"
+	top := topSpec(specs).mediaType
+	if top != "*/*" && top != "*" {
+		return false
+	}
+
+	// A more specific range may still exclude JSON.
+	quality, _, matched := specificMatch(specs, "application/json", false)
+
+	return !matched || quality > 0
 }
 
-// accepted returns the media types in the Accept header, most preferred
-// first.
-func (r *Request) accepted() []string {
-	type preference struct {
-		mediaType string
-		quality   float64
-	}
-	var preferences []preference
+// acceptSpec is one media range from an Accept header with its quality value.
+type acceptSpec struct {
+	mediaType string
+	quality   float64
+}
+
+// acceptSpecs returns the media ranges in the Accept header, most preferred
+// first. Ranges with a zero quality are kept, so a client can reject a media
+// type, and a more specific range sorts before a wildcard of equal quality.
+func (r *Request) acceptSpecs() []acceptSpec {
+	var specs []acceptSpec
 
 	for _, value := range r.Header.Values("Accept") {
 		for entry := range strings.SplitSeq(value, ",") {
@@ -504,22 +527,75 @@ func (r *Request) accepted() []string {
 			if q, err := strconv.ParseFloat(params["q"], 64); err == nil {
 				quality = q
 			}
-			if quality > 0 {
-				preferences = append(preferences, preference{mediaType, quality})
-			}
+			specs = append(specs, acceptSpec{mediaType, quality})
 		}
 	}
 
-	slices.SortStableFunc(preferences, func(a, b preference) int {
-		return int(b.quality*1000) - int(a.quality*1000)
+	slices.SortStableFunc(specs, func(a, b acceptSpec) int {
+		return cmp.Or(cmp.Compare(b.quality, a.quality), cmp.Compare(acceptSpecificity(b.mediaType), acceptSpecificity(a.mediaType)))
 	})
 
-	accepted := make([]string, len(preferences))
-	for i, preference := range preferences {
-		accepted[i] = preference.mediaType
+	return specs
+}
+
+// topSpec returns the first spec whose quality is above zero, or the zero spec
+// when every range was rejected.
+func topSpec(specs []acceptSpec) acceptSpec {
+	for _, spec := range specs {
+		if spec.quality > 0 {
+			return spec
+		}
 	}
 
-	return accepted
+	return acceptSpec{}
+}
+
+// acceptSpecificity reports how specific a media range is, where an exact type
+// beats a type wildcard, which beats "*/*".
+func acceptSpecificity(mediaType string) int {
+	if mediaType == "*" || mediaType == "*/*" {
+		return 0
+	}
+	if _, subtype, _ := strings.Cut(mediaType, "/"); subtype == "*" {
+		return 1
+	}
+
+	return 2
+}
+
+// specificMatch returns the quality and the position in specs of the most
+// specific range whose media type matches contentType, either directly or, when
+// compatible is true, as the candidate's suffix, such as "json" for
+// "application/vnd.api+json".
+func specificMatch(specs []acceptSpec, contentType string, compatible bool) (float64, int, bool) {
+	at, quality, specificity := -1, 0.0, -1
+	for i, spec := range specs {
+		matches := acceptMatches(spec.mediaType, contentType)
+		if compatible && !matches {
+			matches = acceptMatches(contentType, spec.mediaType)
+		}
+		if !matches {
+			continue
+		}
+		s := acceptSpecificity(spec.mediaType)
+		if s > specificity || (s == specificity && spec.quality > quality) {
+			at, quality, specificity = i, spec.quality, s
+		}
+	}
+
+	return quality, at, at >= 0
+}
+
+// acceptMatch returns the quality and the position in specs of the most
+// specific range that matches contentType. It falls back to a compatible
+// media type, such as "application/json" for "application/vnd.api+json", only
+// when no range matches directly.
+func acceptMatch(specs []acceptSpec, contentType string) (float64, int, bool) {
+	if quality, at, matched := specificMatch(specs, contentType, false); matched {
+		return quality, at, true
+	}
+
+	return specificMatch(specs, contentType, true)
 }
 
 func acceptMatches(accept, contentType string) bool {

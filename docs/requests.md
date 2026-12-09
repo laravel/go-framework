@@ -135,6 +135,13 @@ if r.Accepts("text/csv") {
 }
 ```
 
+A type the client explicitly rejects with a zero quality value, such as `Accept: text/csv;q=0`, is not accepted. When a client sends both a wildcard and a specific range, the most specific range wins, so `Accept: */*, application/json;q=0` rejects JSON while still accepting other types:
+
+```go
+r.Accepts("application/json") // false
+r.Accepts("text/html")        // true
+```
+
 To respond in whichever format the client prefers, pass the types you offer to `r.Prefers`. It follows the order and quality values in the client's `Accept` header, and returns `""` when the client accepts none of your types. A request without an `Accept` header prefers the first type you list. For example, this handler serves a documentation page as Markdown to AI agents that ask for Markdown, and as HTML to browsers:
 
 ```go
