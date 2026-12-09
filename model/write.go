@@ -97,11 +97,34 @@ func CreateMany[T any](ctx context.Context, models []T) error {
 //	tag := models.Tag{Name: "Go"}
 //	err := model.CreateRelated(ctx, &post, "tags", &tag)
 //
-// CreateRelated runs [CreatingHook] and dispatches [Created] for related. It
-// returns an error if m has a zero ID, and panics if relation is belongs_to,
-// morph_to, read-only, or does not hold type R.
+// Use [CreateRelatedWith] to set extra join table columns. CreateRelated
+// runs [CreatingHook] and dispatches [Created] for related. It returns an
+// error if m has a zero ID, and panics if relation is belongs_to, morph_to,
+// read-only, or does not hold type R.
 func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related *R) error {
-	create, err := creator[T, R](m, relation, "CreateRelated")
+	create, err := creator[T, R](m, relation, "CreateRelated", nil)
+	if err != nil {
+		return err
+	}
+
+	return create(ctx, related)
+}
+
+// CreateRelatedWith inserts related through a belongs_to_many,
+// morph_to_many, or morphed_by_many relationship like [CreateRelated],
+// while setting the extra join table columns in values on the join row
+// that links it:
+//
+//	workspace := models.Workspace{Name: "Acme"}
+//	err := model.CreateRelatedWith(ctx, &user, "workspaces", &workspace, db.Values{"role": "owner"})
+//
+// If the relationship's join-row struct declares CreatedAt or UpdatedAt
+// fields, CreateRelatedWith sets them unless values does. It panics if
+// relation is not a join-table relationship.
+func CreateRelatedWith[T, R any](ctx context.Context, m *T, relation string, related *R, values db.Values) error {
+	s := schemaOf[T]()
+	s.relation(relation).requireJoin(s, "CreateRelatedWith")
+	create, err := creator[T, R](m, relation, "CreateRelatedWith", resolveValues(values))
 	if err != nil {
 		return err
 	}
@@ -116,7 +139,7 @@ func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related
 //	tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
 //	err := model.CreateManyRelated(ctx, &post, "tags", tags)
 func CreateManyRelated[T, R any](ctx context.Context, m *T, relation string, related []R) error {
-	create, err := creator[T, R](m, relation, "CreateManyRelated")
+	create, err := creator[T, R](m, relation, "CreateManyRelated", nil)
 	if err != nil {
 		return err
 	}
@@ -149,8 +172,9 @@ func createAll[T any](ctx context.Context, models []T, create func(context.Conte
 
 // creator returns the function that creates an R through m's relationship.
 // It panics when the relationship doesn't read R models or is belongs_to,
-// and returns an error when m has no ID yet.
-func creator[T, R any](m *T, relation, operation string) (func(context.Context, *R) error, error) {
+// and returns an error when m has no ID yet. A join table relationship
+// writes values to the join row too.
+func creator[T, R any](m *T, relation, operation string, values db.Values) (func(context.Context, *R) error, error) {
 	s := writeSchema[T](operation)
 	r := s.relation(relation)
 	if r.kind == morphTo {
@@ -178,7 +202,7 @@ func creator[T, R any](m *T, relation, operation string) (func(context.Context, 
 					return err
 				}
 
-				return j.insert(ctx, []any{modelSchema.keyOf(reflect.ValueOf(m).Elem())}, nil)
+				return j.insert(ctx, []any{modelSchema.keyOf(reflect.ValueOf(m).Elem())}, func(any) db.Values { return values })
 			})
 		}, nil
 	}
