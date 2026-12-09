@@ -69,13 +69,16 @@ func noPing(context.Context, stdlib.ShouldPingParams) bool {
 // encodeExactly stops pgx from changing a value to fit a parameter's type.
 // pgx writes a time to a timestamp as its wall clock in its own location,
 // and truncates a float bound to an integer, as in votes < 12.5. Here the
-// time is written in UTC, and the float is an error unless it's whole.
+// time is written in UTC, and the float is an error unless it's whole. pgx
+// also reads a timestamptz in the server's local location, so it's read in
+// UTC like every other time.
 func encodeExactly(_ context.Context, conn *pgx.Conn) error {
 	types := conn.TypeMap()
 	for _, oid := range []uint32{pgtype.TimestampOID, pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID} {
 		t, _ := types.TypeForOID(oid)
 		types.RegisterType(&pgtype.Type{Name: t.Name, OID: t.OID, Codec: exact{t.Codec}})
 	}
+	types.RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
 
 	return nil
 }

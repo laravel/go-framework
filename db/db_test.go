@@ -1660,6 +1660,31 @@ func TestTimesCompareWithTimesThatSQLWrote(t *testing.T) {
 	})
 }
 
+func TestTimestamptzReadsBackInUTCOnAServerInAnotherLocation(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.Postgres {
+			t.Skip("timestamptz is PostgreSQL's")
+		}
+		chicago, err := time.LoadLocation("America/Chicago")
+		if err != nil {
+			t.Skip(err)
+		}
+		local := time.Local
+		time.Local = chicago
+		t.Cleanup(func() { time.Local = local })
+
+		// now() and existing timestamptz columns give a time with a zone,
+		// which pgx reads in the server's local location by default.
+		at, err := conn.SelectOne[time.Time](t.Context(), "select timestamptz '2026-11-10 15:00:00+00'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := time.Date(2026, 11, 10, 15, 0, 0, 0, time.UTC); !at.Equal(want) || at.Location() != time.UTC {
+			t.Errorf("read %v, want %v", at, want)
+		}
+	})
+}
+
 func TestChunkingByIDReplacesTheQuerysOrder(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		var titles []string
