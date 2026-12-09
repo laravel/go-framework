@@ -1,11 +1,14 @@
 package rule_test
 
 import (
+	"bytes"
 	"context"
 	"encoding"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"reflect"
 	"slices"
@@ -1483,13 +1486,27 @@ type stubFile struct {
 	size        int64
 	contentType string
 	extension   string
+	content     []byte
 }
 
-func (f stubFile) Name() string                 { return f.name }
-func (f stubFile) Size() int64                  { return f.size }
-func (f stubFile) ContentType() string          { return f.contentType }
-func (f stubFile) Extension() string            { return f.extension }
-func (f stubFile) Open() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }
+func (f stubFile) Name() string        { return f.name }
+func (f stubFile) Size() int64         { return f.size }
+func (f stubFile) ContentType() string { return f.contentType }
+func (f stubFile) Extension() string   { return f.extension }
+func (f stubFile) Open() (io.ReadCloser, error) {
+	if f.content != nil {
+		return io.NopCloser(bytes.NewReader(f.content)), nil
+	}
+	return io.NopCloser(strings.NewReader("")), nil
+}
+
+// pngBytes returns a valid PNG with the given dimensions and no pixel data.
+func pngBytes(width, height int) []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
 
 func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 	pdf := stubFile{name: "resume.pdf", size: 1024, contentType: "application/pdf", extension: "pdf"}
@@ -1627,6 +1644,67 @@ func TestExtensionsMatchesFilenameExtensions(t *testing.T) {
 				Files:  map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
 			})
 
+			if diff := cmp.Diff(test.want, errorMap(failed)); diff != "" {
+				t.Errorf("errors differ (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestMaxDimensionsChecksImageDimensions(t *testing.T) {
+	type uploadForm struct {
+		Photo validation.File `json:"photo"`
+	}
+
+	small := stubFile{name: "small.png", contentType: "image/png", extension: "png", content: pngBytes(100, 100)}
+	exact := stubFile{name: "exact.png", contentType: "image/png", extension: "png", content: pngBytes(200, 150)}
+	wide := stubFile{name: "wide.png", contentType: "image/png", extension: "png", content: pngBytes(201, 100)}
+	tall := stubFile{name: "tall.png", contentType: "image/png", extension: "png", content: pngBytes(100, 151)}
+	both := stubFile{name: "both.png", contentType: "image/png", extension: "png", content: pngBytes(300, 300)}
+	corrupt := stubFile{name: "bad.png", contentType: "image/png", extension: "png", content: []byte("not an image")}
+
+	for _, test := range []struct {
+		name string
+		file validation.File
+		want map[string][]string
+	}{
+		{
+			name: "passes image within limits",
+			file: small,
+			want: map[string][]string{},
+		},
+		{
+			name: "passes image exactly at limits",
+			file: exact,
+			want: map[string][]string{},
+		},
+		{
+			name: "fails image wider than limit",
+			file: wide,
+			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+		},
+		{
+			name: "fails image taller than limit",
+			file: tall,
+			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+		},
+		{
+			name: "fails image exceeding both limits",
+			file: both,
+			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+		},
+		{
+			name: "fails non-image content",
+			file: corrupt,
+			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var f uploadForm
+			failed := mustValidate(t, validation.For(&f, rule.Field(&f.Photo, rule.MaxDimensions(200, 150))), validation.Input{
+				Target: &f,
+				Files:  map[jsontext.Pointer][]validation.File{"/photo": {test.file}},
+			})
 			if diff := cmp.Diff(test.want, errorMap(failed)); diff != "" {
 				t.Errorf("errors differ (-want +got):\n%s", diff)
 			}

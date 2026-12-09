@@ -1,8 +1,13 @@
 package rule
 
 import (
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/validation"
@@ -46,6 +51,34 @@ func Extensions(extensions ...string) Check {
 			return strings.EqualFold(strings.TrimPrefix(want, "."), extension)
 		})
 	}, map[string]string{"values": strings.Join(extensions, ", ")})
+}
+
+// MaxDimensions requires an uploaded image to have a width no greater than
+// maxWidth pixels and a height no greater than maxHeight pixels. It calls
+// image.DecodeConfig, which reads only the image header without allocating a
+// pixel buffer, making it safe to call before image.Decode on untrusted input.
+//
+// The rule reports a failure when the file cannot be decoded as a recognised
+// image format. The standard library registers JPEG, PNG, and GIF decoders
+// automatically; add a blank import for additional formats when needed:
+//
+//	import _ "golang.org/x/image/webp"
+func MaxDimensions(maxWidth, maxHeight int) Check {
+	return upload("dimensions", func(file validation.File) bool {
+		rc, err := file.Open()
+		if err != nil {
+			return false
+		}
+		defer rc.Close()
+		cfg, _, err := image.DecodeConfig(rc)
+		if err != nil {
+			return false
+		}
+		return cfg.Width <= maxWidth && cfg.Height <= maxHeight
+	}, map[string]string{
+		"width":  strconv.Itoa(maxWidth),
+		"height": strconv.Itoa(maxHeight),
+	})
 }
 
 func upload(name string, passes func(validation.File) bool, replace map[string]string) Check {
