@@ -472,3 +472,47 @@ func TestAPagesImagesWithoutAURLAreLeftOut(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultImagesWithoutAURLAreLeftOut(t *testing.T) {
+	cfg := head.Config{Defaults: head.Head{
+		TwitterCard: "summary_large_image",
+		Images:      []head.Image{{Alt: "Unset", Width: 1200, Height: 630}},
+	}}
+	ctx := head.NewContext(context.Background(), cfg, head.Page{Name: "Laravel", Root: "https://example.com"})
+
+	out, err := head.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out, "og:") || strings.Contains(out, "twitter:image") {
+		t.Errorf("want no Open Graph tags or Twitter image when defaults have no image URL, got:\n%s", out)
+	}
+
+	mixed := head.Config{Defaults: head.Head{
+		TwitterCard: "summary_large_image",
+		Images: []head.Image{
+			{Alt: "Unset"},
+			{URL: "/images/default.png", Alt: "Laravel"},
+		},
+	}}
+	ctx = head.NewContext(context.Background(), mixed, head.Page{Name: "Laravel", Root: "https://example.com"})
+
+	out, err = head.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out, `content="https://example.com/"`) || strings.Contains(out, "Unset") || strings.Count(out, `property="og:image"`) != 1 {
+		t.Errorf("want the default image with a URL alone, got:\n%s", out)
+	}
+	for _, want := range []string{
+		`<meta property="og:image" content="https://example.com/images/default.png">`,
+		`<meta name="twitter:image" content="https://example.com/images/default.png">`,
+		`<meta name="twitter:image:alt" content="Laravel">`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s in:\n%s", want, out)
+		}
+	}
+}

@@ -103,6 +103,9 @@ func (st *state) tags(above []Head) ([]tag, error) {
 	}
 	defaults, page := st.config.Defaults, st.page
 	h := overlay(overlay(defaults, own), failure)
+	if slices.ContainsFunc(h.Images, func(image Image) bool { return image.URL == "" }) {
+		h.Images = imagesWithURL(h.Images)
+	}
 
 	template := cmp.Or(h.TitleTemplate, "%s · "+page.Name)
 	if strings.Count(template, "%s") != 1 {
