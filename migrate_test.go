@@ -478,6 +478,44 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 	})
 }
 
+func TestSchemaDumpPruneKeepsTheMigrationsThatHaventRun(t *testing.T) {
+	eachNewDatabase(t, func(t *testing.T, databaseURL string) {
+		dir := t.TempDir()
+		migrations := filepath.Join(dir, "database", "migrations")
+		if err := os.MkdirAll(migrations, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{
+			"migrations.go": "package migrations\n\nimport \"go.laravel.com/db\"\n\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_120000_create_users_table\", Run: createUsersTable},\n\t{Name: \"2026_11_10_130000_create_posts_table\", Run: createPostsTable},\n}\n",
+			"2026_11_10_120000_create_users_table.go": "package migrations\n",
+			"2026_11_10_130000_create_posts_table.go": "package migrations\n",
+			"helpers.go": "package migrations\n",
+		}
+		for name, contents := range files {
+			if err := os.WriteFile(filepath.Join(migrations, name), []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := runCommand(t, migratingApp(t, dir, databaseURL, config.Local, commandMigrations[:1]), "migrate"); err != nil {
+			t.Fatal(err)
+		}
+
+		// The posts migration hasn't run, so it isn't in the dump and stays,
+		// along with helpers.go, which it may use.
+		app := migratingApp(t, dir, databaseURL, config.Local, commandMigrations)
+		if _, stderr, err := runCommand(t, app, "schema:dump", "--prune"); err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n1 migration pruned.\n" {
+			t.Fatalf("schema:dump --prune printed %q with error %v", stderr, err)
+		}
+		left, _ := filepath.Glob(filepath.Join(migrations, "*"))
+		if want := []string{"2026_11_10_130000_create_posts_table.go", "helpers.go", "migrations.go"}; len(left) != len(want) || filepath.Base(left[0]) != want[0] || filepath.Base(left[1]) != want[1] || filepath.Base(left[2]) != want[2] {
+			t.Errorf("--prune left %v, want %v", left, want)
+		}
+		if list, _ := os.ReadFile(filepath.Join(migrations, "migrations.go")); string(list) != "package migrations\n\nimport \"go.laravel.com/db\"\n\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_130000_create_posts_table\", Run: createPostsTable},\n}\n" {
+			t.Errorf("--prune left migrations.go as:\n%s", list)
+		}
+	})
+}
+
 func TestMigrateLoadsTheEmbeddedOrGivenDump(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()

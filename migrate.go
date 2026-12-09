@@ -167,7 +167,7 @@ func (*schemaDumpCommand) Description() string { return "Dump the database schem
 func (s *schemaDumpCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&s.database, "database", "", "Dump the connection with this `name`, instead of the default database")
 	flags.StringVar(&s.path, "path", "", "Write the dump to this `path`, instead of database/schema/<connection>-schema.sql")
-	flags.BoolVar(&s.prune, "prune", false, "Delete every migration file after dumping")
+	flags.BoolVar(&s.prune, "prune", false, "Delete the migration files that the dump squashes")
 	flags.BoolVar(&s.withoutMigrationData, "without-migration-data", false, "Leave out the rows of the migrations table")
 }
 
@@ -191,7 +191,15 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 		return nil
 	}
 
-	pruned, err := s.app.pruneMigrations()
+	statuses, err := db.Migrator{DB: target.conn, Migrations: s.app.migrations}.Status(ctx)
+	if err != nil {
+		return err
+	}
+	pending := map[string]bool{}
+	for _, status := range statuses {
+		pending[status.Name] = status.Registered && status.Batch == 0
+	}
+	pruned, err := s.app.pruneMigrations(pending)
 	if err != nil {
 		return err
 	}
@@ -200,15 +208,16 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-// pruneMigrations deletes every Go file of the migrations directory except
-// migrations.go and tests, and empties its All list, so the package still
-// builds. It returns how many of the deleted files were migrations.
-func (a *App) pruneMigrations() (int, error) {
+// pruneMigrations deletes the Go files of the migrations directory except
+// migrations.go, tests, and pending migrations with the files they may use,
+// and leaves only the pending migrations in All. It returns how many of the
+// deleted files were migrations.
+func (a *App) pruneMigrations(pending map[string]bool) (int, error) {
 	dir := filepath.Join(a.Config().App.BasePath, migrationsDir)
 	list := filepath.Join(dir, "migrations.go")
 	display := filepath.ToSlash(filepath.Join(migrationsDir, "migrations.go"))
 	source, err := os.ReadFile(list)
-	var emptied []byte
+	var emptied, kept []byte
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -222,7 +231,15 @@ func (a *App) pruneMigrations() (int, error) {
 		if all == nil {
 			return 0, fmt.Errorf("`%s` has no `All` list to empty", display)
 		}
-		if emptied, err = format.Source(slices.Concat(source[:all.Lbrace-parsed.FileStart+1], source[all.Rbrace-parsed.FileStart:])); err != nil {
+		for _, entry := range all.Elts {
+			if pending[entryName(entry)] {
+				kept = fmt.Appendf(kept, "\n%s,", source[entry.Pos()-parsed.FileStart:entry.End()-parsed.FileStart])
+			}
+		}
+		if kept != nil {
+			kept = append(kept, '\n')
+		}
+		if emptied, err = format.Source(slices.Concat(source[:all.Lbrace-parsed.FileStart+1], kept, source[all.Rbrace-parsed.FileStart:])); err != nil {
 			return 0, fmt.Errorf("`%s` can't be formatted: %w", display, err)
 		}
 	}
@@ -240,10 +257,14 @@ func (a *App) pruneMigrations() (int, error) {
 		if entry.IsDir() || filepath.Ext(name) != ".go" || name == "migrations.go" || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
+		migration := migrationFile.MatchString(name)
+		if pending[strings.TrimSuffix(name, ".go")] || (!migration && kept != nil) {
+			continue
+		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			return pruned, err
 		}
-		if migrationFile.MatchString(name) {
+		if migration {
 			pruned++
 		}
 	}
@@ -628,6 +649,29 @@ func findAll(file *ast.File) *ast.CompositeLit {
 	}
 
 	return nil
+}
+
+// entryName returns the Name that an entry of an All list gives as a
+// string, or "" when it gives none.
+func entryName(entry ast.Expr) string {
+	migration, ok := entry.(*ast.CompositeLit)
+	if !ok {
+		return ""
+	}
+	for _, field := range migration.Elts {
+		field, ok := field.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, _ := field.Key.(*ast.Ident)
+		value, _ := field.Value.(*ast.BasicLit)
+		if key != nil && key.Name == "Name" && value != nil && value.Kind == token.STRING {
+			name, _ := strconv.Unquote(value.Value)
+			return name
+		}
+	}
+
+	return ""
 }
 
 // migrationsFile is a new migrations.go, with %s for its first entry.
