@@ -20,7 +20,6 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/schemadump"
-	"go.laravel.com/internal/scope"
 )
 
 // RefreshDatabase prepares a migrated database for the test and wraps every
@@ -336,7 +335,7 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 		// An in-memory database lives as long as its pool, so the client's
 		// own pool migrates it below.
 	case given:
-		err = migrateOnce(databaseURL, password, &withPackages, schema)
+		err = migrateOnce(databaseURL, password, &withPackages, schema, seeds)
 	default:
 		databaseURL, err = claimCopy(databaseURL, password, &withPackages, schema, seeds)
 		seededOnce = true
@@ -353,7 +352,13 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	if sqlite {
-		if _, err := (db.Migrator{DB: conn, Migrations: migrations, Schema: schema}).Migrate(migrationContext(options.Config, conn)); err != nil {
+		app, err := migrationApp(seeds, databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = (db.Migrator{DB: conn, Migrations: migrations, Schema: schema}).Migrate(app.Context(context.Background()))
+		_ = app.Close()
+		if err != nil {
 			t.Fatalf("laraveltest: migrating the test database: %v", err)
 		}
 	}
@@ -502,7 +507,7 @@ func init() {
 
 // migrateOnce runs the pending migrations on the database at databaseURL
 // the first time a test of the binary needs it.
-func migrateOnce(databaseURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump) error {
+func migrateOnce(databaseURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump, seeds *seeding) error {
 	return once(databaseURL, func(s *setup) {
 		conn, err := db.Open(db.Config{URL: databaseURL, Password: password}, options.Drivers...)
 		if err != nil {
@@ -510,22 +515,26 @@ func migrateOnce(databaseURL string, password func(ctx context.Context, req conf
 			return
 		}
 		defer conn.Close()
-		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}, databaseURL, password, options.Drivers)
+		app, err := migrationApp(seeds, databaseURL)
+		if err != nil {
+			s.err = err
+			return
+		}
+		defer app.Close()
+		s.err = migrate(app.Context(context.Background()), db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}, databaseURL, password, options.Drivers)
 	}).err
 }
 
-// migrationScope lets migrations run by laraveltest read config.From(ctx)
-// and db.From(ctx) before the full application is built.
-type migrationScope struct {
-	cfg *config.Config
-	db  *db.DB
-}
+// migrationApp builds the application that the test's options describe,
+// on the database at databaseURL. The migrations run in its context, as
+// under `laravel migrate`, so they reach its services and configuration.
+// It opens a pool of its own, which Close closes.
+func migrationApp(seeds *seeding, databaseURL string) (*laravel.App, error) {
+	options := seeds.options
+	options.DB = nil
+	useDatabase(&options, databaseURL)
 
-func (s migrationScope) Config() *config.Config { return s.cfg }
-func (s migrationScope) DB() *db.DB             { return s.db }
-
-func migrationContext(cfg *config.Config, conn *db.DB) context.Context {
-	return scope.With(context.Background(), migrationScope{cfg: cfg, db: conn})
+	return laravel.New(options)
 }
 
 // migrate runs the pending migrations, creating the database first when it
@@ -728,12 +737,21 @@ func rebuild(ctx context.Context, copyURL string, password func(ctx context.Cont
 		return err
 	}
 	defer conn.Close()
+	app, err := migrationApp(seeds, copyURL)
+	if err != nil {
+		return err
+	}
+	defer app.Close()
 
-	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}).Fresh(migrationContext(options.Config, conn)); err != nil {
+	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}).Fresh(app.Context(ctx)); err != nil {
 		return err
 	}
 	if seeds.once != nil {
-		if err := seedCopy(ctx, copyURL, seeds); err != nil {
+		// The seeders' rows are committed.
+		err := db.Transaction(app.Context(ctx), func(ctx context.Context) error {
+			return app.Seed(ctx, seeds.once.names...)
+		})
+		if err != nil {
 			return err
 		}
 	}
@@ -747,21 +765,4 @@ func rebuild(ctx context.Context, copyURL string, password func(ctx context.Cont
 	}
 
 	return db.Table(buildTable).On(conn).Insert(ctx, db.Values{"package": built.Package, "binary_sha256": built.Binary, "seeders": built.Seeders})
-}
-
-// seedCopy runs the SeedOnce seeders on the copy, with an application that
-// the test's options describe, and commits their rows.
-func seedCopy(ctx context.Context, copyURL string, seeds *seeding) error {
-	options := seeds.options
-	useDatabase(&options, copyURL)
-
-	app, err := laravel.New(options)
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-
-	return db.Transaction(app.Context(ctx), func(ctx context.Context) error {
-		return app.Seed(ctx, seeds.once.names...)
-	})
 }
