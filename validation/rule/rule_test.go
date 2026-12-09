@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"reflect"
@@ -16,6 +19,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/image/bmp"
+	xdraw "golang.org/x/image/draw"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -1508,6 +1514,29 @@ func pngBytes(width, height int) []byte {
 	return buf.Bytes()
 }
 
+func jpegBytes(width, height int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	var buf bytes.Buffer
+	_ = jpeg.Encode(&buf, img, nil)
+	return buf.Bytes()
+}
+
+func gifBytes(width, height int) []byte {
+	palette := color.Palette{color.White, color.Black}
+	img := image.NewPaletted(image.Rect(0, 0, width, height), palette)
+	var buf bytes.Buffer
+	_ = gif.Encode(&buf, img, nil)
+	return buf.Bytes()
+}
+
+func bmpBytes(width, height int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	xdraw.Draw(img, img.Bounds(), &image.Uniform{color.White}, image.Point{}, xdraw.Src)
+	var buf bytes.Buffer
+	_ = bmp.Encode(&buf, img)
+	return buf.Bytes()
+}
+
 func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 	pdf := stubFile{name: "resume.pdf", size: 1024, contentType: "application/pdf", extension: "pdf"}
 	jpg := stubFile{name: "photo.jpg", size: 1024, contentType: "image/jpeg", extension: "jpg"}
@@ -1656,47 +1685,72 @@ func TestMaxDimensionsChecksImageDimensions(t *testing.T) {
 		Photo validation.File `json:"photo"`
 	}
 
-	small := stubFile{name: "small.png", contentType: "image/png", extension: "png", content: pngBytes(100, 100)}
-	exact := stubFile{name: "exact.png", contentType: "image/png", extension: "png", content: pngBytes(200, 150)}
-	wide := stubFile{name: "wide.png", contentType: "image/png", extension: "png", content: pngBytes(201, 100)}
-	tall := stubFile{name: "tall.png", contentType: "image/png", extension: "png", content: pngBytes(100, 151)}
-	both := stubFile{name: "both.png", contentType: "image/png", extension: "png", content: pngBytes(300, 300)}
-	corrupt := stubFile{name: "bad.png", contentType: "image/png", extension: "png", content: []byte("not an image")}
+	fail := map[string][]string{"photo": {"The photo field has invalid image dimensions."}}
 
 	for _, test := range []struct {
 		name string
 		file validation.File
 		want map[string][]string
 	}{
+		// PNG
 		{
-			name: "passes image within limits",
-			file: small,
+			name: "png: passes within limits",
+			file: stubFile{name: "small.png", content: pngBytes(100, 100)},
 			want: map[string][]string{},
 		},
 		{
-			name: "passes image exactly at limits",
-			file: exact,
+			name: "png: passes exactly at limits",
+			file: stubFile{name: "exact.png", content: pngBytes(200, 150)},
 			want: map[string][]string{},
 		},
 		{
-			name: "fails image wider than limit",
-			file: wide,
-			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+			name: "png: fails wider than limit",
+			file: stubFile{name: "wide.png", content: pngBytes(201, 100)},
+			want: fail,
 		},
 		{
-			name: "fails image taller than limit",
-			file: tall,
-			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+			name: "png: fails taller than limit",
+			file: stubFile{name: "tall.png", content: pngBytes(100, 151)},
+			want: fail,
+		},
+		// JPEG
+		{
+			name: "jpeg: passes within limits",
+			file: stubFile{name: "photo.jpg", content: jpegBytes(100, 100)},
+			want: map[string][]string{},
 		},
 		{
-			name: "fails image exceeding both limits",
-			file: both,
-			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+			name: "jpeg: fails exceeding limits",
+			file: stubFile{name: "photo.jpg", content: jpegBytes(300, 300)},
+			want: fail,
 		},
+		// GIF
+		{
+			name: "gif: passes within limits",
+			file: stubFile{name: "anim.gif", content: gifBytes(100, 100)},
+			want: map[string][]string{},
+		},
+		{
+			name: "gif: fails exceeding limits",
+			file: stubFile{name: "anim.gif", content: gifBytes(300, 300)},
+			want: fail,
+		},
+		// BMP
+		{
+			name: "bmp: passes within limits",
+			file: stubFile{name: "icon.bmp", content: bmpBytes(100, 100)},
+			want: map[string][]string{},
+		},
+		{
+			name: "bmp: fails exceeding limits",
+			file: stubFile{name: "icon.bmp", content: bmpBytes(300, 300)},
+			want: fail,
+		},
+		// corrupt
 		{
 			name: "fails non-image content",
-			file: corrupt,
-			want: map[string][]string{"photo": {"The photo field has invalid image dimensions."}},
+			file: stubFile{name: "bad.png", content: []byte("not an image")},
+			want: fail,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
