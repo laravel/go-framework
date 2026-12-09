@@ -8,12 +8,13 @@ import (
 	"net"
 	"net/url"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 )
 
@@ -27,7 +28,7 @@ func (c *Client) startSpan(ctx context.Context, method string, u *url.URL, attem
 	}
 	attrs := telemetry.MethodAttributes(method)
 	attrs = append(attrs,
-		attribute.String("url.full", c.spanURL(u)),
+		attribute.String("url.full", c.spanURL(ctx, u)),
 		attribute.String("server.address", u.Hostname()),
 	)
 	if port, err := strconv.Atoi(u.Port()); err == nil {
@@ -48,23 +49,21 @@ func (c *Client) startSpan(ctx context.Context, method string, u *url.URL, attem
 }
 
 // spanURL returns u for a span's url.full: without user info or a
-// fragment, and with each query string value replaced by REDACTED, keeping
-// the parameters' names. When c redacts URLs, spanURL returns only the scheme
+// fragment, and with its query string redacted as the application's tracing
+// configuration says. When c redacts URLs, spanURL returns only the scheme
 // and host.
-func (c *Client) spanURL(u *url.URL) string {
+func (c *Client) spanURL(ctx context.Context, u *url.URL) string {
 	if c.redactURL {
 		return originURL(u)
 	}
 	redacted := *u
 	redacted.User, redacted.Fragment, redacted.RawFragment = nil, "", ""
 	if redacted.RawQuery != "" {
-		params := strings.Split(redacted.RawQuery, "&")
-		for i, param := range params {
-			if name, _, ok := strings.Cut(param, "="); ok {
-				params[i] = name + "=REDACTED"
-			}
+		var sensitive []string
+		if app, ok := scope.Find[interface{ Config() *config.Config }](ctx); ok {
+			sensitive = app.Config().Tracing.SensitiveQueryParameters
 		}
-		redacted.RawQuery = strings.Join(params, "&")
+		redacted.RawQuery = telemetry.RedactQuery(redacted.RawQuery, sensitive)
 	}
 
 	return redacted.String()

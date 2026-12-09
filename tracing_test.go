@@ -804,6 +804,49 @@ func TestHealthChecksAndTheReloadStreamAreNotSpans(t *testing.T) {
 	}
 }
 
+func TestQueryStringsExportWithTheirValuesRedacted(t *testing.T) {
+	tests := []struct {
+		name      string
+		sensitive []string
+		path      string
+		query     string
+		outgoing  string
+	}{
+		{name: "every value by default", path: "/search?q=shoes&page=2&debug", query: "q=REDACTED&page=REDACTED&debug", outgoing: "https://api.example.com/search?q=REDACTED&token=REDACTED"},
+		{name: "no query", path: "/search", outgoing: "https://api.example.com/search?q=REDACTED&token=REDACTED"},
+		{name: "only the sensitive values", sensitive: []string{"token", "sig"}, path: "/search?q=shoes&%73ig=abc&token=xyz", query: "q=shoes&%73ig=REDACTED&token=REDACTED", outgoing: "https://api.example.com/search?q=shoes&token=REDACTED"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := laraveltest.Config()
+			cfg.Tracing.SensitiveQueryParameters = test.sensitive
+			options := laravel.Options{Config: cfg, Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/search", func(r *web.Request) *web.Response {
+					if _, err := httpclient.Get(r, "https://api.example.com/search?q=shoes&token=xyz"); err != nil {
+						return web.Fail(err)
+					}
+
+					return web.NoContent()
+				})
+			}}}
+			exporter := traced(&options)
+			client := laraveltest.New(t, options)
+			httpclienttest.New(client).Respond("api.example.com/*", httpclienttest.JSON(map[string]int{}))
+
+			client.Get(test.path).AssertNoContent()
+
+			spans := exporter.GetSpans()
+			request := spanNamed(t, spans, "GET /search")
+			if got := attr(request, "url.query"); got.AsString() != test.query || (test.query == "") != (got.Type() == attribute.EMPTY) {
+				t.Errorf("url.query is %q, want %q", got.String(), test.query)
+			}
+			if got := attr(spanNamed(t, spans, "GET"), "url.full").AsString(); got != test.outgoing {
+				t.Errorf("url.full is %q, want %q", got, test.outgoing)
+			}
+		})
+	}
+}
+
 func TestAppContextAndTicksCarryTheTracer(t *testing.T) {
 	options := laravel.Options{
 		Config: laraveltest.Config(),

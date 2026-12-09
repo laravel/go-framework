@@ -40,6 +40,11 @@ type Tracing struct {
 	// samplers, read from OTEL_TRACES_SAMPLER_ARG. A value of 1 keeps every
 	// trace, and 0.1 keeps one in ten.
 	SamplerRatio float64
+	// SensitiveQueryParameters names the query string parameters whose
+	// values spans replace with REDACTED, read from
+	// OTEL_TRACES_SENSITIVE_QUERY_PARAMETERS (for example, token,signature).
+	// When empty, spans replace every value.
+	SensitiveQueryParameters []string
 }
 
 func tracingFromEnv(env *Env) Tracing {
@@ -52,12 +57,13 @@ func tracingFromEnv(env *Env) Tracing {
 	}
 
 	return Tracing{
-		Endpoint:           tracesEndpoint(env),
-		Headers:            headers,
-		ServiceName:        env.String("OTEL_SERVICE_NAME", ""),
-		ResourceAttributes: env.Value("OTEL_RESOURCE_ATTRIBUTES", nil, parseKeyValues),
-		Sampler:            env.Value("OTEL_TRACES_SAMPLER", "parentbased_always_on", parseSampler),
-		SamplerRatio:       env.Value("OTEL_TRACES_SAMPLER_ARG", 1.0, parseRatio),
+		Endpoint:                 tracesEndpoint(env),
+		Headers:                  headers,
+		ServiceName:              env.String("OTEL_SERVICE_NAME", ""),
+		ResourceAttributes:       env.Value("OTEL_RESOURCE_ATTRIBUTES", nil, parseKeyValues),
+		Sampler:                  env.Value("OTEL_TRACES_SAMPLER", "parentbased_always_on", parseSampler),
+		SamplerRatio:             env.Value("OTEL_TRACES_SAMPLER_ARG", 1.0, parseRatio),
+		SensitiveQueryParameters: env.List("OTEL_TRACES_SENSITIVE_QUERY_PARAMETERS"),
 	}
 }
 
