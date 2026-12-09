@@ -189,6 +189,11 @@ func validURL(text string, schemes []string) bool {
 	if !ok || authority == "" || !slices.ContainsFunc(schemes, func(allowed string) bool { return strings.EqualFold(allowed, scheme) }) {
 		return false
 	}
+	target, fragment, _ := strings.Cut(rest[len(authority):], "#")
+	path, _, _ := strings.Cut(target, "?")
+	if strings.ContainsAny(path, "[]") || strings.ContainsAny(fragment, "[]") {
+		return false
+	}
 
 	link, err := url.Parse(text)
 	if err != nil || link.Host == "" {
