@@ -96,24 +96,6 @@ func unnamed(sql fragment) selected {
 	return selected{sql: sql}
 }
 
-// fragments returns the SQL of each item of columns.
-func fragments(columns []selected) []fragment {
-	out := make([]fragment, len(columns))
-	for i, column := range columns {
-		if column.sql != nil {
-			out[i] = column.sql
-		} else {
-			col := column.name
-			out[i] = func(conn *DB) (Expr, error) {
-				sql, err := conn.dialect.selected(col)
-				return Expr{SQL: sql}, err
-			}
-		}
-	}
-
-	return out
-}
-
 // fixed returns a fragment that's the same SQL on every dialect.
 func fixed(sql string, args ...any) fragment {
 	expr := expanded(sql, args)

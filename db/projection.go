@@ -15,7 +15,7 @@ import (
 
 // output returns the name the database returns the item under: its alias,
 // or its column without the table. It's "" for raw SQL, a whole table, or
-// a JSON path without an alias, whose names the query doesn't know.
+// an unaliased JSON path or aggregate, whose names the query doesn't know.
 func (s selected) output() string {
 	if s.name == "" {
 		return ""
@@ -23,11 +23,12 @@ func (s selected) output() string {
 	if _, alias, ok := cutAlias(s.name); ok {
 		return alias
 	}
-	if strings.Contains(s.name, "->") || strings.Contains(s.name, "(") || strings.HasSuffix(s.name, "*") {
+	name := strings.TrimSpace(s.name)
+	if strings.Contains(name, "->") || strings.Contains(name, "(") || strings.HasSuffix(name, "*") {
 		return ""
 	}
 
-	return withoutTable(s.name)
+	return withoutTable(name)
 }
 
 // source returns the column the item reads, without its alias.

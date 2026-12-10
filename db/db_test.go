@@ -408,6 +408,30 @@ func TestLimitPerReadsJSONAndExpressionColumns(t *testing.T) {
 		if strings.HasPrefix(castSQL, "select char)") {
 			t.Errorf("ToSQL selected an internal cast type as an alias: %s", castSQL)
 		}
+
+		// Multi-column SelectRaw with a trailing alias must keep all selected columns.
+		multi, err := posts.SelectRaw("dbtest_posts.id, lower(dbtest_posts.title) as title").OrderByDesc("votes").Limit(1).LimitPer("published_at").Get[post](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(multi) != 2 || multi[0].ID == 0 || multi[1].ID == 0 {
+			t.Errorf("multi-column SelectRaw dropped id: %+v", multi)
+		}
+
+		// Unspaced operator expressions must not be sliced at their table prefix.
+		if count, err := posts.SelectRaw("dbtest_posts.votes+1").OrderByDesc("votes").Limit(1).LimitPer("published_at").Count(ctx); err != nil || count != 2 {
+			t.Errorf("unspaced expression SelectRaw Count = (%d, %v), want 2", count, err)
+		}
+
+		// Commas inside function arguments do not prevent reading an outer alias.
+		coalesced, err := posts.SelectRaw("coalesce(dbtest_posts.title, 'none') as title").OrderByDesc("votes").Limit(1).LimitPer("published_at").Get[string](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(coalesced)
+		if diff := cmp.Diff([]string{"Draft", "Popular"}, coalesced); diff != "" {
+			t.Errorf("coalesce SelectRaw differs (-want +got):\n%s", diff)
+		}
 	})
 }
 

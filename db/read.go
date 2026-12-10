@@ -177,19 +177,6 @@ func writeOrders(sb *strings.Builder, args []any, conn *DB, orders []order, grou
 	return args, nil
 }
 
-// compile writes each fragment for the dialect.
-func compile(conn *DB, fragments []fragment) ([]Expr, error) {
-	exprs := make([]Expr, len(fragments))
-	for i, f := range fragments {
-		var err error
-		if exprs[i], err = f(conn); err != nil {
-			return nil, err
-		}
-	}
-
-	return exprs, nil
-}
-
 // joined returns the SQL of exprs separated by commas, and their args.
 func joined(exprs []Expr) (string, []any) {
 	sqls := make([]string, len(exprs))
@@ -333,22 +320,10 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	if len(inner.columns) == 0 {
 		inner.columns = []selected{named(q.alias() + ".*")}
 	} else {
-		if !slices.ContainsFunc(inner.columns, selected.wildcard) {
-			copied := false
-			for i, col := range inner.columns {
-				if col.name != "" && col.output() == "" {
-					if !copied {
-						inner.columns, copied = slices.Clone(inner.columns), true
-					}
-					inner.columns[i] = col.as("laravel_value_" + strconv.Itoa(i))
-				}
-			}
-		}
-		columns, err := compile(conn, fragments(inner.columns))
+		inner.columns, outer, err = outerColumns(conn, inner.columns)
 		if err != nil {
 			return "", nil, err
 		}
-		outer = outerNames(columns)
 	}
 	if len(outer) == 0 {
 		outer = []string{"*"}
@@ -372,43 +347,144 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, err
 }
 
-// outerNames returns the names of columns in the rows of a subquery that
-// selects them, so a read of one column, such as Pluck's, doesn't read
-// LimitPer's laravel_row too. It returns nil when a column is a whole table
-// or raw SQL, which have no name.
-func outerNames(columns []Expr) []string {
-	var names []string
-	for _, column := range columns {
-		name := column.SQL
-		if _, alias, ok := cutAlias(name); ok && outerAlias(alias) {
-			names = append(names, alias)
+// outerColumns returns the inner select list and outer column names for a
+// LimitPer subquery, so a read of specific columns (such as Pluck) doesn't
+// read LimitPer's laravel_row too. Unaliased Select expressions (JSON paths
+// and aggregates) are aliased inside the subquery; wildcards and unaliased or
+// multi-column raw SQL return the original columns and nil so the outer query
+// selects *.
+func outerColumns(conn *DB, columns []selected) ([]selected, []string, error) {
+	outer := make([]string, len(columns))
+	var aliased []selected
+	for i, col := range columns {
+		if col.sql == nil {
+			if col.wildcard() {
+				return columns, nil, nil
+			}
+			name := col.output()
+			if name == "" {
+				if aliased == nil {
+					aliased = slices.Clone(columns)
+				}
+				name = "laravel_value_" + strconv.Itoa(i)
+				aliased[i] = col.as(name)
+			}
+			outer[i] = conn.dialect.quotePart(name)
 			continue
 		}
-		if name == "*" || strings.ContainsAny(name, "()' ") || strings.Contains(name, "->") {
-			return nil
+		expr, err := col.sql(conn)
+		if err != nil {
+			return nil, nil, err
 		}
-		if i := strings.LastIndex(name, "."); i >= 0 {
-			name = name[i+1:]
+		name, ok := outerName(conn.dialect, expr.SQL)
+		if !ok {
+			return columns, nil, nil
 		}
-		if name == "*" {
-			return nil
-		}
-		names = append(names, name)
+		outer[i] = name
+	}
+	if aliased != nil {
+		return aliased, outer, nil
 	}
 
-	return names
+	return columns, outer, nil
 }
 
-func outerAlias(alias string) bool {
-	if alias == "" {
-		return false
-	}
-	if len(alias) >= 2 && (alias[0] == '"' && alias[len(alias)-1] == '"' || alias[0] == '`' && alias[len(alias)-1] == '`') {
-		q := alias[:1]
-		return !strings.Contains(strings.ReplaceAll(alias[1:len(alias)-1], q+q, ""), q)
+// outerName returns the column name that an unnamed select item exposes on a
+// derived table, or "", false when the item is a wildcard, multiple columns,
+// or an unaliased expression.
+func outerName(d Dialect, sql string) (string, bool) {
+	s := sqlScanner{src: sql}
+	depth := 0
+	simple, expectIdent := true, true
+	var lastIdent, alias string
+	var sawTokens, afterAs bool
+
+	for {
+		tok := s.next()
+		if tok.kind == sqlEOF {
+			break
+		}
+
+		if depth == 0 && afterAs {
+			if alias != "" {
+				return "", false
+			}
+			name, ok := outerTokenName(d, tok)
+			if !ok {
+				return "", false
+			}
+			alias = name
+			continue
+		}
+
+		switch tok.kind {
+		case sqlLParen:
+			depth++
+			simple = false
+		case sqlRParen:
+			depth--
+			if depth < 0 {
+				return "", false
+			}
+			simple = false
+		case sqlComma, sqlSemicolon:
+			if depth == 0 {
+				return "", false
+			}
+		case sqlWord:
+			if depth == 0 && sawTokens && !(simple && expectIdent) && tok.isKeyword("AS") {
+				afterAs = true
+				simple = false
+			} else if simple && expectIdent {
+				lastIdent = tok.text
+				expectIdent = false
+			} else {
+				simple = false
+			}
+		case sqlIdent:
+			if simple && expectIdent && tok.text != "" {
+				lastIdent = d.quotePart(tok.text)
+				expectIdent = false
+			} else {
+				simple = false
+			}
+		case sqlDot:
+			if simple && !expectIdent {
+				expectIdent = true
+			} else {
+				simple = false
+			}
+		default:
+			simple = false
+		}
+		sawTokens = true
 	}
 
-	return !strings.ContainsAny(alias, "()'*,.+-/<>=! \t\r\n")
+	if depth != 0 || !sawTokens {
+		return "", false
+	}
+	if afterAs {
+		return alias, alias != ""
+	}
+	if simple && !expectIdent {
+		return lastIdent, true
+	}
+
+	return "", false
+}
+
+func outerTokenName(d Dialect, tok sqlToken) (string, bool) {
+	switch tok.kind {
+	case sqlWord:
+		return tok.text, true
+	case sqlIdent:
+		if tok.text == "" {
+			return "", false
+		}
+		return d.quotePart(tok.text), true
+	default:
+		return "", false
+	}
 }
 
 func conditionSQL(conn *DB, conditions []condition) (string, []any, error) {
