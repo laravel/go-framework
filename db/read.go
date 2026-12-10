@@ -321,17 +321,35 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	columns, err := compile(conn, fragments(q.columns))
-	if err != nil {
-		return "", nil, err
-	}
 	over := "partition by " + partition
 	order, orderArgs := joined(orders)
 	if order != "" {
 		over += " order by " + order
 	}
 
-	outer := outerNames(columns)
+	inner := q.clone()
+	inner.limitPer, inner.limit, inner.hasLimit, inner.offset, inner.orders, inner.lock, inner.wait = "", 0, false, 0, nil, "", ""
+	var outer []string
+	if len(inner.columns) == 0 {
+		inner.columns = []selected{named(q.alias() + ".*")}
+	} else {
+		if !slices.ContainsFunc(inner.columns, selected.wildcard) {
+			copied := false
+			for i, col := range inner.columns {
+				if col.name != "" && col.output() == "" {
+					if !copied {
+						inner.columns, copied = slices.Clone(inner.columns), true
+					}
+					inner.columns[i] = col.as("laravel_value_" + strconv.Itoa(i))
+				}
+			}
+		}
+		columns, err := compile(conn, fragments(inner.columns))
+		if err != nil {
+			return "", nil, err
+		}
+		outer = outerNames(columns)
+	}
 	if len(outer) == 0 {
 		outer = []string{"*"}
 	} else if q.keys != nil {
@@ -340,11 +358,6 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		}
 	}
 
-	inner := q.clone()
-	inner.limitPer, inner.limit, inner.hasLimit, inner.offset, inner.orders, inner.lock, inner.wait = "", 0, false, 0, nil, "", ""
-	if len(inner.columns) == 0 {
-		inner.columns = []selected{named(q.alias() + ".*")}
-	}
 	inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
 	sql, args, err := inner.compileSelect(conn)
 
@@ -367,18 +380,35 @@ func outerNames(columns []Expr) []string {
 	var names []string
 	for _, column := range columns {
 		name := column.SQL
-		if _, alias, ok := cutAlias(name); ok {
-			name = alias
-		} else if i := strings.LastIndex(name, "."); i >= 0 {
+		if _, alias, ok := cutAlias(name); ok && outerAlias(alias) {
+			names = append(names, alias)
+			continue
+		}
+		if name == "*" || strings.ContainsAny(name, "()' ") || strings.Contains(name, "->") {
+			return nil
+		}
+		if i := strings.LastIndex(name, "."); i >= 0 {
 			name = name[i+1:]
 		}
-		if name == "*" || strings.ContainsAny(name, "( ") {
+		if name == "*" {
 			return nil
 		}
 		names = append(names, name)
 	}
 
 	return names
+}
+
+func outerAlias(alias string) bool {
+	if alias == "" {
+		return false
+	}
+	if len(alias) >= 2 && (alias[0] == '"' && alias[len(alias)-1] == '"' || alias[0] == '`' && alias[len(alias)-1] == '`') {
+		q := alias[:1]
+		return !strings.Contains(strings.ReplaceAll(alias[1:len(alias)-1], q+q, ""), q)
+	}
+
+	return !strings.ContainsAny(alias, "()'*,.+-/<>=! \t\r\n")
 }
 
 func conditionSQL(conn *DB, conditions []condition) (string, []any, error) {

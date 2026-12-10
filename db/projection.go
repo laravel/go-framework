@@ -23,7 +23,7 @@ func (s selected) output() string {
 	if _, alias, ok := cutAlias(s.name); ok {
 		return alias
 	}
-	if strings.Contains(s.name, "->") || strings.HasSuffix(s.name, "*") {
+	if strings.Contains(s.name, "->") || strings.Contains(s.name, "(") || strings.HasSuffix(s.name, "*") {
 		return ""
 	}
 
