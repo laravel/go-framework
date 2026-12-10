@@ -454,6 +454,20 @@ model: Post has no column "vots": its columns are id, user_id, title, body, vote
 
 Because an unknown column panics, always validate user-supplied column names (such as sort parameters) against an allow-list before passing them to a query clause.
 
+To catch a misspelled column when the program compiles instead, declare a probe for the model with `model.Fields` and name columns with `model.Column`, which takes a pointer to one of the probe's fields:
+
+```go
+// In the models package...
+var Posts = model.Fields[Post]()
+
+posts, err := model.Query[models.Post]().
+	WhereGe(model.Column(&models.Posts.Votes), 10).
+	OrderByDesc(model.Column(&models.Posts.PublishedAt)).
+	Get(r)
+```
+
+`model.Column` returns the name you would otherwise type, following the model's `db` tags, so it works anywhere a column name does, including `model.Unique` and `model.Exists`. A misspelled field such as `&models.Posts.Vots` doesn't compile. Two mistakes still surface at runtime: a pointer that doesn't come from the probe, such as `&post.Votes`, panics when the query is built, and a field of another model's probe names that model's column, which panics only when the queried model has no column of that name.
+
 To filter by a joined table, prefix its columns with the table name. Unprefixed columns refer to the model's table:
 
 ```go

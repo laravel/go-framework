@@ -57,3 +57,29 @@ func BenchmarkGetWithRelations(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkWhereColumnName(b *testing.B) {
+	for b.Loop() {
+		model.Query[Article]().WhereGe("votes", 10)
+	}
+}
+
+func BenchmarkWhereFieldPointer(b *testing.B) {
+	for b.Loop() {
+		model.Query[Article]().WhereGe(model.Column(&Articles.Votes), 10)
+	}
+}
+
+func BenchmarkColumn(b *testing.B) {
+	for b.Loop() {
+		model.Column(&Articles.Votes)
+	}
+}
+
+func BenchmarkColumnParallel(b *testing.B) {
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			model.Column(&Articles.Votes)
+		}
+	})
+}
