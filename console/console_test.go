@@ -96,6 +96,54 @@ func TestAskChecksADefaultAcceptedWithEnter(t *testing.T) {
 	if answer, err := c.Ask(t.Context(), "Name?", console.Default(""), console.Required()); err != nil || answer != "laravel" {
 		t.Errorf("Ask returned %q, %v, want it to ask again for an empty default it requires", answer, err)
 	}
+
+	c, _, _ = answering("\nlaravel\n")
+	if answer, err := c.Ask(t.Context(), "Name?", console.Default("   "), console.Required()); err != nil || answer != "laravel" {
+		t.Errorf("Ask returned %q, %v, want it to ask again for a blank default it requires", answer, err)
+	}
+}
+
+func TestNonInteractivePromptsCheckTheirDefaults(t *testing.T) {
+	c := console.New(nil, &bytes.Buffer{}, &bytes.Buffer{})
+	email := console.Validate(func(answer string) error {
+		if !strings.Contains(answer, "@") {
+			return errors.New("Enter an email address.")
+		}
+
+		return nil
+	})
+	noProduction := console.Validate(func(env environment) error {
+		if env == production {
+			return errors.New("Use staging for this.")
+		}
+
+		return nil
+	})
+
+	if answer, err := c.Ask(t.Context(), "Email?", console.Default("taylor@laravel.com"), console.Required(), email); err != nil || answer != "taylor@laravel.com" {
+		t.Errorf("Ask returned %q, %v, want a valid default", answer, err)
+	}
+	if answer, err := c.Ask(t.Context(), "Email?", console.Default("taylor"), email); err == nil || !strings.Contains(err.Error(), "Enter an email address.") {
+		t.Errorf("Ask returned %q, %v, want an error for an invalid default", answer, err)
+	}
+	if answer, err := c.Ask(t.Context(), "Name?", console.Default("   "), console.Required()); err == nil || !strings.Contains(err.Error(), "An answer is required.") {
+		t.Errorf("Ask returned %q, %v, want an error for a blank required default", answer, err)
+	}
+	if answer, err := c.Secret(t.Context(), "Email?", console.Default("taylor"), email); err == nil || !strings.Contains(err.Error(), "Enter an email address.") {
+		t.Errorf("Secret returned %q, %v, want an error for an invalid default", answer, err)
+	}
+	if env, err := c.Select(t.Context(), "Which environment?", environments, console.Default(staging), noProduction); err != nil || env != staging {
+		t.Errorf("Select returned %v, %v, want a valid default", env, err)
+	}
+	if env, err := c.Select(t.Context(), "Which environment?", environments, console.Default(production), noProduction); err == nil || !strings.Contains(err.Error(), "Use staging for this.") {
+		t.Errorf("Select returned %v, %v, want an error for an invalid default", env, err)
+	}
+	if picked, err := c.MultiSelect(t.Context(), "Where?", environments, console.Defaults(production), noProduction); err == nil || !strings.Contains(err.Error(), "Use staging for this.") {
+		t.Errorf("MultiSelect returned %v, %v, want an error for an invalid default", picked, err)
+	}
+	if picked, err := c.MultiSelect(t.Context(), "Where?", environments, console.Defaults(), console.Required()); err == nil || !strings.Contains(err.Error(), "Choose at least one option.") {
+		t.Errorf("MultiSelect returned %v, %v, want an error for empty required defaults", picked, err)
+	}
 }
 
 func TestChoiceTakesANameOrANumber(t *testing.T) {
