@@ -62,9 +62,12 @@ func TestUUIDs(t *testing.T) {
 	if ms, _ := strconv.ParseInt(strings.ReplaceAll(id, "-", "")[:12], 16, 64); ms < before || ms > time.Now().UnixMilli() {
 		t.Errorf("UUID7 %q holds %d ms, want the time it was made, %d", id, ms, before)
 	}
-	time.Sleep(2 * time.Millisecond)
-	if later := str.UUID7(); later <= id {
-		t.Errorf("a later UUID7 %q sorts before %q", later, id)
+	for range 10_000 {
+		later := str.UUID7()
+		if later <= id {
+			t.Fatalf("UUID7 %q sorts before the one generated before it, %q", later, id)
+		}
+		id = later
 	}
 }
 
