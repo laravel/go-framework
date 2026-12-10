@@ -54,7 +54,8 @@ type EmailVerifier[U any] interface {
 //
 // ModelUsers writes the password, remember token, and email verification
 // time to the columns password, remember_token, and email_verified_at. To
-// use other columns, give U the matching method, each on its own:
+// use other columns, give U the matching method, each on its own. The
+// methods may have value or pointer receivers, as with a model's TableName:
 //
 //	func (User) AuthPasswordName() string      { return "password_hash" }
 //	func (User) AuthRememberTokenName() string { return "remember_me" }

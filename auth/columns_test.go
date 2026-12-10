@@ -157,3 +157,80 @@ func TestModelUsersWriteTheColumnsAUserTypeNames(t *testing.T) {
 		t.Errorf("token = %v, want remember-me", stored.Token)
 	}
 }
+
+// MemberKey holds a key in a column of its own, for types that embed it.
+type MemberKey struct {
+	ID int64 `db:"member_id"`
+}
+
+// PlainMember embeds its key, has no timestamps, and names its columns with
+// methods on its pointer.
+type PlainMember struct {
+	MemberKey
+	Name       string
+	Email      string
+	PassHash   string  `json:"-"`
+	Token      *string `json:"-"`
+	VerifiedAt *time.Time
+}
+
+func (m PlainMember) AuthIdentifier() string { return strconv.FormatInt(m.ID, 10) }
+
+func (m PlainMember) AuthPassword() string { return m.PassHash }
+
+func (m PlainMember) AuthRememberToken() string {
+	if m.Token == nil {
+		return ""
+	}
+
+	return *m.Token
+}
+
+func (*PlainMember) AuthPasswordName() string { return "pass_hash" }
+
+func (*PlainMember) AuthRememberTokenName() string { return "token" }
+
+func (*PlainMember) EmailVerifiedAtName() string { return "verified_at" }
+
+func createPlainMembers(ctx context.Context) error {
+	return db.From(ctx).Schema().Create(ctx, "plain_members", func(table *db.Blueprint) {
+		table.BigIncrements("member_id")
+		table.String("name")
+		table.String("email").Unique()
+		table.String("pass_hash")
+		table.String("token").Nullable()
+		table.Timestamp("verified_at").Nullable()
+	})
+}
+
+func TestModelUsersReadPointerMethodsAnEmbeddedKeyAndNoTimestamps(t *testing.T) {
+	app := options()
+	app.Migrations = []db.Migration{{Name: "0001_create_plain_members_table", Run: createPlainMembers}}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	member := PlainMember{Name: "Taylor", Email: "taylor@laravel.com", PassHash: "old-hash"}
+	if err := model.Create(client.Context(), &member); err != nil {
+		t.Fatal(err)
+	}
+	users := auth.ModelUsers[PlainMember]{}
+
+	if err := users.UpdatePassword(client.Context(), &member, "new-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := users.MarkEmailAsVerified(client.Context(), &member); err != nil {
+		t.Fatal(err)
+	}
+	if err := users.UpdateRememberToken(client.Context(), &member, "remember-me"); err != nil {
+		t.Fatal(err)
+	}
+
+	stored, err := model.Find[PlainMember](client.Context(), member.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.PassHash != "new-hash" || stored.VerifiedAt == nil {
+		t.Errorf("pass_hash = %q and verified_at = %v, want new-hash and a time", stored.PassHash, stored.VerifiedAt)
+	}
+	if stored.Token == nil || *stored.Token != "remember-me" {
+		t.Errorf("token = %v, want remember-me", stored.Token)
+	}
+}
