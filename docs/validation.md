@@ -1346,7 +1346,7 @@ func (f *UpdatePassword) Rules() validation.Rules {
 
 The rule fails with "The password is incorrect." for a wrong password and for a guest. It reads the user from the session or a [request guard](authentication.md#stateless-authentication).
 
-Give every new password the [`hash.Password`](hashing.md#password-length) rule, as this form does. It keeps the password within the 72 bytes that bcrypt hashes.
+Give every new password the [`hash.Password`](hashing.md#password-length) rule, as this form does. It keeps the password within what your hashing driver hashes: 72 bytes for bcrypt, or 4096 bytes for Argon2.
 
 <a name="files"></a>
 ### Files

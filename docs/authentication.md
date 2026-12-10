@@ -246,7 +246,7 @@ If your login page also has a registration form, validate the login form with `r
 
 On success, `Attempt` gives the session a new ID and stores the user in it. `auth.RedirectIntendedRoute` sends the user to the page they tried to visit before [`Authenticate`](#redirecting-guests) sent them to log in, or else to the named route you give it (`auth.RedirectIntended` falls back to a path string instead).
 
-Laravel hashes passwords with bcrypt. When you raise `BCRYPT_ROUNDS`, `Attempt` hashes the user's password again with the new rounds the next time they log in, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
+Laravel hashes passwords with bcrypt, or with Argon2 if you [choose it](hashing.md#choosing-a-driver). When you change `HASH_DRIVER` or raise the cost, `Attempt` hashes the user's password again with the new settings the next time they log in, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
 
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
@@ -676,7 +676,7 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-The form's [`Authorize`](validation.md#authorizing-the-request) method sends a guest to the login page before the form is validated, and `hash.Password` keeps passwords within what bcrypt [reads](hashing.md#password-length).
+The form's [`Authorize`](validation.md#authorizing-the-request) method sends a guest to the login page before the form is validated, and `hash.Password` keeps passwords within what your hashing driver [reads](hashing.md#password-length).
 
 Changing a password logs the user out of every other session and "remember me" cookie, including any an attacker is using. This happens whenever the stored hash changes, even when you store it another way, like from a command.
 

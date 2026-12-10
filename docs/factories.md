@@ -413,7 +413,7 @@ When a generated value repeats several times in a row, `Unique()` appends a numb
 <a name="passwords"></a>
 ### Passwords
 
-`Password()` returns a bcrypt hash of `"password"`, so a test can log in as a factory's user with that password. The faker hashes the password once with your application's [hasher](hashing.md) and reuses the hash, so creating 1,000 test users computes one hash instead of 1,000.
+`Password()` returns a hash of `"password"`, so a test can log in as a factory's user with that password. The faker hashes the password once with your application's [hasher](hashing.md) and reuses the hash, so creating 1,000 test users computes one hash instead of 1,000.
 
 <a name="repeatable-values"></a>
 ### Repeatable values
