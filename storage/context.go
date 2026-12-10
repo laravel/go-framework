@@ -234,5 +234,8 @@ func (d *Disk) in(ctx context.Context) *Disk {
 		return d
 	}
 
-	return from(ctx, "storage.Use").Disk(d.name)
+	resolved := from(ctx, "storage.Use").Disk(d.name)
+	resolved.visibility = d.visibility
+
+	return resolved
 }

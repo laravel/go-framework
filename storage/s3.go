@@ -46,6 +46,7 @@ type s3 struct {
 	// private is set for a private Laravel Cloud bucket, which has no
 	// public URLs.
 	private     bool
+	ignoresACLs bool
 	credentials aws.Provider
 }
 
@@ -117,6 +118,7 @@ func newCloud(cfg config.CloudDisk) (driver, error) {
 	}
 	bucket := opened.(*s3)
 	bucket.private = cfg.URL == ""
+	bucket.ignoresACLs = true
 
 	return bucket, nil
 }
@@ -336,11 +338,15 @@ func (s *s3) stat(ctx context.Context, key string) (Metadata, error) {
 }
 
 // write sends a stream that fits in one part as one upload, and a larger
-// one as a multipart upload, a part at a time.
-func (s *s3) write(ctx context.Context, key string, r io.Reader) error {
+// one as a multipart upload, a part at a time. A visibility sets the
+// object's ACL, except on a bucket that ignores ACLs.
+func (s *s3) write(ctx context.Context, key string, r io.Reader, visibility Visibility) error {
 	header := http.Header{}
 	if kind := contentType(key); kind != "" {
 		header.Set("Content-Type", kind)
+	}
+	if visibility != "" && !s.ignoresACLs {
+		header.Set("X-Amz-Acl", visibility.acl())
 	}
 
 	part := make([]byte, partSize)

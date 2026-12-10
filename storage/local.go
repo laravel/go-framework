@@ -87,8 +87,9 @@ func contentType(name string) string {
 
 // write writes to a temporary file beside the destination and renames it
 // into place once r is read, so readers never see half a file. Files stay
-// readable only by the application's user unless the disk is public.
-func (l *local) write(ctx context.Context, name string, r io.Reader) error {
+// readable only by the application's user unless visibility is Public, or
+// the disk is public and visibility isn't Private.
+func (l *local) write(ctx context.Context, name string, r io.Reader, visibility Visibility) error {
 	root, err := l.dir(true)
 	if err != nil {
 		return err
@@ -110,7 +111,7 @@ func (l *local) write(ctx context.Context, name string, r io.Reader) error {
 	if err == nil {
 		err = ctx.Err()
 	}
-	if err == nil && l.public {
+	if err == nil && (visibility == Public || l.public && visibility != Private) {
 		err = file.Chmod(0o644)
 	}
 	if err == nil {

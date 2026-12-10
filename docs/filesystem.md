@@ -18,6 +18,7 @@
     - [Streaming large files](#streaming-large-files)
     - [Copying and moving files](#copying-and-moving-files)
     - [File uploads](#file-uploads)
+    - [File visibility](#file-visibility)
 - [Deleting files](#deleting-files)
 - [Directories](#directories)
 - [Testing](#testing)
@@ -513,6 +514,19 @@ func Update(r *web.Request) *web.Response {
 `Extension` inspects the file's bytes rather than the name the client sent, so once the `Image` rule passes, it's always an image extension like `png` or `jpg`.
 
 Never pass the upload's `Name` to `StoreAs`, since users control that value and could overwrite another user's file. To learn more about inspecting uploaded files, check out the requests guide's section on [files](requests.md#files).
+
+<a name="file-visibility"></a>
+### File visibility
+
+A file's visibility says whether anyone may read it (`storage.Public`) or only your application (`storage.Private`). Call `WithVisibility` on a disk to give the files that its `Put` and `WriteStream` write a visibility, as Laravel's `Storage::put($path, $contents, 'public')` does:
+
+```go
+err := storage.Use("s3").WithVisibility(storage.Public).Put(r, "avatars/1.png", avatar)
+
+path, err := form.Avatar.Store(r, storage.Use("s3").WithVisibility(storage.Public), "avatars")
+```
+
+On S3-compatible disks, public files get the `public-read` ACL and private files the `private` ACL, so the bucket must allow ACLs. On local disks, public files may be read by every user on the server and private files only by your application's user. Without `WithVisibility`, S3 objects get the bucket's default ACL and local files follow the disk's `Public` setting. Laravel Cloud buckets ignore the visibility, because [the bucket's visibility](#laravel-cloud-object-storage) applies to all of its files.
 
 <a name="deleting-files"></a>
 ## Deleting files
