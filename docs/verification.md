@@ -196,7 +196,7 @@ func Verify(r *web.Request) *web.Response {
 }
 ```
 
-`VerifyEmail` checks that the link hasn't been changed or expired, and that Laravel sent it to the logged-in user at their current address. Then it sets the user's `email_verified_at` to now, and returns the user. A user who opens the same link twice gets the same result.
+`VerifyEmail` checks that the link hasn't been changed or expired, and that Laravel sent it to the logged-in user at their current address. Then it sets the user's `email_verified_at` to now (or the column your user type's [`EmailVerifiedAtName`](authentication.md#your-user-type) method returns), and returns the user. A user who opens the same link twice gets the same result.
 
 `VerifyEmail` turns invalid requests away in three cases:
 

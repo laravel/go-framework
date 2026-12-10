@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"slices"
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
@@ -51,6 +52,17 @@ type EmailVerifier[U any] interface {
 // query U's database table. Users sign in by their email column, or by the
 // column configured in [ModelUsers.Username].
 //
+// ModelUsers writes the password, remember token, and email verification
+// time to the columns password, remember_token, and email_verified_at. To
+// use other columns, give U the matching method, each on its own:
+//
+//	func (User) AuthPasswordName() string      { return "password_hash" }
+//	func (User) AuthRememberTokenName() string { return "remember_me" }
+//	func (User) EmailVerifiedAtName() string   { return "verified_at" }
+//
+// ModelUsers finds a user's row by U's primary key column, which the model
+// takes from the ID field and its db tag.
+//
 // Embed ModelUsers in your own type and override Find, FindForLogin, and
 // FindByEmail to filter which accounts may sign in or reset their password:
 //
@@ -92,30 +104,81 @@ func (m ModelUsers[U]) FindByEmail(ctx context.Context, email string) (*U, error
 	return Found(&user, err)
 }
 
-// UpdatePassword updates the password column for user in U's table.
+// UpdatePassword updates the password column for user in U's table: the
+// column U's AuthPasswordName method returns, or "password".
 func (m ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) error {
-	return model.Update(ctx, user, db.Values{"password": hash})
+	return model.Update(ctx, user, db.Values{passwordColumn[U](): hash})
 }
 
-// UpdateRememberToken updates the remember_token column for user without
+// UpdateRememberToken updates the remember token column for user (the column
+// U's AuthRememberTokenName method returns, or "remember_token") without
 // modifying updated_at, so signing in and out does not count as an account
 // edit.
 func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token string) error {
-	values := db.Values{"remember_token": token}
-	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
+	values := db.Values{rememberTokenColumn[U](): token}
+	if hasColumn[U]("updated_at") {
 		values["updated_at"] = db.Raw("updated_at")
 	}
-	if _, err := model.Query[U]().Where("id", "=", (*user).AuthIdentifier()).Update(ctx, values); err != nil {
+	if _, err := model.Query[U]().Where(keyColumn[U](), "=", (*user).AuthIdentifier()).Update(ctx, values); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-// MarkEmailAsVerified sets the email_verified_at column for user to the
-// current application time.
+// MarkEmailAsVerified sets the email verification column for user (the
+// column U's EmailVerifiedAtName method returns, or "email_verified_at") to
+// the current application time.
 func (m ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U) error {
-	return model.Update(ctx, user, db.Values{"email_verified_at": scope.Now(ctx)})
+	return model.Update(ctx, user, db.Values{emailVerifiedAtColumn[U](): scope.Now(ctx)})
+}
+
+// passwordColumn returns the column that holds U's password hash.
+func passwordColumn[U any]() string {
+	if named, ok := any(new(U)).(interface{ AuthPasswordName() string }); ok {
+		return named.AuthPasswordName()
+	}
+
+	return "password"
+}
+
+// rememberTokenColumn returns the column that holds U's remember token.
+func rememberTokenColumn[U any]() string {
+	if named, ok := any(new(U)).(interface{ AuthRememberTokenName() string }); ok {
+		return named.AuthRememberTokenName()
+	}
+
+	return "remember_token"
+}
+
+// emailVerifiedAtColumn returns the column that holds the time U verified its
+// email address.
+func emailVerifiedAtColumn[U any]() string {
+	if named, ok := any(new(U)).(interface{ EmailVerifiedAtName() string }); ok {
+		return named.EmailVerifiedAtName()
+	}
+
+	return "email_verified_at"
+}
+
+// keyColumn returns U's primary key column: the column of its ID field, as
+// the model package maps it.
+func keyColumn[U any]() string {
+	t := reflect.TypeFor[U]()
+	if id, ok := t.FieldByName("ID"); ok {
+		for _, f := range db.Fields(t) {
+			if slices.Equal(f.Index, id.Index) {
+				return f.Column
+			}
+		}
+	}
+
+	return "id"
+}
+
+// hasColumn reports whether one of U's fields maps to column.
+func hasColumn[U any](column string) bool {
+	return slices.ContainsFunc(db.Fields(reflect.TypeFor[U]()), func(f db.Field) bool { return f.Column == column })
 }
 
 // Found adapts a model query result to the [Users] contract, returning nil, nil
@@ -148,8 +211,8 @@ func Found[U any](user *U, err error) (*U, error) {
 type Authenticatable interface {
 	// AuthIdentifier returns the user's ID as text, as a route parameter
 	// holds it. [Users.Find] receives it back, and [ModelUsers] matches it
-	// against the id column, so return the primary key unless your own
-	// [Users] finds users by another value.
+	// against the primary key column, so return the primary key unless your
+	// own [Users] finds users by another value.
 	AuthIdentifier() string
 	// AuthPassword returns the user's password hash. Authentication checks
 	// logins against it, and signs it into the session and the remember
