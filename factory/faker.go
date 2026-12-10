@@ -27,14 +27,14 @@ func WithFaker(ctx context.Context, fake *Faker) context.Context {
 
 // FakerOf returns the [Faker] attached to ctx by [WithFaker]. If ctx has no
 // faker, FakerOf returns a fresh [Faker] configured with the application's
-// hashing rounds and clock when ctx carries an application scope.
+// hasher and clock when ctx carries an application scope.
 func FakerOf(ctx context.Context) *Faker {
 	if fake, ok := ctx.Value(fakerKey{}).(*Faker); ok {
 		return fake
 	}
 	fake := &Faker{}
 	if app, ok := scope.Find[interface{ Config() *config.Config }](ctx); ok {
-		fake.Hasher = hash.Hasher{Rounds: app.Config().Hashing.Rounds}
+		fake.Hasher = app.Config().Hashing.Hasher()
 		fake.Clock = func() time.Time { return scope.Now(ctx) }
 	}
 
@@ -45,12 +45,12 @@ func FakerOf(ctx context.Context) *Faker {
 // timestamps for factory definitions and states. All methods on Faker are safe
 // for concurrent use.
 //
-// The zero value of Faker is ready to use with a random seed, time.Now, and 12
-// bcrypt rounds. Factories read their faker from the context via [FakerOf];
-// db:seed and laraveltest attach a configured faker automatically.
+// The zero value of Faker is ready to use with a random seed, time.Now, and
+// bcrypt with 12 rounds. Factories read their faker from the context via
+// [FakerOf]; db:seed and laraveltest attach a configured faker automatically.
 type Faker struct {
 	// Hasher hashes the default password returned by [Faker.Password]. The zero
-	// value uses 12 bcrypt rounds.
+	// value uses bcrypt with 12 rounds.
 	Hasher hash.Hasher
 	// Seed initializes the random generator so fakers with the same seed
 	// produce the same sequence of values. Zero selects a random seed.
@@ -552,12 +552,12 @@ func (f *Faker) Alphanumeric(length int) string {
 	})
 }
 
-// Password returns a bcrypt hash of "password" so tests can authenticate as
+// Password returns a hash of "password" so tests can authenticate as
 // factory-created users. Faker computes the hash once with f.Hasher and reuses
 // it on subsequent calls so creating many users only hashes once.
 //
 // Password panics if f.Hasher fails to hash, which happens only when its
-// configured rounds fall outside [hash.MinRounds] and [hash.MaxRounds].
+// cost settings fall outside the range its driver accepts.
 func (f *Faker) Password() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

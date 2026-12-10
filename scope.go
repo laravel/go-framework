@@ -150,7 +150,7 @@ func (a *appScope) Process() *process.Runner {
 }
 
 func (a *appScope) Hasher() hash.Hasher {
-	return hash.Hasher{Rounds: a.app.kernel.Config.Hashing.Rounds}
+	return a.app.kernel.Config.Hashing.Hasher()
 }
 
 func (a *appScope) Encrypter() (*crypt.Encrypter, error) {

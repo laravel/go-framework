@@ -115,7 +115,7 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // wrong password takes the same time as an unknown identifier.
 //
 // On success, Attempt regenerates the session ID and upgrades the stored
-// password hash if its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt
+// password hash if its driver or cost differs from the application's. Attempt
 // returns an error on routes without [Session], and panics if r has no
 // authentication guard.
 func Attempt(r *web.Request, login, password string, remember bool) error {
@@ -155,7 +155,7 @@ func Logout(r *web.Request) error {
 }
 
 // CheckPassword reports whether password matches the authenticated user's
-// stored bcrypt hash. It returns false for guests and panics if r has no
+// stored password hash. It returns false for guests and panics if r has no
 // authentication guard.
 func CheckPassword(r *web.Request, password string) bool {
 	return currentOf(r.Context()).checkPassword(password)
@@ -218,7 +218,8 @@ func newAccounts[U Authenticatable](r *web.Request, username string) (accounts[U
 }
 
 // validate returns the user whose login and password match, or nil. A user
-// whose hash has other rounds than BCRYPT_ROUNDS gets a new one.
+// whose hash has another driver or cost than the application's gets a new
+// one.
 func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, error) {
 	user, err := a.users.FindForLogin(ctx, login)
 	if err != nil {
@@ -232,7 +233,7 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 		return nil, nil
 	}
 
-	if a.hasher.NeedsRehash(hashed) && len(password) <= hash.MaxBytes {
+	if a.hasher.NeedsRehash(hashed) && len(password) <= a.hasher.MaxBytes() {
 		rehashed, err := a.hasher.Make(password)
 		if err != nil {
 			return nil, err

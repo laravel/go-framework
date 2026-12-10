@@ -29,7 +29,7 @@ type Users[U Authenticatable] interface {
 	// email address), or nil, nil if none matches. Omitting a user prevents
 	// them from signing in.
 	FindForLogin(ctx context.Context, login string) (*U, error)
-	// UpdatePassword persists the bcrypt hash for user and updates the field
+	// UpdatePassword persists the password hash for user and updates the field
 	// on user.
 	UpdatePassword(ctx context.Context, user *U, hash string) error
 	// UpdateRememberToken persists the remember token for user in storage.
