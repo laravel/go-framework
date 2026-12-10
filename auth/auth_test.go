@@ -825,6 +825,31 @@ func TestLoggingInRehashesPasswordsWithOtherRounds(t *testing.T) {
 	client.Get("/whoami").AssertSee("Taylor")
 }
 
+func TestLoggingInRehashesPasswordsWithTheNewDriver(t *testing.T) {
+	options := options()
+	options.Config.Hashing.Driver = hash.Argon2id
+	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	old, err := hash.Hasher{Rounds: hash.MinRounds}.Make("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := User{Name: "Taylor", Email: "taylor@laravel.com", Password: old}
+	if err := model.Create(client.Context(), &user); err != nil {
+		t.Fatal(err)
+	}
+
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+
+	stored, err := model.Find[User](client.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stored.Password, "$argon2id$") || hash.NeedsRehash(client.Context(), stored.Password) || !hash.Check("secret", stored.Password) {
+		t.Errorf("the bcrypt hash was replaced with %q, want an Argon2id hash of secret", stored.Password)
+	}
+	client.Get("/whoami").AssertSee("Taylor")
+}
+
 func TestPasswordResetLinksWorkOnce(t *testing.T) {
 	client, fake := newClient(t)
 	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")

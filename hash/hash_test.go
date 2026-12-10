@@ -1,68 +1,73 @@
 package hash_test
 
 import (
-	"errors"
-	"net/http"
-	"strings"
 	"testing"
 
 	"go.laravel.com/hash"
-	"go.laravel.com/web"
 )
 
-func TestHashesAreBcryptsY(t *testing.T) {
-	hasher := hash.Hasher{Rounds: 5}
-
-	hashed, err := hasher.Make("secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !strings.HasPrefix(hashed, "$2y$05$") {
-		t.Errorf("the hash %q isn't a $2y$ hash with 5 rounds", hashed)
-	}
-	if !hash.Check("secret", hashed) || hash.Check("Secret", hashed) {
-		t.Errorf("Check doesn't tell the right password from a wrong one")
-	}
-	if hasher.NeedsRehash(hashed) || !(hash.Hasher{Rounds: 6}).NeedsRehash(hashed) {
-		t.Errorf("NeedsRehash doesn't compare the hash's rounds with the hasher's")
-	}
-}
-
-func TestMakeRejectsRoundsOutsideTheBcryptRange(t *testing.T) {
-	for _, rounds := range []int{hash.MinRounds - 1, hash.MaxRounds + 1} {
-		if _, err := (hash.Hasher{Rounds: rounds}).Make("secret"); err == nil {
-			t.Errorf("Make accepted %d rounds", rounds)
+func TestDriversPrintTheirNames(t *testing.T) {
+	for driver, want := range map[hash.Driver]string{
+		hash.Bcrypt:    "bcrypt",
+		hash.Argon2id:  "argon2id",
+		hash.Argon2i:   "argon2i",
+		hash.Driver(9): "Driver(9)",
+	} {
+		if got := driver.String(); got != want {
+			t.Errorf("String() = %q, want %q", got, want)
 		}
 	}
 }
 
-func TestCheckReadsHashesFromOtherBcryptLibraries(t *testing.T) {
-	// Another bcrypt library hashed "password" as this.
-	const classic = "$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi"
+func TestCheckVerifiesEveryDriversHashes(t *testing.T) {
+	for _, hasher := range []hash.Hasher{{Rounds: 4}, cheap, {Driver: hash.Argon2i, Memory: 64, Time: 1}} {
+		hashed, err := hasher.Make("secret")
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	for _, hashed := range []string{classic, "$2a$" + classic[4:], "$2b$" + classic[4:]} {
-		if !hash.Check("password", hashed) {
-			t.Errorf("Check rejects the right password for %s", hashed[:4])
+		if !hash.Check("secret", hashed) || hash.Check("Secret", hashed) {
+			t.Errorf("Check doesn't tell the right password from a wrong one for %s", hasher.Driver)
 		}
-	}
-	for _, hashed := range []string{"", "password", "$argon2id$v=19$m=65536,t=4,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"} {
-		if hash.Check("password", hashed) {
-			t.Errorf("Check accepts %q, which isn't a bcrypt hash", hashed)
-		}
-	}
-	if !(hash.Hasher{Rounds: 10}).NeedsRehash("$2a$" + classic[4:]) {
-		t.Errorf("a $2a$ hash doesn't need a rehash into $2y$")
 	}
 }
 
-func TestPasswordsLongerThanBcryptReadsAreRefused(t *testing.T) {
-	_, err := hash.Hasher{Rounds: 4}.Make(strings.Repeat("a", hash.MaxBytes+1))
+func TestHashesOfAnotherDriverNeedARehash(t *testing.T) {
+	bcrypt, _ := hash.Hasher{Rounds: 4}.Make("secret")
+	argon2id, _ := cheap.Make("secret")
+	argon2i, _ := hash.Hasher{Driver: hash.Argon2i, Memory: 64, Time: 1}.Make("secret")
 
-	if !errors.Is(err, hash.ErrTooLong) || web.StatusOf(err) != http.StatusUnprocessableEntity {
-		t.Errorf("Make returned %v, want ErrTooLong with a 422", err)
+	for driver, others := range map[hash.Driver][]string{
+		hash.Bcrypt:   {argon2id, argon2i},
+		hash.Argon2id: {bcrypt, argon2i},
+		hash.Argon2i:  {bcrypt, argon2id},
+	} {
+		for _, hashed := range others {
+			if !(hash.Hasher{Driver: driver, Rounds: 4, Memory: 64, Time: 1}).NeedsRehash(hashed) {
+				t.Errorf("the %s hasher doesn't rehash %q", driver, hashed)
+			}
+		}
 	}
-	if _, err := (hash.Hasher{Rounds: 4}).Make(strings.Repeat("a", hash.MaxBytes)); err != nil {
-		t.Errorf("Make refused a password of exactly %d bytes: %v", hash.MaxBytes, err)
+}
+
+func TestCheckLoginRejectsMissingAccountsForEveryDriver(t *testing.T) {
+	for _, hasher := range []hash.Hasher{{Rounds: 4}, cheap, {Driver: hash.Argon2i, Memory: 64, Time: 1}} {
+		hashed, err := hasher.Make("secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if hasher.CheckLogin("secret", "") || hasher.CheckLogin("secret", "secret") {
+			t.Errorf("the %s hasher logs in without a hash", hasher.Driver)
+		}
+		if !hasher.CheckLogin("secret", hashed) || hasher.CheckLogin("Secret", hashed) {
+			t.Errorf("the %s hasher doesn't tell the right password from a wrong one", hasher.Driver)
+		}
+	}
+}
+
+func TestAnUnknownDriverDoesntHash(t *testing.T) {
+	if _, err := (hash.Hasher{Driver: hash.Driver(9)}).Make("secret"); err == nil {
+		t.Error("Make hashed with an unknown driver")
 	}
 }

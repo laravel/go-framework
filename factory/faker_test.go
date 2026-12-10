@@ -211,6 +211,15 @@ func TestPasswordIsHashedOnceWithTheFakersHasher(t *testing.T) {
 	}
 }
 
+func TestPasswordIsHashedWithTheFakersDriver(t *testing.T) {
+	fake := &factory.Faker{Hasher: hash.Hasher{Driver: hash.Argon2id, Memory: 64, Time: 1}}
+
+	hashed := fake.Password()
+	if !strings.HasPrefix(hashed, "$argon2id$v=19$m=64,t=1,p=1$") || !hash.Check("password", hashed) {
+		t.Errorf("Password returned %q, want an Argon2id hash of \"password\" with the hasher's settings", hashed)
+	}
+}
+
 func TestFakersFromWithShareRandomValuesButKeepTheirClocksAndHashers(t *testing.T) {
 	base := &factory.Faker{Seed: 42}
 	morning := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)

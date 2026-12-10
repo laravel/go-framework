@@ -16,6 +16,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
+	"go.laravel.com/hash"
 	"go.laravel.com/lottery"
 )
 
@@ -76,7 +77,7 @@ func TestDefault(t *testing.T) {
 			SES:         config.SES{},
 		},
 		SMS:     config.SMS{Sender: "log"},
-		Hashing: config.Hashing{Rounds: 12},
+		Hashing: config.Hashing{Rounds: 12, Memory: 19456, Time: 2, Threads: 1},
 		Social:  config.Social{MicrosoftTenant: "common"},
 		Queue: config.Queue{
 			Default: "sync",
@@ -201,6 +202,10 @@ func TestFromEnv(t *testing.T) {
 		"RESEND_API_KEY":               "re_123",
 		"SES_CONFIGURATION_SET":        "transactional",
 		"BCRYPT_ROUNDS":                "10",
+		"HASH_DRIVER":                  "Argon2id",
+		"ARGON_MEMORY":                 "65536",
+		"ARGON_TIME":                   "4",
+		"ARGON_THREADS":                "2",
 		"GITHUB_CLIENT_ID":             "Iv1.8a61f9b3a7aba766",
 		"GITHUB_CLIENT_SECRET":         "github-secret",
 		"GITHUB_REDIRECT_URI":          "/login/github/callback",
@@ -351,7 +356,7 @@ func TestFromEnv(t *testing.T) {
 			Telnyx:          config.Telnyx{Key: "KEY_SDK", MessagingProfileID: "profile-1"},
 		},
 		Slack:   config.Slack{BotToken: "xoxb-classic", SigningSecret: "shh", ClientID: "123.456", ClientSecret: "client-secret"},
-		Hashing: config.Hashing{Rounds: 10},
+		Hashing: config.Hashing{Driver: hash.Argon2id, Rounds: 10, Memory: 65536, Time: 4, Threads: 2},
 		Social: config.Social{
 			GitHub:          &config.OAuthClient{ClientID: "Iv1.8a61f9b3a7aba766", ClientSecret: "github-secret", RedirectURI: "/login/github/callback"},
 			MicrosoftTenant: "organizations",
@@ -475,11 +480,15 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		"LOG_LEVEL":         "verbose",
 		"LOG_CHANNEL":       "stderr,slack",
 		"BCRYPT_ROUNDS":     "40",
+		"HASH_DRIVER":       "scrypt",
+		"ARGON_MEMORY":      "4",
+		"ARGON_TIME":        "0",
+		"ARGON_THREADS":     "256",
 		"DB_TIME_PRECISION": "9",
 	})
 
 	cfg := config.FromEnv(env)
-	if cfg.App.Debug || cfg.Server.Port != 8000 || cfg.Session.Lifetime != 2*time.Hour || cfg.Session.SameSite != http.SameSiteLaxMode || cfg.Hashing.Rounds != 12 {
+	if cfg.App.Debug || cfg.Server.Port != 8000 || cfg.Session.Lifetime != 2*time.Hour || cfg.Session.SameSite != http.SameSiteLaxMode || cfg.Hashing != (config.Hashing{Rounds: 12, Memory: 19456, Time: 2, Threads: 1}) {
 		t.Errorf("invalid settings changed the configuration: %+v", cfg)
 	}
 
@@ -497,6 +506,10 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		`config: LOG_LEVEL is set to "verbose", which isn't a log level`,
 		`config: LOG_CHANNEL is set to "stderr,slack", which isn't a list of the log channels stderr, stdout, daily, and laravel-cloud-socket`,
 		`config: BCRYPT_ROUNDS is set to "40", which isn't a whole number from 4 to 31`,
+		`config: HASH_DRIVER is set to "scrypt", which isn't a supported hash driver: bcrypt, argon2id, or argon2i`,
+		`config: ARGON_MEMORY is set to "4", which isn't a whole number of KiB from 8 to 4294967295`,
+		`config: ARGON_TIME is set to "0", which isn't a whole number of iterations from 1 up`,
+		`config: ARGON_THREADS is set to "256", which isn't a whole number from 1 to 255`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Err() = %v\nwant it to contain %q", err, want)
@@ -710,6 +723,43 @@ func TestInvalidLaravelCloudBucketsAddNoDisks(t *testing.T) {
 		}
 		if err := env.Err(); err == nil || !strings.Contains(err.Error(), "LARAVEL_CLOUD_DISK_CONFIG") || strings.Contains(err.Error(), described) {
 			t.Errorf("with %s, Err = %v, want a problem naming the variable without quoting it", described, err)
+		}
+	}
+}
+
+func TestArgonMemoryMustCoverEveryThread(t *testing.T) {
+	env := config.NewEnv(map[string]string{"ARGON_MEMORY": "64", "ARGON_THREADS": "16"})
+
+	cfg := config.FromEnv(env)
+	if cfg.Hashing.Memory != 19456 || cfg.Hashing.Threads != 1 {
+		t.Errorf("Hashing = %+v, want the default memory and threads", cfg.Hashing)
+	}
+	want := "config: ARGON_MEMORY is set to \"64\", which is less than 8 KiB for each of the 16 ARGON_THREADS"
+	if err := env.Err(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Err() = %v, want it to contain %q", err, want)
+	}
+}
+
+func TestHashingConfiguresTheHasher(t *testing.T) {
+	cfg := config.Hashing{Driver: hash.Argon2i, Rounds: 10, Memory: 64, Time: 3, Threads: 2}
+
+	want := hash.Hasher{Driver: hash.Argon2i, Rounds: 10, Memory: 64, Time: 3, Threads: 2}
+	if got := cfg.Hasher(); got != want {
+		t.Errorf("Hasher() = %+v, want %+v", got, want)
+	}
+}
+
+func TestHashDriversParseFromTheirNames(t *testing.T) {
+	for name, want := range map[string]hash.Driver{
+		"bcrypt":   hash.Bcrypt,
+		"BCRYPT":   hash.Bcrypt,
+		"argon2id": hash.Argon2id,
+		"Argon2i":  hash.Argon2i,
+		"argon":    hash.Argon2i,
+	} {
+		env := config.NewEnv(map[string]string{"HASH_DRIVER": name})
+		if got := config.FromEnv(env).Hashing.Driver; got != want || env.Err() != nil {
+			t.Errorf("HASH_DRIVER=%s gave the driver %s (%v), want %s", name, got, env.Err(), want)
 		}
 	}
 }

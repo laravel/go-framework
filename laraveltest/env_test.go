@@ -87,8 +87,8 @@ func TestNewReadsDotenvAndPrefersEnvTestingWithEnvOverrides(t *testing.T) {
 	if cfg.App.Key == "" || cfg.App.Key == key {
 		t.Errorf("App.Key = %q, want a fresh key distinct from .env's", cfg.App.Key)
 	}
-	if cfg.Hashing.Rounds != 4 {
-		t.Errorf("Hashing.Rounds = %d, want fallback 4", cfg.Hashing.Rounds)
+	if cfg.Hashing.Rounds != 4 || cfg.Hashing.Memory != 1024 || cfg.Hashing.Time != 1 {
+		t.Errorf("Hashing = %+v, want the fallbacks of 4 rounds, 1024 KiB, and 1 iteration", cfg.Hashing)
 	}
 	if got := servicesFrom(fromTesting.Context()).Alerts.URL; got != "https://hooks.example.com/testing" {
 		t.Errorf("Alerts.URL = %q, want https://hooks.example.com/testing", got)

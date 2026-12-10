@@ -94,3 +94,49 @@ func TestPasswordFieldsRejectWhatBcryptCantHash(t *testing.T) {
 		AssertInvalidMessage("password", "The password field must not be greater than 72 bytes.")
 	client.PostJSON("/api/sign-up", map[string]string{"password": strings.Repeat("あ", 24)}).AssertNoContent()
 }
+
+type longSignUp struct {
+	Password string `json:"password"`
+}
+
+func (f *longSignUp) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Password, rule.Required, hash.Password))
+}
+
+func TestTheApplicationsDriverHashesAndSetsThePasswordLimit(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Hashing.Driver = hash.Argon2id
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg,
+		Routes: laravel.Routes{API: func(route *routing.Router, cfg *config.Config) {
+			route.Post("/sign-up", func(r *web.Request) *web.Response {
+				form, err := r.Validate[longSignUp]()
+				if err != nil {
+					return web.Fail(err)
+				}
+				if _, err := hash.Make(r, form.Password); err != nil {
+					return web.Fail(err)
+				}
+
+				return web.NoContent()
+			})
+		}},
+	})
+
+	hashed, err := hash.Make(client.Context(), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(hashed, "$argon2id$v=19$m=1024,t=1,p=1$") || !hash.Check("secret", hashed) {
+		t.Errorf("the hash %q isn't of secret with the application's Argon2id settings", hashed)
+	}
+	bcrypt, _ := hash.Hasher{Rounds: 4}.Make("secret")
+	if hash.NeedsRehash(client.Context(), hashed) || !hash.NeedsRehash(client.Context(), bcrypt) {
+		t.Error("NeedsRehash doesn't compare the hash's driver with the application's")
+	}
+
+	client.PostJSON("/api/sign-up", map[string]string{"password": strings.Repeat("a", 4096)}).AssertNoContent()
+	client.PostJSON("/api/sign-up", map[string]string{"password": strings.Repeat("a", 4097)}).
+		AssertUnprocessable().
+		AssertInvalidMessage("password", "The password field must not be greater than 4096 bytes.")
+}
