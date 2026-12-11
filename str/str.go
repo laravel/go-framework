@@ -145,7 +145,35 @@ func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var pluralizer = sync.OnceValue(pluralize.NewClient)
+// pluralizer is a go-pluralize client that follows Laravel's word lists, so
+// default table names and route parameters match a Laravel application's.
+var pluralizer = sync.OnceValue(func() *pluralize.Client {
+	client := pluralize.NewClient()
+	for _, word := range uncountable {
+		if isPlainWord(word) {
+			client.AddUncountableRule(word)
+		} else {
+			// The uncountable map matches words literally, so a pattern goes in as rules.
+			client.AddPluralRule(word, "$0")
+			client.AddSingularRule(word, "$0")
+		}
+	}
+	for _, word := range singularOnly {
+		client.AddSingularRule(word, "$0")
+	}
+	for _, word := range pluralOnly {
+		client.AddPluralRule(word, "$0")
+	}
+	for _, pair := range irregular {
+		client.AddIrregularRule(pair[0], pair[1])
+	}
+
+	return client
+})
+
+func isPlainWord(word string) bool {
+	return !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) })
+}
 
 // Plural returns the English plural form of word, such as "categories" for
 // "category" or "children" for "child". Words that are already plural,
