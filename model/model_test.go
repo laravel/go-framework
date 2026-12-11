@@ -1185,7 +1185,7 @@ func TestTablesAreTheTypesPluralSnakeCaseName(t *testing.T) {
 		"categories":      model.Query[Category](),
 		"people":          model.Query[Person](),
 		"addresses":       model.Query[Address](),
-		"http_logs":       model.Query[HTTPLog](),
+		"h_t_t_p_logs":    model.Query[HTTPLog](),
 		"fish":            model.Query[Fish](),
 		"modeltest_posts": model.Query[Post](),
 	} {

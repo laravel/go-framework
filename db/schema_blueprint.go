@@ -3,6 +3,7 @@ package db
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"go.laravel.com/str"
 )
@@ -1209,5 +1210,15 @@ func (f *ForeignKey) setOnUpdate(action string) *ForeignKey {
 // plural table name, turning "BlogPost" and "blog_post" into "blog_posts".
 // Models and [Column.Constrained] use TableName to derive default table names.
 func TableName(name string) string {
-	return str.Plural(str.Snake(name))
+	var b strings.Builder
+	for i, r := range name {
+		if unicode.IsUpper(r) {
+			if i > 0 && name[i-1] != '_' {
+				b.WriteByte('_')
+			}
+			r = unicode.ToLower(r)
+		}
+		b.WriteRune(r)
+	}
+	return str.Plural(str.Snake(b.String()))
 }
