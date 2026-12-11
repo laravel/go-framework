@@ -92,7 +92,9 @@ func (r *commandRun) Read([]byte) (int, error) {
 //	client.Command("posts:prune --days=90").AssertSuccessful().AssertOutputContains("Deleted 2 drafts.")
 //
 // The command runs in-process with the client's database, so writes stay
-// inside the test transaction under [RefreshDatabase]. Arguments are split on
+// inside the test transaction under [RefreshDatabase], and with
+// [Client.Context], so it sees the client's faker and anything added through
+// [Client.WithContext] or [Client.ActingAs]. Arguments are split on
 // whitespace, and single or double quotes group words (such as
 // "posts:publish 'My first post'"). Command fails the test if line has an
 // unclosed quote. To pass pre-split arguments, use [Client.CommandArgs].
@@ -131,7 +133,7 @@ func (c *Client) CommandArgs(args []string, options ...CommandOption) *CommandRe
 		cons.Signals = signals
 	}
 
-	err := c.app.Call(c.t.Context(), cons, args...)
+	err := c.app.Call(c.Context(), cons, args...)
 	for _, left := range run.answers {
 		c.t.Errorf("the command didn't ask %q, which the test answers", left.question)
 	}

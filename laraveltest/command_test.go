@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"syscall"
@@ -12,6 +13,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/console"
+	"go.laravel.com/factory"
 	"go.laravel.com/laraveltest"
 )
 
@@ -270,4 +272,28 @@ func TestAnOutputAssertionNamesTheStreamThatHasTheText(t *testing.T) {
 			t.Errorf("failure %d is %q, want the hint %q", i, failing.failures[i], hint)
 		}
 	}
+}
+
+type commandTenantKey struct{}
+
+type showContext struct{}
+
+func (showContext) Name() string        { return "context:show" }
+func (showContext) Description() string { return "Show the tenant and the faker's seed" }
+
+func (showContext) Run(ctx context.Context, c *console.Console) error {
+	tenant, _ := ctx.Value(commandTenantKey{}).(string)
+	c.Linef("tenant=%s seed=%d", tenant, factory.FakerOf(ctx).Seed)
+
+	return nil
+}
+
+func TestACommandRunsWithTheClientsContext(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{showContext{}}}).
+		WithContext(func(ctx context.Context) context.Context {
+			return context.WithValue(ctx, commandTenantKey{}, "acme")
+		})
+
+	want := fmt.Sprintf("tenant=acme seed=%d", client.Faker().Seed)
+	client.Command("context:show").AssertSuccessful().AssertOutputContains(want)
 }
