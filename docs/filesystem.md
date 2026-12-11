@@ -370,8 +370,6 @@ if errors.Is(err, errors.ErrUnsupported) {
 }
 ```
 
-The `storage.Path` function does the same for the default disk.
-
 A [read-through disk](#read-through-disks) returns its primary disk's path, even for a file that so far exists only on its fallback, and a [faked](#testing) disk returns a path inside its temporary directory. Neither the file nor its parent directories have to exist yet, so make sure the directory exists (for example with `MakeDirectory`) before handing the path to a program that writes to it. Laravel's own reads and writes refuse a symbolic link that leads outside the disk's root, but a program you hand the path to follows it.
 
 <a name="file-metadata"></a>
