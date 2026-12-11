@@ -137,6 +137,9 @@ func configure(cfg *config.Config, env *config.Env) {
 }
 ```
 
+> [!WARNING]
+> Don't use `Init` for session settings when `DATABASE_URL` points at a transaction-mode pooler, such as PgBouncer or the pooled endpoint of Neon or Laravel Cloud's Serverless Postgres. The pooler runs each transaction on whichever server connection is free, so a setting applies only to the server connection that ran it. Your other queries run without it, and other applications on the same pooler run with it. Put the setting on the database role instead, as in `alter role app set search_path to app, public`, which each new server connection applies, or connect with the database's direct URL.
+
 To run a query on a named connection, see [Using more than one database](#using-more-than-one-database).
 
 > [!NOTE]
