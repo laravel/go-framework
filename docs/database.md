@@ -311,6 +311,8 @@ _, err := db.Unprepared(ctx, `
 `)
 ```
 
+On MySQL and MariaDB, a transaction's connection accepts one statement at a time by default, so inside a [transaction](#transactions) or a [migration](migrations.md#running-a-migration-without-a-transaction), call `db.Unprepared` once per statement, or set `NoTransaction` on the migration.
+
 > [!WARNING]
 > Never interpolate user input into `db.Unprepared`. It sends the SQL directly without parameter binding.
 

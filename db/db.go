@@ -480,6 +480,12 @@ func (d *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, e
 //		create index audit_logs_message_index on audit_logs (message);
 //	`)
 //
+// On MySQL and MariaDB, Unprepared runs the script on a separate connection
+// that allows several statements. Inside a transaction, such as a migration's,
+// it has to use the transaction's connection, which by default accepts one
+// statement per call, so run each statement on its own there or set
+// [Migration.NoTransaction].
+//
 // Never interpolate untrusted input into query.
 func (d *DB) Unprepared(ctx context.Context, query string) (sql.Result, error) {
 	if err := d.usable(); err != nil {
