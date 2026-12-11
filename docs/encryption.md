@@ -246,7 +246,7 @@ func StoreGitHubToken(r *web.Request) *web.Response {
 }
 ```
 
-To set the field yourself, such as before you call `model.Create`, wrap the plain value with `crypt.NewEncrypted`, as in `user.GitHubToken = new(crypt.NewEncrypted(token))`.
+To set the field yourself, such as before you call `model.Create`, wrap the plain value with `crypt.NewEncrypted` and point the field at it: `encrypted := crypt.NewEncrypted(token)` and then `user.GitHubToken = &encrypted`.
 
 A loaded model holds the decrypted value in the field's `Value`, so you can pass it to any function that takes a `string`:
 
