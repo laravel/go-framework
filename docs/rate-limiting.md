@@ -258,6 +258,9 @@ _, err := rate.Attempt(r, fmt.Sprintf("messages:%d", user.ID), rate.PerMinute(5)
 
 Sometimes only failed attempts should count against a limit. On a login form, for example, you want to throttle repeated wrong passwords without counting successful logins. Call `rate.Check` to verify the remaining capacity without counting an attempt, call `rate.Hit` only when an attempt fails, and call `rate.Clear` to reset the count on success.
 
+> [!NOTE]
+> For a login form, pass [`auth.Throttle`](authentication.md#throttling-login-attempts) to `auth.Attempt` and it does all of this for you.
+
 This login handler allows 5 failed attempts per minute for each email address and IP address, and clears the count once the user logs in:
 
 ```go

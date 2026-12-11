@@ -44,7 +44,7 @@ type current interface {
 	authguard.Guard
 	userType() string
 	userID() string
-	attempt(ctx context.Context, login, password string, remember bool) error
+	attempt(ctx context.Context, login, password string, remember bool, o attemptOptions) error
 	logout(ctx context.Context) error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(password string) bool

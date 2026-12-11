@@ -255,53 +255,20 @@ Laravel hashes passwords with bcrypt. When you raise `BCRYPT_ROUNDS`, `Attempt` 
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
 
-Throttle your login handler so an attacker can't try thousands of passwords a minute. To count only failed attempts and clear the counter once the user signs in, check the [rate limit](rate-limiting.md#counting-only-some-attempts) before calling `auth.Attempt` and call `rate.Hit` only on failure:
+Throttle your login handler so an attacker can't try thousands of passwords a minute. Pass `auth.Throttle` with a [rate limit](rate-limiting.md) to `Attempt`:
 
 ```go
-package sessions
-
-import (
-	"errors"
-	"strings"
-
-	"go.laravel.com/auth"
-	"go.laravel.com/rate"
-	"go.laravel.com/web"
-)
-
-func Store(r *web.Request) *web.Response {
-	form, err := r.Validate[Login]()
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	limit := rate.PerMinute(5)
-	key := "login:" + strings.ToLower(form.Email) + "|" + r.IP()
-
-	if _, err := rate.Check(r, key, limit); err != nil {
-		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-			return web.Fail(tooMany.On("email", "Too many login attempts. Please try again later."))
-		}
-
-		return web.Fail(err)
-	}
-
-	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
-		_, _ = rate.Hit(r, key, limit)
-
-		return web.Fail(err)
-	}
-
-	_ = rate.Clear(r, key)
-
-	return auth.RedirectIntendedRoute("dashboard")
+if err := auth.Attempt(r, form.Email, form.Password, form.Remember, auth.Throttle(rate.PerMinute(5))); err != nil {
+	return web.Fail(err)
 }
 ```
+
+Only wrong passwords count against the limit, separately for each email address and IP address, and the count resets once the user logs in. After 5 failures in a minute, `Attempt` stops checking passwords for that email address and IP address and returns "Too many login attempts. Please try again later." on the `email` field (or your `Username` field), like any other [validation](validation.md) error. To count attempts some other way, see [counting only some attempts](rate-limiting.md#counting-only-some-attempts).
 
 <a name="remembering-users"></a>
 ### Remembering users
 
-Many applications show a "remember me" checkbox on their login form. Pass the checkbox's value to `Attempt` as its last argument:
+Many applications show a "remember me" checkbox on their login form. Pass the checkbox's value to `Attempt` after the password:
 
 ```go
 if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
