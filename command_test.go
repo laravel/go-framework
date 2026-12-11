@@ -763,6 +763,53 @@ func TestMigrateRunsThePackagesMigrationsInNameOrder(t *testing.T) {
 	}
 }
 
+func TestACommandCallsAnotherInTheSameApplication(t *testing.T) {
+	app, err := packagedApp(t, &installCommand{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := runCommand(t, app, "quotes:install", "-v", "fresh")
+	if err != nil || stdout != "installed with [fresh] at verbosity 1\n" || stderr != "" {
+		t.Errorf("quotes:install printed %q and %q with error %v", stdout, stderr, err)
+	}
+
+	// The migrations ran against the application's own database.
+	if _, stderr, err := runCommand(t, app, "migrate"); err != nil || strings.Contains(stderr, "Migrating") {
+		t.Errorf("migrate after quotes:install printed %q with error %v", stderr, err)
+	}
+}
+
+// installCommand migrates through Call, then prints its own arguments and
+// verbosity, which the migration's -q mustn't change.
+type installCommand struct{}
+
+func (*installCommand) Name() string        { return "quotes:install" }
+func (*installCommand) Description() string { return "" }
+
+func (*installCommand) Arguments() []Argument {
+	return []Argument{{Name: "STEP", Many: true}}
+}
+
+func (*installCommand) Run(ctx context.Context, c *console.Console) error {
+	if err := Call(ctx, c, "migrate", "-q"); err != nil {
+		return err
+	}
+	c.Linef("installed with %v at verbosity %d", c.Args, c.Verbosity)
+
+	return nil
+}
+
+func TestCallNeedsTheApplicationsContext(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("Call with context.Background didn't panic")
+		}
+	}()
+
+	_ = Call(context.Background(), console.New(nil, io.Discard, io.Discard), "migrate")
+}
+
 func TestCacheClearEmptiesTheCache(t *testing.T) {
 	app := application(t, t.TempDir(), nil)
 	ctx := app.Context(t.Context())

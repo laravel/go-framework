@@ -13,6 +13,7 @@ import (
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
+	"go.laravel.com/console"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -225,6 +226,11 @@ func (a *appScope) Report(ctx context.Context, err error) {
 // application reported itself.
 func (a *appScope) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	a.app.kernel.Report(ctx, err, attrs...)
+}
+
+// Call runs a command for [Call].
+func (a *appScope) Call(ctx context.Context, c *console.Console, args ...string) error {
+	return a.app.callWithin(ctx, c, args)
 }
 
 // requestScope is the application scope in a request's context, whose URLs
