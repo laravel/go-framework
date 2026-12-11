@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -72,11 +73,15 @@ func HTML(html string) *Response {
 	return newResponse("text/html; charset=utf-8", []byte(html))
 }
 
+// lenient replaces text that isn't UTF-8, which any client can send, rather
+// than failing to encode it.
+var lenient = jsontext.AllowInvalidUTF8(true)
+
 // JSON marshals value to JSON and returns a 200 OK [*Response] with
 // Content-Type "application/json". If marshaling fails, the response renders
 // as a 500 Internal Server Error.
 func JSON(value any) *Response {
-	body, err := json.Marshal(value)
+	body, err := json.Marshal(value, lenient)
 	res := newResponse("application/json", body)
 	if err != nil {
 		res.err = fmt.Errorf("web: encoding a JSON response: %w", err)

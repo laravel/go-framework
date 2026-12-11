@@ -1378,3 +1378,38 @@ func TestShareAddsPerRequestSharedProps(t *testing.T) {
 	client.Get("/api/no-inertia").AssertOK().
 		AssertSee("inertia.Share: GET /api/no-inertia has no Inertia")
 }
+
+func TestAPageReplacesTextThatIsNotUTF8(t *testing.T) {
+	type userSearch struct {
+		Search string `json:"search"`
+	}
+	for _, bigIntegers := range []bool{false, true} {
+		client := inertiaApp(t, inertiaOptions{
+			middleware: inertia.Middleware{PreserveBigIntegers: bigIntegers},
+			routes: func(route *routing.Router, _ *config.Config) {
+				route.Get("/users", func(r *web.Request) *web.Response {
+					filters, err := r.Query[userSearch]()
+					if err != nil {
+						return web.Fail(err)
+					}
+
+					return inertia.Render("Users/Index", inertia.Props{"filters": filters})
+				})
+				route.Get("/search", func(r *web.Request) *web.Response {
+					inertia.Flash(r, "message", "No users match "+r.URL.Query().Get("search"))
+
+					return web.Redirect("/users")
+				})
+				route.Get("/home", func(*web.Request) *web.Response {
+					return inertia.Render("Home", inertia.Props{"greeting": "Hello"})
+				})
+			},
+		})
+
+		client.Get("/users?search=caf%E9").AssertOK().AssertProp("filters.search", "caf\uFFFD")
+		visit(client).Get("/users?search=caf%E9").AssertOK().AssertProp("filters.search", "caf\uFFFD")
+		client.Get("/search?search=caf%E9").AssertOK().AssertFlash("message", "No users match caf\uFFFD")
+		client.Do(httptest.NewRequest(http.MethodGet, "/home?q=\xff", nil)).AssertOK()
+		visit(client).Do(httptest.NewRequest(http.MethodGet, "/home?q=\xff", nil)).AssertOK().AssertJSONPath("url", "/home?q=\uFFFD")
+	}
+}
