@@ -220,7 +220,7 @@ func TestExportedSpansHoldNoPlantedValues(t *testing.T) {
 				return web.NoContent()
 			})
 		}
-		exporter := traced(&options)
+		exporter := traced(t, &options)
 		client := laraveltest.New(t, options)
 
 		client.Get("/mail").AssertNoContent()
@@ -771,7 +771,7 @@ func TestSpansConformToTheExportPolicy(t *testing.T) {
 			}
 			options := laravel.Options{Config: laraveltest.Config()}
 			row.setup(t, &options)
-			exporter := traced(&options)
+			exporter := traced(t, &options)
 			row.run(t, laraveltest.New(t, options))
 
 			var named []tracetest.SpanStub

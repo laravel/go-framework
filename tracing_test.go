@@ -51,8 +51,11 @@ const (
 	incomingParent = "00f067aa0ba902b7"
 )
 
-// traced exports the application's spans to memory as each one ends.
-func traced(options *laravel.Options) *tracetest.InMemoryExporter {
+// traced exports the application's spans to memory as each one ends. It
+// clears TRACEPARENT so commands don't continue a trace the test inherited.
+func traced(t *testing.T, options *laravel.Options) *tracetest.InMemoryExporter {
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("TRACESTATE", "")
 	exporter := tracetest.NewInMemoryExporter()
 	options.TracerProvider = sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
 
@@ -146,7 +149,7 @@ func TestARequestIsASpanWithTheWorkItDoesInside(t *testing.T) {
 			route.Get("/down", func(r *web.Request) *web.Response { return web.Abort(http.StatusServiceUnavailable) })
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 	httpclienttest.New(client).Respond("api.example.com/*", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
 		sentTraceparent = req.Header.Get("traceparent")
@@ -255,7 +258,7 @@ func TestACommandIsASpanUnlessItIsLongRunning(t *testing.T) {
 		&reportCommand{name: "reports:exit", err: console.Exit(3)},
 		&watchCommand{},
 	}}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Command("reports:generate").AssertSuccessful()
@@ -312,7 +315,7 @@ func TestBackgroundWorkIsASpanInsideItsCaller(t *testing.T) {
 			return nil
 		},
 	}}}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Command("reports:mail").AssertSuccessful()
@@ -355,7 +358,7 @@ func TestAJobContinuesTheTraceThatDispatchedIt(t *testing.T) {
 				return web.NoContent()
 			})
 		}
-		exporter := traced(&options)
+		exporter := traced(t, &options)
 		client := laraveltest.New(t, options)
 
 		client.Post("/reports", nil).AssertNoContent()
@@ -502,7 +505,7 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 				})
 			}},
 		}
-		exporter := traced(&options)
+		exporter := traced(t, &options)
 		app, err := laravel.New(options)
 		if err != nil {
 			t.Fatal(err)
@@ -547,7 +550,7 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 				})
 			}},
 		}
-		exporter := traced(&options)
+		exporter := traced(t, &options)
 		app, err := laravel.New(options)
 		if err != nil {
 			t.Fatal(err)
@@ -627,7 +630,7 @@ func TestJSONLogLinesCarryTheTraceAndSpanIDs(t *testing.T) {
 			var exporter *tracetest.InMemoryExporter
 			req := httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil)
 			if tc.traced {
-				exporter = traced(&options)
+				exporter = traced(t, &options)
 				req.Header.Set("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01")
 			}
 			app, err := laravel.New(options)
@@ -692,7 +695,7 @@ func TestPackageLogLevelsFilterSpanEvents(t *testing.T) {
 			})
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	app, err := laravel.New(options)
 	if err != nil {
 		t.Fatal(err)
@@ -748,7 +751,7 @@ func TestFrameworkLogsAttachToTheirSpans(t *testing.T) {
 			})
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	app, err := laravel.New(options)
 	if err != nil {
 		t.Fatal(err)
@@ -781,7 +784,7 @@ func TestHealthChecksAndTheReloadStreamAreNotSpans(t *testing.T) {
 			route.Get("/orders", func(*web.Request) *web.Response { return web.NoContent() })
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	app, err := laravel.New(options)
 	if err != nil {
 		t.Fatal(err)
@@ -817,7 +820,7 @@ func TestAppContextAndTicksCarryTheTracer(t *testing.T) {
 			},
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	_, directSpan := tracing.Start(client.Context(), "direct.work")
@@ -862,7 +865,7 @@ func TestDatabaseSpansIncludeTableNames(t *testing.T) {
 			})
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Get("/orders").AssertNoContent()
@@ -939,7 +942,7 @@ func TestDatabaseSpansLastUntilTheRowsCloseAndCoverTransactions(t *testing.T) {
 				return tx.Rollback(ctx)
 			}}},
 		}
-		exporter := traced(&options)
+		exporter := traced(t, &options)
 		laraveltest.New(t, options).Command("orders:scan").AssertSuccessful()
 
 		if !slices.Equal(read, []int{1, 2}) {
@@ -985,7 +988,7 @@ func TestScheduledTasksAndCommandsContinueTheirTraces(t *testing.T) {
 			}).EveryMinute().When(func(context.Context) (bool, error) { return false, nil })
 		},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Command("schedule:run").AssertFailed()
@@ -1042,7 +1045,7 @@ func TestCacheKeyStripsPrefixAndErrorOmitsHitAttribute(t *testing.T) {
 			})
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Get("/ok").AssertNoContent()
@@ -1084,7 +1087,7 @@ func TestAStreamedResponseIsAClientSpan(t *testing.T) {
 			})
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 	httpclienttest.New(client).Respond("api.example.com/events", httpclienttest.Text("chunk1\nchunk2"))
 
@@ -1128,7 +1131,7 @@ func TestProviderMessageIDsAreRecordedOnMailAndSMSSpans(t *testing.T) {
 			})
 		}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 	httpclienttest.New(client).
 		Respond("api.resend.com/emails", httpclienttest.JSON(map[string]any{"id": "re_msg_123"})).
@@ -1188,7 +1191,7 @@ func TestMailSendsAreSpansWithTheirHTTPRequestInside(t *testing.T) {
 			return nil
 		}}},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	laraveltest.New(t, options).Command("mail:send").AssertSuccessful()
 
 	spans := exporter.GetSpans()
@@ -1239,7 +1242,7 @@ func TestARedisJobNamesRedisAsItsMessagingSystem(t *testing.T) {
 			return web.NoContent()
 		})
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Post("/reports", nil).AssertNoContent()
@@ -1268,7 +1271,7 @@ func TestTracingStartAcceptsKeyValueArgs(t *testing.T) {
 			},
 		},
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Get("/work").AssertOK()
