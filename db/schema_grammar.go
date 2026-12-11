@@ -715,7 +715,7 @@ func (b *Blueprint) columnType(c *Column) string {
 		return "blob"
 	case uuidColumn:
 		switch {
-		case pg:
+		case pg, b.dialect == MariaDB:
 			return "uuid"
 		case mysql:
 			return "char(36)"

@@ -93,6 +93,7 @@ Laravel also no longer recognizes an `EmailVerified` bool field, or an `EmailVer
 
 - **Fallbacks handle only `GET` and `HEAD`.** Any other request to an unknown path, such as a form posted to a page that doesn't exist, now gets a `404` without running the fallback or its middleware, so it no longer gets a `403` from `ValidateCSRFToken`. Under the API prefix, that `404` is JSON. If a fallback must accept other methods, such as one that forwards requests to another application, register it with `route.Any("/{path...}", ..)` instead.
 - **Mounted storage disks are regular routes.** `route:list` now shows each mounted local disk as `GET|HEAD|PUT /storage/{path...}` instead of an `ANY` fallback. The route names, such as `storage.public`, don't change.
+- **`UUID` columns use MariaDB's `uuid` type.** On a `mariadb://` connection, `UUID`, `ForeignUUID`, and `UUIDMorphs` now create a native `uuid` column instead of `char(36)`. It needs MariaDB 10.7 or later, and 10.11.5 or later for UUIDv7 keys to sort in creation order. The column refuses values that aren't UUIDs, such as an empty string. Existing columns don't change, but MariaDB refuses a foreign key between a `uuid` column and a `char(36)` one, so a new key that references a table created before this release should keep the old type: `table.Char("team_id").Length(36).References("teams", "id")`. MySQL keeps `char(36)`.
 - **Remove the CSRF workaround on the web fallback (optional).** If you added `.Without(middleware.ValidateCSRFToken{})` to the fallback in `routes/web.go`, remove it:
 
 ```go

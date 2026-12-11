@@ -44,8 +44,9 @@ func (Post) TableName() string { return "modeltest_posts" }
 
 // each runs test on SQLite in memory, and on PostgreSQL, MySQL, and
 // MariaDB's dialect when LARAVEL_TEST_POSTGRES_URL and LARAVEL_TEST_MYSQL_URL are
-// set. The MariaDB run uses the MySQL server. Each run starts with three
-// posts: Hello (12 votes), Popular (99), and Draft (500, unpublished).
+// set. The MariaDB run uses LARAVEL_TEST_MARIADB_URL's server when it's set,
+// and the MySQL server otherwise. Each run starts with three posts: Hello (12
+// votes), Popular (99), and Draft (500, unpublished).
 func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 	t.Helper()
 	eachWithListener(t, func(t *testing.T, conn *db.DB, _ func(fn func() error) ([]string, error)) {
@@ -53,15 +54,24 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 	})
 }
 
+// mariadbURL returns LARAVEL_TEST_MARIADB_URL, or LARAVEL_TEST_MYSQL_URL with
+// the mariadb:// scheme when it isn't set.
+func mariadbURL() string {
+	if u := os.Getenv("LARAVEL_TEST_MARIADB_URL"); u != "" {
+		return u
+	}
+
+	return strings.Replace(os.Getenv("LARAVEL_TEST_MYSQL_URL"), "mysql://", "mariadb://", 1)
+}
+
 func eachWithListener(t *testing.T, test func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error))) {
 	t.Helper()
 
-	mysqlURL := os.Getenv("LARAVEL_TEST_MYSQL_URL")
 	urls := []struct{ name, url string }{
 		{"sqlite", "sqlite::memory:"},
 		{"postgres", os.Getenv("LARAVEL_TEST_POSTGRES_URL")},
-		{"mysql", mysqlURL},
-		{"mariadb", strings.Replace(mysqlURL, "mysql://", "mariadb://", 1)},
+		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
+		{"mariadb", mariadbURL()},
 	}
 
 	for _, u := range urls {
@@ -617,7 +627,11 @@ func TestWritesReadTheirRowsBackFromTheWriter(t *testing.T) {
 		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
 			t.Skip("the database returns written rows")
 		}
-		writer, err := url.Parse(os.Getenv("LARAVEL_TEST_MYSQL_URL"))
+		writerURL := os.Getenv("LARAVEL_TEST_MYSQL_URL")
+		if conn.Dialect() == db.MariaDB {
+			writerURL = mariadbURL()
+		}
+		writer, err := url.Parse(writerURL)
 		if err != nil {
 			t.Fatal(err)
 		}

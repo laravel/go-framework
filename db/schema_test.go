@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -851,6 +852,42 @@ func TestSetAndSpatialColumns(t *testing.T) {
 		}
 		if has, err := conn.Schema().HasIndex(ctx, "dbtest_places", "dbtest_places_location_spatialindex"); err != nil || !has {
 			t.Errorf("the spatial index exists = %t (%v)", has, err)
+		}
+	})
+}
+
+func TestUUIDColumnsUseMariaDBsUUIDType(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "schematest_uuid_teams", func(table *db.Blueprint) {
+			table.UUID("id").Primary()
+		})
+		create(t, conn, "schematest_uuid_members", func(table *db.Blueprint) {
+			table.ID()
+			table.ForeignUUID("team_id").References("schematest_uuid_teams", "id")
+		})
+
+		want := map[db.Dialect]string{db.SQLite: "varchar", db.Postgres: "uuid", db.MySQL: "char(36)", db.MariaDB: "uuid"}[conn.Dialect()]
+		columns, err := conn.Schema().Columns(ctx, "schematest_uuid_members")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, column := range columns {
+			if column.Name == "team_id" && column.Type != want {
+				t.Errorf("team_id is %s, want %s", column.Type, want)
+			}
+		}
+
+		id := uuid.MustParse("019a6c1e-7b2d-7c3e-8f4a-5b6c7d8e9f01")
+		if err := db.Table("schematest_uuid_teams").On(conn).Insert(ctx, db.Values{"id": id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Table("schematest_uuid_members").On(conn).Insert(ctx, db.Values{"team_id": id}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.Table("schematest_uuid_members").On(conn).Value[uuid.UUID](ctx, "team_id")
+		if err != nil || got != id {
+			t.Errorf("team_id read back as %v (%v), want %v", got, err, id)
 		}
 	})
 }
