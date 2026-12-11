@@ -92,6 +92,8 @@ DATABASE_URL=sqlite:storage/database.sqlite
 
 The path is relative to your application's [base path](configuration.md#the-base-path), and a URL like `sqlite:///var/data/app.sqlite` holds an absolute path. Laravel creates the file on first use, provided its directory already exists, and turns on foreign key constraints so SQLite enforces them as the other databases do.
 
+SQLite allows only one writer at a time. When many goroutines write concurrently, each pooled connection races for the database lock and the losers wait on the five-second busy timeout instead of queueing fairly. To avoid that contention, autocommit writes to a file-backed SQLite database run through a single dedicated lane while reads keep using the full pool. Explicit transactions still open on the shared pool, so several can stay open at once, and in-memory databases (`sqlite::memory:`) keep a single connection of their own as before.
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 

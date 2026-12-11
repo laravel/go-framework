@@ -41,6 +41,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -296,6 +297,12 @@ type database struct {
 	// path, for the command-line clients that dump and load a schema.
 	url, basePath string
 	init          []string
+	// serialGate serializes autocommit writes on file-backed SQLite databases,
+	// which allow only one writer at a time, before they contend on the
+	// database lock. Reads and explicit transactions never use the gate. It is
+	// a pointer so copies of a database share the gate, and nil for drivers
+	// and databases that don't need it.
+	serialGate *sync.Mutex
 	// precision is how finely the connection keeps times, and digits is
 	// how many fractional digits of seconds that is.
 	precision           time.Duration
@@ -376,8 +383,27 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 		statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
 	}}
 	d.preparing = sql.OpenDB(preparer{d})
+	if dialect == SQLite && sqliteFileBacked(cmp.Or(cfg.WriteURL, cfg.URL)) {
+		// One lane for every autocommit write: SQLite serializes writers
+		// anyway, so queueing here avoids busy-lock contention across the
+		// pool. Transactions and reads bypass the gate.
+		d.database.serialGate = &sync.Mutex{}
+	}
 
 	return d, nil
+}
+
+// sqliteFileBacked reports whether url names a SQLite database file, as
+// opposed to shared or private in-memory databases.
+func sqliteFileBacked(url string) bool {
+	rest, ok := strings.CutPrefix(url, "sqlite:")
+	if !ok {
+		return false
+	}
+	rest = strings.TrimPrefix(rest, "//")
+	path, _, _ := strings.Cut(rest, "?")
+
+	return path != "" && path != ":memory:"
 }
 
 // redact hides a URL's password.
@@ -629,8 +655,14 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 	return d.execHeld(ctx, release, query, args...)
 }
 
-// execOn runs a statement on pool, outside any transaction.
+// execOn runs a statement on pool, outside any transaction. Autocommit writes
+// to a file-backed SQLite database take the serial gate first, since SQLite
+// allows only one writer at a time.
 func (d *DB) execOn(ctx context.Context, pool *sql.DB, query string, args ...any) (sql.Result, error) {
+	if gate := d.serialGate; gate != nil {
+		gate.Lock()
+		defer gate.Unlock()
+	}
 	start := time.Now()
 	d.wrote(ctx)
 	result, err := pool.ExecContext(ctx, query, args...)
