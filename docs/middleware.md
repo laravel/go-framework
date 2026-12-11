@@ -351,7 +351,13 @@ Your `Middleware` function runs after every [package](packages.md#middleware) ad
 
 When your application runs behind a load balancer that terminates TLS, the load balancer describes the original request in `X-Forwarded-*` headers: the visitor's IP address, and whether they used HTTPS. Any client can send those headers, so Laravel ignores them unless the request came through a proxy you trust. Without a trusted proxy, `r.IP()` returns your load balancer's address, and the URLs your application generates start with `http://`.
 
-List your load balancer's IP addresses or networks in the `Middleware` option of `bootstrap/app.go`:
+List your load balancer's IP addresses or networks, separated by commas, in the `TRUSTED_PROXIES` environment variable:
+
+```ini
+TRUSTED_PROXIES=10.0.0.0/8
+```
+
+Or set them in the `Middleware` option of `bootstrap/app.go`, which takes precedence over `TRUSTED_PROXIES`:
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -359,9 +365,11 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
+Read the list from `TRUSTED_PROXIES` or `cfg`, not `os.Getenv`: the `Middleware` option runs before Laravel copies your `.env` file into the process environment, so `os.Getenv` doesn't see variables set there.
+
 If you don't know your load balancer's address (for example, behind a cloud load balancer whose address changes), you may trust whichever proxy calls your application with `"*"`. The visitor's IP address is then the last one in `X-Forwarded-For` that isn't that proxy's own. Laravel ignores the addresses before it, since the visitor may have sent them.
 
-On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts the proxy that calls your application there, as `"*"` does.
+On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, in `TRUSTED_PROXIES` or `m.Proxies`, Laravel trusts the proxy that calls your application there, as `"*"` does.
 
 > [!WARNING]
 > If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the CDN's address. List the networks of every proxy instead, so Laravel skips them all and finds the visitor.

@@ -102,14 +102,13 @@ While the server stops, it closes your [event streams](responses.md#event-stream
 <a name="behind-a-load-balancer"></a>
 ### Behind a load balancer
 
-Most production servers sit behind a load balancer that handles HTTPS. Tell Laravel to trust the load balancer in `bootstrap/app.go`, so `r.IP()` returns the visitor's address and the URLs your application generates start with `https://`:
+Most production servers sit behind a load balancer that handles HTTPS. Tell Laravel to trust the load balancer in your `.env` file, so `r.IP()` returns the visitor's address and the URLs your application generates start with `https://`:
 
-```go
-// bootstrap/app.go
-Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.Proxies = []string{"10.0.0.0/8"}
-},
+```ini
+TRUSTED_PROXIES=10.0.0.0/8
 ```
+
+If your server runs its own reverse proxy, such as the nginx that Laravel Forge installs, trust it the same way with `TRUSTED_PROXIES=127.0.0.1`.
 
 Not sure what to put in that list? The [trusting proxies](middleware.md#trusting-proxies) section of the middleware guide explains which addresses to list, and when trusting the calling proxy with `"*"` is enough instead.
 

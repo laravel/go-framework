@@ -986,8 +986,9 @@ type Middleware struct {
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
 	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
-	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
-	// Laravel Cloud, Proxies defaults to "*".
+	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. Proxies
+	// defaults to [config.App.TrustedProxies], read from TRUSTED_PROXIES, or to
+	// "*" on Laravel Cloud when that is empty.
 	Proxies []string
 }
 
@@ -1027,7 +1028,8 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 			middleware.ValidateCSRFToken{},
 		},
 	}
-	if cfg.App.Cloud {
+	m.Proxies = slices.Clone(cfg.App.TrustedProxies)
+	if len(m.Proxies) == 0 && cfg.App.Cloud {
 		m.Proxies = []string{"*"}
 	}
 
