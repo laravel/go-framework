@@ -11,22 +11,24 @@ import (
 
 func TestTracingReadsOpenTelemetrysVariables(t *testing.T) {
 	env := config.NewEnv(map[string]string{
-		"OTEL_EXPORTER_OTLP_ENDPOINT":       "http://localhost:4318/",
-		"OTEL_EXPORTER_OTLP_HEADERS":        "x-api-key=shared,x-team=storefront",
-		"OTEL_EXPORTER_OTLP_TRACES_HEADERS": "x-sentry-auth=sentry%20sentry_key%3Dabc, x-api-key=traces",
-		"OTEL_SERVICE_NAME":                 "storefront",
-		"OTEL_RESOURCE_ATTRIBUTES":          "deployment.environment.name=production",
-		"OTEL_TRACES_SAMPLER":               "ParentBased_TraceIDRatio",
-		"OTEL_TRACES_SAMPLER_ARG":           "0.1",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":            "http://localhost:4318/",
+		"OTEL_EXPORTER_OTLP_HEADERS":             "x-api-key=shared,x-team=storefront",
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS":      "x-sentry-auth=sentry%20sentry_key%3Dabc, x-api-key=traces",
+		"OTEL_SERVICE_NAME":                      "storefront",
+		"OTEL_RESOURCE_ATTRIBUTES":               "deployment.environment.name=production",
+		"OTEL_TRACES_SAMPLER":                    "ParentBased_TraceIDRatio",
+		"OTEL_TRACES_SAMPLER_ARG":                "0.1",
+		"OTEL_TRACES_SENSITIVE_QUERY_PARAMETERS": "token, sig",
 	})
 
 	want := config.Tracing{
-		Endpoint:           "http://localhost:4318/v1/traces",
-		Headers:            map[string]string{"x-api-key": "traces", "x-team": "storefront", "x-sentry-auth": "sentry sentry_key=abc"},
-		ServiceName:        "storefront",
-		ResourceAttributes: map[string]string{"deployment.environment.name": "production"},
-		Sampler:            "parentbased_traceidratio",
-		SamplerRatio:       0.1,
+		Endpoint:                 "http://localhost:4318/v1/traces",
+		Headers:                  map[string]string{"x-api-key": "traces", "x-team": "storefront", "x-sentry-auth": "sentry sentry_key=abc"},
+		ServiceName:              "storefront",
+		ResourceAttributes:       map[string]string{"deployment.environment.name": "production"},
+		Sampler:                  "parentbased_traceidratio",
+		SamplerRatio:             0.1,
+		SensitiveQueryParameters: []string{"token", "sig"},
 	}
 	if diff := cmp.Diff(want, config.FromEnv(env).Tracing); diff != "" {
 		t.Errorf("FromEnv().Tracing mismatch (-want +got):\n%s", diff)

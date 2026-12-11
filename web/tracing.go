@@ -22,6 +22,9 @@ func (k *Kernel) startSpan(hr *http.Request) (*http.Request, trace.Span) {
 	}
 	attrs := telemetry.MethodAttributes(hr.Method)
 	attrs = append(attrs, attribute.String("url.path", hr.URL.Path))
+	if hr.URL.RawQuery != "" {
+		attrs = append(attrs, attribute.String("url.query", telemetry.RedactQuery(hr.URL.RawQuery, k.config().Tracing.SensitiveQueryParameters)))
+	}
 	ctx := telemetry.Continue(telemetry.WithTracer(hr.Context(), k.Tracer), propagation.HeaderCarrier(hr.Header))
 	ctx, span := k.Tracer.Start(ctx, telemetry.SpanMethod(hr.Method), trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attrs...))
 

@@ -226,7 +226,7 @@ func TestExportedSpansHoldNoPlantedValues(t *testing.T) {
 		client.Get("/mail").AssertNoContent()
 		client.Get("/sql").AssertNoContent()
 		client.Get("/redis").AssertNoContent()
-		client.Get("/http").AssertNoContent()
+		client.Get("/http?token=" + markerQuery).AssertNoContent()
 		client.Get("/charge").AssertStatus(http.StatusInternalServerError)
 		client.Get("/json").AssertStatus(http.StatusInternalServerError)
 		client.Get("/count").AssertNoContent()

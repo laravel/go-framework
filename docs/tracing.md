@@ -103,12 +103,21 @@ When an outgoing request is retried, each attempt is a span of its own, and each
 Traces often leave your infrastructure for a hosted tool, so Laravel keeps your users' data out of them. Spans never include bound query parameters, Redis command arguments, cached values, email addresses, subjects, and bodies, the phone numbers and text of SMS messages, or the bodies of outgoing requests' responses:
 
 - A query's `db.query.text` is its SQL with each literal replaced by `?`, so `where email = 'taylor@laravel.com'` exports as `where email = ?`. Placeholders like `$1` stay as you wrote them.
+- A request's `url.query` keeps each parameter's name and replaces its value with `REDACTED`, so `/search?q=shoes&page=2` exports as `q=REDACTED&page=REDACTED`. A request without a query string has no `url.query`.
 - An outgoing request's `url.full` leaves out any user name and password, and replaces each query string value with `REDACTED`, so `?token=abc` exports as `?token=REDACTED`. Requests sent with [`httpclient.RedactURL`](http-client.md#authentication) (including Slack webhooks and interaction replies) keep only the scheme and host.
 - When one of Laravel's own operations fails, the span records the failure's kind as `error.type` and a short description that holds no data, such as `database error 22P02` for a value PostgreSQL couldn't cast, `redis error WRONGTYPE`, `HTTP 404`, `timeout`, `cache decode failed`, or `Resend rejected the email with HTTP 422`. The same description replaces the error's message on a request, command, or job span whose error wraps one of these failures (for example, an error you return as `fmt.Errorf("charge: %w", err)`).
 - A JSON error, which can quote the value it couldn't handle, is recorded as `JSON error`, with `error.type` set to `json`. That includes a queued job whose payload no longer decodes, a JSON response that can't encode, and any `encoding/json` error your own code wraps.
 - Any other error from your own code keeps its message (like `the payment gateway timed out`), with `error.type` set to `_OTHER`, because you wrote the message.
 
 The full error still reaches your logs and your [error reporting](errors.md#reporting-errors), so you can see exactly what went wrong there.
+
+If your tracing tool should see query string values, list the parameters whose values must stay hidden in your `.env` file. Every other value is then exported as it was sent, in both `url.query` and `url.full`:
+
+```ini
+OTEL_TRACES_SENSITIVE_QUERY_PARAMETERS=token,signature,AWSAccessKeyId,Signature,X-Amz-Signature,X-Amz-Credential,X-Amz-Security-Token,sig,X-Goog-Signature
+```
+
+With this setting, `/search?q=shoes&token=abc` exports as `q=shoes&token=REDACTED`. Names match as they decode, so `%73ig` counts as `sig`. The list above keeps the keys that [OpenTelemetry's semantic conventions](https://opentelemetry.io/docs/specs/semconv/registry/attributes/url/) say to redact, plus the `signature` of Laravel's [signed URLs](urls.md#signed-urls) and a `token` of your own. Any parameter you leave off is exported in full, so only list fewer keys when you know what your query strings carry.
 
 Laravel's own log lines export only IDs, counts, durations, statuses, names, and errors as their short descriptions to span events, and the log mail and SMS transports' previews of each message stay in your logs alone. Lines that third-party packages log through `slog` stay in your logs too, since Laravel can't tell what they quote. Lines you log yourself are exported as you write them, as are URL paths, route parameters, and cache keys, so keep secrets out of them.
 
