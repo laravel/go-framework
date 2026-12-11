@@ -65,7 +65,6 @@ func TestFormattingFunctions(t *testing.T) {
 		{"date of a zero calendar date pointer", `[{{date "2006-01-02" .}}]`, &date.Date{}, "[]"},
 		{"date of a zero time", `[{{date "2006-01-02" .}}]`, time.Time{}, "[]"},
 		{"date of a zero time pointer", `[{{date "2006-01-02" .}}]`, &time.Time{}, "[]"},
-		{"forHumans of a calendar date", `{{forHumans .}}`, date.Of(time.Now().UTC().AddDate(0, 0, 3)), "in 3 days"},
 		{"forHumans of a zero calendar date", `[{{forHumans .}}]`, date.Date{}, "[]"},
 		{"forHumans of a zero time", `[{{forHumans .}}]`, time.Time{}, "[]"},
 		{"compactForHumans of a zero calendar date", `[{{compactForHumans .}}]`, date.Date{}, "[]"},
@@ -90,26 +89,30 @@ func TestFormattingFunctions(t *testing.T) {
 
 func TestNowReadsTheApplicationsClock(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
-		Views: fstest.MapFS{"page.html": {Data: []byte(`{{date "2006-01" now}} · {{forHumans now}}`)}},
-	}).TravelTo(time.Date(2031, 7, 4, 12, 0, 0, 0, time.UTC))
+		Views: fstest.MapFS{"page.html": {Data: []byte(`{{date "2006-01" now}} · {{forHumans now}} · {{forHumans .}}`)}},
+	}).TravelTo(time.Date(2031, 7, 4, 2, 0, 0, 0, time.UTC))
 
-	html, err := view.Render(client.Context(), "page", nil)
-	if want := "2031-07 · just now"; err != nil || string(html) != want {
+	ctx := client.Context()
+	due := date.Today(ctx).AddDays(3)
+	html, err := view.Render(ctx, "page", due)
+	if want := "2031-07 · just now · in 3 days"; err != nil || string(html) != want {
 		t.Errorf("rendered %q, %v, want %q", html, err, want)
 	}
 }
 
 func TestCompactForHumansRendersTimestampsAndCalendarDates(t *testing.T) {
 	now := time.Date(2026, 10, 5, 18, 0, 0, 0, time.UTC)
-	due := date.Of(now.AddDate(0, 0, 15))
 	client := laraveltest.New(t, laravel.Options{
 		Views: fstest.MapFS{"page.html": {Data: []byte(`{{compactForHumans .Posted}} · {{compactForHumans .Due}} · {{compactForHumans .Today}} · [{{compactForHumans .Missing}}]`)}},
 	}).TravelTo(now)
 
-	html, err := view.Render(client.Context(), "page", map[string]any{
+	ctx := client.Context()
+	today := date.Today(ctx)
+	due := today.AddDays(15)
+	html, err := view.Render(ctx, "page", map[string]any{
 		"Posted":  now.Add(-4*time.Minute - 30*time.Second),
 		"Due":     &due,
-		"Today":   date.Of(now),
+		"Today":   today,
 		"Missing": (*date.Date)(nil),
 	})
 	if want := "4m ago · in 2w · today · []"; err != nil || string(html) != want {
