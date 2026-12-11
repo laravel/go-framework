@@ -223,6 +223,12 @@ func Transport(transport http.RoundTripper) *Client {
 	return application().Transport(transport)
 }
 
+// DenyPrivateNetworks returns an application-scoped [Client] configured with
+// [Client.DenyPrivateNetworks].
+func DenyPrivateNetworks() *Client {
+	return application().DenyPrivateNetworks()
+}
+
 // CheckRedirect returns an application-scoped [Client] configured with
 // [Client.CheckRedirect].
 func CheckRedirect(policy func(req *http.Request, via []*http.Request) error) *Client {

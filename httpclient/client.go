@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -29,6 +30,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.laravel.com/internal/fake"
@@ -71,8 +73,9 @@ type Client struct {
 	afterResponse []func(res *Response)
 	// pool is the transport that New made, which dials with each
 	// request's connectTimeout.
-	pool           *http.Transport
-	connectTimeout time.Duration
+	pool                *http.Transport
+	connectTimeout      time.Duration
+	denyPrivateNetworks bool
 
 	baseURL          string
 	header           http.Header
@@ -379,12 +382,56 @@ func (c *Client) ConnectTimeout(timeout time.Duration) *Client {
 	})
 }
 
+// DenyPrivateNetworks returns a [Client] that refuses to connect to private or
+// otherwise non-public addresses, so a URL a user supplied can't reach
+// cloud-metadata endpoints such as 169.254.169.254, localhost, or an internal
+// service. The check runs at connect time on the address actually dialled, so it
+// covers literal IP URLs, DNS answers (a second lookup can't swap the address),
+// and every redirect hop. A blocked dial fails with [ErrBlockedAddress].
+//
+// It disables proxies, because a proxied dial connects to the proxy rather than
+// the target and the target's address would never be checked. It can't be
+// combined with [Client.Transport]: calling Transport after it makes every
+// request fail.
+func (c *Client) DenyPrivateNetworks() *Client {
+	// The guarded transport is built once per option and reused, so requests
+	// keep sharing one pool of connections even though the option is applied
+	// per request.
+	var (
+		once    sync.Once
+		guarded *http.Transport
+	)
+
+	return c.with(func(c *Client) {
+		c.denyPrivateNetworks = true
+		once.Do(func() {
+			pool := c.pool
+			if pool == nil {
+				pool = newTransport()
+			}
+			guarded = guardedTransport(pool)
+		})
+		c.pool = guarded
+		c.transport = guarded
+	})
+}
+
 // Transport returns a [Client] that sends requests through transport, such as
 // an [*http.Transport] configured with a proxy, custom root CAs, or client
 // certificates. Fakes installed in tests still wrap and intercept requests sent
 // through a custom transport.
+//
+// A custom transport replaces the dialer [Client.DenyPrivateNetworks] guards, so
+// combining them fails every request rather than silently dropping the guard.
 func (c *Client) Transport(transport http.RoundTripper) *Client {
-	return c.with(func(c *Client) { c.transport = transport })
+	return c.with(func(c *Client) {
+		if c.denyPrivateNetworks {
+			c.err = cmp.Or(c.err, errors.New("httpclient: Transport can't be combined with DenyPrivateNetworks"))
+
+			return
+		}
+		c.transport = transport
+	})
 }
 
 // CheckRedirect returns a [Client] that uses policy to decide whether to follow

@@ -624,6 +624,20 @@ api := httpclient.Transport(transport).CheckRedirect(func(*http.Request, []*http
 
 A client with a transport of its own keeps its own connections, apart from the rest of your application's requests.
 
+<a name="user-supplied-urls"></a>
+### Requesting user-supplied URLs
+
+When the URL comes from a user, such as an avatar, a webhook target, or a link preview, it can point at an internal address. Add `DenyPrivateNetworks` and the client refuses loopback, private, link-local, and cloud-metadata addresses such as `169.254.169.254`. The check runs at connect time on the address actually dialled, so a second DNS lookup can't swap it, and it applies to every redirect hop. A blocked request fails with `httpclient.ErrBlockedAddress`:
+
+```go
+res, err := httpclient.DenyPrivateNetworks().Timeout(5 * time.Second).Get(r, previewURL)
+if errors.Is(err, httpclient.ErrBlockedAddress) {
+	return web.Abort(http.StatusUnprocessableEntity)
+}
+```
+
+The guard disables proxies, because a proxied dial connects to the proxy rather than the target. It can't be combined with `Transport`.
+
 <a name="dedicated-clients"></a>
 ### Dedicated clients
 
