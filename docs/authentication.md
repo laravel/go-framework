@@ -103,6 +103,24 @@ func createUsersTable(ctx context.Context) error {
 }
 ```
 
+If your table keeps the password hash, the remember token, or the email verification time in another column, add a method to your user type that returns the column's name. Each method works on its own, so add only the ones you need:
+
+```go
+func (User) AuthPasswordName() string {
+	return "password_hash"
+}
+
+func (User) AuthRememberTokenName() string {
+	return "remember_me"
+}
+
+func (User) EmailVerifiedAtName() string {
+	return "verified_at"
+}
+```
+
+Laravel finds a user's row by the model's primary key column, so a `db` tag on the `ID` field also renames the key that authentication uses.
+
 <a name="the-session-middleware"></a>
 ### The session middleware
 
