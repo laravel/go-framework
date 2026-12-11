@@ -204,6 +204,7 @@ The fake counts `Send` as sent and `Queue` as queued, and has assertions for eac
 | --- | --- |
 | `AssertSent(match)`, `AssertQueued(match)` | A sent, or queued, message matches `match` |
 | `AssertSentTimes(count)`, `AssertQueuedTimes(count)` | Exactly `count` messages were sent, or queued |
+| `AssertNotSent(match)`, `AssertNotQueued(match)` | No sent, or queued, message matches `match` |
 | `AssertNothingSent()` | No message was sent or queued |
 | `Sent()`, `Queued()` | Each sent, or queued, message, in order |
 

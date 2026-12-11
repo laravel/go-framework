@@ -103,6 +103,17 @@ func (f *Fake) AssertSentTimes(count int) {
 	}
 }
 
+// AssertNotSent fails the test if any sent text message satisfies match.
+func (f *Fake) AssertNotSent(match func(message sms.Message) bool) {
+	f.t.Helper()
+	for _, message := range f.Sent() {
+		if match(message) {
+			f.t.Errorf("smstest: expected no matching text message to be sent, but one was. Recorded:\n%s", f.describe())
+			return
+		}
+	}
+}
+
 // AssertQueued fails the test unless at least one queued text message
 // satisfies match. The match function receives the message along with its
 // queue metadata:
@@ -126,6 +137,17 @@ func (f *Fake) AssertQueuedTimes(count int) {
 	f.t.Helper()
 	if queued := len(f.Queued()); queued != count {
 		f.t.Errorf("smstest: expected %d text messages to be queued, but %d were. Recorded:\n%s", count, queued, f.describe())
+	}
+}
+
+// AssertNotQueued fails the test if any queued text message satisfies match.
+func (f *Fake) AssertNotQueued(match func(message sms.QueuedMessage) bool) {
+	f.t.Helper()
+	for _, message := range f.Queued() {
+		if match(message) {
+			f.t.Errorf("smstest: expected no matching text message to be queued, but one was. Recorded:\n%s", f.describe())
+			return
+		}
 	}
 }
 

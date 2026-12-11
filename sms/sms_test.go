@@ -194,6 +194,12 @@ func TestTheFakeRecordsSentAndQueuedMessagesWithWhereTheyWent(t *testing.T) {
 	texts.AssertQueued(func(message sms.QueuedMessage) bool {
 		return message.To == "+15555550124" && message.Sender == "telnyx" && message.Queue == "sms" && message.Delay == 5*time.Minute
 	})
+	texts.AssertNotSent(func(message sms.Message) bool {
+		return message.To == "+15555550999"
+	})
+	texts.AssertNotQueued(func(message sms.QueuedMessage) bool {
+		return message.To == "+15555550999"
+	})
 }
 
 func TestTheFakesFailuresListWhatItRecorded(t *testing.T) {
