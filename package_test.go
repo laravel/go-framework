@@ -32,6 +32,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/search"
 	"go.laravel.com/session"
+	"go.laravel.com/sms"
 	"go.laravel.com/view"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
@@ -309,6 +310,12 @@ func TestPackageMistakesStopTheApplication(t *testing.T) {
 			registerFunc(func(app *laravel.Registrar) { app.Mailer("postmark", mail.LogTransport{}) }),
 			registerFunc(func(app *laravel.Registrar) { app.Mailer("postmark", mail.LogTransport{}) }),
 		}, "the mailer postmark is already taken by another package"},
+		{"empty SMS sender name", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.SMSSender("", sms.LogSender{}) })}, "the SMS sender has no name"},
+		{"nil SMS sender", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.SMSSender("vonage", nil) })}, "the SMS sender vonage is nil"},
+		{"taken SMS sender", []laravel.Package{
+			registerFunc(func(app *laravel.Registrar) { app.SMSSender("vonage", sms.LogSender{}) }),
+			registerFunc(func(app *laravel.Registrar) { app.SMSSender("vonage", sms.LogSender{}) }),
+		}, "the SMS sender vonage is already taken by another package"},
 		{"empty queue connection name", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.QueueConnection("", queue.Connection{Driver: queue.SyncDriver}) })}, "the queue connection has no name"},
 		{"nil queue connection driver", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.QueueConnection("cloudflare", queue.Connection{}) })}, "the queue connection cloudflare has no driver"},
 		{"shared queue connection name", []laravel.Package{
