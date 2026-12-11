@@ -63,12 +63,13 @@ type Client struct {
 	// test installs answers them all.
 	fake *fake.Slot[Fake]
 
-	transport     http.RoundTripper
-	checkRedirect func(req *http.Request, via []*http.Request) error
-	timeout       time.Duration
-	totalTimeout  time.Duration
-	beforeSending []func(req *http.Request) error
-	afterResponse []func(res *Response)
+	transport       http.RoundTripper
+	checkRedirect   func(req *http.Request, via []*http.Request) error
+	timeout         time.Duration
+	totalTimeout    time.Duration
+	maxResponseSize int64
+	beforeSending   []func(req *http.Request) error
+	afterResponse   []func(res *Response)
 	// pool is the transport that New made, which dials with each
 	// request's connectTimeout.
 	pool           *http.Transport
@@ -354,6 +355,19 @@ func (c *Client) Attach(field string, file Attachment) *Client {
 // body reads rather than the total download duration.
 func (c *Client) Timeout(timeout time.Duration) *Client {
 	return c.with(func(c *Client) { c.timeout = timeout })
+}
+
+// MaxResponseSize returns a [Client] whose responses may contain at most n
+// bytes. A larger response fails with [storage.ErrTooLarge], the same sentinel
+// [storage.Disk.GetWithLimit] returns. When the server sends a Content-Length
+// over n, the request fails before reading the body. The limit covers both
+// [Client.Get] and [Client.Stream] bodies, so a streamed download can't grow
+// without bound either. Pass 0 (the default) for no limit.
+//
+//	httpclient.Get(ctx, previewURL) // unbounded
+//	httpclient.MaxResponseSize(5<<20).Get(ctx, previewURL) // 5 MiB cap
+func (c *Client) MaxResponseSize(n int64) *Client {
+	return c.with(func(c *Client) { c.maxResponseSize = n })
 }
 
 // TotalTimeout returns a [Client] that caps total elapsed time across all

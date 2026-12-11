@@ -17,6 +17,7 @@ import (
 
 	"go.laravel.com/internal/cause"
 	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/storage"
 )
 
 // errorBodyLimit is how much of a failed streamed response's body its
@@ -168,25 +169,41 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 	if hres.Request != nil {
 		res.URL = hres.Request.URL
 	}
+	limit := c.maxResponseSize
+	if limit > 0 && hres.ContentLength > limit {
+		hres.Body.Close()
+		done()
+		err = responseTooLarge(limit)
+		c.log(ctx, req, 0, err, started)
+		return sent{}, err
+	}
 	failed := c.ensureSuccessful && !res.Successful()
 	switch {
 	case !streaming:
-		res.Body, err = io.ReadAll(hres.Body)
+		res.Body, err = io.ReadAll(limitedResponseBody(hres.Body, limit))
 		hres.Body.Close()
 		done()
 		if err != nil {
+			if errors.Is(err, storage.ErrTooLarge) {
+				c.log(ctx, req, 0, err, started)
+				return sent{}, err
+			}
 			err = connectionError(ctx, attemptCtx, c.displayURL(u), err)
 			c.log(ctx, req, 0, err, started)
 			return sent{}, err
 		}
 	case failed:
 		// A diagnostic body mustn't hide the status, or grow without a bound.
-		res.Body, _ = io.ReadAll(io.LimitReader(hres.Body, errorBodyLimit))
+		errorLimit := int64(errorBodyLimit)
+		if limit > 0 && limit < errorLimit {
+			errorLimit = limit
+		}
+		res.Body, _ = io.ReadAll(io.LimitReader(hres.Body, errorLimit))
 		hres.Body.Close()
 		done()
 	default:
 		watch.reset()
-		hres.Body = &idleBody{ReadCloser: hres.Body, ctx: attemptCtx, url: c.displayURL(u), done: done, watch: watch}
+		hres.Body = &idleBody{ReadCloser: limitedResponseBody(hres.Body, limit), ctx: attemptCtx, url: c.displayURL(u), done: done, watch: watch}
 	}
 	c.log(ctx, req, res.Status, nil, started)
 
