@@ -370,6 +370,17 @@ func apiRoutes(route *routing.Router, cfg *config.Config) {
 		return web.Text(user.Name)
 	})
 	route.Middleware(tokens).Group(func(route *routing.Router) {
+		admins := auth.Via(func(r *web.Request) (*User, error) {
+			if r.Header.Get("X-Admin-Token") != "taylor@laravel.com" {
+				return nil, nil
+			}
+			user, err := model.Query[User]().Where("email", "=", "taylor@laravel.com").First(r.Context())
+
+			return auth.Found(&user, err)
+		})
+		route.Middleware(admins).Get("/admin", func(r *web.Request) *web.Response {
+			return web.JSON(r.User[User]())
+		})
 		route.Post("/reconfirm", func(r *web.Request) *web.Response {
 			var body struct {
 				Password string `json:"password"`
@@ -662,6 +673,20 @@ func TestRequestGuardsAuthenticateAPIRequests(t *testing.T) {
 	client.ActingAs((*User)(nil)).GetJSON("/api/me").AssertUnauthorized()
 	client.WithHeader("Authorization", "Bearer token-1").GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Taylor")
 	client.ActingAs(&User{ID: 9, Name: "Abigail"}).GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Abigail")
+}
+
+func TestRequestGuardsNestedInAnotherForTheSameUserTypeStillRun(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	jess := createUser(t, client, "Jess", "jess@laravel.com", "secret")
+	giveToken(t, client, jess, "token-1")
+	asJess := client.WithHeader("Authorization", "Bearer token-1")
+
+	asJess.GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Jess")
+	asJess.GetJSON("/api/admin").AssertUnauthorized()
+	asJess.WithHeader("X-Admin-Token", "jess@laravel.com").GetJSON("/api/admin").AssertUnauthorized()
+	asJess.WithHeader("X-Admin-Token", "taylor@laravel.com").GetJSON("/api/admin").AssertOK().AssertJSONPath("name", "Taylor")
+	client.ActingAs(&jess).GetJSON("/api/admin").AssertOK().AssertJSONPath("name", "Jess")
 }
 
 func TestValidateWorksWithoutASession(t *testing.T) {
