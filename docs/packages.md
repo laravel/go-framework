@@ -185,12 +185,12 @@ func (c *Checks) Failing() []string {
 	return failed
 }
 
-// For returns the application's Checks builder during startup registration.
+// For returns the application's Checks builder during startup registration...
 func For(app *laravel.Registrar) *Checks {
 	return laravel.Builder[Checks](app)
 }
 
-// From returns the registered Checks from ctx.
+// From returns the registered Checks from ctx...
 func From(ctx context.Context) *Checks {
 	return laravel.ServicesOf[*Checks](ctx)
 }
