@@ -377,7 +377,7 @@ Don't put `state`, `scope`, or `redirect_uri` in `Params`. Social login sets the
 | `Token` | `social.Token` | The access token, for calling the provider's API on the user's behalf |
 | `Raw` | `map[string]any` | Everything the provider said about the user |
 
-A field the provider didn't send is empty. The `social.Token` in the `Token` field holds the access token itself in `Access`. Its `Refresh` and `ExpiresAt` fields are set when the provider sends them, and `Scopes` lists the scopes the user granted. Printing a `social.Token` hides the access token, but encoding it as JSON doesn't. If you need to call the provider's API later, store the `social.Token` in an [encrypted column](encryption.md#encrypted-lists-and-structs), which needs a `text` column in its migration (`table.Text("github_token").Nullable()`):
+A field the provider didn't send is empty. The `social.Token` in the `Token` field holds the access token itself in `Access`. Its `Refresh` and `ExpiresAt` fields are set when the provider sends them, and `Scopes` lists the scopes the user granted. `IDToken` holds the OpenID Connect ID token when the provider sends one, so an [added provider's](#adding-providers) `User` function can read claims such as `acr` or `amr`, and JSON leaves it out. Printing a `social.Token` hides the access token, but encoding it as JSON doesn't. If you need to call the provider's API later, store the `social.Token` in an [encrypted column](encryption.md#encrypted-lists-and-structs), which needs a `text` column in its migration (`table.Text("github_token").Nullable()`):
 
 ```go
 // models/user.go

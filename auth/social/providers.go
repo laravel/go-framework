@@ -139,6 +139,7 @@ func (t *tokens) token() Token {
 		Access:  t.AccessToken,
 		Refresh: t.RefreshToken,
 		Scopes:  strings.FieldsFunc(t.Scope, func(c rune) bool { return c == ' ' || c == ',' }),
+		IDToken: t.IDToken,
 	}
 	if t.ExpiresIn > 0 {
 		token.ExpiresAt = t.issued.Add(time.Duration(t.ExpiresIn) * time.Second)

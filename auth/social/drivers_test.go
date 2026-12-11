@@ -48,7 +48,7 @@ func newOAuthServer(t *testing.T) *oauthServer {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.MarshalWrite(w, map[string]string{"error": "invalid_grant"})
 		default:
-			_ = json.MarshalWrite(w, map[string]any{"access_token": "access-123", "token_type": "Bearer", "expires_in": 7200, "scope": "read_user openid"})
+			_ = json.MarshalWrite(w, map[string]any{"access_token": "access-123", "token_type": "Bearer", "expires_in": 7200, "scope": "read_user openid", "id_token": "header.claims.signature"})
 		}
 	}
 	mux.HandleFunc("POST /oauth/token", token)
@@ -170,8 +170,11 @@ func TestOAuth2ProvidersReadTheProfileWithTheirUserFunction(t *testing.T) {
 		profile.Token.Access != "access-123" {
 		t.Errorf("the profile is %+v", profile)
 	}
-	if given.Access != "access-123" {
+	if given.Access != "access-123" || given.IDToken != "header.claims.signature" {
 		t.Errorf("User got %#v", given)
+	}
+	if strings.Contains(given.String(), "claims") || strings.Contains(given.GoString(), "claims") {
+		t.Errorf("printing the token shows its ID token: %s", given)
 	}
 }
 
