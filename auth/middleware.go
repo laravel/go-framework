@@ -96,8 +96,8 @@ type via[U Authenticatable] struct {
 }
 
 func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
-	user, ok := actingAs[U](r.Context())
-	if !ok {
+	user, acting := actingAs[U](r.Context())
+	if !acting {
 		var err error
 		if user, err = m.guard(r); err != nil {
 			return web.Fail(err)
@@ -114,7 +114,7 @@ func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
 		return next(r)
 	}
 
-	g := &guard[U]{user: user}
+	g := &guard[U]{user: user, acting: acting}
 
 	return next(r.WithContext(authguard.With(r.Context(), g)))
 }
