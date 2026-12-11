@@ -652,6 +652,81 @@ func TestAResumeURLResumesItsRunOnce(t *testing.T) {
 	client.Get(path).AssertStatus(http.StatusForbidden)
 }
 
+func TestAResumeURLThatExpiresInThePastIsExpired(t *testing.T) {
+	client := workflowClient(t, approvalFlow{})
+	ctx := client.Context()
+
+	id, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 13})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.FreezeSecond()
+	now := client.Now()
+
+	var expired []string
+	for _, options := range [][]workflow.URLOption{
+		{workflow.Expires(-time.Second)},
+		{workflow.Expires(-time.Hour)},
+		{workflow.ExpiresAt(now.Add(-time.Second))},
+		{workflow.Expires(time.Hour), workflow.Expires(-time.Second)},
+		{workflow.ExpiresAt(now.Add(time.Hour)), workflow.Expires(-time.Second)},
+		{workflow.Expires(time.Hour), workflow.ExpiresAt(now.Add(-time.Second))},
+	} {
+		path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Get(path).AssertStatus(http.StatusForbidden).AssertSee("This link has expired.")
+		expired = append(expired, path)
+	}
+	for _, option := range []workflow.URLOption{workflow.Expires(0), workflow.ExpiresAt(time.Time{})} {
+		path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", option)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expired = append(expired, path)
+	}
+	webhook, err := workflow.WebhookURL(ctx, decisionToken(13), workflow.Expires(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.PostJSON(webhook, "approved").AssertStatus(http.StatusForbidden).AssertSee("This link has expired.")
+
+	client.Travel(time.Second)
+	for _, path := range expired {
+		client.Get(path).AssertStatus(http.StatusForbidden).AssertSee("This link has expired.")
+	}
+	info, found, err := workflow.Find(ctx, id)
+	if err != nil || !found || info.Status != workflow.Waiting {
+		t.Fatalf("an expired URL resumed the run: %s (found %t, err %v)", info.Status, found, err)
+	}
+
+	path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", workflow.Expires(-time.Second), workflow.Expires(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Get(path).AssertStatus(http.StatusAccepted)
+}
+
+func TestAResumeURLWithoutAnExpiryNeverExpires(t *testing.T) {
+	client := workflowClient(t, approvalFlow{})
+	ctx := client.Context()
+
+	if _, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 14}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := workflow.ResumeURL(ctx, decisionToken(14), "approved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(path, "expires=") {
+		t.Fatalf("the URL %s expires", path)
+	}
+
+	client.Travel(365 * 24 * time.Hour)
+	client.Get(path).AssertStatus(http.StatusAccepted)
+}
+
 func TestAWebhookURLResumesItsRunWithTheBody(t *testing.T) {
 	client := workflowClient(t, approvalFlow{})
 	ctx := client.Context()
