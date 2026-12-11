@@ -3,7 +3,6 @@ package validation
 import (
 	"cmp"
 	"encoding/json/jsontext"
-	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -84,8 +83,8 @@ func walkSegments(t reflect.Type, segments []string, needKey bool) (place, bool)
 				p.sometimes = append(p.sometimes, depth)
 			}
 		case reflect.Slice, reflect.Array:
-			index, err := strconv.Atoi(segment)
-			if segment != "*" && (err != nil || index < 0) {
+			index, ok := atoi(segment)
+			if segment != "*" && (!ok || index < 0) {
 				return p, false
 			}
 			if needKey {
@@ -628,19 +627,31 @@ func targetKeys(cur reflect.Value) []string {
 }
 
 func compareCollectionKeys(a, b string) int {
-	x, xErr := strconv.Atoi(a)
-	y, yErr := strconv.Atoi(b)
-	if xErr == nil && yErr == nil {
+	x, xOK := atoi(a)
+	y, yOK := atoi(b)
+	if xOK && yOK {
 		return cmp.Compare(x, y)
 	}
-	if (xErr == nil) != (yErr == nil) {
-		if xErr == nil {
+	if xOK != yOK {
+		if xOK {
 			return -1
 		}
 		return 1
 	}
 
 	return strings.Compare(a, b)
+}
+
+// atoi is strconv.Atoi with its error reduced to a bool. It rejects a string
+// that can't start a number before calling strconv, whose error allocates:
+// sorting a struct's keys tries every field name on every comparison.
+func atoi(s string) (int, bool) {
+	if s == "" || strings.IndexByte("+-0123456789", s[0]) < 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+
+	return n, err == nil
 }
 
 func isPlainStruct(t reflect.Type) bool {
@@ -787,7 +798,12 @@ func childOf(node any, key string) (any, bool) {
 func keysOf(node any) []string {
 	switch node := node.(type) {
 	case map[string]any:
-		return slices.SortedFunc(maps.Keys(node), compareCollectionKeys)
+		keys := make([]string, 0, len(node))
+		for key := range node {
+			keys = append(keys, key)
+		}
+		slices.SortFunc(keys, compareCollectionKeys)
+		return keys
 	case []any:
 		keys := make([]string, len(node))
 		for i := range node {
