@@ -87,3 +87,14 @@ func TestULID(t *testing.T) {
 		t.Errorf("a later ULID %q sorts before %q", later, id)
 	}
 }
+
+func TestULIDsSortInTheOrderTheyWereGenerated(t *testing.T) {
+	previous := str.ULID()
+	for range 10_000 {
+		id := str.ULID()
+		if id <= previous {
+			t.Fatalf("ULID %q sorts before the one generated before it, %q", id, previous)
+		}
+		previous = id
+	}
+}
