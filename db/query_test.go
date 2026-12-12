@@ -915,6 +915,36 @@ func TestNullSafeComparisonsAndCaseSensitiveLikes(t *testing.T) {
 	})
 }
 
+func TestWhereContainsMatchesLiteralText(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		taylor, err := db.Table("dbtest_users").On(conn).Value[int64](t.Context(), "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range []string{"100%", "100x", "a_b", `a\b`} {
+			insert(t, conn, "dbtest_posts", db.Values{"user_id": taylor, "title": title})
+		}
+
+		posts := db.Table("dbtest_posts").On(conn).OrderBy("id")
+		cases := []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{"a percent is literal", posts.WhereContains("title", "%"), []string{"100%"}},
+			{"an underscore is literal", posts.WhereContains("title", "_"), []string{"a_b"}},
+			{"a backslash is literal", posts.WhereContains("title", `\`), []string{`a\b`}},
+			{"matching ignores case", posts.WhereContains("title", "100X"), []string{"100x"}},
+			{"or contains", posts.WhereContains("title", "%").OrWhereContains("title", "_"), []string{"100%", "a_b"}},
+		}
+		for _, c := range cases {
+			if diff := cmp.Diff(c.want, titles(t, c.query)); diff != "" {
+				t.Errorf("%s: titles differ (-want +got):\n%s", c.name, diff)
+			}
+		}
+	})
+}
+
 func TestWhereLikeOverridesAMySQLCaseSensitiveCollation(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {

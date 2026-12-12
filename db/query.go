@@ -884,6 +884,49 @@ func (q *Query) OrWhereNotLike(column, pattern string, caseSensitive bool) *Quer
 	return q.like("or", column, pattern, caseSensitive, true)
 }
 
+// WhereContains filters rows where column contains term as a literal
+// substring. The %, _, and \ characters in term match only themselves, so a
+// search for % doesn't match every row. Matching ignores case the way
+// [Query.WhereLike] does with caseSensitive false:
+//
+//	db.Table("users").WhereContains("email", userTerm)
+func (q *Query) WhereContains(column, term string) *Query {
+	return q.contains("and", column, term)
+}
+
+// OrWhereContains adds an OR condition where column contains term as a
+// literal substring, using the same behavior as [Query.WhereContains].
+func (q *Query) OrWhereContains(column, term string) *Query {
+	return q.contains("or", column, term)
+}
+
+func (q *Query) contains(boolean, column, term string) *Query {
+	pattern := "%" + likeEscaper.Replace(term) + "%"
+
+	return q.add(boolean, func(conn *DB) (Expr, error) {
+		d := conn.dialect
+		left, err := d.column(column)
+		if err != nil {
+			return Expr{}, err
+		}
+
+		switch d {
+		case Postgres:
+			return Expr{SQL: left + "::text ilike ? escape '\\'", Args: []any{pattern}}, nil
+		case MySQL, MariaDB:
+			// A backslash already escapes a like pattern by default, and
+			// writing the character in a string literal would escape the
+			// closing quote.
+			return Expr{SQL: left + " like ?", Args: []any{pattern}}, nil
+		}
+
+		return Expr{SQL: left + " like ? escape '\\'", Args: []any{pattern}}, nil
+	})
+}
+
+// likeEscaper escapes the characters a like pattern gives a meaning to.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+
 func (q *Query) like(boolean, column, pattern string, caseSensitive, negated bool) *Query {
 	not := ""
 	if negated {

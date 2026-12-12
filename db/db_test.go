@@ -1506,6 +1506,36 @@ func TestToSQLWritesEachDialect(t *testing.T) {
 	}
 }
 
+func TestWhereContainsWritesEachDialect(t *testing.T) {
+	cases := []struct {
+		url  string
+		want string
+	}{
+		{"postgres://postgres@127.0.0.1/app", `select * from "users" where "name"::text ilike $1 escape '\'`},
+		{"mysql://root@127.0.0.1/app", "select * from `users` where `name` like ?"},
+		{"mariadb://root@127.0.0.1/app", "select * from `users` where `name` like ?"},
+		{"sqlite::memory:", `select * from "users" where "name" like ? escape '\'`},
+	}
+
+	for _, c := range cases {
+		conn, err := db.Open(db.Config{URL: c.url}, drivers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, args, err := db.Table("users").On(conn).WhereContains("name", "100%").ToSQL(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sql != c.want {
+			t.Errorf("%s:\ngot  %s\nwant %s", conn.Dialect(), sql, c.want)
+		}
+		if diff := cmp.Diff([]any{`%100\%%`}, args); diff != "" {
+			t.Errorf("%s: args differ (-want +got):\n%s", conn.Dialect(), diff)
+		}
+		_ = conn.Close()
+	}
+}
+
 func TestOpenNamesTheMissingDriver(t *testing.T) {
 	_, err := db.Open(db.Config{URL: "mysql://root:secret@127.0.0.1/app"}, postgres.Driver)
 	if err == nil || !strings.Contains(err.Error(), "add the driver for mysql to Options.Drivers") {

@@ -276,6 +276,14 @@ db.Table("coupons").WhereLike("code", "SUMMER%", true)
 
 `WhereNotLike` takes the same arguments and keeps the rows that don't match. `OrWhereLike` and `OrWhereNotLike` join their conditions with `or`.
 
+When the pattern is a term from a user, use `WhereContains` instead. It matches the term as a literal substring, so its `%`, `_`, and `\` characters match only themselves, and a search for `100%` finds that text rather than every row. Matching ignores case like `WhereLike` with `caseSensitive` false on every database:
+
+```go
+db.Table("users").WhereContains("name", term)
+```
+
+`OrWhereContains` joins its condition with `or`.
+
 `WhereNull` checks for `NULL`, and `WhereNotNull` checks for `IS NOT NULL`. Comparing with `nil`, like `Where("deleted_at", "=", nil)`, also writes `is null`:
 
 ```go
