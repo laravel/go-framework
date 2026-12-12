@@ -718,6 +718,9 @@ type Column struct {
 	fixed, instant                    bool
 	lock                              TableLock
 	change                            bool
+	// enumChecked is whether PostgreSQL holds an enum's check for the
+	// column, which changing the column drops or replaces.
+	enumChecked bool
 }
 
 type columnKind int

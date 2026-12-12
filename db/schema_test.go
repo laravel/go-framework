@@ -357,6 +357,7 @@ func TestAlterChangesTablesWithRows(t *testing.T) {
 			table.String("bio")
 			table.String("legacy").Index()
 			table.Enum("plan", "free", "pro").Default("free")
+			table.Enum("tier", "basic").Default("basic")
 		})
 		if err := db.Table("schematest_users").On(conn).Insert(ctx, db.Values{"name": "Taylor", "bio": "Laravel", "legacy": "x"}); err != nil {
 			t.Fatal(err)
@@ -367,6 +368,7 @@ func TestAlterChangesTablesWithRows(t *testing.T) {
 			table.String("email").Nullable().Unique()
 			table.String("name").Length(100).Nullable().Change()
 			table.Enum("plan", "free", "pro", "team").Default("free").Change()
+			table.Enum("tier", "basic", "plus").Default("basic").Change()
 			table.RenameColumn("bio", "about")
 			table.DropColumn("legacy")
 		})
@@ -406,6 +408,9 @@ func TestAlterChangesTablesWithRows(t *testing.T) {
 		}
 		if err := db.Table("schematest_users").On(conn).Insert(ctx, db.Values{"name": "d", "about": "-", "plan": "gold"}); err == nil {
 			t.Error("the changed enum took a value it doesn't list")
+		}
+		if err := db.Table("schematest_users").On(conn).Insert(ctx, db.Values{"name": "f", "about": "-", "tier": "plus"}); err != nil {
+			t.Errorf("the enum changed from a single value refused its new value: %v", err)
 		}
 		err = conn.Schema().Alter(ctx, "schematest_users", func(table *db.Blueprint) {
 			table.String("plan").Default("free").Change()
@@ -627,6 +632,32 @@ func TestChecksRefuseRowsThatBreakThemUntilDropped(t *testing.T) {
 		}
 		if count, err := products.Count(ctx); err != nil || count != 2 {
 			t.Errorf("the table holds %d rows (%v), want the 2 inserted before and after the change", count, err)
+		}
+	})
+}
+
+func TestChangingAColumnKeepsTheCheckNamedForIt(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_products", func(table *db.Blueprint) {
+			table.ID()
+			table.Decimal("price", 8, 2)
+			table.Check("dbtest_products_price_check", "price >= 0")
+		})
+
+		err := conn.Schema().Alter(ctx, "dbtest_products", func(table *db.Blueprint) {
+			table.Decimal("price", 12, 2).Change()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		products := db.Table("dbtest_products").On(conn)
+		if err := products.Insert(ctx, db.Values{"price": "1234567.89"}); err != nil {
+			t.Errorf("the widened column refused a price: %v", err)
+		}
+		if err := products.Insert(ctx, db.Values{"price": -1}); db.FailureOf(err) != db.CheckViolation {
+			t.Errorf("a negative price failed with %v after its column changed, want its check to refuse it", err)
 		}
 	})
 }
