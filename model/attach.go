@@ -19,8 +19,8 @@ import (
 //	err := model.Attach(ctx, &post, "tags", tag)
 //
 // Passing a key that is already attached inserts a duplicate row (or fails on
-// a unique index). Use [Sync] to reconcile a full list, or [AttachWith] to set
-// extra join table columns. If the relationship's join-row struct declares
+// a unique index). Use [SyncWithoutDetaching] to add only missing keys or
+// [Sync] to replace the full list. If the relationship's join-row struct declares
 // CreatedAt or UpdatedAt fields, Attach sets them automatically.
 //
 // Attach returns an error if m (or a passed model) has a zero ID, and panics
@@ -99,8 +99,8 @@ func Detach[T, K any](ctx context.Context, m *T, relation string, keys ...K) (in
 	return rows.WhereIn(join.relatedColumn, resolved).Delete(ctx)
 }
 
-// Changes reports which related keys were attached, detached, or updated by
-// [Sync], [SyncWith], or [Toggle].
+// Changes reports which related keys a sync or [Toggle] attached, detached,
+// or updated.
 type Changes[K any] struct {
 	// Attached holds the keys for which new join rows were inserted.
 	Attached []K `json:"attached"`
@@ -118,7 +118,15 @@ type Changes[K any] struct {
 // Pass an empty slice to detach all linked records. Use [SyncWith] to set
 // extra join table columns on attached and kept rows.
 func Sync[T, K any](ctx context.Context, m *T, relation string, keys []K) (Changes[K], error) {
-	return relink(ctx, m, relation, "Sync", syncing(keys, nil), nil)
+	return relink(ctx, m, relation, "Sync", syncing(keys, nil, true), nil)
+}
+
+// SyncWithoutDetaching attaches missing keys in a transaction, keeping all
+// existing links. Only newly attached keys appear in the returned changes.
+//
+//	changes, err := model.SyncWithoutDetaching(ctx, &post, "tags", form.TagIDs)
+func SyncWithoutDetaching[T, K any](ctx context.Context, m *T, relation string, keys []K) (Changes[K], error) {
+	return relink(ctx, m, relation, "SyncWithoutDetaching", syncing(keys, nil, false), nil)
 }
 
 // SyncWith reconciles m's join-table relationship like [Sync] while writing
@@ -130,23 +138,38 @@ func Sync[T, K any](ctx context.Context, m *T, relation string, keys []K) (Chang
 //		member.ID: {"level": "member"},
 //	})
 func SyncWith[T any, K comparable](ctx context.Context, m *T, relation string, links map[K]db.Values) (Changes[K], error) {
-	values := func(key K) db.Values { return resolveValues(links[key]) }
-
-	return relink(ctx, m, relation, "SyncWith", syncing(sortedKeys(links), values), values)
+	return syncWith(ctx, m, relation, "SyncWith", links, true)
 }
 
-// syncing returns the change that links exactly keys: it detaches the
-// linked keys that aren't in keys, attaches the keys that aren't linked,
-// and keeps the rest, which it updates when values gives them any.
-func syncing[K any](keys []K, values func(K) db.Values) func(linked []K) Changes[K] {
+// SyncWithoutDetachingWith writes join table columns like [SyncWith] but
+// leaves links omitted from the map untouched.
+//
+//	changes, err := model.SyncWithoutDetachingWith(ctx, &user, "roles", map[int64]db.Values{
+//		editor.ID: {"level": "member"},
+//	})
+func SyncWithoutDetachingWith[T any, K comparable](ctx context.Context, m *T, relation string, links map[K]db.Values) (Changes[K], error) {
+	return syncWith(ctx, m, relation, "SyncWithoutDetachingWith", links, false)
+}
+
+func syncWith[T any, K comparable](ctx context.Context, m *T, relation, operation string, links map[K]db.Values, detachMissing bool) (Changes[K], error) {
+	values := func(key K) db.Values { return resolveValues(links[key]) }
+
+	return relink(ctx, m, relation, operation, syncing(sortedKeys(links), values, detachMissing), values)
+}
+
+func syncing[K any](keys []K, values func(K) db.Values, detachMissing bool) func(linked []K) Changes[K] {
 	return func(linked []K) Changes[K] {
 		changes := noChanges[K]()
-		wanted, isLinked := keySet(keys), keySet(linked)
-		for _, key := range linked {
-			if !wanted[keyString(key)] {
-				changes.Detached = append(changes.Detached, key)
+		if detachMissing {
+			wanted := keySet(keys)
+			for _, key := range linked {
+				if !wanted[keyString(key)] {
+					changes.Detached = append(changes.Detached, key)
+				}
 			}
 		}
+
+		isLinked := keySet(linked)
 		for _, key := range distinct(keys) {
 			switch {
 			case !isLinked[keyString(key)]:

@@ -1336,6 +1336,19 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 		if diff := cmp.Diff([]string{"php", "rust"}, tags(&b.hello, "tags")); diff != "" {
 			t.Errorf("after Sync, Hello's tags differ (-want +got):\n%s", diff)
 		}
+
+		keys := []int64{b.php.ID, b.golang.ID, b.golang.ID}
+		changes, err = model.SyncWithoutDetaching(ctx, &b.hello, "tags", keys)
+		if diff := cmp.Diff(model.Changes[int64]{Attached: []int64{b.golang.ID}, Detached: []int64{}, Updated: []int64{}}, changes); err != nil || diff != "" {
+			t.Errorf("SyncWithoutDetaching's changes differ (%v) (-want +got):\n%s", err, diff)
+		}
+		changes, err = model.SyncWithoutDetaching(ctx, &b.hello, "tags", keys)
+		if err != nil || len(changes.Attached)+len(changes.Detached)+len(changes.Updated) != 0 {
+			t.Errorf("syncing the same tags again returned %+v (%v), want no changes", changes, err)
+		}
+		if diff := cmp.Diff([]string{"go", "php", "rust"}, tags(&b.hello, "tags")); diff != "" {
+			t.Errorf("after SyncWithoutDetaching, Hello's tags differ (-want +got):\n%s", diff)
+		}
 		// Sync didn't touch another article's join rows.
 		if diff := cmp.Diff([]string{"go"}, tags(&b.guest, "tags")); diff != "" {
 			t.Errorf("after Sync, Guest's tags differ (-want +got):\n%s", diff)
@@ -1364,6 +1377,9 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 		unsaved := Article{Title: "Unsaved"}
 		if err := model.Attach(ctx, &unsaved, "tags", b.golang.ID); err == nil || !strings.Contains(err.Error(), "model.Create") {
 			t.Errorf("Attach to an article without an ID returned %v, want an error that says to create it", err)
+		}
+		if _, err := model.SyncWithoutDetaching(ctx, &unsaved, "tags", keys); err == nil || !strings.Contains(err.Error(), "SyncWithoutDetaching") {
+			t.Errorf("SyncWithoutDetaching on an unsaved article returned %v, want an error naming the operation", err)
 		}
 	})
 }
@@ -1419,6 +1435,19 @@ func TestJoinRowWritesSetTheirColumns(t *testing.T) {
 		slices.SortFunc(want, func(a, b joinRow) int { return int(a.TagID - b.TagID) })
 		if diff := cmp.Diff(want, rows(&b.second)); diff != "" {
 			t.Errorf("after SyncWith, Second's join rows differ (-want +got):\n%s", diff)
+		}
+
+		changes, err = model.SyncWithoutDetachingWith(ctx, &b.second, "tags", map[int64]db.Values{
+			b.golang.ID: {"note": "New"},
+			b.php.ID:    {"pinned": true},
+		})
+		if diff := cmp.Diff(model.Changes[int64]{Attached: []int64{b.golang.ID}, Detached: []int64{}, Updated: []int64{b.php.ID}}, changes); err != nil || diff != "" {
+			t.Errorf("SyncWithoutDetachingWith's changes differ (%v) (-want +got):\n%s", err, diff)
+		}
+		want = []joinRow{{b.golang.ID, false, new("New")}, {b.rust.ID, true, nil}, {b.php.ID, true, new("Kept")}}
+		slices.SortFunc(want, func(a, b joinRow) int { return int(a.TagID - b.TagID) })
+		if diff := cmp.Diff(want, rows(&b.second)); diff != "" {
+			t.Errorf("after SyncWithoutDetachingWith, Second's join rows differ (-want +got):\n%s", diff)
 		}
 		// Another article's join rows keep their values.
 		if diff := cmp.Diff([]joinRow{{b.golang.ID, false, nil}}, rows(&b.guest)); diff != "" {
@@ -2102,10 +2131,15 @@ func TestJoinRowTimestampsAreSetWhenTheJoinRowDeclaresThem(t *testing.T) {
 			t.Errorf("UpdateJoinRow stamped %+v, want created_at kept at %v and updated_at now", got, past)
 		}
 
-		// SyncWith stamps the row it keeps and changes, and the row it inserts.
 		if err := model.UpdateJoinRow(ctx, &b.second, "stamped", b.php.ID, db.Values{"updated_at": past}); err != nil {
 			t.Fatal(err)
 		}
+		changes, err := model.SyncWithoutDetachingWith(ctx, &b.second, "stamped", map[int64]db.Values{b.php.ID: {}})
+		if got := stampsOf(&b.second, b.php.ID); err != nil || len(changes.Updated) != 0 || !got.UpdatedAt.Equal(past) {
+			t.Errorf("empty values returned %+v (%v) and stamped %+v, want no update", changes, err, got)
+		}
+
+		// SyncWith stamps the row it keeps and changes, and the row it inserts.
 		_, err = model.SyncWith(ctx, &b.hello, "stamped", map[int64]db.Values{b.golang.ID: {"note": "Kept"}, b.php.ID: nil})
 		if got := stampsOf(&b.hello, b.golang.ID); err != nil || got.CreatedAt != nil || !isNow(got.UpdatedAt) {
 			t.Errorf("SyncWith stamped the kept row %+v (%v), want only updated_at now", got, err)

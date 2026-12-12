@@ -1023,7 +1023,13 @@ func AddTag(r *web.Request) *web.Response {
 }
 ```
 
-`Attach` takes any number of persisted models or IDs: `model.Attach(r, &post, "tags", tag1, tag2)` or `model.Attach(r, &post, "tags", 1, 2)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index. If some of the tags may already be linked, use `Sync` instead.
+`Attach` takes any number of persisted models or IDs: `model.Attach(r, &post, "tags", tag1, tag2)` or `model.Attach(r, &post, "tags", 1, 2)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index.
+
+If the post may already have some of the tags, use `model.SyncWithoutDetaching` to add only the missing tags. For example, if the post has tags 1 and 2, this call adds tag 3 and keeps both existing tags:
+
+```go
+changes, err := model.SyncWithoutDetaching(r, &post, "tags", []int64{2, 3})
+```
 
 To remove links without deleting the related models themselves, pass the models or IDs to `model.Detach`. It returns the number of join rows it deleted:
 
@@ -1069,7 +1075,7 @@ If you'd like to flip the links of some related models, detaching the ones that 
 _, err := model.Toggle(r, &post, "tags", []int64{tutorial.ID, release.ID})
 ```
 
-`Sync` and `Toggle` return a `model.Changes`, whose `Attached` and `Detached` fields list the IDs that the call linked and unlinked. Its `Updated` field lists the already linked IDs whose join rows [`SyncWith`](#writing-join-row-columns) wrote. For example, you might notify the followers of each newly added tag:
+The sync methods and `Toggle` return a `model.Changes`, whose `Attached` and `Detached` fields list the IDs that the call linked and unlinked. Its `Updated` field lists the IDs of existing [join rows](#writing-join-row-columns) that the call updated. For example, you might notify the followers of each newly added tag:
 
 ```go
 changes, err := model.Sync(r, &post, "tags", form.TagIDs)
@@ -1136,6 +1142,14 @@ if err != nil {
 for _, roleID := range changes.Updated {
 	// Record each level that was set in the audit log...
 }
+```
+
+If you're granting a role or changing its level, use `model.SyncWithoutDetachingWith` to keep the user's other roles. Pass the same map of IDs and column values you would pass to `SyncWith`:
+
+```go
+changes, err := model.SyncWithoutDetachingWith(r, &user, "roles", map[int64]db.Values{
+	editor.ID: {"level": "member"},
+})
 ```
 
 To change the columns of one join row without attaching or detaching anything, pass the related model (or its ID) and the new column values to `model.UpdateJoinRow`. If the user doesn't hold the role, `UpdateJoinRow` changes nothing:
