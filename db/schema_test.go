@@ -806,6 +806,86 @@ func TestSchemaInspectionReadsTablesColumnsIndexesAndForeignKeys(t *testing.T) {
 	})
 }
 
+func TestSQLiteForeignKeysResolveImplicitPrimaryKeys(t *testing.T) {
+	for _, test := range []struct {
+		name, parent, reference string
+		columns, foreignColumns []string
+	}{
+		{
+			"single primary key", "id integer primary key, code text unique", "parents",
+			[]string{"parent_id"}, []string{"id"},
+		},
+		{
+			"composite primary key", "id integer not null, tenant_id integer not null, primary key (tenant_id, id)", "parents",
+			[]string{"tenant_id", "parent_id"}, []string{"tenant_id", "id"},
+		},
+		{
+			"explicit unique column", "id integer primary key, code text unique", "parents (code)",
+			[]string{"parent_code"}, []string{"code"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn := open(t, "sqlite::memory:")
+			ctx := conn.Context(t.Context())
+			for _, statement := range []string{
+				"create table parents (" + test.parent + ")",
+				"create table children (parent_id integer, tenant_id integer, parent_code text, foreign key (" + strings.Join(test.columns, ", ") + ") references " + test.reference + " on update cascade on delete set null)",
+			} {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			keys, err := conn.Schema().ForeignKeys(ctx, "children")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []db.ForeignKeyInfo{{
+				Columns: test.columns, ForeignSchema: "main", ForeignTable: "parents",
+				ForeignColumns: test.foreignColumns, OnUpdate: "cascade", OnDelete: "set null",
+			}}
+			if diff := cmp.Diff(want, keys); diff != "" {
+				t.Errorf("foreign keys differ (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestSQLiteForeignKeysResolveParentsInTheSameDatabase(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	for _, statement := range []string{
+		"create table parents (main_id integer primary key)",
+		"create temp table parents (temp_id integer primary key)",
+		"attach database ':memory:' as archive",
+		"create table archive.parents (archive_id integer primary key)",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, test := range []struct{ schema, column string }{
+		{"main", "main_id"},
+		{"temp", "temp_id"},
+		{"archive", "archive_id"},
+	} {
+		t.Run(test.schema, func(t *testing.T) {
+			table := test.schema + "_children"
+			if _, err := conn.Exec(ctx, "create table "+test.schema+"."+table+" (parent_id integer references parents)"); err != nil {
+				t.Fatal(err)
+			}
+			keys, err := conn.Schema().ForeignKeys(ctx, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(keys) != 1 || keys[0].ForeignTable != "parents" || !slices.Equal(keys[0].ForeignColumns, []string{test.column}) {
+				t.Errorf("foreign keys are %+v, want parents.%s", keys, test.column)
+			}
+		})
+	}
+}
+
 func TestSetAndSpatialColumns(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
