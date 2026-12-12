@@ -132,11 +132,18 @@ func Abortf(status int, format string, args ...any) *Response {
 //
 // Pass the returned error to [Fail] (directly or wrapped) to send that status
 // and message. Wrapping an error with %w sets [Error.Err], causing 5xx errors
-// to be reported as faults.
+// to be reported as faults. More than one %w keeps every cause.
 func Errorf(status int, format string, args ...any) error {
 	err := fmt.Errorf(format, args...)
 
-	return &Error{Status: status, Message: err.Error(), Err: errors.Unwrap(err)}
+	cause := errors.Unwrap(err)
+	if cause == nil {
+		if multi, ok := err.(interface{ Unwrap() []error }); ok && len(multi.Unwrap()) > 0 {
+			cause = err
+		}
+	}
+
+	return &Error{Status: status, Message: err.Error(), Err: cause}
 }
 
 // Error returns e.Message, or the status text combined with e.Err (such as
