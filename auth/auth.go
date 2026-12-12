@@ -44,6 +44,7 @@ type current interface {
 	authguard.Guard
 	userType() string
 	userID() string
+	viaRemember() bool
 	attempt(ctx context.Context, login, password string, remember bool, throttle *loginThrottle) error
 	logout(ctx context.Context) error
 	logoutCurrentDevice() error
@@ -82,6 +83,14 @@ func User[U any](ctx context.Context) *U {
 // no authentication guard.
 func Check(ctx context.Context) bool {
 	return currentOf(ctx).userID() != ""
+}
+
+// ViaRemember reports whether a remember cookie signed the current user in
+// on this request. It returns false for guests, existing sessions, request
+// guards, and users set by [WithUser]. A successful login or logout on the
+// same request clears the flag. It panics if ctx has no authentication guard.
+func ViaRemember(ctx context.Context) bool {
+	return currentOf(ctx).viaRemember()
 }
 
 // ID returns the authenticated user's ID as text, or an empty string for a

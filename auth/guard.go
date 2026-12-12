@@ -351,8 +351,9 @@ type guard[U Authenticatable] struct {
 	// session or a request guard.
 	acting bool
 
-	mu   sync.Mutex
-	user *U
+	mu         sync.Mutex
+	user       *U
+	remembered bool
 	// token is the remember token this request's cookie holds, or "".
 	token string
 	// queued is the remember cookie this request sets or forgets, or nil.
@@ -413,6 +414,7 @@ func (g *guard[U]) load(ctx context.Context) (*U, error) {
 	g.startSession(user)
 	g.mu.Lock()
 	g.token = g.sent.Token
+	g.remembered = true
 	g.mu.Unlock()
 
 	return user, nil
@@ -440,6 +442,13 @@ func (g *guard[U]) set(user *U) {
 
 func (g *guard[U]) userType() string {
 	return typeName[U]()
+}
+
+func (g *guard[U]) viaRemember() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.remembered
 }
 
 func (g *guard[U]) userID() string {
@@ -502,7 +511,10 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 
 	g.startSession(user)
 	copied := *user
-	g.set(&copied)
+	g.mu.Lock()
+	g.user = &copied
+	g.remembered = false
+	g.mu.Unlock()
 
 	return nil
 }
@@ -538,6 +550,7 @@ func (g *guard[U]) clearSession() {
 
 	g.mu.Lock()
 	g.user, g.token = nil, ""
+	g.remembered = false
 	g.mu.Unlock()
 }
 

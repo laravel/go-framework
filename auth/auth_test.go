@@ -582,6 +582,52 @@ func TestRememberedUsersLogInAgainAfterTheirSessionEnds(t *testing.T) {
 	client.Do(request).AssertSee("guest").AssertCookieExpired("remember_web")
 }
 
+func TestViaRememberReportsHowTheCurrentUserSignedIn(t *testing.T) {
+	app := options()
+	app.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+		m.Web.Append(auth.Session[User]{})
+		m.Web.Append(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+			before := auth.ViaRemember(r)
+			res := next(r)
+
+			return res.WithHeader("X-Via-Remember", fmt.Sprintf("%t -> %t", before, auth.ViaRemember(r)))
+		}))
+	}
+	app.Routes.Web = func(route *routing.Router, cfg *config.Config) {
+		routes()(route, cfg)
+		route.Middleware(auth.Via(bearerTokenGuard).OrSession()).Get("/hybrid", func(r *web.Request) *web.Response {
+			return web.Text(strconv.FormatBool(auth.ViaRemember(r)))
+		})
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase).WithoutRedirects()
+	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	giveToken(t, client, user, "taylor-token")
+	login := url.Values{"email": {user.Email}, "password": {"secret"}, "remember": {"1"}}
+	sessionCookie := app.Config.Session.Cookie
+
+	client.Get("/whoami").AssertSee("guest").AssertHeader("X-Via-Remember", "false -> false")
+	client.Post("/login", login).AssertCookiePresent("remember_web").AssertHeader("X-Via-Remember", "false -> false")
+	client.Get("/whoami").AssertSee("Taylor").AssertHeader("X-Via-Remember", "false -> false")
+
+	client.SetCookie(sessionCookie, "")
+	client.Get("/hybrid").AssertOK().AssertSee("true")
+	client.Get("/hybrid").AssertOK().AssertSee("false")
+
+	client.SetCookie(sessionCookie, "")
+	client.WithToken("taylor-token").Get("/hybrid").AssertOK().AssertSee("false")
+	client.SetCookie(sessionCookie, "")
+	client.ActingAs(&user).Get("/whoami").AssertSee("Taylor").AssertHeader("X-Via-Remember", "false -> false")
+
+	client.SetCookie(sessionCookie, "")
+	client.Post("/login", login).AssertRedirect("/dashboard").AssertHeader("X-Via-Remember", "true -> false")
+	client.SetCookie(sessionCookie, "")
+	client.Post("/logout-current-device", nil).AssertRedirect("/").AssertHeader("X-Via-Remember", "true -> false")
+
+	client.Post("/login", login).AssertCookiePresent("remember_web")
+	client.SetCookie(sessionCookie, "")
+	client.Post("/logout", nil).AssertRedirect("/").AssertHeader("X-Via-Remember", "true -> false")
+}
+
 func TestLoggingOutCurrentDeviceKeepsOtherRememberCookies(t *testing.T) {
 	client, _ := newClient(t)
 	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
