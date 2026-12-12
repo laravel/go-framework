@@ -10,6 +10,7 @@
     - [Filtered relationships](#filtered-relationships)
 - [Querying related models](#querying-related-models)
 - [Filtering by related models](#filtering-by-related-models)
+    - [Filtering by a parent model](#filtering-by-a-parent-model)
     - [Filtering by the number of related models](#filtering-by-the-number-of-related-models)
 - [Eager loading](#eager-loading)
     - [Nested eager loading](#nested-eager-loading)
@@ -200,20 +201,7 @@ If your columns don't follow the convention, name them in the tag. `foreign_key`
 Author *User `json:"author,omitzero" model:"belongs_to,foreign_key=author_email,owner_key=email"`
 ```
 
-If you already have a user, `WhereBelongsTo` finds their posts using the keys on the relationship. When a post has both a `User` and an `Editor`, pass the relationship name last. For example, use `OrWhereBelongsTo` to find posts the user wrote or edited:
-
-```go
-posts, err := model.Query[models.Post]().
-	WhereBelongsTo(&user, "user").
-	OrWhereBelongsTo(&user, "editor").
-	Get(r)
-```
-
-If only one parent relationship accepts a `User`, Laravel can infer the relationship for you:
-
-```go
-posts, err := model.Query[models.Post]().WhereBelongsTo(&user).Get(r)
-```
+To find the posts a user wrote or edited, check out the section on [filtering by a parent model](#filtering-by-a-parent-model).
 
 <a name="belongs-to-many"></a>
 ### Belongs to many
@@ -566,6 +554,30 @@ Each of these methods joins its condition to the ones before it with `and`. To j
 users, err := model.Query[models.User]().
 	WhereLike("email", "%@laravel.com", false).
 	OrWhereRelation("posts", "votes", ">", 10).
+	Get(r)
+```
+
+<a name="filtering-by-a-parent-model"></a>
+### Filtering by a parent model
+
+To find a user's posts, pass a pointer to the user to `WhereBelongsTo`. Laravel uses the keys on the [`belongs_to` relationship](#belongs-to), so you don't have to name the foreign key in your query. If `Post` has only one parent relationship that accepts a `User`, you may omit the relationship name:
+
+```go
+posts, err := model.Query[models.Post]().WhereBelongsTo(&user).Get(r)
+```
+
+If `Post` has both `User` and `Editor` relationships to the `User` model, pass the relationship name after the user. For example, use `"user"` to find the posts the user wrote:
+
+```go
+posts, err := model.Query[models.Post]().WhereBelongsTo(&user, "user").Get(r)
+```
+
+To find posts the user wrote or edited, chain `OrWhereBelongsTo` with the `"editor"` relationship:
+
+```go
+posts, err := model.Query[models.Post]().
+	WhereBelongsTo(&user, "user").
+	OrWhereBelongsTo(&user, "editor").
 	Get(r)
 ```
 
