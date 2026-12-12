@@ -243,14 +243,14 @@ func (w *discardResponseWriter) reset() {
 
 // serveBench serves the request that newRequest returns on each iteration,
 // and fails unless the response has the status, and a body unless the status
-// is 204.
+// is 204 or a redirect.
 func serveBench(b *testing.B, handler http.Handler, status int, newRequest func() *http.Request) {
 	b.Helper()
 	rw := &discardResponseWriter{}
 	for b.Loop() {
 		rw.reset()
 		handler.ServeHTTP(rw, newRequest())
-		if rw.status != status || rw.bytes == 0 && status != http.StatusNoContent {
+		if rw.status != status || rw.bytes == 0 && status != http.StatusNoContent && status/100 != 3 {
 			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
 		}
 	}

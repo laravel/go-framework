@@ -68,6 +68,65 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 		}
 	})
 
+	t.Run("request numbers compare by the values bound to their fields", func(t *testing.T) {
+		type form struct {
+			Quantity    int     `json:"quantity"`
+			TooMany     int     `json:"too_many"`
+			Price       float64 `json:"price"`
+			Pricey      float64 `json:"pricey"`
+			Zero        float64 `json:"zero"`
+			Negative    float64 `json:"negative"`
+			BelowBigInt float64 `json:"below_big_int"`
+			Float32Min  float64 `json:"float32_min"`
+		}
+		var f form
+		rules := validation.For(&f,
+			rule.Field(&f.Quantity, rule.Between(1, 99)),
+			rule.Field(&f.TooMany, rule.Between(1, 99)),
+			rule.Field(&f.Price, rule.Max(0.3)),
+			rule.Field(&f.Pricey, rule.Max(0.3)),
+			rule.Field(&f.Zero, rule.Min(0)),
+			rule.Field(&f.Negative, rule.Min(0)),
+			// 2^53+1 has no float64, so only an exact comparison fails this.
+			rule.Field(&f.BelowBigInt, rule.Min(int64(9007199254740993))),
+			// A float32 bound compares as its own decimal, 0.1, not as the
+			// float64 it widens to.
+			rule.Field(&f.Float32Min, rule.Min(float32(0.1))),
+		)
+		f = form{
+			Quantity:    99,
+			TooMany:     100,
+			Price:       0.3,
+			Pricey:      0.30000000000000004,
+			Zero:        math.Copysign(0, -1),
+			Negative:    -1e-300,
+			BelowBigInt: 9007199254740992,
+			Float32Min:  0.1,
+		}
+		failed := mustValidate(t, rules, validation.Input{
+			Data: map[string]any{
+				"quantity":      99.0,
+				"too_many":      100.0,
+				"price":         0.3,
+				"pricey":        0.30000000000000004,
+				"zero":          math.Copysign(0, -1),
+				"negative":      -1e-300,
+				"below_big_int": 9007199254740992.0,
+				"float32_min":   0.1,
+			},
+			Target: &f,
+		})
+		want := map[string][]string{
+			"too_many":      {"The too many field must be between 1 and 99."},
+			"pricey":        {"The pricey field must not be greater than 0.3."},
+			"negative":      {"The negative field must be at least 0."},
+			"below_big_int": {"The below big int field must be at least 9007199254740993."},
+		}
+		if diff := cmp.Diff(want, errorMap(failed)); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
 	t.Run("large numeric decimal exceeding float64 range", func(t *testing.T) {
 		type form struct {
 			Amount numeric.Decimal `json:"amount"`

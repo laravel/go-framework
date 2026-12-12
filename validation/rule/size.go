@@ -220,10 +220,38 @@ func boundCmpUint64(v uint64, raw uint64, kind numBoundKind) (int, bool) {
 	}
 }
 
+func boundCmpFloat64(v float64, raw uint64, kind numBoundKind) (int, bool) {
+	// Integers up to 2^53 convert to float64 exactly.
+	const exact = 1 << 53
+	switch kind {
+	case numBoundInt:
+		if n := int64(raw); n >= -exact && n <= exact {
+			return cmp.Compare(v, float64(n)), true
+		}
+	case numBoundUint:
+		if raw <= exact {
+			return cmp.Compare(v, float64(raw)), true
+		}
+	case numBoundFloat64:
+		if limit := math.Float64frombits(raw); !math.IsNaN(limit) && !math.IsInf(limit, 0) {
+			return cmp.Compare(v, limit), true
+		}
+	}
+
+	return 0, false
+}
+
 func (c Check) checkSize(f validation.Field) bool {
 	if f.Kind() == validation.Number {
 		if ok, handled := c.cmpFastNumber(f.Value); handled {
 			return ok
+		}
+		// A JSON number arrives as a float64, but the value bound to the
+		// field compares exactly without building a big.Rat.
+		if bound, found := f.Bound(); found {
+			if ok, handled := c.cmpBoundNumber(bound); handled {
+				return ok
+			}
 		}
 		val, ok := fieldRat(f)
 		return ok && c.cmpRat(val)
@@ -258,6 +286,23 @@ func (c Check) cmpFastNumber(val any) (bool, bool) {
 	}
 
 	return false, false
+}
+
+// cmpBoundNumber reports whether a value bound to a field lies within c's
+// bounds, as comparing their big.Rat forms would. It also reports whether it
+// could compare them without big.Rat. A float64 orders as its shortest decimal
+// form does, so it compares as a float64 with float64 bounds and with integer
+// bounds that convert to float64 exactly.
+func (c Check) cmpBoundNumber(bound any) (bool, bool) {
+	v, ok := bound.(float64)
+	if !ok {
+		return c.cmpFastNumber(bound)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return false, false
+	}
+
+	return c.within(func(raw uint64, kind numBoundKind) (int, bool) { return boundCmpFloat64(v, raw, kind) })
 }
 
 func (c Check) cmpInt64(v int64) (bool, bool) {
