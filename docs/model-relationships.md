@@ -397,6 +397,7 @@ authors, err := model.Query[models.User]().Has("published_posts").With("publishe
 
 Every kind of relationship except `morph_to` accepts `scope`. If the tag names a method that doesn't exist, or a method that doesn't take and return the related model's builder, Laravel panics the first time you use the relationship and names the method it expects.
 
+<a name="filtering-join-row-columns"></a>
 #### Filtering join-row columns
 
 A `belongs_to_many` scope may also filter by the columns of the join table. For example, this scope keeps the roles whose `role_user` row holds the level `admin`:
@@ -413,6 +414,7 @@ func (Role) Administered(q *model.Builder[Role]) *model.Builder[Role] {
 AdminRoles []Role `json:"admin_roles,omitzero" model:"belongs_to_many,table=role_user,scope=Administered"`
 ```
 
+<a name="creating-and-updating-through-filtered-relationships"></a>
 #### Creating and updating through filtered relationships
 
 A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, "published_posts", &post)` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.Attach(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with [`model.AttachWith`](#writing-join-row-columns):
@@ -435,6 +437,7 @@ Because a user has only one `role_user` row for each role, attaching a role that
 err := model.UpdateJoinRow(r, &user, "roles", role.ID, db.Values{"level": "admin"})
 ```
 
+<a name="combining-filters-with-other-relationships"></a>
 #### Combining filters with other relationships
 
 The scope applies wherever you use the relationship, so you may combine it with [`of_many`](#has-one-of-many) and with [through relationships](#has-many-through):
@@ -797,6 +800,7 @@ func withAuthors(ctx context.Context, posts []models.Post) error {
 
 A dotted name skips the relationships that are already loaded at each level. For example, `model.LoadManyMissing(r, users, "posts.comments")` loads posts into the users that don't hold them yet, then loads comments into every post that doesn't hold them, including the posts that were already loaded.
 
+<a name="loading-counts-and-aggregates"></a>
 #### Loading counts and aggregates
 
 You may also count related models or [aggregate their columns](#sums-extremes-averages-and-existence) for a model you already have. `model.LoadCount` sets the model's count field as `WithCount` does in a query, and `model.LoadSum`, `LoadAvg`, `LoadMin`, `LoadMax`, and `LoadExists` set the aggregate fields. For example, this handler shows a user from the route with their `PostsCount` and the total votes on their posts:
@@ -840,6 +844,7 @@ for _, comment := range post.Comments {
 }
 ```
 
+<a name="checking-whether-a-relationship-is-loaded"></a>
 #### Checking whether a relationship is loaded
 
 Suppose you want to show "No editor" beside a post that doesn't have one. A nil `post.Editor` alone can't tell you whether the post has no editor or your query didn't load the relationship. Call `RelationLoaded` with the name you'd pass to `With` to tell the two cases apart:
@@ -1616,6 +1621,7 @@ For a single related model, Laravel distinguishes a missing record from a relati
 
 Related models follow the same [serialization rules](models.md#serializing-models) as the model you return, so a related model's fields tagged `json:"-"` stay on the server.
 
+<a name="serializing-aggregates"></a>
 #### Serializing aggregates
 
 A count or an aggregate encodes under its field's `json` name (`comments_count` or `posts_votes`), alongside the model's columns:
@@ -1630,6 +1636,7 @@ A count or an aggregate encodes under its field's `json` name (`comments_count` 
 
 Because pointer fields such as `*int` and `*bool` stay nil until a query loads them, `omitzero` leaves unloaded counts and aggregates out of JSON responses. A loaded count of zero still encodes as `"comments_count": 0`, and a loaded existence check with no related models still encodes as `"has_posts": false`. If you declare an aggregate as a plain `int` or `bool` instead, queries that don't load it still send `0` or `false` to the client, and adding `omitzero` would omit loaded zero and `false` values too.
 
+<a name="serializing-join-rows"></a>
 #### Serializing join rows
 
 When a relationship's element type [holds a join row](#defining-join-row-models), each related model encodes with its join row nested under the join row field's `json` name (`join`, for example):
@@ -1652,6 +1659,7 @@ When a relationship's element type [holds a join row](#defining-join-row-models)
 }
 ```
 
+<a name="serializing-polymorphic-relationships"></a>
 #### Serializing polymorphic relationships
 
 A loaded `morph_to` relationship encodes as the model it holds, without a field that names the model's type. To tell which kind of model the parent is, read the comment's type column (`"commentable_type": "clip"` for a video):
