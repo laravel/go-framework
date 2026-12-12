@@ -206,7 +206,11 @@ link := client.TemporarySignedRoute("invitations.accept", time.Hour, "invitation
 client.Get(link).AssertOK()
 ```
 
-You may also pass the parameter name explicitly, as in `client.GetRoute("posts.show", "post", &post)` or `client.Route("posts.show", "post", &post)`. For routes with several parameters, pass each [name and value](urls.md#route-parameters) in turn.
+You may also pass the parameter name explicitly, as in `client.GetRoute("posts.show", "post", &post)` or `client.Route("posts.show", "post", &post)`. The client accepts the same [route parameters](urls.md#route-parameters) as `urls.Route`, including multiple models. For example, to visit `/posts/{post}/comments/{comment}` with a `Post` and a `Comment`:
+
+```go
+client.GetRoute("comments.show", &post, &comment).AssertOK()
+```
 
 <a name="customizing-request-headers"></a>
 ### Customizing request headers

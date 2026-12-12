@@ -336,13 +336,34 @@ You don't need to redirect back yourself when a submitted form is invalid. When 
 <a name="redirecting-to-routes"></a>
 ### Redirecting to routes
 
-To redirect to one of your application's [named routes](routing.md#named-routes), return `web.RedirectRoute` with the route's name. If you change the route's path later, the redirect follows it. Pass a single parameter's value directly, or give names and values in pairs for several parameters. For example, a handler that creates a post may redirect to the new post's page:
+To redirect to one of your application's [named routes](routing.md#named-routes), return `web.RedirectRoute` with the route's name. If you change the route's path later, the redirect follows it. For example, a handler that creates a post may redirect to the new post's page:
 
 ```go
 return web.RedirectRoute("posts.show", &post)
 ```
 
 You may also name the parameter explicitly: `return web.RedirectRoute("posts.show", "post", &post)`. Laravel fills the `post` parameter with the post's ID, or with its slug when the route names the slug (for example, `/posts/{post:slug}`). To learn more, check out the URL generation guide's section on [models and your own types](urls.md#models-and-your-own-types).
+
+To redirect to `/posts/{post}/comments/{comment}`, you may pass a `Post` and a `Comment` directly:
+
+```go
+return web.RedirectRoute("comments.show", &post, &comment)
+```
+
+If you'd rather name the parameters, pass each name followed by its value:
+
+```go
+return web.RedirectRoute("comments.show", "post", &post, "comment", &comment)
+```
+
+Like `urls.Route`, `web.RedirectRoute` also accepts a [`urls.Params` map](urls.md#route-parameters):
+
+```go
+return web.RedirectRoute("comments.show", urls.Params{
+	"post":    &post,
+	"comment": &comment,
+})
+```
 
 To attach query parameters to a redirect (like the active tab or a filter), chain `WithQuery` with a `url.Values`. To scroll the user to a specific section of the destination page, like a post's comments section, chain `WithFragment`. For example, this redirects to `/posts/42?tab=comments#reply`:
 

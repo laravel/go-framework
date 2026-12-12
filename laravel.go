@@ -663,13 +663,14 @@ func New(options Options) (*App, error) {
 		ticks: ticks,
 	}
 	app.urls = &urls.Generator{
-		Root:         cfg.App.URL,
-		Key:          cfg.App.Key,
-		PreviousKeys: cfg.App.PreviousKeys,
-		Ignore:       cfg.App.SignedURLIgnore,
-		Lookup:       router.Lookup,
-		RouteKey:     model.RouteKey,
-		Now:          app.clock.Now,
+		Root:           cfg.App.URL,
+		Key:            cfg.App.Key,
+		PreviousKeys:   cfg.App.PreviousKeys,
+		Ignore:         cfg.App.SignedURLIgnore,
+		Lookup:         router.Lookup,
+		RouteParameter: model.RouteParameter,
+		RouteKey:       model.RouteKey,
+		Now:            app.clock.Now,
 	}
 	if err := app.startTracing(cfg, logger, options.TracerProvider); err != nil {
 		_ = app.Close()

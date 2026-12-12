@@ -402,14 +402,31 @@ link, err := urls.Route(r, "posts.show", &post) // http://localhost/posts/42
 return web.RedirectRoute("blog.show", &post) // http://localhost/blog/hello-world
 ```
 
-For a route with several parameters, pass each name and value in turn. Models work here too:
+For a nested route like `/posts/{post}/comments/{comment}`, you may pass both models directly. Laravel matches each model to the parameter with its snake-case name, just as [`model.FromRoute`](models.md#finding-a-model-from-a-route) does. For example, `Post` matches `{post}` and `Comment` matches `{comment}`, so the order doesn't matter:
 
 ```go
 // http://localhost/posts/42/comments/7
-link, err := urls.Route(r, "comments.show", "post", &post, "comment", &comment)
+link, err := urls.Route(r, "comments.show", &post, &comment)
+
+return web.RedirectRoute("comments.show", &post, &comment)
 ```
 
-Because your links name the route rather than its path, you may change the route's path later without touching any code that links to it.
+You may also name each parameter explicitly. Pass the names and values in pairs or use a `urls.Params` map. Both calls generate the same URL:
+
+```go
+link, err := urls.Route(r, "comments.show", "post", &post, "comment", &comment)
+
+link, err = urls.Route(r, "comments.show", urls.Params{
+	"post":    &post,
+	"comment": &comment,
+})
+```
+
+Use explicit names when you pass IDs, when the parameter names differ from the model names, or when two parameters take the same model type. For example, Laravel can't tell which `User` is the sender and which is the recipient:
+
+```go
+return web.RedirectRoute("messages.show", "sender", &sender, "recipient", &recipient)
+```
 
 If you need to link to a route in a [view](templates.md#urls), pass `route` the route's name, followed by its parameters as names and values:
 

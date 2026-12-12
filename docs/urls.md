@@ -61,7 +61,7 @@ In a template, pass the route's name and parameters to `route` instead (`{{route
 <a name="route-parameters"></a>
 ### Route parameters
 
-For a route with one parameter, you may pass the value alone or give both the name and value. If the domain and path together have more than one parameter, pass each name and value in pairs. Any extra names become query string parameters:
+For a route with one parameter, you may pass the value alone or give both the name and value. To pass several IDs, give each parameter's name followed by its value. Any extra names become query string parameters:
 
 ```go
 urls.Route(r, "home")                                   // "http://example.com"
@@ -76,7 +76,24 @@ urls.Route(r, "users.index", "page", 2)
 urls.Route(r, "users.show", "user", 1, "tab", "posts")
 ```
 
-Sometimes your code decides which parameters to pass as it runs, such as a link that keeps a user's search filter only when they entered one. In that case, build a `urls.Params` map from each parameter's name to its value, and pass the map in place of the pairs:
+If you already have the models, you may pass them directly. For example, to link to `/posts/{post}/comments/{comment}`, pass a `Post` and a `Comment`. Laravel matches the snake-case name of each model type to a parameter in the domain or path, so you may pass the models in either order:
+
+```go
+link, err := urls.Route(r, "comments.show", &post, &comment)
+```
+
+If two models match the same parameter or a model matches none, `urls.Route` returns an error. You may always name the parameters explicitly, either in pairs or in a single `urls.Params` map:
+
+```go
+link, err := urls.Route(r, "comments.show", "post", &post, "comment", &comment)
+
+link, err = urls.Route(r, "comments.show", urls.Params{
+	"post":    &post,
+	"comment": &comment,
+})
+```
+
+A map is also useful when you decide which parameters to include as you build the link. For example, you may want to keep a search filter only when the user entered one:
 
 ```go
 params := urls.Params{"page": 2}
@@ -100,7 +117,7 @@ urls.Route(r, "archive", "year", r.PathValue("year"), "month", r.PathValue("mont
 <a name="domain-parameters"></a>
 ### Domain parameters
 
-When a route is defined inside a [domain group](routing.md#domain-routing), `urls.Route` builds the URL's host from that domain. You must always pass the domain's parameters explicitly, because Laravel never takes them from the current request. If the route also has a path parameter, pass both names and values in pairs.
+When a route is defined inside a [domain group](routing.md#domain-routing), `urls.Route` builds the URL's host from that domain. Pass the domain parameters along with the path parameters. Laravel never takes them from the current request.
 
 For example, given a route named `users.show` at `/users/{user}` inside an `{account}.example.com` group:
 

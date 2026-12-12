@@ -91,6 +91,10 @@ type Generator struct {
 	Ignore []string
 	// Lookup resolves a route name to its [NamedRoute].
 	Lookup func(name string) (NamedRoute, bool)
+	// RouteParameter returns the parameter name for a model, or an empty
+	// string for other values. When nil, routes with multiple parameters
+	// require explicit names.
+	RouteParameter func(value any) string
 	// RouteKey extracts the URL value for a parameter. For a model, it returns
 	// the route key or the column named by the route parameter (such as "slug"
 	// in {post:slug}, or "" when unspecified). Non-model values are returned
@@ -230,6 +234,13 @@ func (g *Generator) To(path string) string {
 //	link, err := g.Route("posts.show", "post", post.ID)
 //	link, err = g.Route("posts.show", post.ID)
 //
+// For multiple parameters, you may pass models in any order when
+// [Generator.RouteParameter] maps each to a distinct route parameter:
+//
+//	link, err = g.Route("comments.show", &post, &comment)
+//	link, err = g.Route("comments.show", "post", &post, "comment", &comment)
+//	link, err = g.Route("comments.show", Params{"post": &post, "comment": &comment})
+//
 // Route returns an error if no route matches name, if params are invalid,
 // if a required parameter is missing or empty, if an optional parameter
 // is supplied after an omitted one, if a domain parameter
@@ -238,7 +249,7 @@ func (g *Generator) Route(name string, params ...any) (string, error) {
 	return g.route(name, params, nil)
 }
 
-func paramsOf(fields map[string]string, params []any) (Params, error) {
+func (g *Generator) paramsOf(fields map[string]string, params []any) (Params, error) {
 	if len(params) == 1 {
 		if values, ok := params[0].(Params); ok {
 			return values, nil
@@ -249,6 +260,12 @@ func paramsOf(fields map[string]string, params []any) (Params, error) {
 			}
 		}
 	}
+	if len(fields) > 1 && len(params) > 0 && g.RouteParameter != nil {
+		if _, named := params[0].(string); !named {
+			return g.modelParams(fields, params)
+		}
+	}
+
 	if len(params)%2 != 0 {
 		return nil, errors.New("give the parameters as names and values in pairs, or as one urls.Params")
 	}
@@ -260,6 +277,22 @@ func paramsOf(fields map[string]string, params []any) (Params, error) {
 			return nil, fmt.Errorf("the parameter name %v isn't a string", params[i])
 		}
 		values[key] = params[i+1]
+	}
+
+	return values, nil
+}
+
+func (g *Generator) modelParams(fields map[string]string, params []any) (Params, error) {
+	values := make(Params, len(params))
+	for _, value := range params {
+		name := g.RouteParameter(value)
+		if _, ok := fields[name]; !ok {
+			return nil, fmt.Errorf("can't match %T to a route parameter; name the parameters explicitly", value)
+		}
+		if _, exists := values[name]; exists {
+			return nil, fmt.Errorf("multiple models match the %q parameter; name the parameters explicitly", name)
+		}
+		values[name] = value
 	}
 
 	return values, nil
@@ -280,7 +313,7 @@ func (g *Generator) route(name string, given []any, signed Params) (string, erro
 		return "", fmt.Errorf("urls: no route is named %q", name)
 	}
 	fields := fieldsOf(route)
-	params, err := paramsOf(fields, given)
+	params, err := g.paramsOf(fields, given)
 	if err != nil {
 		return "", fmt.Errorf("urls: route %q: %w", name, err)
 	}

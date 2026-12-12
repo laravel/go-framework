@@ -58,7 +58,7 @@ func (b *Builder[T]) FromRoute(r Request, params ...string) (T, error) {
 	var param string
 	switch len(params) {
 	case 0:
-		param = str.Snake(b.schema.name)
+		param = b.schema.routeParameter()
 	case 1:
 		param = params[0]
 	default:
@@ -81,6 +81,21 @@ func (b *Builder[T]) FromRouteBy(r Request, param, column string) (T, error) {
 	return b.findBy(r, b.schema.field(column), r.PathValue(param))
 }
 
+// RouteParameter returns the parameter name [FromRoute] infers for a model,
+// such as blog_post for BlogPost. It returns an empty string for non-models.
+func RouteParameter(value any) string {
+	s := routeSchema(reflect.Indirect(reflect.ValueOf(value)))
+	if s == nil {
+		return ""
+	}
+
+	return s.routeParameter()
+}
+
+func (s *schema) routeParameter() string {
+	return str.Snake(s.name)
+}
+
 // RouteKey returns the route parameter value for value: the specified column
 // when column is non-empty, or the model's route key (ID unless RouteKeyName
 // overrides it). Non-model values are returned unchanged, and join-row wrapper
@@ -88,13 +103,11 @@ func (b *Builder[T]) FromRouteBy(r Request, param, column string) (T, error) {
 // column does not exist on the model.
 func RouteKey(value any, column string) (any, error) {
 	v := reflect.Indirect(reflect.ValueOf(value))
-	if v.Kind() != reflect.Struct {
+	s := routeSchema(v)
+	if s == nil {
 		return value, nil
 	}
-	if _, ok := v.Type().FieldByName("ID"); !ok {
-		return value, nil
-	}
-	s := schemaFor(v.Type())
+
 	f := s.routeKey()
 	if column != "" {
 		var ok bool
@@ -108,6 +121,17 @@ func RouteKey(value any, column string) (any, error) {
 	copied.Set(v)
 
 	return f.Value(copied).Interface(), nil
+}
+
+func routeSchema(v reflect.Value) *schema {
+	if v.Kind() != reflect.Struct {
+		return nil
+	}
+	if _, ok := v.Type().FieldByName("ID"); !ok {
+		return nil
+	}
+
+	return schemaFor(v.Type())
 }
 
 // findBy returns the model whose field holds text, parsed to the field's

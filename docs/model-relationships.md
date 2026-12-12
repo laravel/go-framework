@@ -968,7 +968,13 @@ if err := model.Create(r, &post); err != nil {
 }
 ```
 
-If `User` is the post's only relationship to a parent of that type, you may omit `"user"`. To transfer an existing post to another author, associate the new author and save the post with [`model.Save`](models.md#saving-every-column):
+If `Post` has only one parent relationship that accepts a `User`, you may omit `"user"` from the call to `model.Associate`:
+
+```go
+model.Associate(&post, r.User[models.User]())
+```
+
+To change the author of an existing post, associate the new author and save the post with [`model.Save`](models.md#saving-every-column):
 
 ```go
 model.Associate(&post, &author)
