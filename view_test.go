@@ -145,6 +145,7 @@ func viewApp(debug bool) laravel.Options {
 			route.View("/broken", "broken", nil)
 			route.View("/assets", "assets", nil)
 			route.View("/secure", "secure", nil).Middleware(web.MiddlewareFunc(contentSecurityPolicy))
+			route.View("/admin", "admin", nil).Middleware(web.MiddlewareFunc(contentSecurityPolicy))
 			route.Get("/forbidden", func(*web.Request) *web.Response { return web.Abort(http.StatusForbidden) })
 			route.Get("/teapot", func(*web.Request) *web.Response { return web.Abort(http.StatusTeapot) })
 			route.Get("/fails", func(*web.Request) *web.Response { return web.Fail(os.ErrPermission) })
@@ -544,4 +545,34 @@ func TestTheLiveReloadScriptGetsTheRequestsNonce(t *testing.T) {
 	client := laraveltest.New(t, options)
 	client.Get("/secure").AssertOK().AssertSee(`<script type="module" nonce="r4nd0m">`)
 	client.Get("/assets").AssertOK().AssertSee(`<script type="module">`).AssertDontSee("nonce")
+}
+
+func TestViewsLoadAnotherViteBuild(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest := func(build, manifest string) {
+		t.Helper()
+		path := filepath.Join(dir, "public", build, ".vite", "manifest.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest("build", `{"resources/js/app.tsx": {"file": "assets/app.js"}}`)
+	t.Chdir(dir)
+	defaultTags := `<script type="module" src="/build/assets/app.js" nonce="r4nd0m"></script>|`
+
+	client := laraveltest.New(t, viewApp(false))
+	client.Get("/admin").AssertOK().AssertSee(defaultTags + "<!-- Vite manifest not found -->")
+
+	writeManifest("admin-build", `{
+		"resources/css/admin.css": {"file": "assets/admin.css"},
+		"resources/js/admin.ts": {"file": "assets/admin.js"}
+	}`)
+	client = laraveltest.New(t, viewApp(false))
+	client.Get("/admin").AssertOK().
+		AssertSee(defaultTags).
+		AssertSee(`<link rel="stylesheet" href="/admin-build/assets/admin.css" nonce="r4nd0m">`).
+		AssertSee(`<script type="module" src="/admin-build/assets/admin.js" nonce="r4nd0m"></script>`)
 }

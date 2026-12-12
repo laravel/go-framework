@@ -455,12 +455,12 @@ return web.View("orders.show", map[string]any{
 
 Laravel gives every view functions for the work most pages share, such as loading assets, generating URLs, rendering head metadata, protecting forms, and reading session data. Each helper reads what it needs (like the current request) from the render, so you don't pass the request along yourself.
 
-Every helper works in views that `web.View` renders, and in views that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request. There, the helpers that read the request fail the render: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`. The other helpers still work: `user` returns nothing, `feature` works for application-wide flags or when you pass a scope, `route` and `url` build URLs that start with `APP_URL`, and `vite`, `viteAsset`, and `vendorAsset` need only the application.
+Every helper works in views that `web.View` renders, and in views that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request. There, the helpers that read the request fail the render: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`. The other helpers still work: `user` returns nothing, `feature` works for application-wide flags or when you pass a scope, `route` and `url` build URLs that start with `APP_URL`, and `vite`, `viteBuild`, `viteAsset`, and `vendorAsset` need only the application.
 
 <a name="assets-with-vite"></a>
 ### Assets with Vite
 
-Your layout loads its scripts and styles through [Vite](vite.md). `vite` writes the `<script>` and `<link>` tags for your entry points, pointing to Vite's development server while it runs and to your production build otherwise. For React entry points, call `viteReactRefresh` before `vite`. `viteAsset` returns the URL of an image or font that Vite versioned:
+Your layout loads its scripts and styles through [Vite](vite.md). `vite` writes the `<script>` and `<link>` tags for your entry points, pointing to Vite's development server while it runs and to your production build otherwise. For React entry points, call `viteReactRefresh` before `vite`. To load entry points from a [second Vite build](vite.md#several-builds), use `viteBuild`. `viteAsset` returns the URL of an image or font that Vite versioned:
 
 ```html
 <head>

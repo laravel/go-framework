@@ -25,7 +25,8 @@
 // Request-dependent helpers such as csrfField, old, error, session, auth, and
 // head work when rendering a view for an HTTP request. Rendering them in a
 // mail view or background job returns an error. Application-scoped helpers such
-// as route, url, config, vite, viteAsset, and vendorAsset work in any view.
+// as route, url, config, vite, viteBuild, viteAsset, and vendorAsset work in any
+// view.
 //
 // Formatting and list helpers take options first and the value last so they
 // compose cleanly in template pipelines:
@@ -116,7 +117,12 @@ func Funcs(ctx context.Context) template.FuncMap {
 		"url":    func(path string) string { return urls.To(current(), path) },
 		"config": func() *config.Config { return config.From(current()) },
 
-		"vite":      func(entries ...string) (template.HTML, error) { return viteTags(current(), entries) },
+		"vite": func(entries ...string) (template.HTML, error) {
+			return viteTags(current(), vite.From(current()), entries)
+		},
+		"viteBuild": func(dir string, entries ...string) (template.HTML, error) {
+			return viteTags(current(), vite.From(current()).Build(dir), entries)
+		},
 		"viteAsset": func(path string) (string, error) { return viteAsset(current(), path) },
 		"viteReactRefresh": func() template.HTML {
 			ctx := current()
