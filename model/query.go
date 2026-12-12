@@ -512,16 +512,27 @@ func (b *Builder[T]) When(condition bool, fn func(*Builder[T]) *Builder[T]) *Bui
 	return fn(b)
 }
 
-// Scope applies a reusable query function to the builder and wraps any WHERE
-// conditions it adds in parentheses so an OrWhere inside the scope cannot
-// widen outer conditions:
+// A Scope is a reusable query function, applied with [Builder.Scope].
+type Scope[T any] func(*Builder[T]) *Builder[T]
+
+// Scope applies reusable query functions to the builder in order and wraps the
+// WHERE conditions each one adds in parentheses so an OrWhere inside a scope
+// cannot widen outer conditions:
 //
 //	func Popular(q *model.Builder[Post]) *model.Builder[Post] {
 //		return q.Where("votes", ">", 100).WhereNotNull("published_at")
 //	}
 //
-//	posts, err := model.Query[Post]().Scope(Popular).Get(ctx)
-func (b *Builder[T]) Scope(scope func(*Builder[T]) *Builder[T]) *Builder[T] {
+//	posts, err := model.Query[Post]().Scope(Popular, Published).Get(ctx)
+func (b *Builder[T]) Scope(scopes ...Scope[T]) *Builder[T] {
+	for _, scope := range scopes {
+		b = b.addScope(scope)
+	}
+
+	return b
+}
+
+func (b *Builder[T]) addScope(scope Scope[T]) *Builder[T] {
 	var scoped *Builder[T]
 	q := b.query.Scope(func(q *db.Query) *db.Query {
 		scoped = scope(b.with(q))

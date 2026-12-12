@@ -1658,6 +1658,8 @@ func TestAScopesConditionsStayInParentheses(t *testing.T) {
 			{"a condition after the scope", model.Query[Post]().Scope(extreme).Scope(Published), []string{"Hello"}},
 			{"a condition before the scope", model.Query[Post]().Where("votes", ">", 50).Scope(extreme), []string{"Draft"}},
 			{"an or before the scope", model.Query[Post]().Where("votes", ">", 400).OrWhere("votes", "<", 20).Scope(Published), []string{"Hello"}},
+			{"two scopes in one call", model.Query[Post]().Scope(extreme, Published), []string{"Hello"}},
+			{"no scope at all", model.Query[Post]().Scope(), []string{"Draft", "Hello", "Popular"}},
 		} {
 			posts, err := c.query.OrderBy("title").Get(ctx)
 			if err != nil {
@@ -1666,6 +1668,25 @@ func TestAScopesConditionsStayInParentheses(t *testing.T) {
 			if diff := cmp.Diff(c.want, titles(posts)); diff != "" {
 				t.Errorf("%s (-want +got):\n%s", c.name, diff)
 			}
+		}
+	})
+}
+
+func TestAScopeWithAParameterIsAScopeOfItsModel(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		votesOver := func(votes int) model.Scope[Post] {
+			return func(q *model.Builder[Post]) *model.Builder[Post] {
+				return q.Where("votes", ">", votes)
+			}
+		}
+
+		posts, err := model.Query[Post]().Scope(Published, votesOver(50)).Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Popular"}, titles(posts)); diff != "" {
+			t.Errorf("published posts with over 50 votes differ (-want +got):\n%s", diff)
 		}
 	})
 }
