@@ -73,7 +73,7 @@ func WithoutRelations(m reflect.Value) reflect.Value {
 	copied.Set(m)
 	s := schemaFor(m.Type())
 	if s.stateIndex != nil {
-		modelstate.Clear(s.state(copied))
+		modelstate.Clear(unshared(copied, s.stateIndex).Addr().Interface().(*Model))
 	}
 	for _, r := range s.relations {
 		copied.FieldByIndex(r.index).SetZero()

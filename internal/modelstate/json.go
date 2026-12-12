@@ -22,6 +22,7 @@ var responseTypes sync.Map // reflect.Type -> *responseType
 
 type responseType struct {
 	typ    reflect.Type
+	state  []int
 	fields []responseField
 }
 
@@ -45,6 +46,9 @@ func marshal(enc *jsontext.Encoder, record tracked) error {
 		cached, _ = responseTypes.LoadOrStore(v.Type(), responseFor(v.Type()))
 	}
 	response := cached.(*responseType)
+	if _, err := v.FieldByIndexErr(response.state); err != nil {
+		return errors.ErrUnsupported
+	}
 	if !slices.ContainsFunc(response.fields, func(f responseField) bool {
 		return v.FieldByIndex(f.index).IsNil() && record.RelationLoaded(f.name)
 	}) {
@@ -67,22 +71,22 @@ func marshal(enc *jsontext.Encoder, record tracked) error {
 // pointer. A nil outer pointer is omitted, while a pointer to nil encodes
 // as null. The encoder still applies the model's own tags and marshalers.
 func responseFor(t reflect.Type) *responseType {
-	response := &responseType{}
 	index := Index(t)
+	response := &responseType{state: index}
 	if index == nil {
 		return response
 	}
-	parent := index[:len(index)-1]
-	for i := range parent {
-		f := t.FieldByIndex(parent[:i+1])
+	for i := range index[:len(index)-1] {
+		f := t.FieldByIndex(index[:i+1])
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if name != "" || f.Type.Kind() != reflect.Struct {
-			return response
+		if name != "" {
+			index = index[:i+1]
+			break
 		}
 	}
 	fields := []reflect.StructField{{Name: "Model", Type: reflect.PointerTo(t), Tag: `json:",embed"`}}
 	for _, f := range reflect.VisibleFields(t) {
-		if !f.IsExported() || !slices.Equal(parent, f.Index[:len(f.Index)-1]) {
+		if !modelField(f, index) {
 			continue
 		}
 		if f.Type.Kind() != reflect.Pointer && f.Type.Kind() != reflect.Interface {

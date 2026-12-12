@@ -1495,6 +1495,86 @@ func TestScanningAnotherRowDropsThePreviousRelationships(t *testing.T) {
 	})
 }
 
+func TestRetryingAScanDoesNotKeepThePreviousEditor(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		zero, err := db.SelectOne[Article](ctx, "select 0 as id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, post := range []Article{zero, b.second} {
+			id := post.ID
+			if err := model.Load(ctx, &post, "editor"); err != nil {
+				t.Fatal(err)
+			}
+			if id != 0 {
+				err := db.SelectOneInto(ctx, &post, "select id, 'invalid' as editor_id from modeltest_articles where id = ?", b.hello.ID)
+				if err == nil {
+					t.Fatal("expected an invalid editor ID to fail the scan")
+				}
+			}
+			if err := db.SelectOneInto(ctx, &post, "select * from modeltest_articles where id = ?", b.hello.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := model.LoadMissing(ctx, &post, "editor"); err != nil || !model.Is(post.Editor, &b.abigail) {
+				t.Errorf("after scanning over ID %d, expected Abigail, got %v (%v)", id, post.Editor, err)
+			}
+		}
+	})
+}
+
+func TestRelationshipsOnAnEmbeddedBaseBelongToTheOuterModel(t *testing.T) {
+	type Base struct {
+		model.Model
+		ID int64 `json:"id"`
+	}
+	type Post struct {
+		*Base
+		EditorID *int64 `json:"-"`
+		Editor   *User  `json:"editor,omitzero" model:"belongs_to"`
+	}
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		var post Post
+		if got := string(web.JSON(post).Body); got != "{}" {
+			t.Errorf("a nil embedded base should have no loaded fields, got %s", got)
+		}
+		model.Associate(&post, "editor", &b.abigail)
+		if !post.RelationLoaded("editor") {
+			t.Fatal("Associate did not initialize the embedded base")
+		}
+		query := "select id, editor_id from modeltest_articles where id = ?"
+		if err := db.SelectOneInto(ctx, &post, query, b.hello.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Load(ctx, &post, "editor"); err != nil {
+			t.Fatal(err)
+		}
+		control, err := db.SelectOne[Post](ctx, query, b.hello.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy := model.Replicate(post)
+		if copy.RelationLoaded("editor") || !post.RelationLoaded("editor") || !model.Is(&post, &control) {
+			t.Error("replicating a post changed the original's editor or identity")
+		}
+		if err := db.SelectOneInto(ctx, &post, query, b.second.ID); err != nil {
+			t.Fatal(err)
+		}
+		if post.Editor != nil || post.RelationLoaded("editor") {
+			t.Error("the second post kept the first post's editor")
+		}
+		if err := model.LoadMissing(ctx, &post, "editor"); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(web.JSON(post).Body), fmt.Sprintf(`{"id":%d,"editor":null}`, b.second.ID); got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	})
+}
+
 func TestLoadedRelationshipsBelongToEachModelCopy(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

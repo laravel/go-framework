@@ -5,6 +5,7 @@ package modelstate
 import (
 	"database/sql"
 	"reflect"
+	"slices"
 	"weak"
 )
 
@@ -50,6 +51,13 @@ func Index(t reflect.Type) []int {
 	return nil
 }
 
+// A relationship may live on the outer record or on an embedded model,
+// but never on an unrelated embedded struct.
+func modelField(f reflect.StructField, index []int) bool {
+	parent := f.Index[:len(f.Index)-1]
+	return f.IsExported() && f.Tag.Get("model") != "" && len(parent) < len(index) && slices.Equal(parent, index[:len(parent)])
+}
+
 // ReadFrom records the writer pool shared by replicas and transactions,
 // without keeping the database alive for the lifetime of the model.
 func ReadFrom(m *Model, pool *sql.DB) {
@@ -68,31 +76,28 @@ func ScanInto(v reflect.Value, index []int, scan func() error) error {
 	if !ok {
 		return scan()
 	}
+	m := state.Addr().Interface().(*Model)
+	persisted := m.pool != (weak.Pointer[sql.DB]{})
 	id, err := v.FieldByIndexErr(key.Index)
-	if err != nil || id.IsZero() {
+	if err != nil || !persisted && id.IsZero() {
 		return scan()
 	}
 
-	m := state.Addr().Interface().(*Model)
+	// A scan can replace the ID before a later column fails to decode.
 	pool, before := m.pool, id.Interface()
-	if err := scan(); err != nil {
+	err = scan()
+	if (!persisted || pool == m.pool) && reflect.DeepEqual(before, id.Interface()) {
 		return err
-	}
-	changedConnection := pool != (weak.Pointer[sql.DB]{}) && pool != m.pool
-	if !changedConnection && reflect.DeepEqual(before, id.Interface()) {
-		return nil
 	}
 
 	Clear(m)
-	owner := reflect.Indirect(v.FieldByIndex(index[:len(index)-1]))
-	for i := range owner.NumField() {
-		f := owner.Type().Field(i)
-		if f.IsExported() && f.Tag.Get("model") != "" {
-			owner.Field(i).SetZero()
+	for _, f := range reflect.VisibleFields(v.Type()) {
+		if modelField(f, index) {
+			v.FieldByIndex(f.Index).SetZero()
 		}
 	}
 
-	return nil
+	return err
 }
 
 // SameConnection reports whether both records came from the same pool.

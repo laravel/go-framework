@@ -147,7 +147,7 @@ func LoadManyMissing[T any](ctx context.Context, models []T, relations ...string
 }
 
 func (s *schema) state(m reflect.Value) *Model {
-	return m.FieldByIndex(s.stateIndex).Addr().Interface().(*Model)
+	return db.Field{Index: s.stateIndex}.Value(m).Addr().Interface().(*Model)
 }
 
 func (s *schema) holds(m reflect.Value, r *relation) bool {
