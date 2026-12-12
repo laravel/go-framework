@@ -1,0 +1,7 @@
+{
+  "messages.welcome": "Welcome to the application",
+  "messages.welcome_name": "Welcome, :name",
+  "messages.apple": "{0} No apples|[1,1] :count apple|[2,*] :count apples",
+  "messages.files": "one file|many files",
+  "messages.items": "{0} none|[1,*] :count item"
+}
