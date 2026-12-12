@@ -599,6 +599,7 @@ func (f *StoreMonitor) Rules() validation.Rules {
 
 When someone writes a post, you may want to tell them that the title is already taken before they finish writing the body. Laravel Precognition lets your frontend check the title against the rules on `StorePost` without saving the post.
 
+<a name="enabling-precognition-on-a-route"></a>
 #### Enabling Precognition on a route
 
 In `routes/web.go`, call `Precognitive` on the route that stores the post:
@@ -621,6 +622,7 @@ if err != nil {
 > [!WARNING]
 > Code before `Validate` or `ValidateInto` runs on every check. Put writes and other side effects after the error check. Only call `Precognitive` on a [route group](routing.md#route-groups) if every handler follows this pattern.
 
+<a name="validating-fields-with-inertia"></a>
 #### Validating fields with Inertia
 
 If you use [Inertia](https://inertiajs.com/forms), pass the HTTP method and URL to `useForm`. For example, in your React component, call `validate` when the user leaves the title field:
@@ -647,6 +649,7 @@ export default function PostTitle() {
 
 The form sends its current values so rules can compare fields. Laravel checks the fields the client requests, such as `title` or `items.*.sku`, and returns any errors as JSON. When you submit the form, Laravel checks every field. Use `POST`, `PUT`, or `PATCH` for live validation. The client sends `GET` and `DELETE` data in the query string, which body validation doesn't read.
 
+<a name="handling-file-uploads"></a>
 #### Handling file uploads
 
 The client leaves files out by default. For example, if a post needs a cover image, use `r.IsPrecognitive()` in your [Rules method](#adding-rules-from-the-request) to require the file only on submission:
@@ -657,10 +660,12 @@ rule.Field(&f.Cover, rule.When(!r.IsPrecognitive(), rule.Required))
 
 To include uploads in live checks, call `form.validateFiles()` on the client.
 
+<a name="skipping-work-in-middleware"></a>
 #### Skipping work in middleware
 
 In route middleware, use `r.IsPrecognitive()` to skip work such as recording a visit. In global middleware, before Laravel matches a route, `r.IsAttemptingPrecognition()` tells you whether the client sent `Precognition: true`. The header alone doesn't mean the route accepts live validation.
 
+<a name="testing-precognition"></a>
 #### Testing Precognition
 
 To test that a user can check an available title while the body is still empty, use `WithPrecognition` in your [HTTP test](testing.md). The `Precognition-Validate-Only` header asks Laravel to check just the title:
