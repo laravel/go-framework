@@ -287,6 +287,45 @@ func TestDefaultsFillColumnsThatAnInsertLeavesOut(t *testing.T) {
 	})
 }
 
+func TestNullableGeneratedColumnsComputeTheirValues(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		create(t, conn, "schematest_generated", func(table *db.Blueprint) {
+			table.ID()
+			table.Integer("price").Nullable()
+			table.Integer("stored_total").Nullable().StoredAs("price * 2")
+			table.Integer("virtual_total").Nullable().VirtualAs("price * 3")
+		})
+
+		priced, err := db.Table("schematest_generated").On(conn).InsertGetID(t.Context(), db.Values{"price": 21})
+		if err != nil {
+			t.Fatal(err)
+		}
+		unpriced, err := db.Table("schematest_generated").On(conn).InsertGetID(t.Context(), db.Values{"price": nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		type generatedRow struct {
+			StoredTotal  *int64
+			VirtualTotal *int64
+		}
+		row, err := db.Table("schematest_generated").On(conn).Find[generatedRow](t.Context(), priced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.StoredTotal == nil || *row.StoredTotal != 42 || row.VirtualTotal == nil || *row.VirtualTotal != 63 {
+			t.Errorf("generated columns are %v and %v, want 42 and 63", row.StoredTotal, row.VirtualTotal)
+		}
+		row, err = db.Table("schematest_generated").On(conn).Find[generatedRow](t.Context(), unpriced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.StoredTotal != nil || row.VirtualTotal != nil {
+			t.Errorf("generated columns are %v and %v, want NULL", row.StoredTotal, row.VirtualTotal)
+		}
+	})
+}
+
 func TestUniqueIndexesAndForeignKeys(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
