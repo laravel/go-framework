@@ -418,6 +418,42 @@ func TestParallelStepsRunAtTheSameTimeAndKeepTheirResultsAcrossARetry(t *testing
 	}
 }
 
+func TestRetryKeepsCompletedStepsAndResetsFailedAttempts(t *testing.T) {
+	client := workflowClient(t, fanOutFlow{}, signupFlow{})
+	ctx := client.Context()
+	key := noteKey(t)
+	run := workflowtest.Start(client, fanOutFlow{Key: key, FailSecond: 3})
+	for range 2 {
+		client.Travel(2 * time.Minute)
+		run.Advance()
+	}
+	run.AssertFailed().AssertStepTries("second", 3)
+
+	if retried, err := workflow.Retry(ctx, run.ID()); err != nil || !retried {
+		t.Fatalf("retry returned %v, %v", retried, err)
+	}
+	info, found, err := workflow.Find(ctx, run.ID())
+	if err != nil || !found || info.Status != workflow.Completed || string(info.Output) != "3" {
+		t.Fatalf("expected the run to complete with 3, got %+v, %v", info, err)
+	}
+	if step, ok := info.Step(workflow.KindStep, "second"); !ok || step.Tries != 1 {
+		t.Errorf("expected one new attempt, got %+v", step)
+	}
+	if got := strings.Join(noted(key), ","); strings.Count(got, "first") != 1 {
+		t.Errorf("the first step should run once, got %s", got)
+	}
+
+	purged, err := workflow.PurgeWhenFinished().Start(ctx, signupFlow{Key: key, Fail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []workflow.RunID{run.ID(), purged, "0190a0a0-0000-7000-8000-000000000000"} {
+		if retried, err := workflow.Retry(ctx, id); err != nil || retried {
+			t.Errorf("retrying %s returned %v, %v, want false, nil", id, retried, err)
+		}
+	}
+}
+
 // brokenFlow breaks a rule the runtime checks.
 type brokenFlow struct {
 	Rule string `json:"rule"`
@@ -754,6 +790,7 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 	client.Command("workflow:cancel " + string(sleeping)).AssertFailed().AssertErrorOutputContains("has already ended")
 	client.Command("workflow:cancel " + string(waiting)).AssertSuccessful()
 
+	client.Command("workflow:retry 0190a0a0-0000-7000-8000-000000000000").AssertFailed().AssertErrorOutputContains("no workflow run has the ID")
 	client.Command("workflow:retry " + string(sleeping)).AssertFailed().AssertErrorOutputContains("hasn't failed")
 	client.Command("workflow:retry " + string(failed)).AssertSuccessful().AssertErrorOutputContains("retried.")
 	info, _, _ := workflow.Find(ctx, failed)

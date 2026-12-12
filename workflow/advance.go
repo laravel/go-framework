@@ -298,23 +298,6 @@ func (d *definition) callFailed(ctx context.Context, input string, cause error) 
 	return nil
 }
 
-// Retry resets a failed run to [Pending] so it resumes from the failed step
-// while keeping all previously completed steps, then enqueues its next
-// advance. Retry returns false if the run does not exist, is not in [Failed]
-// status, or had its data purged.
-func (w *Workflows) Retry(ctx context.Context, id RunID) (bool, error) {
-	record, found, err := w.store.Find(ctx, id)
-	if err != nil || !found {
-		return false, err
-	}
-	retried, err := w.store.Retry(ctx, id, scope.Now(ctx))
-	if err != nil || !retried {
-		return false, err
-	}
-
-	return true, w.schedule(ctx, id, record.Connection, record.Queue, time.Time{})
-}
-
 // Recover enqueues an advance job for every overdue run whose sleep, timeout,
 // retry, resume, or expired lease was missed, such as after a worker crash or
 // cleared queue. It returns the number of runs scheduled.

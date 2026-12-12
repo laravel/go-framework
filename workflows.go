@@ -289,29 +289,25 @@ func (*workflowRetryCommand) Arguments() []Argument {
 }
 
 func (*workflowRetryCommand) Run(ctx context.Context, c *console.Console) error {
-	workflows := workflow.From(ctx)
 	failing := false
 	for _, given := range c.Args {
 		id := workflow.RunID(given)
-		_, found, err := workflows.Store().Find(ctx, id)
+		retried, err := workflow.Retry(ctx, id)
 		if err != nil {
 			return err
 		}
-		if !found {
-			c.Error(noWorkflowRun(given).Error())
-			failing = true
+		if retried {
+			c.Successf("Workflow run `%s` retried.", id)
 			continue
 		}
-		retried, err := workflows.Retry(ctx, id)
-		if err != nil {
+		failing = true
+		if _, found, err := workflow.From(ctx).Store().Find(ctx, id); err != nil {
 			return err
-		}
-		if !retried {
+		} else if found {
 			c.Errorf("workflow run `%s` hasn't failed, or its data was deleted", id)
-			failing = true
-			continue
+		} else {
+			c.Error(noWorkflowRun(given).Error())
 		}
-		c.Successf("Workflow run `%s` retried.", id)
 	}
 	if failing {
 		return console.Exit(1)

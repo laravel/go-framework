@@ -964,6 +964,24 @@ cancelled, err := workflow.Cancel(ctx, id, "the customer closed their account")
 
 `Cancel` reports `false` when the run doesn't exist or has already ended.
 
+If a run failed during a service outage, you can retry it once the service recovers. `workflow.Retry` queues the run again, reuses the results of completed steps, and resets the attempt count for failed steps:
+
+```go
+func Retry(r *web.Request) *web.Response {
+	retried, err := workflow.Retry(r, workflow.RunID(r.PathValue("run")))
+	if err != nil {
+		return web.Fail(err)
+	}
+	if !retried {
+		return web.Abort(http.StatusConflict)
+	}
+
+	return web.NoContent()
+}
+```
+
+`Retry` returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data.
+
 You may keep a run's ID on a model to find or cancel the run later, like each user's onboarding run. Add a nullable `onboarding_run_id` column in a migration, as a `uuid` column or a string of 36 characters, then add a `*workflow.RunID` field to your model:
 
 ```go
