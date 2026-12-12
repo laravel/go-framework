@@ -1,0 +1,70 @@
+# Laravel Go Changelog
+
+## [Unreleased](https://github.com/laravel/go-framework/compare/v0.3.0...0.x)
+
+### Relationship queries
+
+You can now [filter an eager load](docs/model-relationships.md#constraining-eager-loads) and decide whether to keep users who have no matching posts. In these examples, `published` is a callback that limits the query to published posts. [#663](https://github.com/laravel/go-framework/pull/663)
+
+| Method | Which users appear? | Which posts load? |
+| --- | --- | --- |
+| `WithWhere("posts", published)` | All users | Published posts only |
+| `WithRequired("posts")` | Users with at least one post | All their posts |
+| `WithRequiredWhere("posts", published)` | Users with at least one published post | Published posts only |
+
+To count matching posts without loading them, pass the same condition to `WithCountWhere`. If you already have the users, use `model.LoadWhere` for one user or `model.LoadManyWhere` for a slice.
+
+When only one relationship matches, you may omit its name in calls like `model.Related[Post](&user)`, `model.CreateRelated(r, &post, &comment)`, `WhereBelongsTo(&user)`, and `factories.User.Has(3, factories.Post)`. If a user can write or edit a post, [name the relationship](docs/model-relationships.md#filtering-by-a-parent-model) you want, as in `WhereBelongsTo(&user, "editor")`.
+
+### Added
+
+* Embed `model.Model` to [track loaded relationships](docs/model-relationships.md#checking-whether-a-relationship-is-loaded). `post.RelationLoaded("editor")` tells you whether Laravel looked for an editor, even when `post.Editor` is nil. [#661](https://github.com/laravel/go-framework/pull/661)
+* `WhereContains` searches for text anywhere in a column and treats `%` and `_` literally. [Conditional filters](docs/queries.md#conditional-clauses) like `WhereContainsIf` and `WhereEqIf` take the condition separately from the value, so you can filter by `0` or `false`. [#663](https://github.com/laravel/go-framework/pull/663)
+* `Latest()` and `Oldest()` now default to `created_at` on table, model, and search queries. You may still pass a column, as in `Latest("published_at")`. [#663](https://github.com/laravel/go-framework/pull/663)
+* `model.FromRoute[Post](r)` infers `{post}` from the model type. When a [named route](docs/routing.md#named-routes) has one parameter, you may pass its value alone. For `/users/{user}/posts/{post}`, `urls.Route(r, "posts.show", &user, &post)` accepts the models in either order. Redirects and signed URLs follow the same rules. [#663](https://github.com/laravel/go-framework/pull/663)
+* [Feature tests](docs/testing.md#named-routes) can visit a named route with `client.GetRoute`, find a model by its key with `client.Find`, and reload it with `client.Refresh`. [#663](https://github.com/laravel/go-framework/pull/663)
+* `AssertSeeText`, `AssertDontSeeText`, and `AssertSeeTextInOrder` check response text after stripping HTML tags, decoding character references, and collapsing whitespace. [3c8517e](https://github.com/laravel/go-framework/commit/3c8517e99d92317a9ed884aca6d320dd8870d46a)
+* [Request guards](docs/authentication.md#fallback-guards) created with `auth.Via` can try another guard with `Or`, fall back to the session with `OrSession`, or allow guests with `Optional`. [#658](https://github.com/laravel/go-framework/pull/658)
+* `auth.Session.RememberFor` sets how long remembered logins last. `auth.LogoutCurrentDevice` signs the user out on this device while preserving remembered logins elsewhere. [#651](https://github.com/laravel/go-framework/pull/651), [c6ebf58](https://github.com/laravel/go-framework/commit/c6ebf585671c1ff11dbd398218e333b8cf9c9ae8)
+* Model writes to `db.JSON[T]` columns accept plain values, pointers, and `validation.Sometimes` fields in `db.Values`. [#659](https://github.com/laravel/go-framework/pull/659)
+* PostgreSQL and MySQL connections can request a [fresh password](docs/database.md#short-lived-passwords) each time they open, including an Amazon RDS IAM token. [76d4c53](https://github.com/laravel/go-framework/commit/76d4c53cf23da21ad24d3cb25aaec4c8181ba589)
+* Migrations can use `TimestampTZ`, `TimestampsTZ`, and `SoftDeletesTZ` for time zone-aware timestamps on PostgreSQL. [3eb6475](https://github.com/laravel/go-framework/commit/3eb64759b33e1d8af94a152addf91d804dd8b86c)
+* `web.Response.WithBody` lets middleware [format JSON errors](docs/errors.md#formatting-json-error-responses) while keeping the original status and headers such as `Retry-After`. [#657](https://github.com/laravel/go-framework/pull/657)
+* `INERTIA_DEVTOOLS_HOSTS` lets [Inertia DevTools](docs/inertia.md#inspecting-requests-with-devtools) record requests through a tunnel or remote development host in the local environment. [c23033d](https://github.com/laravel/go-framework/commit/c23033d1d236a573983edd64c2c7f5d9fda2178f)
+* [`laravel event:list`](docs/events.md#listing-listeners) shows listeners in execution order. `queue.JobProcessed.Err` tells listeners why a job failed, retried, or hit a rate limit. [#654](https://github.com/laravel/go-framework/pull/654), [#655](https://github.com/laravel/go-framework/pull/655)
+* `storage.Path` and `Disk.Path` return the [filesystem path](docs/filesystem.md#file-paths) of a file on a local disk. [#656](https://github.com/laravel/go-framework/pull/656)
+* Packages can [register other packages](docs/packages.md#registering-additional-packages) with `Registrar.Packages` and share a [configuration builder](docs/packages.md#custom-registrar-builders) during startup with `laravel.Builder[T]`. [#652](https://github.com/laravel/go-framework/pull/652)
+
+### Changed
+
+* Relationship callbacks now use a `Where` suffix, such as `HasWhere` and `WithWhere`. Move explicit relationship names to the last argument in model writes, parent filters, and factory calls. Rename `r.ValidateInInto` to `r.ValidateIntoBag`. The [upgrade guide](docs/upgrade.md#unreleased) lists each affected call. [#663](https://github.com/laravel/go-framework/pull/663)
+* For models that embed `model.Model`, `LoadMissing` skips relationships that returned no match, and `Refresh` reloads them. With `json:"editor,omitzero"`, `web.JSON` and Inertia omit an unloaded editor but return `"editor": null` when no editor matched. `model.Is` also compares database connections. [#661](https://github.com/laravel/go-framework/pull/661)
+* Password resets now look up users by email even when they sign in with a username. [Custom user providers](docs/authentication.md#finding-users-yourself) must implement `FindByEmail`. [#610](https://github.com/laravel/go-framework/pull/610)
+* `model.FirstOrCreate` and `model.UpdateOrCreate` return an error without lookup attributes. `UpdateOrInsert` requires lookup attributes or a `Where` condition to prevent updating every row. [4d43c4d](https://github.com/laravel/go-framework/commit/4d43c4d8340b16e5324448eedeb77d27b785ec8e)
+* `str.ULID`, `factory.Faker.ULID`, and model keys generated with `db:",ulid"` now use lowercase. Existing uppercase IDs remain unchanged. Check comparisons on case-sensitive databases. [#635](https://github.com/laravel/go-framework/pull/635)
+* Remote search engines now index `numeric.Decimal` fields as numbers. Reimport affected models on Meilisearch. On Typesense and Turbopuffer, [rebuild the index](docs/search.md#creating-indexes) to change the field type. [d5e4546](https://github.com/laravel/go-framework/commit/d5e45466920c66191932ed27286844d5c1f274bf)
+* `r.JSON` and `r.JSONInto` now apply input middleware. `TrimStrings` and `ConvertEmptyStrings` accept wildcards in `Except` paths, such as `items.*.code`. [#580](https://github.com/laravel/go-framework/pull/580)
+* The server ends requests when the body stops arriving for 60 seconds. Set [`SERVER_BODY_TIMEOUT`](docs/deployment.md#limiting-connections) to change the idle limit. [#605](https://github.com/laravel/go-framework/pull/605)
+* On Laravel Cloud, the default `TrustHosts` middleware accepts every domain Cloud routes to your application. [#604](https://github.com/laravel/go-framework/pull/604)
+* `queue:clear` asks for confirmation in production. Pass `--force` in unattended scripts. Custom commands can use `Console.ConfirmToProceed` for the same prompt. [5ed03de](https://github.com/laravel/go-framework/commit/5ed03dedf4d33b814ee2de36a2987d202dc55286)
+* Laravel sorts template blocks once when it compiles views instead of sorting them on every render. [#660](https://github.com/laravel/go-framework/pull/660)
+* The [login throttling example](docs/authentication.md#throttling-login-attempts) now counts attempts before checking passwords so concurrent requests can't bypass the limit. It clears the count after a successful login. [#653](https://github.com/laravel/go-framework/pull/653)
+* The [Sentry guide](docs/logging.md#sentry) now uses `sentry-go` v0.50. The [session guide](docs/session.md#the-database-session-table) describes the separate migration for the `sessions` table in new applications. [#607](https://github.com/laravel/go-framework/pull/607), [#630](https://github.com/laravel/go-framework/pull/630)
+
+### Fixed
+
+* `web.Back` and validation redirects ignore unsafe and cross-origin `Referer` headers. [#577](https://github.com/laravel/go-framework/pull/577)
+* Text validation rules read transformed strings. Rules for nested slice items now receive the bound Go value instead of the raw input. [#608](https://github.com/laravel/go-framework/pull/608), [#530](https://github.com/laravel/go-framework/pull/530)
+* `model.Fresh` and `model.Refresh` read from the write connection to avoid stale replicas. Locking queries also use the writer for eager loads and aggregates. [8f10614](https://github.com/laravel/go-framework/commit/8f10614b84ef9f8df6a310d8e7284e7c0009e593)
+* Model writes convert numbers and strings for pointer fields and treat typed nil pointers as nil. [#568](https://github.com/laravel/go-framework/pull/568)
+* Updating a JSON path in a `NULL` column starts with an empty object. PostgreSQL comparisons against numbers and booleans now treat JSON `null` as SQL `NULL`. [a544b78](https://github.com/laravel/go-framework/commit/a544b78e3e85015ae9fe86e0e3b328765a97f4ac), [0d85cdb](https://github.com/laravel/go-framework/commit/0d85cdb687d47dd4cb1aa134fecfe0132671a627)
+* `Count` works on queries with `Having` and no explicit `Select`. [#518](https://github.com/laravel/go-framework/pull/518)
+* `db.InTransaction` no longer counts ended transactions or the transaction that `RefreshDatabase` uses to isolate a test. [b8c32fd](https://github.com/laravel/go-framework/commit/b8c32fdda8a7bcb80f16455e2a28aeb91460c5c4)
+* Selecting the default database connection by name reuses its pool. PostgreSQL and MySQL pool checks now count time spent in hibernation when deciding whether to reuse a connection. [#578](https://github.com/laravel/go-framework/pull/578), [#582](https://github.com/laravel/go-framework/pull/582)
+* New `sessions` tables use an unsigned `user_id` on MySQL and MariaDB to match the default `users.id`. [#664](https://github.com/laravel/go-framework/pull/664)
+* Cancelling a workflow lets the running step finish. Workflows reschedule early wake-ups, and Redis and SQS round job delays up to avoid running jobs early. [#581](https://github.com/laravel/go-framework/pull/581), [#557](https://github.com/laravel/go-framework/pull/557)
+* Queue timeout errors now name the job that timed out. [#637](https://github.com/laravel/go-framework/pull/637)
+* Inertia renders nil `*inertia.Prop` values as `null` and avoids duplicate page titles during server-side rendering. [#601](https://github.com/laravel/go-framework/pull/601), [#571](https://github.com/laravel/go-framework/pull/571)
+* Short streamed responses keep their implicit `Content-Length` when a route has a timeout. [#609](https://github.com/laravel/go-framework/pull/609)
+* Local disks treat a path beneath a file as missing. [#616](https://github.com/laravel/go-framework/pull/616)
+* Long links wrap inside the default email layout. [fd2e549](https://github.com/laravel/go-framework/commit/fd2e5497c32304efcc51819382404e66ea5c4619)
