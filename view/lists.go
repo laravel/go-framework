@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/numeric"
 )
 
@@ -420,11 +421,12 @@ func seq(args ...int) ([]int, error) {
 
 var (
 	timeType    = reflect.TypeFor[time.Time]()
+	dateType    = reflect.TypeFor[date.Date]()
 	decimalType = reflect.TypeFor[numeric.Decimal]()
 )
 
-// compare orders two values of a list: numbers, text, booleans, or times,
-// with nil before everything. A numeric.Decimal compares exactly with
+// compare orders two values of a list: numbers, text, booleans, dates, or
+// times, with nil before everything. A numeric.Decimal compares exactly with
 // another or with an integer.
 func compare(a, b reflect.Value) (int, error) {
 	a, b = indirect(a), indirect(b)
@@ -441,6 +443,8 @@ func compare(a, b reflect.Value) (int, error) {
 		return cmp.Compare(boolInt(a.Bool()), boolInt(b.Bool())), nil
 	case a.Type() == timeType && b.Type() == timeType:
 		return a.Interface().(time.Time).Compare(b.Interface().(time.Time)), nil
+	case a.Type() == dateType && b.Type() == dateType:
+		return a.Interface().(date.Date).In(time.UTC).Compare(b.Interface().(date.Date).In(time.UTC)), nil
 	}
 	if x, ok := exact(a); ok && (a.Type() == decimalType || b.Type() == decimalType) {
 		if y, ok := exact(b); ok {

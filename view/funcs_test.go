@@ -212,6 +212,41 @@ func TestFunctionsWorkWithDecimals(t *testing.T) {
 	}
 }
 
+func TestListFunctionsCompareCalendarDates(t *testing.T) {
+	type schedule struct {
+		Name   string
+		DueOn  date.Date
+		PaidOn *date.Date
+	}
+	jan05 := date.Date{Year: 2026, Month: time.January, Day: 5}
+	jan20 := date.Date{Year: 2026, Month: time.January, Day: 20}
+	feb01 := date.Date{Year: 2026, Month: time.February, Day: 1}
+	items := []schedule{
+		{Name: "A", DueOn: feb01, PaidOn: &jan20},
+		{Name: "B", DueOn: jan05},
+		{Name: "C", DueOn: jan20, PaidOn: &jan05},
+	}
+	tests := []struct {
+		name, source string
+		data         any
+		want         string
+	}{
+		{"sort calendar dates", `{{sort . | join ","}}`, []date.Date{feb01, jan05, jan20}, "2026-01-05,2026-01-20,2026-02-01"},
+		{"sort by calendar date field", `{{range sort "DueOn" .}}{{.Name}}{{end}}`, items, "BCA"},
+		{"sort by nullable calendar date field, nil first", `{{range sort "PaidOn" .}}{{.Name}}{{end}}`, items, "BCA"},
+		{"min of calendar dates", `{{min .}}`, []date.Date{feb01, jan05, jan20}, "2026-01-05"},
+		{"max of calendar dates", `{{max .}}`, []date.Date{feb01, jan05, jan20}, "2026-02-01"},
+		{"min of nullable calendar date skips nil", `{{min "PaidOn" . | date "2006-01-02"}}`, items, "2026-01-05"},
+		{"max of nullable calendar date skips nil", `{{max "PaidOn" . | date "2006-01-02"}}`, items, "2026-01-20"},
+	}
+	for _, test := range tests {
+		got, err := render(t, false, test.source, test.data)
+		if err != nil || got != test.want {
+			t.Errorf("%s: %s rendered %q, %v, want %q", test.name, test.source, got, err, test.want)
+		}
+	}
+}
+
 func TestListFunctionsExplainMistakes(t *testing.T) {
 	tests := []struct {
 		name, source string
