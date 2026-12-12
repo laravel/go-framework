@@ -11,10 +11,10 @@ import (
 var (
 	// File requires the field to be an uploaded [validation.File].
 	File = upload("file", func(validation.File) bool { return true }, nil)
-	// Image requires an uploaded JPEG, PNG, GIF, BMP, or WebP file, detected
-	// from the file contents.
+	// Image requires an uploaded JPEG, PNG, GIF, BMP, WebP, or AVIF file,
+	// detected from the file contents.
 	Image = upload("image", func(file validation.File) bool {
-		return slices.Contains([]string{"image/jpeg", "image/png", "image/gif", "image/bmp", "image/webp"}, file.ContentType())
+		return slices.Contains([]string{"image/jpeg", "image/png", "image/gif", "image/bmp", "image/webp", "image/avif"}, file.ContentType())
 	}, nil)
 )
 

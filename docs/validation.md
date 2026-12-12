@@ -1406,7 +1406,7 @@ A `*web.Upload` field is `nil` when the request sends no file, so the optional `
 | Rule | Passes when the field is |
 | --- | --- |
 | `File` | An uploaded file |
-| `Image` | A JPEG, PNG, GIF, BMP, or WebP image |
+| `Image` | A JPEG, PNG, GIF, BMP, WebP, or AVIF image |
 | `Mimes("pdf", "video/*")` | A file of one of these types, named by extension (`pdf`) or by MIME type (`video/*` for any video) |
 | `Extensions("csv")` | A file whose name has one of these extensions |
 | `Min(10)` | A file of at least 10 kilobytes |

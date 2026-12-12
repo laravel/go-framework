@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabriel-vasile/mimetype"
+
 	"go.laravel.com/date"
 	"go.laravel.com/middleware"
 	"go.laravel.com/numeric"
@@ -1180,4 +1182,33 @@ func TestValidateSeesNoFieldsInARequestWithoutABody(t *testing.T) {
 	c.PostJSON("/", map[string]any{}).AssertNoContent()
 	c.PostJSON("/", map[string]any{"quantity": 0, "note": ""}).AssertStatus(http.StatusUnprocessableEntity).
 		AssertInvalid("quantity", "note")
+}
+
+type imageUpload struct {
+	Avatar *web.Upload `json:"avatar"`
+}
+
+func (f *imageUpload) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Avatar, rule.Image))
+}
+
+func TestImageRuleAcceptsAvifAndStillRejectsScripts(t *testing.T) {
+	// A minimal ISO BMFF header: an ftyp box with the avif major brand.
+	avif := []byte("\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1miaf")
+	if detected := mimetype.Detect(avif); detected.String() != "image/avif" {
+		t.Fatalf("mimetype detects %q, want %q", detected.String(), "image/avif")
+	}
+
+	c := validateClient[imageUpload](t)
+
+	c.Upload("/", nil, webtest.File{Field: "avatar", Name: "photo.avif", Content: avif}).
+		AssertNoContent()
+
+	c.Upload("/", nil, webtest.File{Field: "avatar", Name: "logo.svg", Content: []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.avatar", []string{"The avatar field must be an image."})
+
+	c.Upload("/", nil, webtest.File{Field: "avatar", Name: "photo.avif", Content: []byte("definitely not an image")}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.avatar", []string{"The avatar field must be an image."})
 }
