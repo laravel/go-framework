@@ -639,7 +639,9 @@ To read the current page from the request and generate pagination links automati
 <a name="conditional-clauses"></a>
 ## Conditional clauses
 
-On a search page, visitors may fill in any combination of filters. `FilterContains` skips an empty search string. `FilterEq` takes a [`validation.Sometimes`](validation.md#fields-a-request-may-leave-out) field and checks equality only when the visitor supplied it. That way, `?votes=0` finds posts without votes, while leaving out `votes` lists posts with any number of votes:
+On a search page, visitors may fill in any combination of filters. `FilterContains` skips an empty search string. `WhereEqIf` checks equality only when its first argument is true.
+
+For example, pass the `Present` field of a [`validation.Sometimes`](validation.md#fields-a-request-may-leave-out) value to distinguish `?votes=0` from a missing filter. The first finds posts without votes, while omitting `votes` lists posts with any number of votes:
 
 ```go
 func Search(r *web.Request) *web.Response {
@@ -653,7 +655,7 @@ func Search(r *web.Request) *web.Response {
 
 	posts, err := db.Table("posts").
 		FilterContains("title", filters.Title).
-		FilterEq("votes", filters.Votes).
+		WhereEqIf(filters.Votes.Present, "votes", filters.Votes.Value).
 		Latest().
 		Get[Post](r)
 	if err != nil {
@@ -664,7 +666,7 @@ func Search(r *web.Request) *web.Response {
 }
 ```
 
-If your application decides when to filter, pass the condition to `WhereEqIf`. For example, if the author dropdown uses `0` for all authors, `db.Table("posts").WhereEqIf(authorID != 0, "user_id", authorID)` filters only when the visitor chooses an author. For more complex conditions, use [`When`](models.md#scopes) to apply several clauses together.
+If the author dropdown uses `0` for all authors, use `WhereEqIf(authorID != 0, "user_id", authorID)`. To apply several clauses together, use [`When`](models.md#scopes).
 
 When several queries share the same constraints, extract them into a function that accepts and returns a `*db.Query`, and apply it with `Scope`:
 

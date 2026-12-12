@@ -892,11 +892,10 @@ func TestOptionalFiltersAndLiteralSubstrings(t *testing.T) {
 		if got := titles(t, matches); !slices.Equal(got, []string{`Save 50%_\today`}) {
 			t.Errorf("literal substring matched %v", got)
 		}
-		zero := validation.Sometimes[int]{Present: true}
-		if got := titles(t, posts.FilterEq("votes", zero)); len(got) != 3 {
+		if got := titles(t, posts.WhereEqIf(true, "votes", 0)); !slices.Equal(got, []string{`Save 50%_\today`, `Save 500A\today`, `Save 50%x\today`}) {
 			t.Errorf("zero votes matched %v", got)
 		}
-		all := posts.FilterEq("votes", validation.Sometimes[int]{}).FilterContains("body", "")
+		all := posts.WhereEqIf(false, "votes", 0).FilterContains("body", "")
 		if got := titles(t, all); len(got) != 6 {
 			t.Errorf("omitted filters matched %v", got)
 		}

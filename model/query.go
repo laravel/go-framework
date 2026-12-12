@@ -146,14 +146,6 @@ func (b *Builder[T]) WhereEqIf(condition bool, column string, value any) *Builde
 	return b.WhereEq(column, value)
 }
 
-// FilterEq compares column with a present field such as validation.Sometimes[int].
-// An omitted field adds no condition. A present zero or false still filters.
-func (b *Builder[T]) FilterEq[V any](column string, field interface{ Get() (V, bool) }) *Builder[T] {
-	value, present := field.Get()
-
-	return b.WhereEqIf(present, column, value)
-}
-
 // WhereNe adds an AND inequality condition (column != value), as in [Builder.Where].
 func (b *Builder[T]) WhereNe(column string, value any) *Builder[T] {
 	return b.Where(column, "!=", value)

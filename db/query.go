@@ -466,14 +466,6 @@ func (q *Query) WhereEqIf(condition bool, column string, value any) *Query {
 	return q.WhereEq(column, value)
 }
 
-// FilterEq compares column with a present field such as validation.Sometimes[int].
-// An omitted field adds no condition. A present zero or false still filters.
-func (q *Query) FilterEq[V any](column string, field interface{ Get() (V, bool) }) *Query {
-	value, present := field.Get()
-
-	return q.WhereEqIf(present, column, value)
-}
-
 // WhereNe adds an AND inequality condition (column != value), as in [Query.Where].
 func (q *Query) WhereNe(column string, value any) *Query { return q.where("and", column, "!=", value) }
 

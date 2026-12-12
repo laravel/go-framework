@@ -579,7 +579,7 @@ func By(userID int64) func(*model.Builder[Post]) *model.Builder[Post] {
 }
 ```
 
-For a search box, `FilterContains` skips an empty search and treats `%` and `_` as ordinary characters. Model queries also support the query builder's [conditional clauses](queries.md#conditional-clauses), including `FilterEq` and `WhereEqIf`. Use `When` to apply several clauses together:
+For a search box, `FilterContains` skips an empty search and treats `%` and `_` as ordinary characters. Use [`WhereEqIf`](queries.md#conditional-clauses) to check equality when a condition is true, or `When` to apply several clauses together:
 
 ```go
 posts, err := model.Query[models.Post]().

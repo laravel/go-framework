@@ -231,7 +231,7 @@ func TestModelQueriesHaveTheQueryBuildersClauses(t *testing.T) {
 			want  []string
 		}{
 			"FilterContains": {model.Query[Post]().FilterContains("title", "OPU"), []string{"Popular"}},
-			"FilterEq":       {model.Query[Post]().FilterEq("votes", validation.Sometimes[int]{Present: true, Value: 12}), []string{"Hello"}},
+			"WhereEqIf":      {model.Query[Post]().WhereEqIf(true, "votes", 12).WhereEqIf(false, "votes", 0), []string{"Hello"}},
 			"WhereYear":      {model.Query[Post]().WhereYear("published_at", "=", 2026), []string{"Hello"}},
 			"WhereMonth":     {model.Query[Post]().WhereMonth("published_at", "=", 11), []string{"Hello", "Popular"}},
 			"WhereDay":       {model.Query[Post]().WhereDay("published_at", "<>", 11), []string{"Hello", "Popular"}},
