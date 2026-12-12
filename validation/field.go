@@ -257,6 +257,15 @@ func (f Field) String() string {
 	return scalar.NumberString(rv)
 }
 
+// JSONNumberText returns the original JSON number token at the field, or an
+// empty string when the request binder did not record a number at that path.
+func (f Field) JSONNumberText() string {
+	if f.run == nil || !f.Present {
+		return ""
+	}
+	return f.run.numbers[f.pointer]
+}
+
 // NumberText returns the original spelling of a submitted number when
 // available, or [Field.String] otherwise.
 func (f Field) NumberText() string {
@@ -1005,7 +1014,18 @@ func sameness(value any) string {
 		return string(raw)
 	}
 
-	return "=" + Field{Value: value}.String()
+	text := Field{Value: value}.String()
+	switch rv := reflect.ValueOf(value); {
+	case rv.Kind() == reflect.Bool:
+		return "B:" + text
+	case rv.Kind() == reflect.String:
+		return "S:" + text
+	case rv.Kind() == reflect.Uintptr,
+		kindOfType(reflect.TypeOf(value)) == Number && (rv.Kind() != reflect.Pointer || !rv.IsNil()):
+		return "N:" + text
+	}
+
+	return "=" + text
 }
 
 // Label returns the human-readable field name used in error messages: the

@@ -71,8 +71,16 @@ var (
 		}
 		return false
 	}}
-	// Boolean requires true, false, 1, 0, "1", or "0".
+	// Boolean requires true, false, exact numeric 1 or 0, or the strings
+	// "true", "false", "1", or "0".
 	Boolean = Check{name: "boolean", passes: func(f validation.Field) bool {
+		if text := f.JSONNumberText(); text != "" {
+			value := reflect.ValueOf(f.Value)
+			if value.CanFloat() || value.CanInt() || value.CanUint() {
+				_, ok := scalar.ParseNumberBool(text)
+				return ok
+			}
+		}
 		return f.Value != nil && slices.Contains([]string{"true", "false", "1", "0"}, f.String())
 	}}
 	// List requires an array or an object whose keys are consecutive integers

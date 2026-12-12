@@ -352,7 +352,13 @@ func (b *binder) decode(target reflect.Value, value any) {
 			b.fail("string")
 		}
 	case reflect.Bool:
-		if truth, ok := scalar.ParseBool(value); ok {
+		truth, ok := scalar.ParseBool(value)
+		if _, number := value.(float64); number {
+			if text := b.numberTextAt(ptr); text != "" {
+				truth, ok = scalar.ParseNumberBool(text)
+			}
+		}
+		if ok {
 			target.SetBool(truth)
 		} else {
 			b.fail("boolean")

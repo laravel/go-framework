@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -402,5 +403,105 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 		if elapsed := time.Since(start); elapsed > time.Second {
 			t.Fatalf("validating huge decimal took %v, want fast rejection", elapsed)
 		}
+	})
+}
+
+func TestValidateBooleanNumbers(t *testing.T) {
+	type flag bool
+	handle := func(r *web.Request) *web.Response {
+		var form struct {
+			Bound []*flag `json:"bound"`
+			Loose []any   `json:"loose"`
+		}
+		if err := r.ValidateInto(&form,
+			rule.Field(&form.Bound, rule.Each(rule.Boolean)),
+			rule.Field(&form.Loose, rule.Each(rule.Boolean)),
+		); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(form)
+	}
+
+	t.Run("exact zero and one", func(t *testing.T) {
+		c := client(t, handle).WithHeader("Accept", "application/json")
+		c.PostBody("/", "application/json", []byte(`{
+			"bound": [0, 1, -0, 0e-1001, 1.0, 1e0, 10e-1, 0.010e2, true, false, null],
+			"loose": [0, 1, -0, 0e-1001, 1.0, 1e0, 10e-1, 0.010e2, true, false, null]
+		}`)).AssertOK().AssertJSONPath("bound", []any{false, true, false, false, true, true, true, true, true, false, nil})
+		c.PostJSON("/", map[string]any{}).AssertOK()
+	})
+
+	for _, number := range []string{
+		"0.99999999999999999",
+		"1.0000000000000001",
+		"1e-400",
+		"-1e-400",
+		"0.5",
+	} {
+		t.Run("reject "+number, func(t *testing.T) {
+			c := client(t, handle).WithHeader("Accept", "application/json")
+			body := fmt.Sprintf(`{"bound":[0,%s],"loose":[1,%s]}`, number, number)
+			c.PostBody("/", "application/json", []byte(body)).
+				AssertStatus(http.StatusUnprocessableEntity).
+				AssertJSONPath("errors", map[string][]string{
+					"bound.1": {"The bound.1 field must be true or false."},
+					"loose.1": {"The loose.1 field must be true or false."},
+				})
+		})
+	}
+
+	t.Run("numeric text has its own accepted values", func(t *testing.T) {
+		c := client(t, handle).WithHeader("Accept", "application/json")
+		c.PostBody("/", "application/json", []byte(`{
+			"bound": ["-0", "1.0", "1e0"],
+			"loose": ["-0", "1.0", "1e0"]
+		}`)).AssertStatus(http.StatusUnprocessableEntity).
+			AssertInvalid("bound.0", "bound.1", "bound.2", "loose.0", "loose.1", "loose.2")
+	})
+
+	t.Run("form inputs retain their accepted values", func(t *testing.T) {
+		c := client(t, handle).WithHeader("Accept", "application/json")
+		c.Post("/", url.Values{
+			"bound[]": {"on", "off", "yes", "no", "1", "0", "true", "false"},
+			"loose[]": {"1", "0", "true", "false"},
+		}).AssertOK().AssertJSONPath("bound", []any{true, false, true, false, true, false, true, false})
+
+		c.Post("/", url.Values{
+			"bound[]": {"yes", "no"},
+			"loose[]": {"on", "1.0", "off"},
+		}).AssertStatus(http.StatusUnprocessableEntity).
+			AssertInvalid("loose.0", "loose.1", "loose.2").
+			AssertValid("bound")
+	})
+}
+
+func TestValidateBooleanForTypedNumber(t *testing.T) {
+	type flagNumber float64
+	handle := func(r *web.Request) *web.Response {
+		var form struct {
+			Flag *flagNumber `json:"flag"`
+		}
+		if err := r.ValidateInto(&form, rule.Field(&form.Flag, rule.Boolean)); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}
+
+	t.Run("numeric strings use the bound value", func(t *testing.T) {
+		c := client(t, handle).WithHeader("Accept", "application/json")
+		for _, body := range []string{`{"flag":"1.0000000000000001"}`, `{"flag":"1e-400"}`} {
+			c.PostBody("/", "application/json", []byte(body)).AssertNoContent()
+		}
+		c.PostBody("/", "application/json", []byte(`{"flag":"-0"}`)).
+			AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("flag")
+	})
+
+	t.Run("JSON numbers use their exact value", func(t *testing.T) {
+		c := client(t, handle).WithHeader("Accept", "application/json")
+		for _, body := range []string{`{"flag":1.0000000000000001}`, `{"flag":1e-400}`} {
+			c.PostBody("/", "application/json", []byte(body)).
+				AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("flag")
+		}
+		c.PostBody("/", "application/json", []byte(`{"flag":-0}`)).AssertNoContent()
 	})
 }

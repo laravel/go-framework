@@ -464,6 +464,7 @@ func TestAFormShowsAModelsValuesUntilItsSubmitted(t *testing.T) {
 		AssertSee(`<input name="notes" value="Long">`).
 		AssertSee(`<option value="1">1</option><option value="2" selected>2</option><option value="3">3</option>`).
 		AssertSee(`<input type="checkbox" name="published" value="1" checked>`).
+		AssertSee(`<input type="hidden" name="tags" value="">`).
 		AssertSee(`value="go" checked><input type="checkbox" name="tags[]" value="php"><input type="checkbox" name="tags[]" value="rust">`)
 	client.Get("/books/new").AssertOK().
 		AssertSee(`<input name="notes" value="">`).
@@ -475,6 +476,7 @@ func TestAFormShowsAModelsValuesUntilItsSubmitted(t *testing.T) {
 		"notes":     {""},
 		"rating":    {"3"},
 		"published": {"0"},
+		"tags":      {""},
 		"tags[]":    {"php", "rust"},
 	}).AssertRedirect("/books/edit")
 
@@ -484,6 +486,61 @@ func TestAFormShowsAModelsValuesUntilItsSubmitted(t *testing.T) {
 		AssertSee(`<option value="2">2</option><option value="3" selected>3</option>`).
 		AssertSee(`<input type="checkbox" name="published" value="1">`).
 		AssertSee(`value="go"><input type="checkbox" name="tags[]" value="php" checked><input type="checkbox" name="tags[]" value="rust" checked>`)
+
+	client.Post("/books", url.Values{"tags": {""}}).AssertRedirect("/books/edit")
+	client.Get("/books/edit").AssertOK().
+		AssertSee(`value="go"><input type="checkbox" name="tags[]" value="php"><input type="checkbox" name="tags[]" value="rust">`)
+}
+
+func TestChoiceFieldsMatchBooleanValues(t *testing.T) {
+	const checkbox = `<input type="checkbox" name="published" value="1"{{if checked "published" 1 .}} checked{{end}}>`
+	for _, choice := range []struct {
+		name, source, enabled, disabled string
+	}{
+		{
+			"select",
+			`<select name="enabled"><option value="true"{{if selected "enabled" true .}} selected{{end}}>Yes</option>` +
+				`<option value="false"{{if selected "enabled" "false" .}} selected{{end}}>No</option></select>`,
+			`<select name="enabled"><option value="true" selected>Yes</option><option value="false">No</option></select>`,
+			`<select name="enabled"><option value="true">Yes</option><option value="false" selected>No</option></select>`,
+		},
+		{
+			"radio",
+			`<input type="radio" name="enabled" value="true"{{if selected "enabled" true .}} checked{{end}}>` +
+				`<input type="radio" name="enabled" value="false"{{if selected "enabled" "false" .}} checked{{end}}>`,
+			`<input type="radio" name="enabled" value="true" checked><input type="radio" name="enabled" value="false">`,
+			`<input type="radio" name="enabled" value="true"><input type="radio" name="enabled" value="false" checked>`,
+		},
+	} {
+		for _, test := range []struct {
+			name    string
+			current bool
+			input   url.Values
+			want    string
+		}{
+			{"enabled", true, nil, choice.enabled + `<input type="checkbox" name="published" value="1" checked>`},
+			{"disabled", false, nil, choice.disabled + `<input type="checkbox" name="published" value="1">`},
+			{"old input disables", true, url.Values{"enabled": {"false"}, "published": {"0"}}, choice.disabled + `<input type="checkbox" name="published" value="1">`},
+			{"old input enables", false, url.Values{"enabled": {"true"}, "published": {"1"}}, choice.enabled + `<input type="checkbox" name="published" value="1" checked>`},
+		} {
+			t.Run(choice.name+"/"+test.name, func(t *testing.T) {
+				client := laraveltest.New(t, laravel.Options{
+					Views: fstest.MapFS{"form.html": {Data: []byte(choice.source + checkbox)}},
+					Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+						route.View("/settings", "form", test.current)
+						route.Post("/settings", func(*web.Request) *web.Response { return web.Back().WithInput() })
+					}},
+				}).WithoutRedirects().From("/settings")
+
+				if test.input != nil {
+					client.Post("/settings", test.input).AssertRedirect("/settings")
+				}
+				if got := client.Get("/settings").AssertOK().Body; got != test.want {
+					t.Errorf("form rendered %q, want %q", got, test.want)
+				}
+			})
+		}
+	}
 }
 
 // failures is a testing.TB that keeps the failures reported to it, to test

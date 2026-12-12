@@ -294,6 +294,8 @@ func TestExists(t *testing.T) {
 }
 
 func TestMergeEscapesValuesForTheirAttribute(t *testing.T) {
+	type flag bool
+	on, off := true, false
 	tests := []struct {
 		name            string
 		attrs, defaults map[string]any
@@ -302,6 +304,9 @@ func TestMergeEscapesValuesForTheirAttribute(t *testing.T) {
 		{"class and style add to the defaults", map[string]any{"class": "mr-2", "style": "color: red"}, map[string]any{"class": "btn", "style": "display: flex;", "type": "button"}, `class="btn mr-2" style="display: flex; color: red" type="button"`},
 		{"the templates guide's button", map[string]any{"type": "submit", "class": "mr-2", "data-order": 42, "disabled": true}, map[string]any{"type": "button", "class": "btn"}, `class="btn mr-2" data-order="42" disabled type="submit"`},
 		{"true and false", map[string]any{"disabled": true, "hidden": false}, nil, `disabled`},
+		{"named booleans", map[string]any{"disabled": flag(true), "hidden": flag(false)}, nil, `disabled`},
+		{"boolean pointers", map[string]any{"disabled": &on, "hidden": &off}, nil, `disabled`},
+		{"false overrides a default", map[string]any{"disabled": &off}, map[string]any{"disabled": true}, ``},
 		{"text", map[string]any{"title": `"><script>`}, nil, `title="&#34;&gt;&lt;script&gt;"`},
 		{"a web URL", map[string]any{"href": "https://example.com/?a=1&b=2"}, nil, `href="https://example.com/?a=1&amp;b=2"`},
 		{"a relative URL", map[string]any{"href": "/orders/42"}, nil, `href="/orders/42"`},

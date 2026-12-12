@@ -351,6 +351,7 @@ var plainStringType = reflect.TypeFor[string]()
 type scalarTarget struct {
 	text     string
 	rat      *big.Rat
+	isNumber bool
 	isString bool
 	isBool   bool
 	boolVal  bool
@@ -378,14 +379,14 @@ func scalarTargets[T Scalar](values []T) []scalarTarget {
 			out[i] = scalarTarget{text: strconv.FormatBool(b), isBool: true, boolVal: b}
 		case v.CanInt():
 			n := v.Int()
-			out[i] = scalarTarget{text: strconv.FormatInt(n, 10), rat: new(big.Rat).SetInt64(n)}
+			out[i] = scalarTarget{text: strconv.FormatInt(n, 10), rat: new(big.Rat).SetInt64(n), isNumber: true}
 		case v.CanUint():
 			n := v.Uint()
-			out[i] = scalarTarget{text: strconv.FormatUint(n, 10), rat: new(big.Rat).SetInt(new(big.Int).SetUint64(n))}
+			out[i] = scalarTarget{text: strconv.FormatUint(n, 10), rat: new(big.Rat).SetInt(new(big.Int).SetUint64(n)), isNumber: true}
 		default:
 			text := strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits())
 			rat, _ := scalar.ParseRat(strconv.FormatFloat(v.Float(), 'g', -1, v.Type().Bits()))
-			out[i] = scalarTarget{text: text, rat: rat}
+			out[i] = scalarTarget{text: text, rat: rat, isNumber: true}
 		}
 	}
 
@@ -478,21 +479,22 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 		}
 	}
 
+	rv := reflect.ValueOf(f.Value)
 	if !allowCheckbox {
-		if target.isString {
-			switch f.Value.(type) {
-			case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal, big.Int, *big.Int:
+		isNumber := rv.CanInt() || rv.CanUint() || rv.CanFloat()
+		if target.isString && isNumber {
+			return false
+		}
+		isBool := rv.Kind() == reflect.Bool
+		plainTarget := target.isString || target.isBool || target.isNumber
+		if plainTarget && (target.isBool != isBool || target.isNumber != isNumber) {
+			if _, marshalsText := textMarshalerOf(rv); !marshalsText {
 				return false
-			default:
-				if rv := reflect.ValueOf(f.Value); rv.CanInt() || rv.CanUint() || rv.CanFloat() {
-					return false
-				}
 			}
 		}
-		return f.String() == target.text
 	}
 
-	if rv := reflect.ValueOf(f.Value); rv.Kind() == reflect.Bool && target.text == checkboxText(rv.Bool()) {
+	if allowCheckbox && rv.Kind() == reflect.Bool && target.text == checkboxText(rv.Bool()) {
 		return true
 	}
 

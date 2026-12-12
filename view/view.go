@@ -107,7 +107,6 @@ func Funcs(ctx context.Context) template.FuncMap {
 	// Each helper reads its context when it's called, so Laravel binds the
 	// helpers once to a pooled template that renders for many requests.
 	current := viewrequest.Current(ctx)
-	choose := func(field string, value, cur any) bool { return chosen(current(), field, value, cur) }
 
 	return template.FuncMap{
 		"route": func(name string, params ...any) (string, error) {
@@ -130,8 +129,8 @@ func Funcs(ctx context.Context) template.FuncMap {
 		"csrfToken":   func() string { return csrfToken(current()) },
 		"methodField": methodField,
 		"old":         func(field string, fallback ...any) string { return old(current(), field, fallback...) },
-		"selected":    choose,
-		"checked":     choose,
+		"selected":    func(field string, value, cur any) bool { return chosen(current(), field, value, cur, false) },
+		"checked":     func(field string, value, cur any) bool { return chosen(current(), field, value, cur, true) },
 		"error":       func(field string, bag ...string) string { return firstError(current(), field, bag...) },
 		"errors":      func(bag ...string) validation.Errors { return fieldErrors(current(), bag...) },
 

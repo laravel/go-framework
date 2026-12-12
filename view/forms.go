@@ -47,10 +47,11 @@ func old(ctx context.Context, field string, fallback ...any) string {
 }
 
 // chosen reports whether value is the field's old input, or else current.
-func chosen(ctx context.Context, field string, value, current any) bool {
+// Only a checkbox treats a boolean current value as its checked state.
+func chosen(ctx context.Context, field string, value, current any, checkbox bool) bool {
 	choice, ok := oldInput(ctx, field)
 	if !ok {
-		if checked, isBool := current.(bool); isBool {
+		if checked, isBool := current.(bool); checkbox && isBool {
 			return checked
 		}
 		choice = current
