@@ -219,7 +219,7 @@ func (f *Factory[M]) has[R any](method hooks.FactoryMethod, count int, children 
 	relation := hooks.FactoryRelation(reflect.TypeFor[M](), reflect.TypeFor[R](), method, name)
 	_ = model.Relate(new(M), new(R), relation)
 	if method == hooks.HasWith {
-		_ = model.AttachWith(context.Background(), new(M), relation, map[any]db.Values{})
+		_ = model.AttachWith(context.Background(), new(M), map[*R]db.Values{}, relation)
 	}
 
 	nested := children.loads()
@@ -260,30 +260,33 @@ func createAttached[M, R any](ctx context.Context, m *M, relation string, r *R, 
 	if err := model.Create(ctx, r); err != nil {
 		return err
 	}
-	key := reflect.ValueOf(r).Elem().FieldByName("ID").Interface()
-
-	return model.AttachWith(ctx, m, relation, map[any]db.Values{key: values})
+	return model.AttachWith(ctx, m, map[*R]db.Values{r: values}, relation)
 }
 
-// Attach returns a new [Factory] that attaches existing related records with
-// the given keys or persisted models to each created model through a
-// belongs_to_many relationship, using [model.Attach]:
+// Attach links persisted models to each created model through the only
+// join-table relationship that holds their type:
 //
-//	posts, err := factories.Post.Attach("tags", goTag, laravelTag).CreateMany(ctx, 5)
-//	posts, err := factories.Post.Attach("tags", tags...).CreateMany(ctx, 5)
-//	posts, err := factories.Post.Attach("tags", goTag.ID, laravelTag.ID).CreateMany(ctx, 5)
-func (f *Factory[M]) Attach[K any](relation string, keys ...K) *Factory[M] {
+//	posts, err := factories.Post.Attach(tags...).CreateMany(ctx, 5)
+func (f *Factory[M]) Attach[R any](related ...R) *Factory[M] {
+	relation := hooks.FactoryRelation(reflect.TypeFor[M](), reflect.TypeFor[R](), hooks.AttachTo, nil)
+	return f.AttachTo(relation, related...)
+}
+
+// AttachTo links primary keys or persisted models through a named relationship:
+//
+//	posts, err := factories.Post.AttachTo("tags", goTag.ID, laravelTag.ID).CreateMany(ctx, 5)
+func (f *Factory[M]) AttachTo[K any](relation string, keys ...K) *Factory[M] {
 	return f.child(relation, func(ctx context.Context, m *M) error {
-		return model.Attach(ctx, m, relation, keys...)
+		return model.AttachTo(ctx, m, relation, keys...)
 	})
 }
 
-// AttachWith returns a new [Factory] that attaches existing related records
-// through a belongs_to_many relationship like [Factory.Attach], while setting
-// extra join table columns for each key using model.AttachWith.
-func (f *Factory[M]) AttachWith[K comparable](relation string, links map[K]db.Values) *Factory[M] {
+// AttachWith links models like [Factory.Attach] and sets extra join columns.
+// Pass the relationship name last for IDs or ambiguous model types.
+func (f *Factory[M]) AttachWith[K comparable](links map[K]db.Values, name ...string) *Factory[M] {
+	relation := hooks.FactoryRelation(reflect.TypeFor[M](), reflect.TypeFor[K](), hooks.AttachWith, name)
 	return f.child(relation, func(ctx context.Context, m *M) error {
-		return model.AttachWith(ctx, m, relation, links)
+		return model.AttachWith(ctx, m, links, relation)
 	})
 }
 

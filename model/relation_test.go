@@ -616,7 +616,7 @@ func TestFilteredRelationshipsHoldTheRowsTheirScopeKeeps(t *testing.T) {
 		if diff := cmp.Diff([]string{"rust"}, names(b.hello.PinnedTags, tagName)); diff != "" {
 			t.Errorf("Hello's pinned tags differ (-want +got):\n%s", diff)
 		}
-		if detached, err := model.Detach(ctx, &b.hello, "pinned_tags", b.golang.ID); err != nil || detached != 0 {
+		if detached, err := model.DetachFrom(ctx, &b.hello, "pinned_tags", b.golang.ID); err != nil || detached != 0 {
 			t.Errorf("detaching an unpinned tag from the pinned tags deleted %d rows (%v), want 0", detached, err)
 		}
 		changes, err := model.Sync(ctx, &b.hello, "pinned_tags", []int64{})
@@ -1311,14 +1311,14 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 			return names
 		}
 
-		if err := model.Attach(ctx, &b.second, "tags", b.golang.ID, b.php.ID); err != nil {
+		if err := model.AttachTo(ctx, &b.second, "tags", b.golang.ID, b.php.ID); err != nil {
 			t.Fatal(err)
 		}
 		if diff := cmp.Diff([]string{"go", "php"}, tags(&b.second, "tags")); diff != "" {
 			t.Errorf("after Attach, Second's tags differ (-want +got):\n%s", diff)
 		}
 
-		detached, err := model.Detach(ctx, &b.second, "tags", b.php.ID, b.rust.ID)
+		detached, err := model.DetachFrom(ctx, &b.second, "tags", b.php.ID, b.rust.ID)
 		if err != nil || detached != 1 {
 			t.Errorf("Detach deleted %d join rows (%v), want 1, since rust wasn't attached", detached, err)
 		}
@@ -1338,11 +1338,11 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 		}
 
 		keys := []int64{b.php.ID, b.golang.ID, b.golang.ID}
-		changes, err = model.AttachMissing(ctx, &b.hello, "tags", keys...)
+		changes, err = model.AttachMissingTo(ctx, &b.hello, "tags", keys...)
 		if diff := cmp.Diff(model.Changes[int64]{Attached: []int64{b.golang.ID}, Detached: []int64{}, Updated: []int64{}}, changes); err != nil || diff != "" {
 			t.Errorf("AttachMissing's changes differ (%v) (-want +got):\n%s", err, diff)
 		}
-		changes, err = model.AttachMissing(ctx, &b.hello, "tags", keys...)
+		changes, err = model.AttachMissingTo(ctx, &b.hello, "tags", keys...)
 		if err != nil || len(changes.Attached)+len(changes.Detached)+len(changes.Updated) != 0 {
 			t.Errorf("attaching the same tags again returned %+v (%v), want no changes", changes, err)
 		}
@@ -1358,7 +1358,7 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 		if err != nil || len(changes.Attached) != 0 || !slices.Equal(changes.Detached, []int64{b.php.ID}) || len(tags(&b.hello, "labels")) != 0 {
 			t.Errorf("syncing no labels returned %+v (%v), want php detached", changes, err)
 		}
-		if err := model.Attach(ctx, &b.hello, "labels", b.golang.ID); err != nil {
+		if err := model.AttachTo(ctx, &b.hello, "labels", b.golang.ID); err != nil {
 			t.Fatal(err)
 		}
 		if diff := cmp.Diff([]string{"go"}, tags(&b.hello, "labels")); diff != "" {
@@ -1375,10 +1375,10 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 		}
 
 		unsaved := Article{Title: "Unsaved"}
-		if err := model.Attach(ctx, &unsaved, "tags", b.golang.ID); err == nil || !strings.Contains(err.Error(), "model.Create") {
+		if err := model.AttachTo(ctx, &unsaved, "tags", b.golang.ID); err == nil || !strings.Contains(err.Error(), "model.Create") {
 			t.Errorf("Attach to an article without an ID returned %v, want an error that says to create it", err)
 		}
-		if _, err := model.AttachMissing(ctx, &unsaved, "tags", keys...); err == nil || !strings.Contains(err.Error(), "AttachMissing") {
+		if _, err := model.AttachMissingTo(ctx, &unsaved, "tags", keys...); err == nil || !strings.Contains(err.Error(), "AttachMissing") {
 			t.Errorf("AttachMissing on an unsaved article returned %v, want an error naming the operation", err)
 		}
 	})
@@ -1388,21 +1388,22 @@ func TestAttachMissingAcceptsModelsAndMatchesThemByID(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 		b := related(t, conn)
-		if _, err := model.AttachMissing(ctx, &b.hello, "tags", b.php, Tag{}); err == nil || !strings.Contains(err.Error(), "model.Create") {
+		if _, err := model.AttachMissingTo(ctx, &b.hello, "tags", b.php, Tag{}); err == nil || !strings.Contains(err.Error(), "model.Create") {
 			t.Fatalf("AttachMissing with an unsaved tag returned %v, want an error that says to create it", err)
 		}
-		if _, err := model.AttachMissing(ctx, &b.hello, "tags", (*Tag)(nil)); err == nil || !strings.Contains(err.Error(), "nil") {
+		if _, err := model.AttachMissingTo(ctx, &b.hello, "tags", (*Tag)(nil)); err == nil || !strings.Contains(err.Error(), "nil") {
 			t.Errorf("AttachMissing with a nil tag returned %v, want an error naming nil", err)
 		}
-		_, err := model.AttachMissingWith(ctx, &b.hello, "tags", map[*Tag]db.Values{
+		_, err := model.AttachMissingWith(ctx, &b.hello, map[*Tag]db.Values{
 			&b.php:         {"pinned": true},
 			{ID: b.php.ID}: {"pinned": false},
-		})
+		}, "tags")
+
 		if err == nil || !strings.Contains(err.Error(), "multiple join rows") {
 			t.Errorf("conflicting rows for the same tag returned %v, want a duplicate ID error", err)
 		}
 
-		changes, err := model.AttachMissing(ctx, &b.hello, "tags", b.golang, b.php, Tag{ID: b.php.ID})
+		changes, err := model.AttachMissingTo(ctx, &b.hello, "tags", b.golang, b.php, Tag{ID: b.php.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1434,10 +1435,10 @@ func TestJoinRowWritesSetTheirColumns(t *testing.T) {
 			return rows
 		}
 		// The rows have different columns, so they can't share a statement.
-		err := model.AttachWith(ctx, &b.second, "tags", map[int64]db.Values{
-			b.golang.ID: {"pinned": true},
-			b.php.ID:    {"note": "Legacy"},
-		})
+		err := model.AttachWith(ctx, &b.second, map[*Tag]db.Values{
+			&b.golang: {"pinned": true},
+			&b.php:    {"note": "Legacy"},
+		}, "tags")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1446,7 +1447,7 @@ func TestJoinRowWritesSetTheirColumns(t *testing.T) {
 			t.Errorf("after AttachWith, Second's join rows differ (-want +got):\n%s", diff)
 		}
 
-		if err := model.UpdateJoinRow(ctx, &b.second, "tags", b.php.ID, db.Values{"pinned": true}); err != nil {
+		if err := model.UpdateJoinRow(ctx, &b.second, b.php.ID, db.Values{"pinned": true}, "tags"); err != nil {
 			t.Fatal(err)
 		}
 		want[1].Pinned = true
@@ -1469,10 +1470,11 @@ func TestJoinRowWritesSetTheirColumns(t *testing.T) {
 			t.Errorf("after SyncWith, Second's join rows differ (-want +got):\n%s", diff)
 		}
 
-		added, err := model.AttachMissingWith(ctx, &b.second, "tags", map[*Tag]db.Values{
+		added, err := model.AttachMissingWith(ctx, &b.second, map[*Tag]db.Values{
 			&b.golang: {"note": "New"},
 			&b.php:    {"pinned": true},
-		})
+		}, "tags")
+
 		if err != nil || !slices.Equal(added.Attached, []*Tag{&b.golang}) || !slices.Equal(added.Updated, []*Tag{&b.php}) {
 			t.Errorf("AttachMissingWith returned %+v (%v), want go attached and php updated", added, err)
 		}
@@ -1860,9 +1862,17 @@ func TestRelationshipMistakesPanicWithTheFix(t *testing.T) {
 			},
 			"model: Article's comments are model_test.Comment models, but WithWhere was given a function of a *model.Builder[model_test.Tag]",
 		},
+		"ambiguous tag": {
+			func() { _ = model.Attach(t.Context(), &article, &Tag{}) },
+			"model: Article has multiple relationships for model_test.Tag: pass one of tags, labels, taggings, stamped, pinned_tags to model.AttachTo",
+		},
+		"string keys need a name": {
+			func() { _ = model.Attach(t.Context(), &article, "tags", "abc") },
+			"model: pass a relationship name to model.AttachTo when using keys of type string",
+		},
 		"attach to has many": {
-			func() { _ = model.Attach(conn.Context(t.Context()), &article, "comments", 1) },
-			"model: Attach writes a join table, but Article's comments is a has_many relationship, not belongs_to_many, morph_to_many, or morphed_by_many",
+			func() { _ = model.AttachTo(conn.Context(t.Context()), &article, "comments", 1) },
+			"model: AttachTo writes a join table, but Article's comments is a has_many relationship, not belongs_to_many, morph_to_many, or morphed_by_many",
 		},
 		"join row in a model query": {
 			func() { model.Query[ArticleTag]() },
@@ -1938,7 +1948,7 @@ func TestJoinRowsLoadWithTheirRelatedModels(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 		b := related(t, conn)
-		if err := model.UpdateJoinRow(ctx, &b.hello, "tags", b.rust.ID, db.Values{"pinned": true, "note": "Fast"}); err != nil {
+		if err := model.UpdateJoinRow(ctx, &b.hello, b.rust.ID, db.Values{"pinned": true, "note": "Fast"}, "tags"); err != nil {
 			t.Fatal(err)
 		}
 		fast := "Fast"
@@ -2136,14 +2146,14 @@ func TestJoinRowTimestampsAreSetWhenTheJoinRowDeclaresThem(t *testing.T) {
 		past := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 
 		// A relationship whose field holds plain tags declares no timestamps.
-		if err := model.Attach(ctx, &b.second, "tags", b.golang.ID); err != nil {
+		if err := model.AttachTo(ctx, &b.second, "tags", b.golang.ID); err != nil {
 			t.Fatal(err)
 		}
 		if got := stampsOf(&b.second, b.golang.ID); got.CreatedAt != nil || got.UpdatedAt != nil {
 			t.Errorf("Attach through tags stamped %+v, want no timestamps", got)
 		}
 
-		if err := model.Attach(ctx, &b.second, "stamped", b.rust.ID); err != nil {
+		if err := model.AttachTo(ctx, &b.second, "stamped", b.rust.ID); err != nil {
 			t.Fatal(err)
 		}
 		if got := stampsOf(&b.second, b.rust.ID); !isNow(got.CreatedAt) || !isNow(got.UpdatedAt) {
@@ -2151,22 +2161,22 @@ func TestJoinRowTimestampsAreSetWhenTheJoinRowDeclaresThem(t *testing.T) {
 		}
 
 		// A value the write is given wins over the current time.
-		err := model.AttachWith(ctx, &b.second, "stamped", map[int64]db.Values{b.php.ID: {"created_at": past, "updated_at": past}})
+		err := model.AttachWith(ctx, &b.second, map[int64]db.Values{b.php.ID: {"created_at": past, "updated_at": past}}, "stamped")
 		if got := stampsOf(&b.second, b.php.ID); err != nil || !got.CreatedAt.Equal(past) || !got.UpdatedAt.Equal(past) {
 			t.Errorf("AttachWith with timestamps stamped %+v (%v), want both %v", got, err, past)
 		}
 
-		if err := model.UpdateJoinRow(ctx, &b.second, "stamped", b.php.ID, db.Values{"pinned": true}); err != nil {
+		if err := model.UpdateJoinRow(ctx, &b.second, b.php.ID, db.Values{"pinned": true}, "stamped"); err != nil {
 			t.Fatal(err)
 		}
 		if got := stampsOf(&b.second, b.php.ID); !got.CreatedAt.Equal(past) || !isNow(got.UpdatedAt) {
 			t.Errorf("UpdateJoinRow stamped %+v, want created_at kept at %v and updated_at now", got, past)
 		}
 
-		if err := model.UpdateJoinRow(ctx, &b.second, "stamped", b.php.ID, db.Values{"updated_at": past}); err != nil {
+		if err := model.UpdateJoinRow(ctx, &b.second, b.php.ID, db.Values{"updated_at": past}, "stamped"); err != nil {
 			t.Fatal(err)
 		}
-		changes, err := model.AttachMissingWith(ctx, &b.second, "stamped", map[int64]db.Values{b.php.ID: {}})
+		changes, err := model.AttachMissingWith(ctx, &b.second, map[int64]db.Values{b.php.ID: {}}, "stamped")
 		if got := stampsOf(&b.second, b.php.ID); err != nil || len(changes.Updated) != 0 || !got.UpdatedAt.Equal(past) {
 			t.Errorf("empty values returned %+v (%v) and stamped %+v, want no update", changes, err, got)
 		}

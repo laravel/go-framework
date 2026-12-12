@@ -245,7 +245,7 @@ func TestHasLinksBelongsToManyChildrenWithTheirJoinRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tagged, err := posts.For(owner).Attach("tags", shared[0].ID, shared[1].ID).CreateMany(ctx, 3)
+		tagged, err := posts.For(owner).AttachTo("tags", shared[0].ID, shared[1].ID).CreateMany(ctx, 3)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -471,12 +471,16 @@ func TestHasOneAndAttachModels(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		post, err := posts.Attach("tags", createdTags...).Create(ctx)
+		post, err := posts.Attach(createdTags...).Create(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(post.Tags) != 2 {
 			t.Fatalf("Attach(tags...) attached %d tags, want 2", len(post.Tags))
+		}
+		post, err = posts.AttachWith(map[*Tag]db.Values{&createdTags[1]: {"pinned": true}}).Create(ctx)
+		if err != nil || len(post.Tags) != 1 || post.Tags[0].ID != createdTags[1].ID {
+			t.Fatalf("AttachWith loaded %+v, %v, want the second tag", post.Tags, err)
 		}
 	})
 }

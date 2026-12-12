@@ -420,12 +420,12 @@ AdminRoles []Role `json:"admin_roles,omitzero" model:"belongs_to_many,table=role
 <a name="creating-and-updating-through-filtered-relationships"></a>
 #### Creating and updating through filtered relationships
 
-A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, &post, "published_posts")` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.Attach(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with [`model.AttachWith`](#writing-join-row-columns):
+A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, &post, "published_posts")` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.AttachTo(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with [`model.AttachWith`](#writing-join-row-columns):
 
 ```go
-err := model.AttachWith(r, &user, "admin_roles", map[int64]db.Values{
+err := model.AttachWith(r, &user, map[int64]db.Values{
 	role.ID: {"level": "admin"},
-})
+}, "admin_roles")
 ```
 
 When you [sync join rows](#attaching-and-syncing-join-rows) through a filtered `belongs_to_many` relationship, `model.Detach`, `Sync`, `Toggle`, and `UpdateJoinRow` change only the join rows of the roles that the scope keeps. So this call replaces the user's admin roles and leaves their other roles alone:
@@ -437,7 +437,7 @@ _, err := model.Sync(r, &user, "admin_roles", form.RoleIDs)
 Because a user has only one `role_user` row for each role, attaching a role that the user already holds at another level fails on the join table's unique index. To promote an existing membership instead, update its join row through the unfiltered relationship:
 
 ```go
-err := model.UpdateJoinRow(r, &user, "roles", role.ID, db.Values{"level": "admin"})
+err := model.UpdateJoinRow(r, &user, role.ID, db.Values{"level": "admin"}, "roles")
 ```
 
 <a name="combining-filters-with-other-relationships"></a>
@@ -999,9 +999,9 @@ if err := model.Save(r, &post); err != nil {
 <a name="attaching-and-syncing-join-rows"></a>
 ## Attaching and syncing join rows
 
-Unlike a `has_many` relationship, whose foreign key lives on the related table, a `belongs_to_many` relationship stores its links in a join table, such as `post_tag` between `posts` and `tags`. Rather than insert and delete those rows yourself, you may attach, detach, sync, and toggle them with the functions in the `model` package. Each function takes a context, a pointer to the model, the relationship's name, and the related models or their IDs.
+Unlike a `has_many` relationship, whose foreign key lives on the related table, a `belongs_to_many` relationship stores its links in a join table, such as `post_tag` between `posts` and `tags`. Rather than insert and delete those rows yourself, you may attach, detach, sync, and toggle them with the functions in the `model` package.
 
-To link related models to a model, pass them (or their IDs) to `model.Attach`. For example, a tag picker that saves each click might add one tag to a post from a route like `/posts/{post}/tags/{tag}`:
+To link a tag to a post, pass the tag to `model.Attach`. Laravel looks for the one join-table relationship on the post that holds tags. For example, a tag picker that saves each click might add one tag to a post from a route like `/posts/{post}/tags/{tag}`:
 
 ```go
 func AddTag(r *web.Request) *web.Response {
@@ -1015,7 +1015,7 @@ func AddTag(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if err := model.Attach(r, &post, "tags", tag); err != nil {
+	if err := model.Attach(r, &post, tag); err != nil {
 		return web.Fail(err)
 	}
 
@@ -1023,20 +1023,28 @@ func AddTag(r *web.Request) *web.Response {
 }
 ```
 
-`Attach` takes any number of persisted models or IDs: `model.Attach(r, &post, "tags", tag1, tag2)` or `model.Attach(r, &post, "tags", 1, 2)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index.
+`Attach` takes persisted models or pointers, as in `model.Attach(r, &post, tag1, tag2)` or `model.Attach(r, &post, tags...)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index.
 
-If the post may already have some of the tags, use `model.AttachMissing` to add only the missing tags. Like `Attach`, it accepts persisted models or IDs. For example, if the post already has the `tutorial` tag, this call adds only `release` and keeps all existing tags:
+If the post may already have some of the tags, use `model.AttachMissing` to add only the missing tags. For example, if the post already has the `tutorial` tag, this call adds only `release` and keeps all existing tags:
 
 ```go
-changes, err := model.AttachMissing(r, &post, "tags", tutorial, release)
+changes, err := model.AttachMissing(r, &post, tutorial, release)
 ```
 
-`changes.Attached` contains the models you added. If you pass IDs instead, it contains IDs. To pass a slice of either, use `model.AttachMissing(r, &post, "tags", tags...)`.
+`changes.Attached` contains the models you added.
 
-To remove links without deleting the related models themselves, pass the models or IDs to `model.Detach`. It returns the number of join rows it deleted:
+To remove links without deleting the related models themselves, pass the models to `model.Detach`. It returns the number of join rows it deleted:
 
 ```go
-removed, err := model.Detach(r, &post, "tags", tag)
+removed, err := model.Detach(r, &post, tag)
+```
+
+If several relationships hold tags, name the one you want, as in `model.AttachTo(r, &post, "tags", tag)`. Use the same named forms when you have IDs or UUIDs instead of models. With IDs, `changes.Attached` contains IDs:
+
+```go
+err := model.AttachTo(r, &post, "tags", tag.ID)
+changes, err := model.AttachMissingTo(r, &post, "tags", ids...)
+removed, err := model.DetachFrom(r, &post, "tags", tag.ID)
 ```
 
 When a form sends the complete set of related models that a model should have (like the tags picked when the author edits a post), use `model.Sync`. It attaches the IDs that aren't linked yet and detaches the linked IDs that aren't in the list, in a transaction. To detach every tag, sync an empty list:
@@ -1119,9 +1127,9 @@ func Grant(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	err = model.AttachWith(r, &user, "roles", map[int64]db.Values{
+	err = model.AttachWith(r, &user, map[int64]db.Values{
 		form.RoleID: {"level": form.Level},
-	})
+	}, "roles")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -1146,10 +1154,10 @@ for _, roleID := range changes.Updated {
 }
 ```
 
-If you're granting a role or changing its level, use `model.AttachMissingWith` to keep the user's other roles. You may use role IDs or pointers to persisted roles as map keys. The call reports newly granted roles in `Attached` and existing roles whose join rows it changed in `Updated`:
+If you're granting a role or changing its level, use `model.AttachMissingWith` to keep the user's other roles. Both `AttachWith` and `AttachMissingWith` accept models or pointers as map keys. Use pointers if the model contains a slice or map. Pass the relationship name last for IDs or when several relationships match. The call reports newly granted roles in `Attached` and existing roles whose join rows it changed in `Updated`:
 
 ```go
-changes, err := model.AttachMissingWith(r, &user, "roles", map[*models.Role]db.Values{
+changes, err := model.AttachMissingWith(r, &user, map[*models.Role]db.Values{
 	&editor: {"level": "member"},
 })
 ```
@@ -1157,7 +1165,7 @@ changes, err := model.AttachMissingWith(r, &user, "roles", map[*models.Role]db.V
 To change the columns of one join row without attaching or detaching anything, pass the related model (or its ID) and the new column values to `model.UpdateJoinRow`. If the user doesn't hold the role, `UpdateJoinRow` changes nothing:
 
 ```go
-err := model.UpdateJoinRow(r, &user, "roles", owner, db.Values{"level": "member"})
+err := model.UpdateJoinRow(r, &user, owner, db.Values{"level": "member"})
 ```
 
 To create a new role and grant it in one step, so that a failed grant doesn't leave a role behind, wrap both writes in a [transaction](database.md#transactions). Pass the transaction's `ctx` to each write:
@@ -1169,8 +1177,8 @@ err := db.Transaction(r, func(ctx context.Context) error {
 		return err
 	}
 
-	return model.AttachWith(ctx, &user, "roles", map[int64]db.Values{
-		role.ID: {"level": "owner"},
+	return model.AttachWith(ctx, &user, map[*models.Role]db.Values{
+		&role: {"level": "owner"},
 	})
 })
 ```
@@ -1643,7 +1651,7 @@ if _, err := model.Sync(r, &post, "tags", form.TagIDs); err != nil {
 	return web.Fail(err)
 }
 
-if err := model.Attach(r, &video, "tags", tag.ID); err != nil {
+if err := model.Attach(r, &video, tag); err != nil {
 	return web.Fail(err)
 }
 ```

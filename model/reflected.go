@@ -59,10 +59,8 @@ func init() {
 			return s.relationFor(related, name, call, func(r *relation) bool {
 				return (r.kind == hasOne || r.kind == morphOne) && r.related == related
 			}).name
-		case hooks.HasWith:
-			return s.relationFor(related, name, call, func(r *relation) bool {
-				return r.kind.joined() && r.holds(related)
-			}).name
+		case hooks.HasWith, hooks.AttachTo, hooks.AttachWith:
+			return s.joinRelation(related, name, call).name
 		default:
 			return s.childRelation(related, name, call).name
 		}

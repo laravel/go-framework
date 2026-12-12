@@ -36,10 +36,12 @@ var ModelRows func(ctx context.Context, t reflect.Type, name, column string, key
 type FactoryMethod string
 
 const (
-	For     FactoryMethod = "For"
-	Has     FactoryMethod = "Has"
-	HasOne  FactoryMethod = "HasOne"
-	HasWith FactoryMethod = "HasWith"
+	For        FactoryMethod = "For"
+	Has        FactoryMethod = "Has"
+	HasOne     FactoryMethod = "HasOne"
+	HasWith    FactoryMethod = "HasWith"
+	AttachTo   FactoryMethod = "AttachTo"
+	AttachWith FactoryMethod = "AttachWith"
 )
 
 // FactoryRelation returns the relationship name a factory needs to load

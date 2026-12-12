@@ -449,10 +449,10 @@ func TestPolymorphicWritesSetTheTypeColumn(t *testing.T) {
 		if err := model.CreateRelated(ctx, &b.clip, &php); err != nil {
 			t.Fatal(err)
 		}
-		if err := model.Attach(ctx, &b.outro, "topics", b.rust.ID); err != nil {
+		if err := model.Attach(ctx, &b.outro, b.rust); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := model.Detach(ctx, &b.clip, "topics", b.golang.ID); err != nil {
+		if _, err := model.Detach(ctx, &b.clip, &b.golang); err != nil {
 			t.Fatal(err)
 		}
 

@@ -1796,10 +1796,15 @@ func TestSometimesAndAttachModels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := model.Attach(ctx, &post, "tags", goTag, webTag); err != nil {
+	if err := model.Attach(ctx, &post, goTag); err != nil {
 		t.Fatal(err)
 	}
-	if err := model.UpdateJoinRow(ctx, &post, "tags", &goTag, db.Values{
+	tags := []*PartialTag{&goTag, &webTag}
+	added, err := model.AttachMissing(ctx, &post, tags...)
+	if err != nil || !slices.Equal(added.Attached, tags[1:]) {
+		t.Fatalf("AttachMissing = %+v, %v, want only webTag", added, err)
+	}
+	if err := model.UpdateJoinRow(ctx, &post, &goTag, db.Values{
 		"role":   validation.Sometimes[string]{Value: "primary", Present: true},
 		"pinned": validation.Sometimes[bool]{Value: true, Present: false},
 	}); err != nil {
@@ -1829,9 +1834,13 @@ func TestSometimesAndAttachModels(t *testing.T) {
 		t.Errorf("SyncWith Updated = %v, want [%d]", changes.Updated, webTag.ID)
 	}
 
-	removed, err := model.Detach(ctx, &post, "tags", webTag)
+	removed, err := model.Detach(ctx, &post, webTag)
 	if err != nil || removed != 1 {
 		t.Fatalf("Detach(model) = %d, %v", removed, err)
+	}
+	linked, err := model.AttachMissingWith(ctx, &post, map[PartialTag]db.Values{webTag: {"role": "reader"}})
+	if err != nil || !slices.Equal(linked.Attached, []PartialTag{webTag}) {
+		t.Fatalf("AttachMissingWith = %+v, %v, want webTag", linked, err)
 	}
 }
 

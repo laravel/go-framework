@@ -1145,3 +1145,15 @@ func (s *schema) childRelation(t reflect.Type, name []string, method string) *re
 		return r.kind != belongsTo && r.kind != morphTo && !r.kind.isThrough() && r.holds(t)
 	})
 }
+
+func (s *schema) joinRelation(t reflect.Type, name []string, method string) *relation {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if len(name) == 0 && t.Kind() != reflect.Struct {
+		panic(fmt.Sprintf("model: pass a relationship name to %s when using keys of type %s", method, t))
+	}
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.kind.joined() && r.holds(t)
+	})
+}

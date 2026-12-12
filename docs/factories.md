@@ -297,17 +297,19 @@ The first call puts all three comments on `video`, and the second creates a post
 <a name="belongs-to-many"></a>
 ### Belongs to many
 
-Through a `belongs_to_many` relationship, `Has` creates new related models and links each one with a join row. To link models that already exist, pass the models (or their keys) to `Attach`:
+Through a `belongs_to_many` relationship, `Has` creates new related models and links each one with a join row. To link models that already exist, pass them to `Attach`:
 
 ```go
 post := client.Create(factories.Post.Has(3, factories.Tag))
 
 tags := client.CreateMany(3, factories.Tag)
 
-posts := client.CreateMany(5, factories.Post.Attach("tags", tags...))
+posts := client.CreateMany(5, factories.Post.Attach(tags...))
 ```
 
-The second call links the same three tags to every one of the five posts, and each returned post holds its tags. To set extra columns on the join table, like whether a tag is pinned to the post, use `HasWith`, which takes a function that returns each join row's values by the related model's zero-based index. In this example, the first tag is pinned and the second isn't:
+The second call links the same three tags to every one of the five posts, and each returned post holds its tags. If you have IDs or several relationships hold tags, name the relationship with `factories.Post.AttachTo("tags", ids...)` or `factories.Post.AttachTo("tags", tags...)`.
+
+To set extra columns on the join table, like whether a tag is pinned to the post, use `HasWith`, which takes a function that returns each join row's values by the related model's zero-based index. In this example, the first tag is pinned and the second isn't:
 
 ```go
 pinned := func(i int) db.Values {
@@ -319,12 +321,12 @@ post := client.Create(factories.Post.HasWith(2, factories.Tag, pinned))
 
 If the post has several join tables for tags, pass the relationship name after the callback, as in `factories.Post.HasWith(2, factories.Tag, pinned, "tags")`.
 
-To set join row columns while linking tags that exist, pass `AttachWith` a map of each tag's key to its values, as [`model.AttachWith`](model-relationships.md#writing-join-row-columns) takes:
+To set join row columns for existing tags, pass `AttachWith` a map from each tag to its values. As with [`model.AttachWith`](model-relationships.md#writing-join-row-columns), pass the name last if you use IDs as keys:
 
 ```go
-posts := client.CreateMany(5, factories.Post.AttachWith("tags", map[int64]db.Values{
-	tags[0].ID: {"pinned": true},
-	tags[1].ID: {"pinned": false},
+posts := client.CreateMany(5, factories.Post.AttachWith(map[*models.Tag]db.Values{
+	&tags[0]: {"pinned": true},
+	&tags[1]: {"pinned": false},
 }))
 ```
 
@@ -356,7 +358,7 @@ var Admin = User.AfterCreating(func(ctx context.Context, user *models.User) erro
 		return err
 	}
 
-	return model.Attach(ctx, user, "roles", role)
+	return model.Attach(ctx, user, role)
 })
 ```
 
