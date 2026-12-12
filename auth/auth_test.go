@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
+	"go.laravel.com/eventtest"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
@@ -560,9 +561,14 @@ func TestRememberTokenWriteFailureLeavesTheGuestSignedOut(t *testing.T) {
 	app.Users = []laravel.UserProvider{laravel.Users[User](failingRememberUsers{})}
 	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
 	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	dispatched := eventtest.New(client)
 
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertStatus(http.StatusInternalServerError)
 	client.Get("/whoami").AssertOK().AssertSee("guest")
+	dispatched.AssertDispatched[auth.CredentialsValidated[User]]()
+	dispatched.AssertNotDispatched[auth.LoggedIn[User]]()
+	dispatched.AssertNotDispatched[auth.UserAuthenticated[User]]()
+	dispatched.AssertNotDispatched[auth.LoginFailed[User]]()
 }
 
 func TestRememberedUsersLogInAgainAfterTheirSessionEnds(t *testing.T) {
@@ -576,7 +582,10 @@ func TestRememberedUsersLogInAgainAfterTheirSessionEnds(t *testing.T) {
 
 	// Logging out on one device ends the remember cookie on every device.
 	stolen := client.Get("/whoami").Request.Header.Get("Cookie")
+	dispatched := eventtest.New(client)
 	client.Post("/logout", nil)
+	dispatched.AssertDispatched(func(e auth.LoggedOut[User]) bool { return e.User.Email == "taylor@laravel.com" })
+	dispatched.AssertNotDispatched[auth.CurrentDeviceLoggedOut[User]]()
 	request := httptest.NewRequest(http.MethodGet, "/whoami", nil)
 	request.Header.Set("Cookie", rememberOnly(stolen))
 	client.Do(request).AssertSee("guest").AssertCookieExpired("remember_web")
@@ -724,7 +733,8 @@ func rememberOnly(header string) string {
 
 func TestUpdatingThePasswordLogsOutOtherDevices(t *testing.T) {
 	client, _ := newClient(t)
-	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	dispatched := eventtest.New(client)
 	laptop, phone := client, client.NewBrowser()
 	for _, device := range []*laraveltest.Client{laptop, phone} {
 		device.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertRedirect("/dashboard")
@@ -733,9 +743,14 @@ func TestUpdatingThePasswordLogsOutOtherDevices(t *testing.T) {
 	laptop.Post("/password", url.Values{"current_password": {"wrong"}, "password": {"new-secret"}}).
 		AssertInvalidMessage("current_password", "The password is incorrect.")
 	laptop.Post("/password", url.Values{"current_password": {"secret"}, "password": {"new-secret"}}).AssertOK()
+	client.Refresh(&user)
+	dispatched.AssertDispatchedTimes[auth.OtherDevicesLoggedOut[User]](1)
+	dispatched.AssertDispatched(func(e auth.OtherDevicesLoggedOut[User]) bool { return e.User.Password == user.Password })
+	dispatched.AssertNotDispatched[auth.CurrentDeviceLoggedOut[User]]()
 
 	laptop.Get("/whoami").AssertSee("Taylor")
 	phone.Get("/whoami").AssertSee("guest")
+	dispatched.AssertDispatched(func(e auth.CurrentDeviceLoggedOut[User]) bool { return e.User.ID == user.ID })
 	phone.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"new-secret"}}).AssertRedirect("/dashboard")
 }
 
@@ -830,6 +845,10 @@ func TestValidateWorksWithoutASession(t *testing.T) {
 	client, _ := newClient(t)
 	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
 	giveToken(t, client, user, "token-1")
+	dispatched := eventtest.New(client)
+	client.ActingAs(&user).Get("/whoami").AssertSee("Taylor")
+	client.WithToken("token-1").GetJSON("/api/me").AssertOK()
+	dispatched.AssertNothingDispatched()
 
 	client.PostJSON("/api/validate", map[string]string{"email": "taylor@laravel.com", "password": "secret"}).AssertOK().AssertSee("Taylor")
 	client.PostJSON("/api/validate", map[string]string{"email": "taylor@laravel.com", "password": "wrong"}).AssertUnauthorized()
@@ -837,6 +856,8 @@ func TestValidateWorksWithoutASession(t *testing.T) {
 	api := client.WithToken("token-1")
 	api.PostJSON("/api/reconfirm", map[string]string{"password": "secret"}).AssertOK().AssertSee("Taylor")
 	api.PostJSON("/api/reconfirm", map[string]string{"password": "wrong"}).AssertUnauthorized()
+	dispatched.AssertDispatchedTimes[auth.CredentialsValidated[User]](2)
+	dispatched.AssertDispatchedTimes[any](2)
 }
 
 func TestRequestGuardRoutesResetPasswordsAndVerifyEmails(t *testing.T) {
@@ -970,6 +991,7 @@ func TestThrottlesCountEachUserRatherThanTheirAddress(t *testing.T) {
 
 func TestLoggingInRehashesPasswordsWithOtherRounds(t *testing.T) {
 	client, _ := newClient(t)
+	dispatched := eventtest.New(client, eventtest.Only(auth.CredentialsValidated[User]{}))
 	old, err := hash.Hasher{Rounds: hash.MinRounds + 1}.Make("secret")
 	if err != nil {
 		t.Fatal(err)
@@ -988,16 +1010,20 @@ func TestLoggingInRehashesPasswordsWithOtherRounds(t *testing.T) {
 	if stored.Password == old || (hash.Hasher{Rounds: hash.MinRounds}).NeedsRehash(stored.Password) || !hash.Check("secret", stored.Password) {
 		t.Errorf("the hash wasn't replaced with one of %d rounds", hash.MinRounds)
 	}
+	dispatched.AssertDispatched(func(e auth.CredentialsValidated[User]) bool { return e.User.Password == stored.Password })
 	client.Get("/whoami").AssertSee("Taylor")
 }
 
 func TestPasswordResetLinksWorkOnce(t *testing.T) {
 	client, fake := newClient(t)
-	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	dispatched := eventtest.New(client)
 
 	client.Post("/forgot-password", url.Values{"email": {"nobody@laravel.com"}}).AssertRedirect("/")
 	client.Post("/forgot-password", url.Values{"email": {"taylor@laravel.com"}})
 	client.Post("/forgot-password", url.Values{"email": {"taylor@laravel.com"}})
+	dispatched.AssertDispatchedTimes[auth.PasswordResetLinkSent[User]](1)
+	dispatched.AssertDispatched(func(e auth.PasswordResetLinkSent[User]) bool { return e.User.ID == user.ID })
 	links := resetLinks(fake)
 	if len(links) != 1 {
 		t.Fatalf("sent %d links, want one: no user has the first email, and the third request is within a minute", len(links))
@@ -1020,6 +1046,8 @@ func TestPasswordResetLinksWorkOnce(t *testing.T) {
 		AssertOK().AssertSee("reset Taylor")
 	client.Post("/reset-password", url.Values{"email": {"taylor@laravel.com"}, "token": {token}, "password": {"other"}}).
 		AssertInvalid("email")
+	dispatched.AssertDispatchedTimes[auth.PasswordReset[User]](1)
+	dispatched.AssertDispatched(func(e auth.PasswordReset[User]) bool { return hash.Check("new-secret", e.User.Password) })
 
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"new-secret"}}).AssertRedirect("/dashboard")
 }
@@ -1072,12 +1100,15 @@ func TestConcurrentResetsWithOneTokenLetOneWin(t *testing.T) {
 func TestAResetLinkThatFailsToSendIsForgotten(t *testing.T) {
 	client, fake := newClient(t)
 	createUser(t, client, "Broken", "broken@laravel.com", "secret")
+	dispatched := eventtest.New(client)
 
 	client.Post("/forgot-password/flaky", url.Values{"email": {"broken@laravel.com"}}).AssertStatus(http.StatusInternalServerError)
+	dispatched.AssertNotDispatched[auth.PasswordResetLinkSent[User]]()
 	if _, err := db.Table("users").Where("email", "=", "broken@laravel.com").Update(client.Context(), db.Values{"name": "Fixed"}); err != nil {
 		t.Fatal(err)
 	}
 	client.Post("/forgot-password/flaky", url.Values{"email": {"broken@laravel.com"}})
+	dispatched.AssertDispatched(func(e auth.PasswordResetLinkSent[User]) bool { return e.User.Name == "Fixed" })
 
 	if links := resetLinks(fake); len(links) != 1 {
 		t.Errorf("queued %d links, want one: a failed send doesn't start the resend window", len(links))
@@ -1087,6 +1118,7 @@ func TestAResetLinkThatFailsToSendIsForgotten(t *testing.T) {
 func TestUsersVerifyTheirEmailFromTheLink(t *testing.T) {
 	client, fake := newClient(t)
 	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	dispatched := eventtest.New(client, eventtest.Only(auth.EmailVerified[User]{}))
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}})
 
 	client.Get("/billing").AssertRedirect("/email/verify")
@@ -1113,7 +1145,11 @@ func TestUsersVerifyTheirEmailFromTheLink(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	dispatched.AssertNothingDispatched()
 	client.Get(link.RequestURI()).AssertRedirect("/billing")
+	client.Get(link.RequestURI()).AssertRedirect("/billing")
+	dispatched.AssertDispatchedTimes[auth.EmailVerified[User]](1)
+	dispatched.AssertDispatched(func(e auth.EmailVerified[User]) bool { return e.User.ID == user.ID && e.User.HasVerifiedEmail() })
 	client.Get("/billing").AssertOK()
 	client.AssertDatabaseMissing("users", db.Values{"id": user.ID, "email_verified_at": nil})
 }

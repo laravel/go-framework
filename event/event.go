@@ -23,6 +23,7 @@ package event
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 
@@ -84,6 +85,7 @@ func (l Listener) ContinueOnError() Listener {
 }
 
 func init() {
+	hooks.DispatchReported = dispatchReported
 	hooks.OnlyEvents = func(listener any, accepts func(event reflect.Type) bool) any {
 		l := listener.(Listener)
 		l.only = accepts
@@ -192,6 +194,38 @@ func muted(ctx context.Context) bool {
 //
 //	func (OrderPlaced) AtDispatch() bool { return true }
 func (d *Dispatcher) Dispatch(ctx context.Context, event any) error {
+	return d.dispatch(ctx, event, run)
+}
+
+func dispatchReported(ctx context.Context, event any) {
+	app, ok := scope.Find[interface {
+		Events() *Dispatcher
+		Report(context.Context, error)
+	}](ctx)
+	if !ok {
+		return
+	}
+
+	// Handle failures where the listeners run, even if the dispatch has
+	// already returned and the transaction has committed.
+	err := app.Events().dispatch(ctx, event, func(ctx context.Context, listeners []Listener, event any) error {
+		defer func() {
+			if p := recover(); p != nil {
+				app.Report(ctx, fmt.Errorf("event: a listener of %T panicked: %v", event, p))
+			}
+		}()
+		if err := run(ctx, listeners, event); err != nil {
+			app.Report(ctx, err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		app.Report(ctx, err)
+	}
+}
+
+func (d *Dispatcher) dispatch(ctx context.Context, event any, deliver func(context.Context, []Listener, any) error) error {
 	if d == nil || muted(ctx) {
 		return nil
 	}
@@ -213,7 +247,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event any) error {
 
 	listeners := d.of(reflect.TypeOf(event))
 	if now {
-		return d.run(ctx, listeners, event)
+		return deliver(ctx, listeners, event)
 	}
 
 	var atDispatch, afterCommit []Listener
@@ -224,7 +258,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event any) error {
 			afterCommit = append(afterCommit, l)
 		}
 	}
-	if err := d.run(ctx, atDispatch, event); err != nil {
+	if err := deliver(ctx, atDispatch, event); err != nil {
 		return err
 	}
 	if len(afterCommit) == 0 {
@@ -232,7 +266,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event any) error {
 	}
 
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
-		return d.run(ctx, afterCommit, event)
+		return deliver(ctx, afterCommit, event)
 	})
 }
 
@@ -254,7 +288,7 @@ func (d *Dispatcher) HasListeners(ctx context.Context, event any) bool {
 	return (ok && f.Records(event)) || len(d.of(reflect.TypeOf(event))) > 0
 }
 
-func (d *Dispatcher) run(ctx context.Context, listeners []Listener, event any) error {
+func run(ctx context.Context, listeners []Listener, event any) error {
 	var errs []error
 	for _, l := range listeners {
 		if err := l.handle(ctx, event); err != nil {

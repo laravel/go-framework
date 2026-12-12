@@ -23,6 +23,7 @@
 - [Stateless authentication](#stateless-authentication)
     - [Fallback guards](#fallback-guards)
     - [Optional authentication](#optional-authentication)
+- [Events](#events)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -326,13 +327,14 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 <a name="logging-in-a-user-you-already-have"></a>
 ### Logging in a user you already have
 
-To log in a user without checking a password (for example, right after registration), pass them to `auth.Login`. The last argument says whether to remember them:
+To log in a user without checking a password, pass them to `auth.Login`. The last argument says whether to remember them. For example, a registration handler may dispatch the [`Registered` event](#events) after creating the account, then log the new user in:
 
 ```go
 package registrations
 
 import (
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/hash"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -372,6 +374,10 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if err := event.Dispatch(r, auth.Registered[models.User]{User: user}); err != nil {
+		return web.Fail(err)
+	}
+
 	if err := auth.Login(r, &user, false); err != nil {
 		return web.Fail(err)
 	}
@@ -387,7 +393,7 @@ On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@exampl
 <a name="handling-a-failed-login-yourself"></a>
 ### Handling a failed login yourself
 
-`Attempt` calls `auth.Validate`, then `auth.Login`. When you'd like to decide what a failed login does, call both functions yourself. `Validate` returns the user whose email and password match, without logging them in, or nil.
+If you'd like to decide what a failed login does, call `auth.Validate` and `auth.Login` separately. `Validate` returns the user whose email and password match, without logging them in, or nil. Only `auth.Attempt` and `auth.AttemptThrottled` dispatch the `LoginFailed` event.
 
 For example, say your `users` table has a nullable `suspended_at` column, which your `User` holds in a `SuspendedAt *time.Time` field. This handler, for the `Login` form [above](#attempting-a-login), logs failed attempts and tells suspended users why they can't log in:
 
@@ -790,6 +796,53 @@ route.Middleware(auth.Via(apitokens.User).Optional()).
 route.Middleware(auth.Via(apitokens.User).OrSession().Optional()).
 	Get("/feed", feed.Index)
 ```
+
+<a name="events"></a>
+## Events
+
+You may want to record when a user logs in or notify them when they reset their password. For example, to log each sign-in without recording every request the user makes, [register a listener](events.md#registering-listeners) for `auth.LoggedIn[models.User]` in `listeners/listeners.go`:
+
+```go
+package listeners
+
+import (
+	"context"
+	"log/slog"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+
+	"app/models"
+)
+
+var All = []laravel.Listener{
+	laravel.Listen(func(ctx context.Context, e auth.LoggedIn[models.User]) error {
+		slog.InfoContext(ctx, "User logged in", "user_id", e.User.ID)
+
+		return nil
+	}),
+}
+```
+
+Laravel provides the following events in the `auth` package. For events that carry a user, replace `U` with your user type:
+
+| Event | When it fires |
+| --- | --- |
+| `Registered[U]` | Your [registration handler](#logging-in-a-user-you-already-have) dispatches this event after creating the account. |
+| `LoginThrottled` | `AttemptThrottled` blocks an attempt before checking the credentials. |
+| `AttemptingLogin` | `Attempt` or `AttemptThrottled` is about to check the credentials. |
+| `CredentialsValidated[U]` | A login attempt or `Validate` accepts the credentials, before login. |
+| `LoginFailed[U]` | A login attempt fails because the credentials are wrong. `User` is nil if no account matches the login. |
+| `LoggedIn[U]` | A login attempt succeeds, you call `Login`, or a remember cookie logs the user back in. |
+| `UserAuthenticated[U]` | A request loads the user from the session, or the user logs in through `Attempt`, `AttemptThrottled`, or `Login`. |
+| `LoggedOut[U]` | `Logout` signs the user out. |
+| `CurrentDeviceLoggedOut[U]` | `LogoutCurrentDevice` signs the user out, or a password change on another device invalidates this session. |
+| `OtherDevicesLoggedOut[U]` | `UpdatePassword` signs the user out of their other devices. |
+| `PasswordResetLinkSent[U]` | Laravel queues the reset email or your custom sender succeeds. |
+| `PasswordReset[U]` | `ResetPassword` changes the password using a valid reset token. |
+| `EmailVerified[U]` | `VerifyEmail` verifies a previously unverified address. |
+
+When Laravel dispatches an authentication event automatically, it reports listener errors and panics without interrupting authentication. Events you dispatch yourself, such as `Registered`, follow the usual [error handling rules](events.md#failures).
 
 <a name="testing"></a>
 ## Testing

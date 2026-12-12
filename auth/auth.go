@@ -47,7 +47,7 @@ type current interface {
 	viaRemember() bool
 	attempt(ctx context.Context, login, password string, remember bool, throttle *loginThrottle) error
 	logout(ctx context.Context) error
-	logoutCurrentDevice() error
+	logoutCurrentDevice(ctx context.Context) error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(password string) bool
 	emailVerified() (verified, loggedIn bool)

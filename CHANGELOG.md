@@ -18,6 +18,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Added
 
+* Listen for [authentication events](docs/authentication.md#events) such as `auth.LoggedIn[models.User]`, `auth.LoginThrottled`, and `auth.PasswordReset[models.User]`.
 * [`auth.AttemptThrottled`](docs/authentication.md#throttling-login-attempts) limits login attempts by login and IP address, tells the user how long to wait, and clears the count on success.
 * [Search queries](docs/search.md#filtering-and-ordering) now accept `WhereEqIf` like table and model queries.
 * [`r.Session().ValueOr("theme", "light")`](docs/session.md#retrieving-data) reads a session value using the type of its default.

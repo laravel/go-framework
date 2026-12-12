@@ -10,6 +10,11 @@ import (
 	"go.laravel.com/db"
 )
 
+// DispatchReported dispatches a framework event whose listeners may observe
+// an operation but cannot fail it. Package event reports listener errors and
+// panics, including those of listeners that run after commit.
+var DispatchReported func(ctx context.Context, event any)
+
 // OnlyEvents returns a copy of listener, an event.Listener, that receives
 // only the events whose type accepts reports true for, among the events its
 // type receives, so a listener for any receives the events of types known

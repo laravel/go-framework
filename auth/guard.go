@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/hash"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/rate"
 	"go.laravel.com/session"
@@ -100,19 +101,15 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 			g.sent = &parsed
 		}
 	}
-	user, acting := actingAs[U](r.Context())
-	if !acting {
-		// The user loads before the handler runs, so a failed query fails
-		// the request here and reading the user later can't fail.
-		if user, err = g.load(r.Context()); err != nil {
-			return web.Fail(err)
-		}
-	}
-	g.acting = acting
-	g.set(user)
-
 	ctx := authguard.With(r.Context(), g)
 	ctx = context.WithValue(ctx, sessionKey{}, g)
+	if user, acting := actingAs[U](r.Context()); acting {
+		g.acting = true
+		g.set(user)
+	} else if err := g.load(ctx); err != nil {
+		return web.Fail(err)
+	}
+
 	res := next(r.WithContext(ctx))
 
 	if c := g.queuedCookie(); c != nil {
@@ -181,13 +178,11 @@ func Attempt(r *web.Request, login, password string, remember bool) error {
 // checking the password. A successful login clears the limit. Cache errors
 // are returned to the caller, including errors clearing the limit after login.
 func AttemptThrottled(r *web.Request, login, password string, remember bool, limit rate.Limit) error {
-	key := "login:" + strings.ToLower(strings.TrimSpace(login)) + "|" + r.IP()
-
-	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, &loginThrottle{key, limit})
+	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, &loginThrottle{r.IP(), limit})
 }
 
 type loginThrottle struct {
-	key   string
+	ip    string
 	limit rate.Limit
 }
 
@@ -198,11 +193,19 @@ type loginThrottle struct {
 // session and stateless routes using the application's configured [Users]
 // provider.
 func Validate[U Authenticatable](r *web.Request, login, password string) (*U, error) {
+	var a accounts[U]
 	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
-		return g.accounts.validate(r.Context(), login, password)
+		a = g.accounts
+	} else {
+		a = accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}
 	}
 
-	return accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}.validate(r.Context(), login, password)
+	user, valid, err := a.validate(r.Context(), login, password)
+	if !valid {
+		return nil, err
+	}
+
+	return user, nil
 }
 
 // Login authenticates an existing user into the session without checking a
@@ -231,7 +234,7 @@ func Logout(r *web.Request) error {
 // returns an error on routes without [Session], and panics if r has no
 // authentication guard.
 func LogoutCurrentDevice(r *web.Request) error {
-	return currentOf(r.Context()).logoutCurrentDevice()
+	return currentOf(r.Context()).logoutCurrentDevice(r.Context())
 }
 
 // CheckPassword reports whether password matches the authenticated user's
@@ -297,34 +300,39 @@ func newAccounts[U Authenticatable](r *web.Request, username string) (accounts[U
 	return accounts[U]{users: usersOf[U](r, username), signer: encrypter.Keys(), hasher: hash.From(r)}, nil
 }
 
-// validate returns the user whose login and password match, or nil. A user
-// whose hash has other rounds than BCRYPT_ROUNDS gets a new one.
-func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, error) {
+// validate keeps the matching account for LoginFailed even when the password
+// is wrong. Only a valid result may be used to log in.
+func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, bool, error) {
 	user, err := a.users.FindForLogin(ctx, login)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	hashed := ""
 	if user != nil {
 		hashed = (*user).AuthPassword()
 	}
 	if !a.hasher.CheckLogin(password, hashed) {
-		return nil, nil
+		return user, false, nil
 	}
 
 	if a.hasher.NeedsRehash(hashed) && len(password) <= hash.MaxBytes {
 		rehashed, err := a.hasher.Make(password)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := a.users.UpdatePassword(ctx, user, rehashed); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
-		return a.users.Find(ctx, (*user).AuthIdentifier())
+		user, err = a.users.Find(ctx, (*user).AuthIdentifier())
+		if err != nil || user == nil {
+			return nil, false, err
+		}
 	}
 
-	return user, nil
+	hooks.DispatchReported(ctx, CredentialsValidated[U]{User: *user})
+
+	return user, true, nil
 }
 
 // remembered is the remember cookie's value. The browser decides how long it
@@ -374,50 +382,59 @@ func (g *guard[U]) currentUser() *U {
 
 // load finds the user whose ID the session holds, or else the one the
 // remember cookie names.
-func (g *guard[U]) load(ctx context.Context) (*U, error) {
+func (g *guard[U]) load(ctx context.Context) error {
 	if id, ok := g.session.Value[string](session.UserIDKey); ok {
 		fingerprint, _ := g.session.Value[string](fingerprintKey)
 		user, err := g.users.Find(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if user != nil && g.fingerprintMatches(user, fingerprint) {
-			return user, nil
+			g.set(user)
+			hooks.DispatchReported(ctx, UserAuthenticated[U]{User: *user})
+
+			return nil
 		}
 
 		// The user is gone, or their password changed since this session
 		// logged in.
 		g.session.Invalidate()
 		g.forgetRememberCookie()
+		if user != nil {
+			hooks.DispatchReported(ctx, CurrentDeviceLoggedOut[U]{User: *user})
+		}
 
-		return nil, nil
+		return nil
 	}
 
 	if g.sent == nil {
-		return nil, nil
+		return nil
 	}
 	if g.sent.Expires <= scope.Now(ctx).Unix() {
 		g.forgetRememberCookie()
 
-		return nil, nil
+		return nil
 	}
 	user, err := g.users.Find(ctx, g.sent.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if user == nil || !g.rememberedBy(user, g.sent) {
 		g.forgetRememberCookie()
 
-		return nil, nil
+		return nil
 	}
 
 	g.startSession(user)
 	g.mu.Lock()
+	g.user = user
 	g.token = g.sent.Token
 	g.remembered = true
 	g.mu.Unlock()
 
-	return user, nil
+	hooks.DispatchReported(ctx, LoggedIn[U]{User: *user, Remember: true})
+
+	return nil
 }
 
 func (g *guard[U]) rememberedBy(user *U, sent *remembered) bool {
@@ -467,27 +484,37 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
 	}
+	var key string
 	if throttle != nil {
-		if _, err := rate.Attempt(ctx, throttle.key, throttle.limit); err != nil {
+		key = "login:" + strings.ToLower(strings.TrimSpace(login)) + "|" + throttle.ip
+		if _, err := rate.Attempt(ctx, key, throttle.limit); err != nil {
 			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+				hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})
+
 				return tooMany.On(g.username, "Too many login attempts. Please try again in :seconds seconds.")
 			}
 			return err
 		}
 	}
 
-	user, err := g.accounts.validate(ctx, login, password)
+	hooks.DispatchReported(ctx, AttemptingLogin{Login: login, Remember: remember})
+	user, valid, err := g.accounts.validate(ctx, login, password)
 	if err != nil {
 		return err
 	}
-	if user == nil {
+	if !valid {
+		if user != nil {
+			user = new(*user)
+		}
+		hooks.DispatchReported(ctx, LoginFailed[U]{User: user, Login: login})
+
 		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{failed}}}}
 	}
 	if err := g.login(ctx, user, remember); err != nil {
 		return err
 	}
 	if throttle != nil {
-		return rate.Clear(ctx, throttle.key)
+		return rate.Clear(ctx, key)
 	}
 
 	return nil
@@ -516,6 +543,9 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 	g.remembered = false
 	g.mu.Unlock()
 
+	hooks.DispatchReported(ctx, LoggedIn[U]{User: copied, Remember: remember})
+	hooks.DispatchReported(ctx, UserAuthenticated[U]{User: copied})
+
 	return nil
 }
 
@@ -525,21 +555,29 @@ func (g *guard[U]) logout(ctx context.Context) error {
 	}
 	// A new remember token logs out the user's remember cookies on every
 	// device.
-	if user := g.currentUser(); user != nil {
+	user := g.currentUser()
+	if user != nil {
 		if err := g.users.UpdateRememberToken(ctx, user, newToken()); err != nil {
 			return err
 		}
 	}
 	g.clearSession()
+	if user != nil {
+		hooks.DispatchReported(ctx, LoggedOut[U]{User: *user})
+	}
 
 	return nil
 }
 
-func (g *guard[U]) logoutCurrentDevice() error {
+func (g *guard[U]) logoutCurrentDevice(ctx context.Context) error {
 	if err := g.requireSession("LogoutCurrentDevice"); err != nil {
 		return err
 	}
+	user := g.currentUser()
 	g.clearSession()
+	if user != nil {
+		hooks.DispatchReported(ctx, CurrentDeviceLoggedOut[U]{User: *user})
+	}
 
 	return nil
 }
@@ -591,6 +629,7 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 		g.queueRememberCookie(ctx, fresh, token)
 	}
 	g.set(fresh)
+	hooks.DispatchReported(ctx, OtherDevicesLoggedOut[U]{User: *fresh})
 
 	return nil
 }

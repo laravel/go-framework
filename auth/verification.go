@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/mail"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
@@ -133,6 +134,7 @@ func VerifyEmail[U MustVerifyEmail](r *web.Request) (*U, error) {
 		return nil, ErrUnauthenticated
 	}
 	g.set(fresh)
+	hooks.DispatchReported(ctx, EmailVerified[U]{User: *fresh})
 
 	return fresh, nil
 }
