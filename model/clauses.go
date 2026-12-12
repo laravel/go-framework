@@ -128,6 +128,20 @@ func (b *Builder[T]) WhereNotDistinctFrom(column string, value any) *Builder[T] 
 	return b.with(b.query.WhereNotDistinctFrom(b.schema.column(column), value))
 }
 
+// WhereContains matches a literal substring ignoring case, as [db.Query.WhereContains] does.
+func (b *Builder[T]) WhereContains(column, text string) *Builder[T] {
+	return b.with(b.query.WhereContains(b.schema.column(column), text))
+}
+
+// FilterContains adds [Builder.WhereContains] unless text is empty.
+func (b *Builder[T]) FilterContains(column, text string) *Builder[T] {
+	if text == "" {
+		return b
+	}
+
+	return b.WhereContains(column, text)
+}
+
 // WhereLike keeps models whose column matches the SQL LIKE pattern, as
 // described by [db.Query.WhereLike].
 func (b *Builder[T]) WhereLike(column, pattern string, caseSensitive bool) *Builder[T] {

@@ -1,0 +1,27 @@
+// Package queryarg holds conventions shared by database, model, and search queries.
+package queryarg
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Timestamp returns the single ordering column, defaulting to created_at.
+func Timestamp(method string, column []string) string {
+	switch len(column) {
+	case 0:
+		return "created_at"
+	case 1:
+		return column[0]
+	default:
+		panic(fmt.Sprintf("%s accepts at most one column, got %d; chain calls to break ties", method, len(column)))
+	}
+}
+
+// Escape is the SQL LIKE escape character used with Literal.
+const Escape = `\`
+
+var escaper = strings.NewReplacer(Escape, Escape+Escape, "%", Escape+"%", "_", Escape+"_")
+
+// Literal escapes text for a LIKE pattern with an explicit ESCAPE clause.
+func Literal(text string) string { return escaper.Replace(text) }

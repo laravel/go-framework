@@ -336,11 +336,11 @@ func TestSearchesFilterSortAndLimit(t *testing.T) {
 			}
 		}
 
-		oldest, err := carbonara.Oldest("created_at").Limit(2).Get(ctx)
+		oldest, err := carbonara.Oldest().Limit(2).Get(ctx)
 		if err != nil || len(oldest) != 2 || oldest[0].Title != "Carbonara at home" || oldest[1].Title != "Weeknight dinners" {
 			t.Errorf("the two oldest are %+v (%v), want Carbonara at home, then Weeknight dinners", oldest, err)
 		}
-		latest, err := carbonara.Latest("created_at").First(ctx)
+		latest, err := carbonara.Latest().First(ctx)
 		if err != nil || latest.Title != "Draft about carbonara" {
 			t.Errorf("the latest is %q (%v), want Draft about carbonara", latest.Title, err)
 		}
@@ -641,7 +641,7 @@ func TestTiesStayInKeyOrderAfterExplicitOrders(t *testing.T) {
 			keys = append(keys, p.ID)
 		}
 
-		got, err := search.Query[post]("tied").Oldest("created_at").Keys(ctx)
+		got, err := search.Query[post]("tied").Oldest().Keys(ctx)
 		if want := []any{keys[2], keys[1], keys[0]}; err != nil || !slices.Equal(got, want) {
 			t.Errorf("the tied posts' keys are %v (%v), want the newest key first, %v", got, err, want)
 		}

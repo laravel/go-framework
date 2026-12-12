@@ -516,6 +516,15 @@ func TestHasFiltersByRelatedModels(t *testing.T) {
 		popular := func(q *model.Builder[Article]) *model.Builder[Article] { return q.Where("votes", ">", 20) }
 		unapproved := func(q *model.Builder[Comment]) *model.Builder[Comment] { return q.Where("approved", "=", false) }
 
+		authors, err := model.Query[User]().WithWhereHas("articles", popular).Get(ctx)
+		if err != nil || len(authors) != 1 || authors[0].Name != "Taylor" || !slices.Equal(names(authors[0].Articles, articleTitle), []string{"Second"}) {
+			t.Fatalf("WithWhereHas returned %+v (%v), want only Taylor with Second", authors, err)
+		}
+		authors, err = model.Query[User]().WithHas("articles").OrderBy("id").Get(ctx)
+		if err != nil || len(authors) != 2 || len(authors[0].Articles) != 2 || len(authors[1].Articles) != 1 {
+			t.Fatalf("WithHas returned %+v (%v), want both authors with all their articles", authors, err)
+		}
+
 		for name, c := range map[string]struct {
 			query *model.Builder[User]
 			want  []string

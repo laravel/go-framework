@@ -64,6 +64,17 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 	return b.withLoading(loading{loads: loads})
 }
 
+// WithHas keeps models that have at least one related record and loads the relationship.
+func (b *Builder[T]) WithHas(relation string) *Builder[T] {
+	return b.Has(relation).With(relation)
+}
+
+// WithWhereHas applies query to both [Builder.WhereHas] and [Builder.WithQuery].
+// Use a repeatable scope since each query runs it separately.
+func (b *Builder[T]) WithWhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.WhereHas(relation, query).WithQuery(relation, query)
+}
+
 // WithQuery eager-loads relation with additional query clauses applied to the
 // related models, such as loading each user's three newest posts:
 //

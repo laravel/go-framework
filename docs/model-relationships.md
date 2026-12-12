@@ -392,7 +392,7 @@ type User struct {
 `PublishedPosts` works like any other `has_many` relationship, but it reads only published posts. The same goes for `model.Related`, `With`, `WithCount`, `Has`, `WhereHas`, `DoesntHave`, and the [aggregates](#sums-extremes-averages-and-existence). For example, this query retrieves every user who has published a post, along with those published posts:
 
 ```go
-authors, err := model.Query[models.User]().Has("published_posts").With("published_posts").Get(r)
+authors, err := model.Query[models.User]().WithHas("published_posts").Get(r)
 ```
 
 Every kind of relationship except `morph_to` accepts `scope`. If the tag names a method that doesn't exist, or a method that doesn't take and return the related model's builder, Laravel panics the first time you use the relationship and names the method it expects.
@@ -463,7 +463,7 @@ func Drafts(r *web.Request) *web.Response {
 
 	drafts, err := model.Related[models.Post](user, "posts").
 		WhereNull("published_at").
-		Latest("created_at").
+		Latest().
 		Get(r)
 	if err != nil {
 		return web.Fail(err)
@@ -601,7 +601,7 @@ A [filtered relationship](#filtered-relationships) counts only the rows its scop
 Suppose a page lists 25 posts with each author's name. If you found each post's author in a loop, you'd run 26 queries: one for the posts and one for each author. Eager loading needs only two queries. Pass the relationship's name to `With`, and Laravel loads the relationship into every model the query returns:
 
 ```go
-posts, err := model.Query[models.Post]().With("user").Latest("created_at").Get(r)
+posts, err := model.Query[models.Post]().With("user").Latest().Get(r)
 if err != nil {
 	return web.Fail(err)
 }
@@ -658,6 +658,16 @@ users, err := model.Query[models.User]().
 ```
 
 If you pass a dotted name to `WithQuery`, the clauses apply only to the last relationship, and Laravel loads the relationships before it in full. For example, `WithQuery("posts.comments", ...)` loads every post of each user, but only the comments that match the clauses.
+
+To leave out authors who have no posts, use `WithHas("posts")`. If you want only authors who have published posts and only those posts, use `WithWhereHas`. Laravel applies your filter both when finding the authors and when loading their posts:
+
+```go
+authors, err := model.Query[models.User]().
+	WithWhereHas("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
+		return q.WhereNotNull("published_at")
+	}).
+	Get(r)
+```
 
 <a name="counting-related-models"></a>
 ### Counting related models
@@ -1362,7 +1372,7 @@ if err != nil {
 	return web.Fail(err)
 }
 
-recent, err := model.Related[models.Comment](&post, "comments").Latest("created_at").Limit(10).Get(r)
+recent, err := model.Related[models.Comment](&post, "comments").Latest().Limit(10).Get(r)
 ```
 
 On a `morph_one` relationship, you may also use [`of_many`](#has-one-of-many) to pick a single standout record (like a post's latest image):
@@ -1380,7 +1390,7 @@ You load a `morph_to` relationship with `With`, as you load a `belongs_to` relat
 func Index(r *web.Request) *web.Response {
 	comments, err := model.Query[models.Comment]().
 		With("commentable").
-		Latest("created_at").
+		Latest().
 		Limit(50).
 		Get(r)
 	if err != nil {

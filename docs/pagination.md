@@ -120,7 +120,7 @@ summaries := posts.Map(func(post models.Post) PostSummary {
 
 ```go
 posts, err := model.Query[models.Post]().
-	Latest("created_at").
+	Latest().
 	Latest("id").
 	CursorPaginate(r, r.Page(15))
 ```
