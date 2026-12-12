@@ -560,7 +560,7 @@ func TestHandlersLoadTheModelsThatMorphsLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	like := Like{}
-	model.Associate(&like, "likeable", photo)
+	model.Associate(&like, photo, "likeable")
 	if err := model.Create(client.Context(), &like); err != nil {
 		t.Fatal(err)
 	}

@@ -161,7 +161,7 @@ func (s *schema) hasMorphOn(conn *db.DB, q *db.Query, r *relation, exists bool, 
 	if of != nil {
 		models = slices.DeleteFunc(models, func(m morphModel) bool { return m.typ != of })
 		if len(models) == 0 {
-			panic(fmt.Sprintf("model: WhereHas reads %s's %s as a %s, but laravel.Options.Morphs doesn't list it: add %[3]s{}", s.name, r.name, of))
+			panic(fmt.Sprintf("model: HasWhere reads %s's %s as a %s, but laravel.Options.Morphs doesn't list it: add %[3]s{}", s.name, r.name, of))
 		}
 	}
 	keys := func(m morphModel) *db.Query {
@@ -261,17 +261,9 @@ func (s *schema) loadMorph(ctx context.Context, models []reflect.Value, r *relat
 }
 
 // associateMorph sets the type and key columns of r, a morph_to
-// relationship of the model that v holds, to parent's, and puts a copy of
-// parent in r's field.
-func (s *schema) associateMorph(v reflect.Value, r *relation, parent any) {
-	p := reflect.ValueOf(parent)
-	if p.Kind() == reflect.Pointer {
-		p = p.Elem()
-	}
-	if p.Kind() != reflect.Struct || !reflect.PointerTo(p.Type()).Implements(r.related) {
-		panic(fmt.Sprintf("model: %s's %s holds a %s, but Associate was given a %T, which doesn't implement it", s.name, r.name, r.related, parent))
-	}
-
+// relationship of the model that v holds, to p's, and puts a copy of
+// the parent in r's field.
+func (s *schema) associateMorph(v reflect.Value, r *relation, p reflect.Value) {
 	typ, key := s.morphColumns(r)
 	for _, set := range []struct {
 		field field
@@ -288,7 +280,7 @@ func (s *schema) associateMorph(v reflect.Value, r *relation, parent any) {
 	s.setRelation(v, r, copied)
 }
 
-// queryFor returns the clauses that WithQuery gave the model t of a
+// queryFor returns the clauses that WithWhere gave the model t of a
 // morph_to relationship, or nil.
 func (g *group) queryFor(t reflect.Type) constraint {
 	var query constraint

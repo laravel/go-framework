@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"go.laravel.com/db"
+	"go.laravel.com/str"
 )
 
 // Request is the subset of an HTTP request needed by [FromRoute] and
@@ -17,19 +18,23 @@ type Request interface {
 }
 
 // FromRoute resolves the model of type T identified by the route parameter
-// param using the route's binding field or the model's route key:
+// using the route's binding field or the model's route key. The parameter
+// defaults to the snake-case model name, such as blog_post for BlogPost:
 //
-//	post, err := model.FromRoute[models.Post](r, "post")
+//	post, err := model.FromRoute[models.Post](r)
 //	if err != nil {
 //		return web.Fail(err)
 //	}
+//
+// For a different parameter name, such as /articles/{article}, pass it
+// explicitly: model.FromRoute[models.Post](r, "article").
 //
 // The route key defaults to ID unless T defines a RouteKeyName() string
 // method. The parameter string is parsed into the key field's type; if parsing
 // fails or no row matches, FromRoute returns [*db.NotFoundError], which maps
 // to HTTP 404.
-func FromRoute[T any](r Request, param string) (T, error) {
-	return Query[T]().FromRoute(r, param)
+func FromRoute[T any](r Request, param ...string) (T, error) {
+	return Query[T]().FromRoute(r, param...)
 }
 
 // FromRouteBy resolves the model of type T whose column matches the route
@@ -42,13 +47,24 @@ func FromRouteBy[T any](r Request, param, column string) (T, error) {
 	return Query[T]().FromRouteBy(r, param, column)
 }
 
-// FromRoute resolves the model matching both the builder's clauses and the
-// route parameter param, using the route's explicit binding column (such as
-// {post:slug}) or the model's route key. Scoping through a query or
-// relationship ensures a nested route returns 404 for another parent's child:
+// FromRoute applies the builder's clauses to [FromRoute]. It uses the route's
+// explicit binding column (such as {post:slug}) or the model's route key.
+// Scoping through a relationship returns 404 for another parent's child:
 //
-//	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
-func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
+//	post, err := model.Related[models.Post](&user, "posts").FromRoute(r)
+//
+// For /users/{user}/articles/{article}, use FromRoute(r, "article").
+func (b *Builder[T]) FromRoute(r Request, params ...string) (T, error) {
+	var param string
+	switch len(params) {
+	case 0:
+		param = b.schema.routeParameter()
+	case 1:
+		param = params[0]
+	default:
+		panic("model.FromRoute accepts at most one route parameter; pass the name that identifies the model")
+	}
+
 	if fielded, ok := r.(interface{ RouteField(string) string }); ok {
 		if column := fielded.RouteField(param); column != "" {
 			return b.FromRouteBy(r, param, column)
@@ -65,6 +81,21 @@ func (b *Builder[T]) FromRouteBy(r Request, param, column string) (T, error) {
 	return b.findBy(r, b.schema.field(column), r.PathValue(param))
 }
 
+// RouteParameter returns the parameter name [FromRoute] infers for a model,
+// such as blog_post for BlogPost. It returns an empty string for non-models.
+func RouteParameter(value any) string {
+	s := routeSchema(reflect.Indirect(reflect.ValueOf(value)))
+	if s == nil {
+		return ""
+	}
+
+	return s.routeParameter()
+}
+
+func (s *schema) routeParameter() string {
+	return str.Snake(s.name)
+}
+
 // RouteKey returns the route parameter value for value: the specified column
 // when column is non-empty, or the model's route key (ID unless RouteKeyName
 // overrides it). Non-model values are returned unchanged, and join-row wrapper
@@ -72,13 +103,11 @@ func (b *Builder[T]) FromRouteBy(r Request, param, column string) (T, error) {
 // column does not exist on the model.
 func RouteKey(value any, column string) (any, error) {
 	v := reflect.Indirect(reflect.ValueOf(value))
-	if v.Kind() != reflect.Struct {
+	s := routeSchema(v)
+	if s == nil {
 		return value, nil
 	}
-	if _, ok := v.Type().FieldByName("ID"); !ok {
-		return value, nil
-	}
-	s := schemaFor(v.Type())
+
 	f := s.routeKey()
 	if column != "" {
 		var ok bool
@@ -92,6 +121,17 @@ func RouteKey(value any, column string) (any, error) {
 	copied.Set(v)
 
 	return f.Value(copied).Interface(), nil
+}
+
+func routeSchema(v reflect.Value) *schema {
+	if v.Kind() != reflect.Struct {
+		return nil
+	}
+	if _, ok := v.Type().FieldByName("ID"); !ok {
+		return nil
+	}
+
+	return schemaFor(v.Type())
 }
 
 // findBy returns the model whose field holds text, parsed to the field's

@@ -44,6 +44,30 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 }
 
 func init() {
+	hooks.FactoryRelation = func(owner, related reflect.Type, method hooks.FactoryMethod, name []string) string {
+		s := schemaFor(owner)
+		call := "factory." + string(method)
+		switch method {
+		case hooks.For:
+			r := s.parentRelation(related, name, call)
+			r.checkParent(s, call)
+			if !r.acceptsParent(related) {
+				panic(fmt.Sprintf("model: %s's %s refers to a %s, but %s was given a %s", s.name, r.name, r.related, call, related))
+			}
+			return r.name
+		case hooks.HasOne:
+			return s.relationFor(related, name, call, func(r *relation) bool {
+				return (r.kind == hasOne || r.kind == morphOne) && r.related == related
+			}).name
+		case hooks.HasWith:
+			return s.relationFor(related, name, call, func(r *relation) bool {
+				return r.kind.joined() && r.holds(related)
+			}).name
+		default:
+			return s.childRelation(related, name, call).name
+		}
+	}
+
 	hooks.ModelScope = func(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
 		scope, ok := scopeOf(t, schemaFor(t), name)
 		if !ok {

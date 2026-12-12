@@ -90,19 +90,23 @@ func CreateMany[T any](ctx context.Context, models []T) error {
 // inserting it with [Create]:
 //
 //	comment := models.Comment{UserID: user.ID, Body: form.Body}
-//	err := model.CreateRelated(ctx, &post, "comments", &comment)
+//	err := model.CreateRelated(ctx, &post, &comment)
+//
+// If several writable relationships hold R, pass the name last:
+//
+//	err := model.CreateRelated(ctx, &post, &comment, "comments")
 //
 // For a belongs_to_many or morph_to_many relationship, CreateRelated inserts
 // both the related model and the join table row in one transaction:
 //
 //	tag := models.Tag{Name: "Go"}
-//	err := model.CreateRelated(ctx, &post, "tags", &tag)
+//	err := model.CreateRelated(ctx, &post, &tag)
 //
 // CreateRelated runs [CreatingHook] and dispatches [Created] for related. It
-// returns an error if m has a zero ID, and panics if relation is belongs_to,
-// morph_to, read-only, or does not hold type R.
-func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related *R) error {
-	create, err := creator[T, R](m, relation, "CreateRelated")
+// returns an error if m has a zero ID and panics if it can't identify one
+// writable relationship to R.
+func CreateRelated[T, R any](ctx context.Context, m *T, related *R, name ...string) error {
+	create, err := creator[T, R](m, name, "CreateRelated")
 	if err != nil {
 		return err
 	}
@@ -115,9 +119,9 @@ func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related
 // any insert fails, the transaction rolls back and related is left unchanged:
 //
 //	tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
-//	err := model.CreateManyRelated(ctx, &post, "tags", tags)
-func CreateManyRelated[T, R any](ctx context.Context, m *T, relation string, related []R) error {
-	create, err := creator[T, R](m, relation, "CreateManyRelated")
+//	err := model.CreateManyRelated(ctx, &post, tags, "tags")
+func CreateManyRelated[T, R any](ctx context.Context, m *T, related []R, name ...string) error {
+	create, err := creator[T, R](m, name, "CreateManyRelated")
 	if err != nil {
 		return err
 	}
@@ -151,9 +155,10 @@ func createAll[T any](ctx context.Context, models []T, create func(context.Conte
 // creator returns the function that creates an R through m's relationship.
 // It panics when the relationship doesn't read R models or is belongs_to,
 // and returns an error when m has no ID yet.
-func creator[T, R any](m *T, relation, operation string) (func(context.Context, *R) error, error) {
+func creator[T, R any](m *T, name []string, operation string) (func(context.Context, *R) error, error) {
 	s := writeSchema[T](operation)
-	r := s.relation(relation)
+	r := s.childRelation(reflect.TypeFor[R](), name, "model."+operation)
+	relation := r.name
 	if r.kind == morphTo {
 		panic(fmt.Sprintf("model: %s creates a model whose row refers to the %s, but %s's %s is the %s's own type and key columns: create the parent with model.Create, then set it with model.Associate", operation, s.name, s.name, relation, s.name))
 	}

@@ -339,12 +339,12 @@ posts, err := search.Query[models.Post](terms).
 	Get(r)
 ```
 
-By default, results are ranked by relevance. If your search page lets users override relevance ranking (for example, sorting matching posts newest first or sorting products by price), call `OrderBy`, `OrderByDesc`, `Latest`, or `Oldest`:
+By default, results are ranked by relevance. To sort by a different field, call `OrderBy` or `OrderByDesc`. `Latest()` and `Oldest()` sort by `created_at` unless you pass another column, as in `Latest("published_at")`. Tag the column you use with `search:"sortable"`:
 
 ```go
 posts, err := search.Query[models.Post](terms).
 	WhereEq("published", true).
-	Latest("created_at").
+	Latest().
 	Get(r)
 ```
 

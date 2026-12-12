@@ -34,7 +34,7 @@ func TestModelQueriesCursorPaginateByQualifiedColumns(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 		// Create stamps every post in the same second, so the ID decides.
-		newest := model.Query[Post]().Latest("created_at").Latest("id")
+		newest := model.Query[Post]().Latest().Latest("id")
 
 		first, err := newest.CursorPaginate(ctx, pagination.Page{Size: 2})
 		if err != nil {

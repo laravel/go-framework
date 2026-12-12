@@ -43,7 +43,7 @@ var (
 	})
 	notes = factory.New(func(fake *factory.Faker) Note {
 		return Note{Body: fake.Sentence()}
-	}).For("notable", posts)
+	}).For(posts)
 )
 
 // eachMorph runs test as each does, with tables for videos, notes, and
@@ -87,7 +87,7 @@ func TestForGivesAMorphToRelationshipItsParent(t *testing.T) {
 	eachMorph(t, func(t *testing.T, conn *db.DB, fake *factory.Faker) {
 		ctx := factory.WithFaker(conn.Context(t.Context()), fake)
 
-		made, err := notes.For("notable", videos).CreateMany(ctx, 2)
+		made, err := notes.For(videos).CreateMany(ctx, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +102,7 @@ func TestForGivesAMorphToRelationshipItsParent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		onVideo, err := notes.For("notable", &video).CreateMany(ctx, 2)
+		onVideo, err := notes.For(&video).CreateMany(ctx, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +124,7 @@ func TestForGivesAMorphToRelationshipItsParent(t *testing.T) {
 			t.Errorf("Make gave the note %v, want no parent", loose.Notable)
 		}
 
-		if err := notes.For("notable", video).InsertMany(ctx, 3); err != nil {
+		if err := notes.For(video).InsertMany(ctx, 3); err != nil {
 			t.Fatal(err)
 		}
 		onVideoCount, err := model.Related[Note](&video, "notes").Count(ctx)
@@ -138,7 +138,7 @@ func TestHasCreatesChildrenThroughPolymorphicRelationships(t *testing.T) {
 	eachMorph(t, func(t *testing.T, conn *db.DB, fake *factory.Faker) {
 		ctx := factory.WithFaker(conn.Context(t.Context()), fake)
 
-		made, err := videos.Has("notes", 2, notes).Has("tags", 2, tags).CreateMany(ctx, 2)
+		made, err := videos.Has(2, notes).Has(2, tags).CreateMany(ctx, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestHasCreatesChildrenThroughPolymorphicRelationships(t *testing.T) {
 			t.Errorf("the join rows' types are %v, want video for each of the 4", types)
 		}
 
-		post, err := posts.Has("notes", 1, notes).Create(ctx)
+		post, err := posts.Has(1, notes).Create(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

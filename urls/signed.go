@@ -112,16 +112,7 @@ func (g *Generator) signedRoute(name string, given []any, signed Params) (string
 	if g.Key == "" {
 		return "", crypt.ErrMissingKey
 	}
-	params, err := paramsOf(given)
-	if err == nil {
-		err = reserved(params)
-	}
-	if err != nil {
-		return "", fmt.Errorf("urls: route %q: %w", name, err)
-	}
-	maps.Copy(signed, params)
-
-	link, err := g.route(name, signed)
+	link, err := g.route(name, given, signed)
 	if err != nil {
 		return "", err
 	}

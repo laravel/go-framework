@@ -111,7 +111,9 @@ func Redirect(location string) *Response {
 // RedirectRoute returns a 302 Found redirect [*Response] to the named route,
 // accepting route parameters the same way as [urls.Route]:
 //
-//	return web.RedirectRoute("posts.show", "post", &post)
+//	return web.RedirectRoute("posts.show", &post)
+//
+// You may also name the parameter: web.RedirectRoute("posts.show", "post", &post).
 //
 // If the route name or parameters are invalid, the response renders as a 500
 // Internal Server Error.

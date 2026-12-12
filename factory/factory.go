@@ -25,7 +25,7 @@
 //
 //	var Post = factory.New(func(fake *factory.Faker) models.Post {
 //		return models.Post{Title: fake.Sentence()}
-//	}).For("user", User)
+//	}).For(User)
 //
 // [Factory.Create] and [Factory.CreateMany] insert models with model.Create
 // inside a transaction using ctx, so hooks, events, and timestamps run as they
@@ -46,6 +46,7 @@ import (
 	"slices"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/model"
 )
 
@@ -131,31 +132,38 @@ func (f *Factory[M]) Sequence(state func(fake *Faker, m *M, i int)) *Factory[M] 
 // new parent for each model. To share a parent across models created by nested
 // factories, use [Factory.Recycle]:
 //
-//	factories.Post.For("user", user)
-//	factories.Post.For("user", factories.User.State(factories.Unverified))
+//	factories.Post.For(user)
+//	factories.Post.For(factories.User.State(factories.Unverified))
+//
+// If more than one relationship accepts the parent, name it explicitly:
+//
+//	factories.Post.For(user, "author")
 //
 // For a morph_to relationship, pass a model or factory whose model implements
 // the relationship interface; For sets both the type and ID columns:
 //
-//	factories.Comment.For("commentable", factories.Video)
+//	factories.Comment.For(factories.Video, "commentable")
 //
 // The created model stores a copy of its parent in the relationship field.
 // Calling For again for the same relationship replaces the previous entry. If a
 // state already sets the foreign key directly, For skips creating a parent.
 //
-// For panics if relation is not a belongs_to or morph_to relationship on M, or
+// For panics if it can't identify one compatible parent relationship or
 // if of is neither a factory nor a persisted model with a non-zero ID.
-func (f *Factory[M]) For(relation string, of any) *Factory[M] {
-	model.Associated(new(M), relation)
-
-	p := parent{relation: relation}
+func (f *Factory[M]) For(of any, name ...string) *Factory[M] {
+	var p parent
+	var t reflect.Type
 	if maker, ok := of.(creator); ok {
 		p.factory = maker
+		t = maker.modelType()
 	} else {
 		p.model = modelValue(of, "For")
+		t = p.model.Type()
 	}
+	p.relation = hooks.FactoryRelation(reflect.TypeFor[M](), t, hooks.For, name)
+	model.Associated(new(M), p.relation)
 	g := f.clone()
-	g.parents = append(slices.DeleteFunc(g.parents, func(q parent) bool { return q.relation == relation }), p)
+	g.parents = append(slices.DeleteFunc(g.parents, func(q parent) bool { return q.relation == p.relation }), p)
 
 	return g
 }
@@ -164,7 +172,11 @@ func (f *Factory[M]) For(relation string, of any) *Factory[M] {
 // model using children, through a has_one, has_many, belongs_to_many,
 // morph_one, or morph_many relationship:
 //
-//	user, err := factories.User.Has("posts", 3, factories.Post).Create(ctx)
+//	user, err := factories.User.Has(3, factories.Post).Create(ctx)
+//
+// Pass the relationship name last if more than one matches:
+//
+//	user, err := factories.User.Has(3, factories.Post, "posts").Create(ctx)
 //
 // For has_one and has_many relationships, Has sets each child's foreign key to
 // the parent's primary key before evaluating the child factory's [Factory.For]
@@ -173,40 +185,43 @@ func (f *Factory[M]) For(relation string, of any) *Factory[M] {
 // relationships, Has inserts the join table rows. The created model has its
 // children (and their nested relationships) loaded in the relationship field.
 //
-// Has panics if relation is not a valid relationship from M to R.
-func (f *Factory[M]) Has[R any](relation string, count int, children *Factory[R]) *Factory[M] {
-	_ = model.Relate(new(M), relation, new(R))
-
-	return f.has(relation, count, children, nil)
+// Has panics if it can't identify one writable relationship from M to R.
+func (f *Factory[M]) Has[R any](count int, children *Factory[R], name ...string) *Factory[M] {
+	return f.has(hooks.Has, count, children, nil, name)
 }
 
 // HasOne returns a new [Factory] that creates one related model using child for
 // a has_one or morph_one relationship, as in [Factory.Has] with count 1:
 //
-//	user, err := factories.User.HasOne("profile", factories.Profile).Create(ctx)
+//	user, err := factories.User.HasOne(factories.Profile).Create(ctx)
 //
-// HasOne panics if relation is not a valid relationship from M to R.
-func (f *Factory[M]) HasOne[R any](relation string, child *Factory[R]) *Factory[M] {
-	return f.Has(relation, 1, child)
+// HasOne panics if it can't identify a single relationship. Pass the name
+// last to select one, as in HasOne(factories.Profile, "profile").
+func (f *Factory[M]) HasOne[R any](child *Factory[R], name ...string) *Factory[M] {
+	return f.has(hooks.HasOne, 1, child, nil, name)
 }
 
 // HasWith returns a new [Factory] that creates count related models through a
 // belongs_to_many relationship like [Factory.Has], and populates extra join
 // table columns for the ith child from values(i):
 //
-//	factories.Post.HasWith("tags", 2, factories.Tag, func(i int) db.Values {
+//	factories.Post.HasWith(2, factories.Tag, func(i int) db.Values {
 //		return db.Values{"pinned": i == 0}
 //	})
 //
-// HasWith panics if relation is not a belongs_to_many relationship from M to R.
-func (f *Factory[M]) HasWith[R any](relation string, count int, children *Factory[R], values func(i int) db.Values) *Factory[M] {
-	_ = model.Relate(new(M), relation, new(R))
-	_ = model.AttachWith(context.Background(), new(M), relation, map[any]db.Values{})
-
-	return f.has(relation, count, children, values)
+// HasWith panics if it can't identify a single join-table relationship.
+// Pass the name after values to select one explicitly.
+func (f *Factory[M]) HasWith[R any](count int, children *Factory[R], values func(i int) db.Values, name ...string) *Factory[M] {
+	return f.has(hooks.HasWith, count, children, values, name)
 }
 
-func (f *Factory[M]) has[R any](relation string, count int, children *Factory[R], values func(i int) db.Values) *Factory[M] {
+func (f *Factory[M]) has[R any](method hooks.FactoryMethod, count int, children *Factory[R], values func(i int) db.Values, name []string) *Factory[M] {
+	relation := hooks.FactoryRelation(reflect.TypeFor[M](), reflect.TypeFor[R](), method, name)
+	_ = model.Relate(new(M), new(R), relation)
+	if method == hooks.HasWith {
+		_ = model.AttachWith(context.Background(), new(M), relation, map[any]db.Values{})
+	}
+
 	nested := children.loads()
 	loads := make([]string, len(nested)+1)
 	loads[0] = relation
@@ -219,11 +234,11 @@ func (f *Factory[M]) has[R any](relation string, count int, children *Factory[R]
 		loads: loads,
 		create: func(ctx context.Context, fake *Faker, recycled pool, m *M) error {
 			recycled = recycled.with(children.recycled)
-			relate := func(r *R) error { return model.Relate(m, relation, r) }
+			relate := func(r *R) error { return model.Relate(m, r, relation) }
 			for i := range count {
 				insert := func(ctx context.Context, r *R) error {
 					if values == nil {
-						return model.CreateRelated(ctx, m, relation, r)
+						return model.CreateRelated(ctx, m, r, relation)
 					}
 					return createAttached(ctx, m, relation, r, values(i))
 				}
@@ -457,7 +472,7 @@ func (f *Factory[M]) build(ctx context.Context, fake *Faker, recycled pool, i in
 			return m, err
 		}
 		if parent != nil {
-			model.Associate(&m, p.relation, parent)
+			model.Associate(&m, parent, p.relation)
 		}
 	}
 	for _, callback := range f.making {

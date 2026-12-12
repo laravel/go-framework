@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.laravel.com/internal/queryarg"
 )
 
 // Query builds and executes SQL queries against a table or subquery, started
@@ -455,6 +457,15 @@ func (q *Query) OrWhere(column, operator string, value any) *Query {
 // WhereEq adds an AND equality condition (column = value), as in [Query.Where].
 func (q *Query) WhereEq(column string, value any) *Query { return q.where("and", column, "=", value) }
 
+// WhereEqIf adds [Query.WhereEq] only when condition is true.
+func (q *Query) WhereEqIf(condition bool, column string, value any) *Query {
+	if !condition {
+		return q
+	}
+
+	return q.WhereEq(column, value)
+}
+
 // WhereNe adds an AND inequality condition (column != value), as in [Query.Where].
 func (q *Query) WhereNe(column string, value any) *Query { return q.where("and", column, "!=", value) }
 
@@ -853,6 +864,30 @@ func (q *Query) distinctFrom(column string, value any, negated bool) *Query {
 
 		return Expr{SQL: sql, Args: operand.Args}, nil
 	})
+}
+
+// WhereContains matches a literal substring ignoring case. Unlike [Query.WhereLike],
+// it treats % and _ as ordinary characters.
+func (q *Query) WhereContains(column, text string) *Query {
+	pattern := "%" + queryarg.Literal(text) + "%"
+
+	return q.add("and", func(conn *DB) (Expr, error) {
+		left, err := conn.dialect.column(column)
+		if err != nil {
+			return Expr{}, err
+		}
+
+		return Expr{SQL: "lower(" + left + ") like lower(?) escape ?", Args: []any{pattern, queryarg.Escape}}, nil
+	})
+}
+
+// WhereContainsIf adds [Query.WhereContains] only when condition is true.
+func (q *Query) WhereContainsIf(condition bool, column, text string) *Query {
+	if !condition {
+		return q
+	}
+
+	return q.WhereContains(column, text)
 }
 
 // WhereLike filters rows where column matches a SQL LIKE pattern, where %
@@ -1333,7 +1368,7 @@ func (q *Query) InRandomOrder() *Query {
 // Reorder removes all existing ORDER BY clauses so subsequent [Query.OrderBy]
 // calls replace the sort order:
 //
-//	newest := db.Table("posts").Latest("created_at")
+//	newest := db.Table("posts").Latest()
 //	byTitle := newest.Reorder().OrderBy("title")
 func (q *Query) Reorder() *Query {
 	c := q.clone()
@@ -1369,16 +1404,14 @@ func (q *Query) OrderByRaw(sql string, args ...any) *Query {
 	return q.order(order{sql: fixed(sql, args...)})
 }
 
-// Latest sorts rows by column in descending order so the newest rows appear
-// first.
-func (q *Query) Latest(column string) *Query {
-	return q.OrderByDesc(column)
+// Latest sorts rows newest first by created_at or by one specified column.
+func (q *Query) Latest(column ...string) *Query {
+	return q.OrderByDesc(queryarg.Timestamp("db.Latest", column))
 }
 
-// Oldest sorts rows by column in ascending order so the oldest rows appear
-// first.
-func (q *Query) Oldest(column string) *Query {
-	return q.OrderBy(column)
+// Oldest sorts rows oldest first by created_at or by one specified column.
+func (q *Query) Oldest(column ...string) *Query {
+	return q.OrderBy(queryarg.Timestamp("db.Oldest", column))
 }
 
 func (q *Query) order(o order) *Query {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/queryarg"
 )
 
 // Builder constructs and executes queries that return models of type T. Like
@@ -134,6 +135,15 @@ func (b *Builder[T]) OrWhere(column, operator string, value any) *Builder[T] {
 // WhereEq adds an AND equality condition (column = value), as in [Builder.Where].
 func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
 	return b.Where(column, "=", value)
+}
+
+// WhereEqIf adds [Builder.WhereEq] only when condition is true.
+func (b *Builder[T]) WhereEqIf(condition bool, column string, value any) *Builder[T] {
+	if !condition {
+		return b
+	}
+
+	return b.WhereEq(column, value)
 }
 
 // WhereNe adds an AND inequality condition (column != value), as in [Builder.Where].
@@ -449,14 +459,14 @@ func (b *Builder[T]) OrderByRaw(sql string, args ...any) *Builder[T] {
 	return b.with(b.query.OrderByRaw(sql, args...))
 }
 
-// Latest sorts models by column in descending order (newest first).
-func (b *Builder[T]) Latest(column string) *Builder[T] {
-	return b.OrderByDesc(column)
+// Latest sorts models newest first by created_at or by one specified column.
+func (b *Builder[T]) Latest(column ...string) *Builder[T] {
+	return b.OrderByDesc(queryarg.Timestamp("model.Latest", column))
 }
 
-// Oldest sorts models by column in ascending order (oldest first).
-func (b *Builder[T]) Oldest(column string) *Builder[T] {
-	return b.OrderBy(column)
+// Oldest sorts models oldest first by created_at or by one specified column.
+func (b *Builder[T]) Oldest(column ...string) *Builder[T] {
+	return b.OrderBy(queryarg.Timestamp("model.Oldest", column))
 }
 
 // Limit restricts the query to at most n models.

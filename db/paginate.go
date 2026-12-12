@@ -70,7 +70,7 @@ func (q *Query) SimplePaginateFunc[T any](ctx context.Context, page pagination.P
 // backward cursor) scanned into T. Each page encodes cursors for its first and
 // last rows from the values of the query's ordered columns:
 //
-//	posts, err := db.Table("posts").Latest("created_at").Latest("id").CursorPaginate[Post](ctx, r.Page(15))
+//	posts, err := db.Table("posts").Latest().Latest("id").CursorPaginate[Post](ctx, r.Page(15))
 //
 // Because cursor pagination filters by column values rather than skipping rows
 // with an offset, deep pages remain fast and concurrent inserts do not cause

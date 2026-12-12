@@ -9,6 +9,55 @@ When upgrading across multiple versions, apply each version section between your
 <a name="unreleased"></a>
 ## Unreleased
 
+### Renamed relationship methods and functions
+
+The [relationship methods](model-relationships.md#filtering-by-related-models) that accept a query callback now end in `Where`. Rename these calls without changing their arguments. The callback still accepts the same builder, so you can keep any ordering and limits on eager loads.
+
+| Previous name | New name |
+| --- | --- |
+| `WithQuery` | `WithWhere` |
+| `WithCountQuery` | `WithCountWhere` |
+| `model.LoadQuery` | `model.LoadWhere` |
+| `model.LoadManyQuery` | `model.LoadManyWhere` |
+| `WhereHas` | `HasWhere` |
+| `OrWhereHas` | `OrHasWhere` |
+| `WhereDoesntHave` | `DoesntHaveWhere` |
+| `OrWhereDoesntHave` | `OrDoesntHaveWhere` |
+| `WhereHasCount` | `HasCountWhere` |
+
+Leave `WithQuery` on redirect responses and `WhereDoesntHaveRelation` on model queries unchanged.
+
+If you already chain `Has("posts").With("posts")`, you may replace both calls with `WithRequired("posts")`. When both queries use the same filter, `HasWhere("posts", published).WithWhere("posts", published)` becomes [`WithRequiredWhere("posts", published)`](model-relationships.md#constraining-eager-loads).
+
+### Move relationship names to the end
+
+Move the relationship name to the last argument in these [model](model-relationships.md#creating-related-models) and [factory](factories.md#factory-relationships) calls. If exactly one compatible relationship matches the model type, you may omit the name. If several match, Laravel panics and lists the choices.
+
+| Previous call | Explicit name | Inferred name |
+| --- | --- | --- |
+| `model.CreateRelated(r, &post, "comments", &comment)` | `model.CreateRelated(r, &post, &comment, "comments")` | `model.CreateRelated(r, &post, &comment)` |
+| `model.CreateManyRelated(r, &post, "comments", comments)` | `model.CreateManyRelated(r, &post, comments, "comments")` | `model.CreateManyRelated(r, &post, comments)` |
+| `model.Relate(&post, "comments", &comment)` | `model.Relate(&post, &comment, "comments")` | `model.Relate(&post, &comment)` |
+| `model.Associate(&post, "user", &user)` | `model.Associate(&post, &user, "user")` | `model.Associate(&post, &user)` |
+| `WhereBelongsTo("user", &user)` | `WhereBelongsTo(&user, "user")` | `WhereBelongsTo(&user)` |
+| `OrWhereBelongsTo("user", &user)` | `OrWhereBelongsTo(&user, "user")` | `OrWhereBelongsTo(&user)` |
+| `For("user", user)` | `For(user, "user")` | `For(user)` |
+| `Has("posts", 3, posts)` | `Has(3, posts, "posts")` | `Has(3, posts)` |
+| `HasOne("profile", profiles)` | `HasOne(profiles, "profile")` | `HasOne(profiles)` |
+| `HasWith("tags", 2, tags, pinned)` | `HasWith(2, tags, pinned, "tags")` | `HasWith(2, tags, pinned)` |
+
+In interfaces and explicit function types, move the name to the end and change its type from `string` to `...string`. Keep the name first in `Attach`, `AttachWith`, and the query builder's `Has("posts")`.
+
+### Optional column, relationship, and route parameter names
+
+Existing calls to `Latest`, `Oldest`, and `FromRoute` still work. If you declare these methods in an interface or store them in a variable with an explicit function type, change the final `string` parameter to `...string`. The same applies to `model.FromRoute` and `model.Related`.
+
+If `User` has only one relationship to `Post`, you may shorten `model.Related[Post](&user, "posts")` to [`model.Related[Post](&user)`](model-relationships.md#querying-related-models). If several relationships match, keep the name.
+
+### Renamed validation method
+
+Replace `r.ValidateInInto(bag, &form, rules...)` with `r.ValidateIntoBag(bag, &form, rules...)`. The arguments and behavior are unchanged.
+
 <a name="unreleased-behavioral-changes"></a>
 ### Behavioral changes and optional cleanups
 

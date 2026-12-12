@@ -64,11 +64,22 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 	return b.withLoading(loading{loads: loads})
 }
 
-// WithQuery eager-loads relation with additional query clauses applied to the
+// WithRequired keeps models that have at least one related record and loads the relationship.
+func (b *Builder[T]) WithRequired(relation string) *Builder[T] {
+	return b.Has(relation).With(relation)
+}
+
+// WithRequiredWhere keeps models with at least one match and loads only matching records.
+// Use a repeatable scope since [Builder.HasWhere] and [Builder.WithWhere] run it separately.
+func (b *Builder[T]) WithRequiredWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.HasWhere(relation, query).WithWhere(relation, query)
+}
+
+// WithWhere eager-loads relation with additional query clauses applied to the
 // related models, such as loading each user's three newest posts:
 //
 //	users, err := model.Query[User]().
-//		WithQuery("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//		WithWhere("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.With("comments").Latest("id").Limit(3)
 //		}).
 //		Get(ctx)
@@ -78,8 +89,8 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 // dotted path, query constrains the final segment. For a morph_to
 // relationship, set R to one of the concrete models implementing the
 // relationship interface; query applies only to rows of type R.
-func (b *Builder[T]) WithQuery[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	checkRelated[R](b.schema, relation, "WithQuery")
+func (b *Builder[T]) WithWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	checkRelated[R](b.schema, relation, "WithWhere")
 
 	return b.withLoading(loading{loads: []load{{relation, constrain(query), reflect.TypeFor[R]()}}})
 }
@@ -109,20 +120,20 @@ func LoadMany[T any](ctx context.Context, models []T, relations ...string) error
 	return query[T]().With(relations...).loadAll(ctx, models)
 }
 
-// LoadQuery eager-loads relation onto an already-loaded model with additional
-// clauses, as described by [Builder.WithQuery]:
+// LoadWhere eager-loads relation onto an already-loaded model with additional
+// clauses, as described by [Builder.WithWhere]:
 //
-//	err := model.LoadQuery(ctx, &user, "posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//	err := model.LoadWhere(ctx, &user, "posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //		return q.Latest("id").Limit(5)
 //	})
-func LoadQuery[T, R any](ctx context.Context, m *T, relation string, clauses func(*Builder[R]) *Builder[R]) error {
-	return query[T]().WithQuery(relation, clauses).load(ctx, values(m))
+func LoadWhere[T, R any](ctx context.Context, m *T, relation string, clauses func(*Builder[R]) *Builder[R]) error {
+	return query[T]().WithWhere(relation, clauses).load(ctx, values(m))
 }
 
-// LoadManyQuery eager-loads relation onto every model in models with
+// LoadManyWhere eager-loads relation onto every model in models with
 // additional clauses using a single query, applying Limit per parent model.
-func LoadManyQuery[T, R any](ctx context.Context, models []T, relation string, clauses func(*Builder[R]) *Builder[R]) error {
-	return query[T]().WithQuery(relation, clauses).loadAll(ctx, models)
+func LoadManyWhere[T, R any](ctx context.Context, models []T, relation string, clauses func(*Builder[R]) *Builder[R]) error {
+	return query[T]().WithWhere(relation, clauses).loadAll(ctx, models)
 }
 
 // LoadMissing loads only relationships that m doesn't already hold:

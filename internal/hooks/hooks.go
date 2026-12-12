@@ -31,3 +31,17 @@ var ModelScope func(t reflect.Type, name string) (func(q *db.Query) *db.Query, e
 // of t, such as SearchIndexed, so the method's eager loads apply. It returns
 // a []t. Package model sets it.
 var ModelRows func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error)
+
+// FactoryMethod identifies the relationships a factory can create.
+type FactoryMethod string
+
+const (
+	For     FactoryMethod = "For"
+	Has     FactoryMethod = "Has"
+	HasOne  FactoryMethod = "HasOne"
+	HasWith FactoryMethod = "HasWith"
+)
+
+// FactoryRelation returns the relationship name a factory needs to load
+// after creating its models. Package model sets it.
+var FactoryRelation func(owner, related reflect.Type, method FactoryMethod, name []string) string

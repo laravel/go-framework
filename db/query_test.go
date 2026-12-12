@@ -785,11 +785,16 @@ func TestHavingFiltersGroupsByAggregates(t *testing.T) {
 func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		posts := db.Table("dbtest_posts").On(conn)
+		feed := db.TableSub(posts.Select("title").SelectRaw("-votes as created_at"), "feed").On(conn)
 		cases := []struct {
 			name  string
 			query *db.Query
 			want  []string
 		}{
+			{"latest", feed.Latest(), []string{"Hello", "Popular", "Draft"}},
+			{"oldest", feed.Oldest(), []string{"Draft", "Popular", "Hello"}},
+			{"latest by votes", posts.Latest("votes"), []string{"Draft", "Popular", "Hello"}},
+			{"oldest by votes", posts.Oldest("votes"), []string{"Hello", "Popular", "Draft"}},
 			{"in order of", posts.InOrderOf("title", "Draft", "Hello").OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
 			{"in order of nothing", posts.InOrderOf("title").OrderByDesc("id"), []string{"Draft", "Popular", "Hello"}},
 			{"in order of null", posts.InOrderOf("published_at", nil).OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
@@ -869,6 +874,30 @@ func TestRelativeDatesCompareWithNowWhenTheQueryRuns(t *testing.T) {
 		}
 		if bound, ok := args[1].(time.Time); !ok || bound.Before(now) || bound.Location() != time.UTC {
 			t.Errorf("ToSQL bound %#v for now, want the time in UTC when it ran", args[1])
+		}
+	})
+}
+
+func TestOptionalFiltersAndLiteralSubstrings(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		posts := db.Table("dbtest_posts").On(conn).OrderBy("id")
+		user, err := db.Table("dbtest_users").On(conn).Value[int64](t.Context(), "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range []string{`Save 50%_\today`, `Save 500A\today`, `Save 50%x\today`} {
+			insert(t, conn, "dbtest_posts", db.Values{"user_id": user, "title": title})
+		}
+		matches := posts.WhereContainsIf(true, "title", `VE 50%_\T`).WhereEqIf(false, "votes", 99)
+		if got := titles(t, matches); !slices.Equal(got, []string{`Save 50%_\today`}) {
+			t.Errorf("literal substring matched %v", got)
+		}
+		if got := titles(t, posts.WhereEqIf(true, "votes", 0)); !slices.Equal(got, []string{`Save 50%_\today`, `Save 500A\today`, `Save 50%x\today`}) {
+			t.Errorf("zero votes matched %v", got)
+		}
+		all := posts.WhereEqIf(false, "votes", 0).WhereContainsIf(false, "title", "Save")
+		if got := titles(t, all); len(got) != 6 {
+			t.Errorf("omitted filters matched %v", got)
 		}
 	})
 }

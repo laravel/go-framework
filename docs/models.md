@@ -579,12 +579,13 @@ func By(userID int64) func(*model.Builder[Post]) *model.Builder[Post] {
 }
 ```
 
-To apply a clause conditionally based on runtime input, use `When`:
+Use [`WhereContainsIf`](queries.md#conditional-clauses) to search titles only when the visitor enters a search term. Laravel treats `%` and `_` as ordinary characters. To apply several clauses together, use `When`:
 
 ```go
 posts, err := model.Query[models.Post]().
-	When(search != "", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.WhereLike("title", "%"+search+"%", false)
+	WhereContainsIf(search != "", "title", search).
+	When(publishedOnly, func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
+		return q.WhereNotNull("published_at").Latest("published_at")
 	}).
 	Get(r)
 ```
@@ -631,10 +632,10 @@ posts, err := model.Query[models.Post]().
 	Get(r)
 ```
 
-`Latest` and `Oldest` sort by a timestamp column in descending or ascending order:
+`Latest()` and `Oldest()` sort by `created_at`, newest or oldest first. To sort by another column, pass its name, as in `Latest("published_at")`:
 
 ```go
-posts, err := model.Query[models.Post]().Latest("created_at").Limit(10).Get(r)
+posts, err := model.Query[models.Post]().Latest().Limit(10).Get(r)
 ```
 
 To order models by a value from another table (for example, sorting users by their most recent login), pass a scalar [`db.Table`](queries.md) subquery to `OrderBySub` or `OrderBySubDesc`:
@@ -712,7 +713,7 @@ Changing a field such as `Name` doesn't affect the comparison. `model.Is` return
 <a name="finding-a-model-from-a-route"></a>
 ## Finding a model from a route
 
-For routes that reference a model by key (like `/posts/{post}`), `model.FromRoute` parses the route parameter and loads the matching record:
+`model.FromRoute` uses the snake-case name of the model type as the route parameter. For example, `BlogPost` reads `{blog_post}`. Here's how to load a `Post` from `/posts/{post}`:
 
 ```go
 // routes/web.go
@@ -721,7 +722,7 @@ route.Get("/posts/{post}", posts.Show).Name("posts.show")
 
 ```go
 func Show(r *web.Request) *web.Response {
-	post, err := model.FromRoute[models.Post](r, "post")
+	post, err := model.FromRoute[models.Post](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -729,6 +730,8 @@ func Show(r *web.Request) *web.Response {
 	return inertia.Render("Posts/Show", inertia.Props{"post": post})
 }
 ```
+
+If the parameter has another name, pass it explicitly, as in `model.FromRoute[models.Post](r, "article")` for `/articles/{article}`.
 
 `FromRoute` parses the parameter into the type of the model's `ID` field and returns `*db.NotFoundError` (a `404` response) when parsing fails or no row matches. When you already have a typed key (like `post.UserID`), call `model.Find` directly:
 
@@ -749,7 +752,7 @@ func (Post) RouteKeyName() string { return "slug" }
 URL generation respects `RouteKeyName` automatically when you pass the model:
 
 ```go
-return web.RedirectRoute("posts.show", "post", &post) // /posts/hello-world
+return web.RedirectRoute("posts.show", &post) // /posts/hello-world
 ```
 
 To bind by another column on a single route while keeping `id` elsewhere, name the column after a colon in the route path:
@@ -774,12 +777,12 @@ For nested routes such as `/users/{user}/posts/{post}`, resolve the child throug
 
 ```go
 func Show(r *web.Request) *web.Response {
-	user, err := model.FromRoute[models.User](r, "user")
+	user, err := model.FromRoute[models.User](r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
+	post, err := model.Related[models.Post](&user).FromRoute(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -787,6 +790,8 @@ func Show(r *web.Request) *web.Response {
 	return inertia.Render("Posts/Show", inertia.Props{"user": user, "post": post})
 }
 ```
+
+If `User` has more than one relationship to `Post`, pass the relationship name to `Related`. You may also name the route parameter explicitly. For example, `model.Related[models.Post](&user, "published_posts").FromRoute(r, "article")` looks up `{article}` among the user's published posts.
 
 This works across `belongs_to_many` relationships too (for example, `/teams/{team}/members/{user}`), matching only members of that team.
 
@@ -801,7 +806,7 @@ if err := model.Create(r, &post); err != nil {
 	return web.Fail(err)
 }
 
-return web.RedirectRoute("posts.show", "post", &post)
+return web.RedirectRoute("posts.show", &post)
 ```
 
 When an insert violates a unique constraint (like a duplicate email address), `db.IsUniqueViolation(err)` returns `true` so you can return a friendly validation error instead of failing the request.
@@ -846,7 +851,7 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return web.RedirectRoute("posts.show", "post", &post)
+	return web.RedirectRoute("posts.show", &post)
 }
 ```
 
@@ -979,7 +984,7 @@ import (
 )
 
 func Update(r *web.Request) *web.Response {
-	post, err := model.FromRoute[models.Post](r, "post")
+	post, err := model.FromRoute[models.Post](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -993,7 +998,7 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return web.RedirectRoute("posts.show", "post", &post)
+	return web.RedirectRoute("posts.show", &post)
 }
 ```
 
@@ -1142,7 +1147,7 @@ To delete a model instance, pass it to `model.Delete`. If the row has already be
 
 ```go
 func Destroy(r *web.Request) *web.Response {
-	post, err := model.FromRoute[models.Post](r, "post")
+	post, err := model.FromRoute[models.Post](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -1174,7 +1179,7 @@ Every function in the `model` package executes against the database connection c
 
 ```go
 func Vote(r *web.Request) *web.Response {
-	post, err := model.FromRoute[models.Post](r, "post")
+	post, err := model.FromRoute[models.Post](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -1230,7 +1235,7 @@ type PublicProfile struct {
 }
 
 func Show(r *web.Request) *web.Response {
-	user, err := model.FromRoute[models.User](r, "user")
+	user, err := model.FromRoute[models.User](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -1413,7 +1418,7 @@ In your tests, seed records with [factories](factories.md), exercise your routes
 func TestUsersCanDeleteTheirPosts(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
-	post := client.Create(factories.Post.For("user", user))
+	post := client.Create(factories.Post.For(user))
 
 	client.ActingAs(&user).Delete(fmt.Sprintf("/posts/%d", post.ID)).AssertRedirect("/posts")
 

@@ -332,7 +332,7 @@ func (s *schema) path(name string) ([]string, *relation) {
 	for i, segment := range segments {
 		r = s.relation(segment)
 		if r.kind == morphTo && i < len(segments)-1 {
-			panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, so %q can't load past it: load each model's relationships with WithQuery(%q, func(q *model.Builder[M]) *model.Builder[M] { return q.With(...) })", s.name, segment, name, strings.Join(segments[:i+1], ".")))
+			panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, so %q can't load past it: load each model's relationships with WithWhere(%q, func(q *model.Builder[M]) *model.Builder[M] { return q.With(...) })", s.name, segment, name, strings.Join(segments[:i+1], ".")))
 		}
 		if r.kind != morphTo {
 			s = schemaFor(r.related)
@@ -700,7 +700,7 @@ func keyString(value any) string {
 
 // has adds a condition to q, a query of s's table, that keeps the rows that
 // have a related row on the relationship path, or with exists false, the
-// rows that have none. query adds WhereHas's clauses to the last
+// rows that have none. query adds HasWhere's clauses to the last
 // relationship's rows, which are of the model of, through a morph_to
 // relationship.
 func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, of reflect.Type) *db.Query {
@@ -767,62 +767,62 @@ func (b *Builder[T]) OrDoesntHave(relation string) *Builder[T] {
 	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.DoesntHave(relation) })
 }
 
-// WhereHas keeps models that have at least one related model matching query's
+// HasWhere keeps models that have at least one related model matching query's
 // clauses:
 //
 //	popular, err := model.Query[User]().
-//		WhereHas("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//		HasWhere("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
 //
 // R must match the relationship's model type (or for a dotted path, the final
 // segment's model type). For a morph_to relationship, set R to one of the
-// concrete models implementing the relationship interface; WhereHas keeps only
+// concrete models implementing the relationship interface; HasWhere keeps only
 // models pointing to a matching row of type R.
-func (b *Builder[T]) WhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+func (b *Builder[T]) HasWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereHas")
+	checkRelated[R](b.schema, relation, "HasWhere")
 
 	return b.with(b.schema.has(b.query, path, true, constrain(query), reflect.TypeFor[R]()))
 }
 
-// OrWhereHas adds a [Builder.WhereHas] condition joined to preceding
+// OrHasWhere adds a [Builder.HasWhere] condition joined to preceding
 // conditions with OR:
 //
 //	users, err := model.Query[User]().
 //		WhereLike("email", "%@laravel.com", false).
-//		OrWhereHas("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//		OrHasWhere("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
-func (b *Builder[T]) OrWhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereHas(relation, query) })
+func (b *Builder[T]) OrHasWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.HasWhere(relation, query) })
 }
 
-// WhereDoesntHave keeps models that have no related model matching query's
+// DoesntHaveWhere keeps models that have no related model matching query's
 // clauses, including models with no related models at all:
 //
 //	unrecognized, err := model.Query[User]().
-//		WhereDoesntHave("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//		DoesntHaveWhere("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
-func (b *Builder[T]) WhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+func (b *Builder[T]) DoesntHaveWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereDoesntHave")
+	checkRelated[R](b.schema, relation, "DoesntHaveWhere")
 
 	return b.with(b.schema.has(b.query, path, false, constrain(query), reflect.TypeFor[R]()))
 }
 
-// OrWhereDoesntHave adds a [Builder.WhereDoesntHave] condition joined to
+// OrDoesntHaveWhere adds a [Builder.DoesntHaveWhere] condition joined to
 // preceding conditions with OR.
-func (b *Builder[T]) OrWhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereDoesntHave(relation, query) })
+func (b *Builder[T]) OrDoesntHaveWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.DoesntHaveWhere(relation, query) })
 }
 
 // WhereRelation keeps models that have at least one related model on relation
-// where column satisfies operator against value, avoiding a [Builder.WhereHas]
+// where column satisfies operator against value, avoiding a [Builder.HasWhere]
 // callback for single-condition filters:
 //
 //	popular, err := model.Query[User]().WhereRelation("posts", "votes", ">", 100).Get(ctx)
@@ -899,7 +899,7 @@ func (b *Builder[T]) OrWhereDoesntHaveRelationEq(relation, column string, value 
 func (b *Builder[T]) whereRelation(relation, column, operator string, value any, exists bool) *Builder[T] {
 	path, last := b.schema.path(relation)
 	if last.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which can point to different tables: filter it with WhereHas[Model](%q, ...)", b.schema.name, last.name, relation))
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which can point to different tables: filter it with HasWhere[Model](%q, ...)", b.schema.name, last.name, relation))
 	}
 	related := schemaFor(last.related)
 	filter := func(q *db.Query) (*db.Query, loading) {
@@ -928,17 +928,17 @@ func (b *Builder[T]) HasCount(relation, operator string, count int) *Builder[T] 
 	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, nil))
 }
 
-// WhereHasCount keeps models whose count of related rows matching query
+// HasCountWhere keeps models whose count of related rows matching query
 // satisfies operator against count, as described by [Builder.HasCount]:
 //
 //	popular, err := model.Query[User]().
-//		WhereHasCount("posts", ">=", 3, func(q *model.Builder[Post]) *model.Builder[Post] {
+//		HasCountWhere("posts", ">=", 3, func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
-func (b *Builder[T]) WhereHasCount[R any](relation, operator string, count int, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+func (b *Builder[T]) HasCountWhere[R any](relation, operator string, count int, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereHasCount")
+	checkRelated[R](b.schema, relation, "HasCountWhere")
 
 	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, constrain(query)))
 }
@@ -1056,10 +1056,13 @@ func compareCount(n int, operator string, count int) bool {
 	return n >= count
 }
 
-// Related returns a [Builder] scoped to m's related models of type R on
-// relation:
+// Related returns a [Builder] scoped to m's related models of type R:
 //
-//	comments, err := model.Related[Comment](&post, "comments").Latest("id").Get(ctx)
+//	comments, err := model.Related[Comment](&post).Latest("id").Get(ctx)
+//
+// If more than one relationship holds R, pass its name explicitly:
+//
+//	editor, err := model.Related[User](&post, "editor").First(ctx)
 //
 // Any additional clauses chain onto the relationship filter with AND, so wrap
 // OR conditions in [Builder.WhereGroup]:
@@ -1068,16 +1071,19 @@ func compareCount(n int, operator string, count int) bool {
 //		return q.Where("approved", "=", true).OrWhere("user_id", "=", user.ID)
 //	})
 //
-// Related panics if relation is a morph_to relationship (use [Load] or
-// [FindMorph] instead) or does not hold type R.
-func Related[R, T any](m *T, relation string) *Builder[R] {
+// Related panics if it can't identify a single relationship, if the named
+// relationship doesn't hold R, or if it's a morph_to relationship (use
+// [Load] or [FindMorph] instead).
+func Related[R, T any](m *T, name ...string) *Builder[R] {
 	s := schemaOf[T]()
-	r := s.relation(relation)
-	if r.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, relation))
-	}
-	checkRelated[R](s, relation, "Related")
 	related := schemaOf[R]()
+	r := s.relationFor(related.typ, name, "model.Related", func(r *relation) bool {
+		return (related.join == nil || r.kind.joined()) && r.holds(related.model)
+	})
+	if r.kind == morphTo {
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, r.name))
+	}
+	checkRelated[R](s, r.name, "Related")
 	k := r.keys(s, related)
 
 	value, ok := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
@@ -1088,4 +1094,54 @@ func Related[R, T any](m *T, relation string) *Builder[R] {
 	q := r.rows(s, related, []any{value}).Select(r.columns(s, related)...).Where(k.remote, "=", value)
 
 	return &Builder[R]{schema: related, query: q}
+}
+
+// relationFor leaves explicit names to the caller's usual checks. When the
+// name is omitted, only relationships the operation can use compete.
+func (s *schema) relationFor(t reflect.Type, name []string, method string, matchesType func(*relation) bool) *relation {
+	if len(name) == 1 {
+		return s.relation(name[0])
+	}
+	if len(name) > 1 {
+		panic(fmt.Sprintf("model: pass at most one relationship name to %s", method))
+	}
+
+	var matches []string
+	for _, r := range s.relations {
+		if matchesType(r) {
+			matches = append(matches, r.name)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		panic(fmt.Sprintf("model: %s has no relationship that %s can use for %s", s.name, method, t))
+	case 1:
+		return s.relation(matches[0])
+	default:
+		panic(fmt.Sprintf("model: %s has multiple relationships for %s: pass one of %s to %s", s.name, t, strings.Join(matches, ", "), method))
+	}
+}
+
+func (r *relation) holds(t reflect.Type) bool {
+	if r.kind.joined() {
+		return schemaFor(r.related).model == t
+	}
+	return r.related == t
+}
+
+func (r *relation) acceptsParent(t reflect.Type) bool {
+	return (r.kind == belongsTo && r.related == t) || (r.kind == morphTo && reflect.PointerTo(t).Implements(r.related))
+}
+
+func (s *schema) parentRelation(t reflect.Type, name []string, method string) *relation {
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.acceptsParent(t)
+	})
+}
+
+func (s *schema) childRelation(t reflect.Type, name []string, method string) *relation {
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.kind != belongsTo && r.kind != morphTo && !r.kind.isThrough() && r.holds(t)
+	})
 }

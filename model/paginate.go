@@ -27,7 +27,7 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 // [*pagination.CursorPaginator]. If the query has no explicit ordering, it
 // orders by primary key:
 //
-//	posts, err := model.Query[Post]().Latest("created_at").Latest("id").CursorPaginate(r, r.Page(15))
+//	posts, err := model.Query[Post]().Latest().Latest("id").CursorPaginate(r, r.Page(15))
 func (b *Builder[T]) CursorPaginate(ctx context.Context, page pagination.Page) (*pagination.CursorPaginator[T], error) {
 	return b.query.CursorPaginateFunc(b.context(ctx), page, b.page)
 }
