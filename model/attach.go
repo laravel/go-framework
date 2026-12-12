@@ -19,7 +19,7 @@ import (
 //	err := model.Attach(ctx, &post, "tags", tag)
 //
 // Passing a key that is already attached inserts a duplicate row (or fails on
-// a unique index). Use [SyncWithoutDetaching] to add only missing keys or
+// a unique index). Use [AttachMissing] to add only missing keys or
 // [Sync] to replace the full list. If the relationship's join-row struct declares
 // CreatedAt or UpdatedAt fields, Attach sets them automatically.
 //
@@ -99,14 +99,13 @@ func Detach[T, K any](ctx context.Context, m *T, relation string, keys ...K) (in
 	return rows.WhereIn(join.relatedColumn, resolved).Delete(ctx)
 }
 
-// Changes reports which related keys a sync or [Toggle] attached, detached,
-// or updated.
+// Changes reports the keys or models attached, detached, or updated.
 type Changes[K any] struct {
-	// Attached holds the keys for which new join rows were inserted.
+	// Attached holds the inputs that gained a join row.
 	Attached []K `json:"attached"`
 	// Detached holds the keys whose existing join rows were deleted.
 	Detached []K `json:"detached"`
-	// Updated holds the keys whose existing join rows had columns updated.
+	// Updated holds the inputs whose existing join rows had columns updated.
 	Updated []K `json:"updated"`
 }
 
@@ -121,14 +120,6 @@ func Sync[T, K any](ctx context.Context, m *T, relation string, keys []K) (Chang
 	return relink(ctx, m, relation, "Sync", syncing(keys, nil, true), nil)
 }
 
-// SyncWithoutDetaching attaches missing keys in a transaction, keeping all
-// existing links. Only newly attached keys appear in the returned changes.
-//
-//	changes, err := model.SyncWithoutDetaching(ctx, &post, "tags", form.TagIDs)
-func SyncWithoutDetaching[T, K any](ctx context.Context, m *T, relation string, keys []K) (Changes[K], error) {
-	return relink(ctx, m, relation, "SyncWithoutDetaching", syncing(keys, nil, false), nil)
-}
-
 // SyncWith reconciles m's join-table relationship like [Sync] while writing
 // the extra join table columns in links on both newly attached rows and
 // existing rows that remain linked:
@@ -138,23 +129,82 @@ func SyncWithoutDetaching[T, K any](ctx context.Context, m *T, relation string, 
 //		member.ID: {"level": "member"},
 //	})
 func SyncWith[T any, K comparable](ctx context.Context, m *T, relation string, links map[K]db.Values) (Changes[K], error) {
-	return syncWith(ctx, m, relation, "SyncWith", links, true)
-}
-
-// SyncWithoutDetachingWith writes join table columns like [SyncWith] but
-// leaves links omitted from the map untouched.
-//
-//	changes, err := model.SyncWithoutDetachingWith(ctx, &user, "roles", map[int64]db.Values{
-//		editor.ID: {"level": "member"},
-//	})
-func SyncWithoutDetachingWith[T any, K comparable](ctx context.Context, m *T, relation string, links map[K]db.Values) (Changes[K], error) {
-	return syncWith(ctx, m, relation, "SyncWithoutDetachingWith", links, false)
-}
-
-func syncWith[T any, K comparable](ctx context.Context, m *T, relation, operation string, links map[K]db.Values, detachMissing bool) (Changes[K], error) {
 	values := func(key K) db.Values { return resolveValues(links[key]) }
 
-	return relink(ctx, m, relation, operation, syncing(sortedKeys(links), values, detachMissing), values)
+	return relink(ctx, m, relation, "SyncWith", syncing(sortedKeys(links), values, true), values)
+}
+
+// AttachMissing accepts primary keys or persisted models like [Attach], but
+// inserts only missing links. Attached holds the keys or models it added.
+//
+//	changes, err := model.AttachMissing(ctx, &post, "tags", rust, release)
+func AttachMissing[T, K any](ctx context.Context, m *T, relation string, keys ...K) (Changes[K], error) {
+	return attachMissing(ctx, m, relation, "AttachMissing", keys, nil)
+}
+
+// AttachMissingWith attaches missing links and writes the supplied columns
+// on both new and existing join rows. Links omitted from the map stay intact.
+// Use model pointers as map keys when the model contains a slice or map.
+// Two entries for the same model ID return an error.
+//
+//	changes, err := model.AttachMissingWith(ctx, &user, "roles", map[*Role]db.Values{
+//		&editor: {"level": "member"},
+//	})
+func AttachMissingWith[T any, K comparable](ctx context.Context, m *T, relation string, links map[K]db.Values) (Changes[K], error) {
+	return attachMissing(ctx, m, relation, "AttachMissingWith", slices.Collect(maps.Keys(links)), func(key K) db.Values {
+		return resolveValues(links[key])
+	})
+}
+
+func attachMissing[T, K any](ctx context.Context, m *T, relation, operation string, keys []K, values func(K) db.Values) (Changes[K], error) {
+	j, err := joinOf(m, relation, operation)
+	if err != nil || len(keys) == 0 {
+		return noChanges[K](), err
+	}
+
+	t := reflect.TypeFor[K]()
+	if t.Kind() != reflect.Interface && t != j.related.model && t != reflect.PointerTo(j.related.model) {
+		if values != nil {
+			sortKeys(keys)
+		}
+		return j.relink(ctx, syncing(keys, values, false), values)
+	}
+
+	// Match by primary key, but report the caller's original models.
+	ids := make([]any, 0, len(keys))
+	models := make(map[string]K, len(keys))
+	for _, key := range keys {
+		id, err := j.resolveKey(key, operation)
+		if err != nil {
+			return noChanges[K](), err
+		}
+		k := keyString(id)
+		if _, exists := models[k]; exists {
+			if values != nil {
+				return noChanges[K](), fmt.Errorf("model: %s received multiple join rows for %s ID %s", operation, j.related.name, k)
+			}
+			continue
+		}
+		models[k] = key
+		ids = append(ids, id)
+	}
+
+	var columns func(any) db.Values
+	if values != nil {
+		sortKeys(ids)
+		columns = func(id any) db.Values { return values(models[keyString(id)]) }
+	}
+
+	changed, err := j.relink(ctx, syncing(ids, columns, false), columns)
+	result := noChanges[K]()
+	for _, id := range changed.Attached {
+		result.Attached = append(result.Attached, models[keyString(id)])
+	}
+	for _, id := range changed.Updated {
+		result.Updated = append(result.Updated, models[keyString(id)])
+	}
+
+	return result, err
 }
 
 func syncing[K any](keys []K, values func(K) db.Values, detachMissing bool) func(linked []K) Changes[K] {
@@ -236,28 +286,32 @@ func relink[T, K any](ctx context.Context, m *T, relation, operation string, cha
 		return noChanges[K](), err
 	}
 
+	return join.relink(ctx, change, values)
+}
+
+func (j join) relink[K any](ctx context.Context, change func(linked []K) Changes[K], values func(K) db.Values) (Changes[K], error) {
 	var changes Changes[K]
-	err = db.Transaction(ctx, func(ctx context.Context) error {
-		rows, err := join.held(ctx)
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		rows, err := j.held(ctx)
 		if err != nil {
 			return err
 		}
-		linked, err := rows.OrderBy(join.relatedColumn).Pluck[K](ctx, join.relatedColumn)
+		linked, err := rows.OrderBy(j.relatedColumn).Pluck[K](ctx, j.relatedColumn)
 		if err != nil {
 			return err
 		}
 		changes = change(linked)
 
 		if len(changes.Detached) > 0 {
-			if _, err := rows.WhereIn(join.relatedColumn, changes.Detached).Delete(ctx); err != nil {
+			if _, err := rows.WhereIn(j.relatedColumn, changes.Detached).Delete(ctx); err != nil {
 				return err
 			}
 		}
-		if err := join.insert(ctx, changes.Attached, values); err != nil {
+		if err := j.insert(ctx, changes.Attached, values); err != nil {
 			return err
 		}
 		for _, key := range changes.Updated {
-			if err := join.update(ctx, key, values(key)); err != nil {
+			if err := j.update(ctx, key, values(key)); err != nil {
 				return err
 			}
 		}
@@ -326,6 +380,9 @@ func (j join) resolveKey(key any, operation string) (any, error) {
 	v := reflect.ValueOf(key)
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
+			if v.Type().Elem() == j.related.model {
+				return nil, fmt.Errorf("model: %s needs a persisted %s, got nil", operation, j.related.name)
+			}
 			return key, nil
 		}
 		v = v.Elem()
@@ -446,6 +503,11 @@ func sameColumns(a, b db.Values) bool {
 // keys by their text, so the rows and Changes come out the same each time.
 func sortedKeys[K comparable](links map[K]db.Values) []K {
 	keys := slices.Collect(maps.Keys(links))
+	sortKeys(keys)
+	return keys
+}
+
+func sortKeys[K any](keys []K) {
 	slices.SortFunc(keys, func(a, b K) int {
 		va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
 		switch {
@@ -457,8 +519,6 @@ func sortedKeys[K comparable](links map[K]db.Values) []K {
 
 		return cmp.Compare(keyString(a), keyString(b))
 	})
-
-	return keys
 }
 
 // joinOf returns the join table of m's relationship. It panics when the

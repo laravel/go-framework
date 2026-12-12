@@ -1338,16 +1338,16 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 		}
 
 		keys := []int64{b.php.ID, b.golang.ID, b.golang.ID}
-		changes, err = model.SyncWithoutDetaching(ctx, &b.hello, "tags", keys)
+		changes, err = model.AttachMissing(ctx, &b.hello, "tags", keys...)
 		if diff := cmp.Diff(model.Changes[int64]{Attached: []int64{b.golang.ID}, Detached: []int64{}, Updated: []int64{}}, changes); err != nil || diff != "" {
-			t.Errorf("SyncWithoutDetaching's changes differ (%v) (-want +got):\n%s", err, diff)
+			t.Errorf("AttachMissing's changes differ (%v) (-want +got):\n%s", err, diff)
 		}
-		changes, err = model.SyncWithoutDetaching(ctx, &b.hello, "tags", keys)
+		changes, err = model.AttachMissing(ctx, &b.hello, "tags", keys...)
 		if err != nil || len(changes.Attached)+len(changes.Detached)+len(changes.Updated) != 0 {
-			t.Errorf("syncing the same tags again returned %+v (%v), want no changes", changes, err)
+			t.Errorf("attaching the same tags again returned %+v (%v), want no changes", changes, err)
 		}
 		if diff := cmp.Diff([]string{"go", "php", "rust"}, tags(&b.hello, "tags")); diff != "" {
-			t.Errorf("after SyncWithoutDetaching, Hello's tags differ (-want +got):\n%s", diff)
+			t.Errorf("after AttachMissing, Hello's tags differ (-want +got):\n%s", diff)
 		}
 		// Sync didn't touch another article's join rows.
 		if diff := cmp.Diff([]string{"go"}, tags(&b.guest, "tags")); diff != "" {
@@ -1378,8 +1378,40 @@ func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 		if err := model.Attach(ctx, &unsaved, "tags", b.golang.ID); err == nil || !strings.Contains(err.Error(), "model.Create") {
 			t.Errorf("Attach to an article without an ID returned %v, want an error that says to create it", err)
 		}
-		if _, err := model.SyncWithoutDetaching(ctx, &unsaved, "tags", keys); err == nil || !strings.Contains(err.Error(), "SyncWithoutDetaching") {
-			t.Errorf("SyncWithoutDetaching on an unsaved article returned %v, want an error naming the operation", err)
+		if _, err := model.AttachMissing(ctx, &unsaved, "tags", keys...); err == nil || !strings.Contains(err.Error(), "AttachMissing") {
+			t.Errorf("AttachMissing on an unsaved article returned %v, want an error naming the operation", err)
+		}
+	})
+}
+
+func TestAttachMissingAcceptsModelsAndMatchesThemByID(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		if _, err := model.AttachMissing(ctx, &b.hello, "tags", b.php, Tag{}); err == nil || !strings.Contains(err.Error(), "model.Create") {
+			t.Fatalf("AttachMissing with an unsaved tag returned %v, want an error that says to create it", err)
+		}
+		if _, err := model.AttachMissing(ctx, &b.hello, "tags", (*Tag)(nil)); err == nil || !strings.Contains(err.Error(), "nil") {
+			t.Errorf("AttachMissing with a nil tag returned %v, want an error naming nil", err)
+		}
+		_, err := model.AttachMissingWith(ctx, &b.hello, "tags", map[*Tag]db.Values{
+			&b.php:         {"pinned": true},
+			{ID: b.php.ID}: {"pinned": false},
+		})
+		if err == nil || !strings.Contains(err.Error(), "multiple join rows") {
+			t.Errorf("conflicting rows for the same tag returned %v, want a duplicate ID error", err)
+		}
+
+		changes, err := model.AttachMissing(ctx, &b.hello, "tags", b.golang, b.php, Tag{ID: b.php.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(model.Changes[Tag]{Attached: []Tag{b.php}, Detached: []Tag{}, Updated: []Tag{}}, changes); diff != "" {
+			t.Errorf("AttachMissing's changes differ (-want +got):\n%s", diff)
+		}
+		linked, err := model.Related[Tag](&b.hello, "tags").OrderBy("name").Pluck[string](ctx, "name")
+		if err != nil || !slices.Equal(linked, []string{"go", "php", "rust"}) {
+			t.Errorf("after AttachMissing, got %v (%v), want go, php and rust", linked, err)
 		}
 	})
 }
@@ -1437,17 +1469,17 @@ func TestJoinRowWritesSetTheirColumns(t *testing.T) {
 			t.Errorf("after SyncWith, Second's join rows differ (-want +got):\n%s", diff)
 		}
 
-		changes, err = model.SyncWithoutDetachingWith(ctx, &b.second, "tags", map[int64]db.Values{
-			b.golang.ID: {"note": "New"},
-			b.php.ID:    {"pinned": true},
+		added, err := model.AttachMissingWith(ctx, &b.second, "tags", map[*Tag]db.Values{
+			&b.golang: {"note": "New"},
+			&b.php:    {"pinned": true},
 		})
-		if diff := cmp.Diff(model.Changes[int64]{Attached: []int64{b.golang.ID}, Detached: []int64{}, Updated: []int64{b.php.ID}}, changes); err != nil || diff != "" {
-			t.Errorf("SyncWithoutDetachingWith's changes differ (%v) (-want +got):\n%s", err, diff)
+		if err != nil || !slices.Equal(added.Attached, []*Tag{&b.golang}) || !slices.Equal(added.Updated, []*Tag{&b.php}) {
+			t.Errorf("AttachMissingWith returned %+v (%v), want go attached and php updated", added, err)
 		}
 		want = []joinRow{{b.golang.ID, false, new("New")}, {b.rust.ID, true, nil}, {b.php.ID, true, new("Kept")}}
 		slices.SortFunc(want, func(a, b joinRow) int { return int(a.TagID - b.TagID) })
 		if diff := cmp.Diff(want, rows(&b.second)); diff != "" {
-			t.Errorf("after SyncWithoutDetachingWith, Second's join rows differ (-want +got):\n%s", diff)
+			t.Errorf("after AttachMissingWith, Second's join rows differ (-want +got):\n%s", diff)
 		}
 		// Another article's join rows keep their values.
 		if diff := cmp.Diff([]joinRow{{b.golang.ID, false, nil}}, rows(&b.guest)); diff != "" {
@@ -2134,7 +2166,7 @@ func TestJoinRowTimestampsAreSetWhenTheJoinRowDeclaresThem(t *testing.T) {
 		if err := model.UpdateJoinRow(ctx, &b.second, "stamped", b.php.ID, db.Values{"updated_at": past}); err != nil {
 			t.Fatal(err)
 		}
-		changes, err := model.SyncWithoutDetachingWith(ctx, &b.second, "stamped", map[int64]db.Values{b.php.ID: {}})
+		changes, err := model.AttachMissingWith(ctx, &b.second, "stamped", map[int64]db.Values{b.php.ID: {}})
 		if got := stampsOf(&b.second, b.php.ID); err != nil || len(changes.Updated) != 0 || !got.UpdatedAt.Equal(past) {
 			t.Errorf("empty values returned %+v (%v) and stamped %+v, want no update", changes, err, got)
 		}
