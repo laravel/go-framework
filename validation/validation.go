@@ -229,6 +229,9 @@ type Input struct {
 	// non-numeric text for an int field), keyed by JSON Pointer and mapped to
 	// the [Failure] to report. Rules are skipped for fields present in Invalid.
 	Invalid map[jsontext.Pointer]Failure
+	// Filter selects concrete dotted paths for rule checks and binding errors.
+	// Other fields remain available to cross-field rules. Nil checks all fields.
+	Filter func(path string) bool
 	// NumberText holds original JSON number tokens keyed by JSON Pointer when
 	// numeric values lose their spelling or precision during decoding.
 	NumberText map[jsontext.Pointer]string
@@ -370,6 +373,9 @@ func (r *run) plan(in Input) []plannedBucket {
 	buckets := make([]plannedBucket, 0, len(r.groups))
 	bucketIndex := make(map[jsontext.Pointer]int, len(r.groups))
 	add := func(g ruleGroupEntry, found match) {
+		if in.Filter != nil && !in.Filter(found.path) {
+			return
+		}
 		if len(in.Invalid) > 0 {
 			if hasInvalidAncestor(in.Invalid, found.pointer) {
 				return
@@ -517,6 +523,9 @@ func (r *run) mismatches(in Input) (map[jsontext.Pointer][]string, int) {
 	bytes := 0
 	for ptr, failure := range in.Invalid {
 		field := r.field(ptr)
+		if in.Filter != nil && !in.Filter(field.Path) {
+			continue
+		}
 		if failure.Rule != "required" {
 			if text, ok := scopedTextAt(r.invalidMsgs, field.pathSegments()); ok {
 				failure.Message = text

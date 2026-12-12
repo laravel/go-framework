@@ -14,6 +14,7 @@
 - [Authorization and rules from the request](#request-hooks)
     - [Authorizing the request](#authorizing-the-request)
     - [Adding rules from the request](#adding-rules-from-the-request)
+- [Live validation with Precognition](#precognition)
 - [Validating in a handler](#validating-in-a-handler)
     - [Adding rules in the handler](#adding-rules-in-the-handler)
     - [Adding errors after validation](#adding-errors-after-validation)
@@ -591,6 +592,74 @@ func (f *StoreMonitor) Rules() validation.Rules {
 		),
 	)
 }
+```
+
+<a name="precognition"></a>
+## Live validation with Precognition
+
+When someone writes a post, you may want to tell them that the title is already taken before they finish writing the body. Laravel Precognition lets your frontend check the title against the rules on `StorePost` without saving the post.
+
+In `routes/web.go`, call `Precognitive` on the route that stores the post:
+
+```go
+route.Post("/posts", posts.Store).Precognitive()
+```
+
+Keep validation in your handler. Laravel runs the route's middleware and enters the handler for every live check. On a live request, `Validate` returns a non-nil error even when validation passes. Keep the usual error check at the start of `Store` so `web.Fail` can return an empty `204` response on success or a `422` response for invalid input:
+
+```go
+form, err := r.Validate[StorePost]()
+if err != nil {
+	return web.Fail(err)
+}
+
+// Store the post using form.Title and form.Body...
+```
+
+> [!WARNING]
+> Code before `Validate` or `ValidateInto` runs on every check. Put writes and other side effects after the error check. Only call `Precognitive` on a [route group](routing.md#route-groups) if every handler follows this pattern.
+
+If you use [Inertia](https://inertiajs.com/forms), pass the HTTP method and URL to `useForm`. For example, in your React component, call `validate` when the user leaves the title field:
+
+```tsx
+import { useForm } from "@inertiajs/react";
+
+export default function PostTitle() {
+	const form = useForm("post", "/posts", { title: "", body: "" });
+
+	return (
+		<label>
+			Title
+			<input
+				value={form.data.title}
+				onChange={event => form.setData("title", event.target.value)}
+				onBlur={() => form.validate("title")}
+			/>
+			{form.errors.title && <span>{form.errors.title}</span>}
+		</label>
+	);
+}
+```
+
+The form sends its current values so rules can compare fields. Laravel checks the fields the client requests, such as `title` or `items.*.sku`, and returns any errors as JSON. When you submit the form, Laravel checks every field. Use `POST`, `PUT`, or `PATCH` for live validation. The client sends `GET` and `DELETE` data in the query string, which body validation doesn't read.
+
+The client leaves files out by default. For example, if a post needs a cover image, use `r.IsPrecognitive()` in your [Rules method](#adding-rules-from-the-request) to require the file only on submission:
+
+```go
+rule.Field(&f.Cover, rule.When(!r.IsPrecognitive(), rule.Required))
+```
+
+To include uploads in live checks, call `form.validateFiles()` on the client.
+
+In route middleware, use `r.IsPrecognitive()` to skip work such as recording a visit. In global middleware, before Laravel matches a route, `r.IsAttemptingPrecognition()` tells you whether the client sent `Precognition: true`. The header alone doesn't mean the route accepts live validation.
+
+To test that a user can check an available title while the body is still empty, use `WithPrecognition` in your [HTTP test](testing.md). The `Precognition-Validate-Only` header asks Laravel to check just the title:
+
+```go
+client.WithPrecognition().
+	WithHeader("Precognition-Validate-Only", "title").
+	PostJSON("/posts", map[string]string{"title": "A day in Kyoto", "body": ""}).
+	AssertSuccessfulPrecognition()
 ```
 
 <a name="validating-in-a-handler"></a>

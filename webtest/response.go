@@ -202,6 +202,13 @@ func (res *Response) AssertNoContent() *Response {
 	return res
 }
 
+// AssertSuccessfulPrecognition checks for an empty 204 with both Precognition headers.
+func (res *Response) AssertSuccessfulPrecognition() *Response {
+	res.t.Helper()
+
+	return res.AssertNoContent().AssertHeader("Precognition", "true").AssertHeader("Precognition-Success", "true")
+}
+
 // AssertUnauthorized fails the test unless the response status is 401
 // Unauthorized, and returns res for chaining.
 func (res *Response) AssertUnauthorized() *Response {

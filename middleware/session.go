@@ -49,6 +49,10 @@ func (m StartSession) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 	r.SetSession(s)
 
+	if r.IsPrecognitive() {
+		return next(r)
+	}
+
 	remember := r.Method == http.MethodGet && r.Route().URI != "" && !r.IsAJAX() && !r.IsPrefetch()
 	url := r.FullURL()
 

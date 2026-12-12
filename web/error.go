@@ -58,6 +58,9 @@ type Error struct {
 //		return web.Fail(err)
 //	}
 //
+// A successful Precognition check returns a 204 response. If you combine
+// checks with [errors.Join], every check must pass for Fail to return 204.
+//
 // Server errors (5xx) are reported automatically, except for an [*Error]
 // without an underlying Err (which represents an explicit status chosen by the
 // handler). Outside debug mode, server error responses display only "Server
@@ -73,6 +76,10 @@ type Error struct {
 // [*Response] has Status set to [StatusOf](err) and [Response.Cause] returns
 // err.
 func Fail(err error) *Response {
+	if precognitionPassed(err) {
+		return NoContent().WithHeader("Precognition-Success", "true")
+	}
+
 	return fail(err)
 }
 

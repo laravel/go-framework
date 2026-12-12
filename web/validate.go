@@ -60,6 +60,9 @@ import (
 // redirect back with flashed errors and old input, while JSON requests receive
 // a 422 Unprocessable Entity response.
 //
+// On a precognitive request, even a successful check returns a non-nil error.
+// Return [Fail] with that error to send the success response without saving.
+//
 // Values that do not fit their target field type fail the corresponding type
 // rule and skip remaining rules on that field: string, integer (or min for
 // negative values in unsigned types), numeric for floats, boolean, array for
@@ -807,8 +810,17 @@ func (r *Request) check(elem reflect.Value, dst any, validate bool, fields []val
 		failed = input.Mismatches()
 	} else {
 		var err error
+		if r.IsPrecognitive() {
+			input.Filter, err = r.validationFilter()
+			if err != nil {
+				return err
+			}
+		}
 		if failed, err = (validation.Validator{}).Validate(r.Context(), input); err != nil {
 			return err
+		}
+		if len(failed) == 0 && r.IsPrecognitive() {
+			return errPrecognitionPassed
 		}
 	}
 	if len(failed) == 0 {

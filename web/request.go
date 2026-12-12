@@ -62,11 +62,12 @@ type state struct {
 // pipeline holds the per-request state that handlers and middleware may
 // mutate while serving a request.
 type pipeline struct {
-	route   Route
-	input   input
-	cookies []*http.Cookie
-	session *session.Session
-	view    *renderedView
+	route        Route
+	input        input
+	cookies      []*http.Cookie
+	session      *session.Session
+	view         *renderedView
+	precognitive bool
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string
@@ -432,11 +433,10 @@ func (r *Request) IsPrefetch() bool {
 		strings.EqualFold(strings.TrimSpace(purpose), "prefetch")
 }
 
-// ExpectsJSON reports whether the client expects a JSON response: the matched
-// route forces JSON, [Request.WantsJSON] is true, or the request is an AJAX
-// request that accepts any content type.
+// ExpectsJSON reports whether the route forces JSON, the request is precognitive,
+// [Request.WantsJSON] is true, or an AJAX request accepts any content type.
 func (r *Request) ExpectsJSON() bool {
-	return r.state.route.JSON || r.WantsJSON() || r.IsAJAX() && r.acceptsAnything()
+	return r.state.route.JSON || r.IsPrecognitive() || r.WantsJSON() || r.IsAJAX() && r.acceptsAnything()
 }
 
 // WantsJSON reports whether JSON is the highest-priority media type in the

@@ -243,6 +243,12 @@ func register(mux *http.ServeMux, pattern string, handler http.Handler) (err err
 // pipeline returns the route's handler inside its middleware.
 func (route *Route) pipeline() web.Handler {
 	handler := web.Handler(func(r *web.Request) *web.Response {
+		if r.IsAttemptingPrecognition() {
+			// The client sends GET and DELETE fields in the query string, outside body validation.
+			if !r.IsPrecognitive() || (r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch) {
+				return web.Abortf(http.StatusBadRequest, "This route does not support Precognition.")
+			}
+		}
 		if err := r.ParseInput(); err != nil {
 			return web.Fail(err)
 		}
