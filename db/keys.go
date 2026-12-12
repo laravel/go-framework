@@ -16,8 +16,11 @@ import (
 // and [Query.Get] records each row's values of them, whatever fields the
 // row's type has.
 type pageKeys struct {
-	// columns name each key as the order names it.
+	// columns name the keys in this query; a union member may read them
+	// from different columns than the order names.
 	columns []string
+	// projected means a subquery already returns the keys in its select list.
+	projected bool
 	// types are the Go types to read each key as, or nil for the type its
 	// driver reads.
 	types []reflect.Type

@@ -206,6 +206,108 @@ func TestCursorPaginateFiltersEveryQueryOfAUnion(t *testing.T) {
 	})
 }
 
+func TestCursorPaginateResolvesEachUnionQuerysColumns(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		joinedAuthors(t, conn)
+		p := db.Table("dbtest_posts as p").Select("p.id", "p.title")
+		q := db.Table("dbtest_posts as q").Select("q.id", "q.title")
+		r := db.Table("dbtest_posts as r").Select("r.id", "r.title")
+		joinedP := p.Join("dbtest_users as u", "u.id", "=", "p.user_id").Select("u.id as author_id")
+		joinedQ := q.Join("dbtest_users as v", "v.id", "=", "q.user_id").Select("v.id as writer_id")
+		for _, test := range []struct {
+			name  string
+			query *db.Query
+			keys  []string
+			want  []string
+		}{
+			{"union", p.WhereEq("p.id", 1).Union(q.WhereGt("q.id", 1)).OrderBy("p.id"), []string{"p.id"}, []string{"Hello", "Popular", "Draft"}},
+			{"union all", p.WhereEq("p.id", 1).UnionAll(q.WhereGt("q.id", 1)).OrderBy("p.id"), []string{"p.id"}, []string{"Hello", "Popular", "Draft"}},
+			{"nested union", p.WhereEq("p.id", 1).Union(q.WhereEq("q.id", 2).Union(r.WhereEq("r.id", 3))).OrderBy("p.id"), []string{"p.id"}, []string{"Hello", "Popular", "Draft"}},
+			{"limited nested union", p.WhereEq("p.id", 1).Union(q.WhereEq("q.id", 2).Union(r.WhereEq("r.id", 3)).OrderBy("q.id").Offset(1).Limit(1)).OrderBy("p.id"), []string{"p.id"}, []string{"Hello", "Draft"}},
+			{"limited member", p.WhereEq("p.id", 1).Union(q.OrderBy("q.id").Offset(1).Limit(2)).OrderBy("p.id"), []string{"p.id"}, []string{"Hello", "Popular", "Draft"}},
+			{"different source columns", p.Reselect("p.votes as id", "p.title").WhereEq("p.id", 1).Union(q.WhereGt("q.id", 1)).OrderBy("p.votes"), []string{"p.votes"}, []string{"Popular", "Draft", "Hello"}},
+			{"projected aliases", p.Reselect("p.id as post_id", "p.title").WhereEq("p.id", 1).Union(q.Reselect("q.id as local_id", "q.title").OrderBy("q.id").Offset(1).Limit(2)).OrderBy("p.id"), []string{"p.id"}, []string{"Hello", "Popular", "Draft"}},
+			{"whole tables", p.Reselect("p.*").WhereEq("p.id", 1).UnionAll(q.Reselect("q.*").WhereGt("q.id", 1)).OrderBy("p.id"), []string{"p.id"}, []string{"Hello", "Popular", "Draft"}},
+			{"joined default order", joinedP.WhereEq("p.id", 1).UnionAll(joinedQ.WhereGt("q.id", 1)), []string{"p.id"}, []string{"Hello", "Popular", "Draft"}},
+			{"joined duplicate names", joinedP.Reselect("p.id", "u.id", "p.title").WhereEq("p.id", 1).UnionAll(joinedQ.Reselect("q.id", "v.id", "q.title").WhereGt("q.id", 1)).OrderByDesc("u.id").OrderBy("p.id"), []string{"u.id", "p.id"}, []string{"Popular", "Draft", "Hello"}},
+			{"joined mixed directions", joinedP.WhereEq("p.id", 1).UnionAll(joinedQ.WhereGt("q.id", 1)).OrderByDesc("u.id").OrderBy("p.id"), []string{"u.id", "p.id"}, []string{"Popular", "Draft", "Hello"}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				before, beforeArgs, err := test.query.ToSQL(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := func(cursor pagination.Cursor) *pagination.CursorPaginator[Post] {
+					t.Helper()
+					page, err := test.query.CursorPaginate[Post](ctx, pagination.Page{Size: 1, Cursor: cursor})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return page
+				}
+				page := read(pagination.Cursor{})
+				var forward, back []string
+				for range len(test.want) + 1 {
+					forward = append(forward, postTitles(page.Items())...)
+					if !page.HasMorePages() {
+						break
+					}
+					cursor, err := pagination.ParseCursor(page.NextCursor().String())
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, key := range test.keys {
+						if _, ok := cursor.Values[key]; !ok {
+							t.Fatalf("cursor %v lacks the ordered column %s", cursor.Values, key)
+						}
+					}
+					page = read(cursor)
+				}
+				for range len(test.want) {
+					if page.OnFirstPage() {
+						break
+					}
+					page = read(page.PreviousCursor())
+					back = append(back, postTitles(page.Items())...)
+				}
+				if !slices.Equal(forward, test.want) {
+					t.Errorf("pages forward = %v, want %v", forward, test.want)
+				}
+				wantBack := slices.Clone(test.want[:len(test.want)-1])
+				slices.Reverse(wantBack)
+				if !slices.Equal(back, wantBack) || !page.OnFirstPage() {
+					t.Errorf("pages back = %v, first page: %v, want %v on the first page", back, page.OnFirstPage(), wantBack)
+				}
+				after, afterArgs, err := test.query.ToSQL(ctx)
+				if err != nil || before != after || !cmp.Equal(beforeArgs, afterArgs) {
+					t.Errorf("pagination changed the original query: %s %v (%v)", after, afterArgs, err)
+				}
+			})
+		}
+	})
+}
+
+func TestCursorPaginatePreservesAUnionColumnsCollation(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	if _, err := conn.Exec(ctx, "create table titles (id integer primary key, title text)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"A", "b", "C"} {
+		insert(t, conn, "titles", db.Values{"title": title})
+	}
+	titles := db.Table("titles").SelectRaw("title collate nocase as title")
+	query := titles.WhereEq("id", 1).UnionAll(titles.WhereGt("id", 1)).OrderBy("title")
+	page, err := query.CursorPaginate[Post](ctx, pagination.Page{Size: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := postTitles(page.Items()); !slices.Equal(got, []string{"A", "b", "C"}) {
+		t.Errorf("titles = %v, want [A b C]", got)
+	}
+}
+
 func TestCursorPaginateReadsTheFirstPageForAValueTheColumnRefuses(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
