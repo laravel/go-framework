@@ -690,7 +690,12 @@ func scanOne(rows *rows, dst any, from source) error {
 		dests = make([]any, len(columns))
 	}
 
-	return scanRowPlan(rows, plan, dests, &discard, elem, nil)
+	scan := func() error { return scanRowPlan(rows, plan, dests, &discard, elem, nil) }
+	if hasPlan && plan.meta.model != nil {
+		return modelstate.ScanInto(elem, plan.meta.model, scan)
+	}
+
+	return scan()
 }
 
 // scansWhole reports whether t scans as a single column value rather than a

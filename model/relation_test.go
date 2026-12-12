@@ -1471,6 +1471,30 @@ func TestMissingProfileStaysLoadedUntilRefresh(t *testing.T) {
 	})
 }
 
+func TestScanningAnotherRowDropsThePreviousRelationships(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		post, err := model.Query[Article]().With("editor", "comments").WithCount("comments").Find(ctx, b.second.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Save(ctx, &post); err != nil || !post.RelationLoaded("editor") || post.Comments == nil || post.CommentsCount == nil {
+			t.Fatalf("saving the same post should keep its relationships: %+v (%v)", post, err)
+		}
+
+		if err := db.SelectOneInto(ctx, &post, "select * from modeltest_articles where id = ?", b.hello.ID); err != nil {
+			t.Fatal(err)
+		}
+		if post.RelationLoaded("editor") || post.Comments != nil || post.CommentsCount != nil {
+			t.Fatalf("scanning another post kept relationships from the first: %+v", post)
+		}
+		if err := model.LoadMissing(ctx, &post, "editor", "comments"); err != nil || !model.Is(post.Editor, &b.abigail) || len(post.Comments) != 3 {
+			t.Fatalf("expected Abigail and three comments: %+v (%v)", post, err)
+		}
+	})
+}
+
 func TestLoadedRelationshipsBelongToEachModelCopy(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1522,6 +1546,12 @@ func TestIsDistinguishesConnectionsButNotTransactions(t *testing.T) {
 	}
 	if other.ID != b.hello.ID || other.User.ID != b.taylor.ID || model.Is(&other, &b.hello) || model.Is(other.User, &b.taylor) {
 		t.Fatal("the archived article and author should differ from the same IDs on the primary connection")
+	}
+	if err := db.Table("modeltest_articles").WhereEq("id", other.ID).FirstInto(ctx, &other); err != nil {
+		t.Fatal(err)
+	}
+	if !model.Is(&other, &b.hello) || other.RelationLoaded("user") || other.User != nil {
+		t.Fatal("reading the same ID from the primary connection kept the archived author")
 	}
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		post, err := model.Find[Article](ctx, b.hello.ID)

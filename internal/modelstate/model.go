@@ -56,6 +56,45 @@ func ReadFrom(m *Model, pool *sql.DB) {
 	m.pool = weak.Make(pool)
 }
 
+// ScanInto discards relationships and aggregates when a caller reuses a
+// destination for another row. Reading back a create or update on the same
+// model preserves its associations.
+func ScanInto(v reflect.Value, index []int, scan func() error) error {
+	state, err := v.FieldByIndexErr(index)
+	if err != nil || state.IsZero() {
+		return scan()
+	}
+	key, ok := v.Type().FieldByName("ID")
+	if !ok {
+		return scan()
+	}
+	id, err := v.FieldByIndexErr(key.Index)
+	if err != nil || id.IsZero() {
+		return scan()
+	}
+
+	m := state.Addr().Interface().(*Model)
+	pool, before := m.pool, id.Interface()
+	if err := scan(); err != nil {
+		return err
+	}
+	changedConnection := pool != (weak.Pointer[sql.DB]{}) && pool != m.pool
+	if !changedConnection && reflect.DeepEqual(before, id.Interface()) {
+		return nil
+	}
+
+	Clear(m)
+	owner := reflect.Indirect(v.FieldByIndex(index[:len(index)-1]))
+	for i := range owner.NumField() {
+		f := owner.Type().Field(i)
+		if f.IsExported() && f.Tag.Get("model") != "" {
+			owner.Field(i).SetZero()
+		}
+	}
+
+	return nil
+}
+
 // SameConnection reports whether both records came from the same pool.
 func SameConnection(a, b *Model) bool {
 	return a.pool == b.pool
