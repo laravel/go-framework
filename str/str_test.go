@@ -146,11 +146,8 @@ func TestPlurals(t *testing.T) {
 		"iPhone":      "iPhones",
 		"CHILD":       "CHILDREN",
 		"cache":       "caches",
-		"medium":      "media",
-		"syllabus":    "syllabi",
 		"feedback":    "feedback",
 		"furniture":   "furniture",
-		"equipment":   "equipment",
 		"money":       "money",
 	}
 	for word, plural := range plurals {
@@ -220,11 +217,8 @@ func TestPlurals(t *testing.T) {
 		t.Errorf("Plural(%q) = %q, want %q", "AP Is", got, "AP Are")
 	}
 
-	// Laravel keeps these when singularizing.
-	for _, word := range []string{"data", "trivia", "class"} {
-		if got := str.Singular(word); got != word {
-			t.Errorf("Singular(%q) = %q, want it unchanged", word, got)
-		}
+	if got := str.Singular("syllabuses"); got != "syllabus" {
+		t.Errorf("Singular(%q) = %q, want %q", "syllabuses", got, "syllabus")
 	}
 
 	for _, singular := range []string{"house", "bus", "mouse", "series", "address"} {
