@@ -454,13 +454,20 @@ func (q *Query) Delete(ctx context.Context) (int64, error) {
 
 // Truncate deletes every row in the table and resets its auto-increment
 // sequence.
+//
+// Truncate always empties the whole table, so it returns an error if the query
+// has filters, joins, groups, a having clause, an order, a limit, an offset, or
+// unions. Use [Query.Delete] to remove only matching rows.
 func (q *Query) Truncate(ctx context.Context) error {
 	conn := q.conn(ctx)
-	err := q.writable()
-	if err != nil {
+	switch err := q.writable(); {
+	case err != nil:
 		return err
+	case len(q.wheres) > 0 || len(q.joins) > 0 || len(q.groups) > 0 || len(q.havings) > 0 || len(q.orders) > 0 || q.hasLimit || q.limitPer != "" || q.offset > 0 || len(q.unions) > 0:
+		return errors.New("db: Truncate empties the whole table, so it can't have filters, joins, groups, an order, a limit, or unions: use Delete to remove matching rows")
 	}
 	table := q.tableName()
+	var err error
 	switch conn.dialect {
 	case Postgres:
 		_, err = conn.ExecContext(ctx, "truncate table "+conn.quote(table)+" restart identity")
