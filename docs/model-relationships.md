@@ -44,9 +44,15 @@ A relationship is a field of a model with a `model` tag that names the kind of r
 // models/post.go
 package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/model"
+)
 
 type Post struct {
+	model.Model
+
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	Title       string     `json:"title"`
@@ -64,7 +70,11 @@ type Post struct {
 // models/comment.go
 package models
 
+import "go.laravel.com/model"
+
 type Comment struct {
+	model.Model
+
 	ID       int64  `json:"id"`
 	PostID   int64  `json:"post_id"`
 	UserID   int64  `json:"user_id"`
@@ -142,6 +152,8 @@ A `has_many` relationship connects a model to any number of related rows. For ex
 ```go
 // models/user.go
 type User struct {
+	model.Model
+
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
 	Email string `json:"email"`
@@ -171,6 +183,8 @@ A `belongs_to` relationship is the other side of a `has_one` or `has_many` relat
 ```go
 // models/post.go
 type Post struct {
+	model.Model
+
 	ID       int64  `json:"id"`
 	UserID   int64  `json:"user_id"`
 	EditorID *int64 `json:"editor_id"`
@@ -194,6 +208,8 @@ Some relationships go both ways. For example, a post may have many tags, and eac
 ```go
 // models/post.go
 type Post struct {
+	model.Model
+
 	ID int64 `json:"id"`
 	// ...
 
@@ -204,6 +220,8 @@ type Post struct {
 ```go
 // models/tag.go
 type Tag struct {
+	model.Model
+
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 
@@ -255,6 +273,8 @@ Sometimes a model has many related models, but you often need only one of them. 
 ```go
 // models/user.go
 type User struct {
+	model.Model
+
 	ID int64 `json:"id"`
 	// ...
 
@@ -295,6 +315,8 @@ A through relationship reaches distant rows through an intermediate model. For e
 ```go
 // models/project.go
 type Project struct {
+	model.Model
+
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 
@@ -306,6 +328,8 @@ type Project struct {
 ```go
 // models/environment.go
 type Environment struct {
+	model.Model
+
 	ID        int64  `json:"id"`
 	ProjectID int64  `json:"project_id"`
 	Name      string `json:"name"`
@@ -355,6 +379,8 @@ func (Post) Published(q *model.Builder[Post]) *model.Builder[Post] {
 ```go
 // models/user.go
 type User struct {
+	model.Model
+
 	ID int64 `json:"id"`
 	// ...
 
@@ -678,6 +704,8 @@ Besides counting related models, Laravel can add up, average, or pick the larges
 ```go
 // models/user.go
 type User struct {
+	model.Model
+
 	ID int64 `json:"id"`
 	// ...
 
@@ -759,7 +787,7 @@ err := model.LoadQuery(
 
 As with `WithQuery`, a `Limit` in `LoadManyQuery` applies to each model's related models, so every user in the slice gets up to five posts.
 
-`Load` and `LoadMany` run their queries every time and replace whatever the relationship fields already hold. If some of your models may already hold a relationship, use `model.LoadMissing` or `model.LoadManyMissing` instead. For example, a helper might prepare a feed of posts with their authors, while some of its callers already loaded the authors with `With`. `LoadManyMissing` loads authors only into the posts whose `User` field is nil, and runs no query when every post already holds its author:
+`Load` and `LoadMany` replace the values in the relationship fields. To keep relationships you've already loaded, use `model.LoadMissing` or `model.LoadManyMissing` instead. For example, this helper loads the authors of a feed of posts. It skips posts whose authors you've already loaded, even when the earlier query found no author:
 
 ```go
 func withAuthors(ctx context.Context, posts []models.Post) error {
@@ -812,15 +840,25 @@ for _, comment := range post.Comments {
 }
 ```
 
-A nil pointer or a nil slice means that the relationship wasn't loaded. Once a `has_many` or `belongs_to_many` relationship is loaded, its field holds a slice that isn't nil, even when there are no related models. A loaded `belongs_to` or `has_one` relationship with no related model stays nil. So when a relationship might not be loaded, or might have no related model, check the field before you read through it:
+#### Checking whether a relationship is loaded
+
+Suppose you want to show "No editor" beside a post that doesn't have one. A nil `post.Editor` alone can't tell you whether the post has no editor or your query didn't load the relationship. Call `RelationLoaded` with the name you'd pass to `With` to tell the two cases apart:
 
 ```go
-if post.Editor != nil {
+if !post.RelationLoaded("editor") {
+	return
+}
+
+if post.Editor == nil {
+	fmt.Println("No editor")
+} else {
 	fmt.Println("Edited by", post.Editor.Name)
 }
 ```
 
-A count or an aggregate fills only its own field. For example, `WithCount("comments")` sets `CommentsCount` and leaves `Comments` nil, so `LoadMissing` still loads the comments. Likewise, because a loaded `belongs_to` or `has_one` relationship with no related model stays nil, `LoadMissing` and `LoadManyMissing` query for that relationship again.
+`RelationLoaded` reads the state that `model.Model` keeps on each record. It never runs a query. For a nested relationship such as `comments.user`, call `comment.RelationLoaded("user")` on the comment. If a post has no comments, loading `comments` gives you an empty slice and `post.RelationLoaded("comments")` returns `true`.
+
+Loading a count or an aggregate doesn't load the relationship. For example, `WithCount("comments")` sets `CommentsCount` and leaves `Comments` nil, so `LoadMissing` still loads the comments. To check for a new editor after an earlier query found none, use `model.Load(r, &post, "editor")` or [refresh the post](models.md#reloading-from-the-database).
 
 > [!WARNING]
 > Reading through a relationship that wasn't loaded, such as `post.User.Name` after a query without `With("user")`, panics with a nil pointer dereference. Ranging over a `has_many` relationship that wasn't loaded doesn't panic, but finds no models, so a page that forgets `With("comments")` shows no comments rather than failing.
@@ -1078,9 +1116,15 @@ Once a join row holds a user's level, the admin page will want to show each of t
 // models/role.go
 package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/model"
+)
 
 type Role struct {
+	model.Model
+
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 }
@@ -1108,6 +1152,8 @@ Then give the relationship field the element type. The relationship still reads 
 ```go
 // models/user.go
 type User struct {
+	model.Model
+
 	ID int64 `json:"id"`
 	// ...
 
@@ -1228,12 +1274,18 @@ A comment's parent may be a post or a video, so the comment's relationship field
 // models/comment.go
 package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/model"
+)
 
 // Commentable is a model that users comment on: a *Post or a *Video.
 type Commentable interface{ commentable() }
 
 type Comment struct {
+	model.Model
+
 	ID              int64     `json:"id"`
 	Body            string    `json:"body"`
 	CommentableType string    `json:"commentable_type"`
@@ -1283,6 +1335,8 @@ Next, declare the other side of the relationship on each parent. A `morph_many` 
 ```go
 // models/post.go
 type Post struct {
+	model.Model
+
 	ID    int64  `json:"id"`
 	Title string `json:"title"`
 
@@ -1500,6 +1554,8 @@ Tags []Tag `json:"tags,omitzero" model:"morph_to_many,name=taggable"`
 ```go
 // models/tag.go
 type Tag struct {
+	model.Model
+
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 
@@ -1554,7 +1610,9 @@ That handler returns the user along with their loaded `posts` array. A loaded re
 }
 ```
 
-A loaded `belongs_to` or `has_one` relationship with no related model is nil too, so `omitzero` leaves it out as well. Without `omitzero`, every unloaded relationship encodes as `null`. Related models follow the same [serialization rules](models.md#serializing-models) as the model you return, so a related model's fields tagged `json:"-"` stay on the server.
+For a single related model, Laravel distinguishes a missing record from a relationship you didn't load. For example, with `json:"editor,omitzero"`, `web.JSON` and Inertia omit `editor` until you load it. If the post has no editor, loading the relationship adds `"editor": null` to the response. Calling Go's `json.Marshal` directly still omits both nil values.
+
+Related models follow the same [serialization rules](models.md#serializing-models) as the model you return, so a related model's fields tagged `json:"-"` stay on the server.
 
 #### Serializing aggregates
 

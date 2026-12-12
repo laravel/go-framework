@@ -22,9 +22,12 @@ import (
 	"go.laravel.com/event"
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
+	"go.laravel.com/web"
 )
 
 type User struct {
+	model.Model
+
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
 	Email string `json:"email"`
@@ -67,6 +70,8 @@ type Profile struct {
 func (Profile) TableName() string { return "modeltest_profiles" }
 
 type Article struct {
+	model.Model
+
 	ID          int64  `json:"id"`
 	UserID      int64  `json:"user_id"`
 	EditorID    *int64 `json:"editor_id"`
@@ -1432,6 +1437,101 @@ func TestEagerLoadingRunsOneQueryPerRelationship(t *testing.T) {
 	// tags, and their comment counts.
 	if n := queries.Load(); n != 6 {
 		t.Errorf("eager loading ran %d queries for 3 articles, want 6", n)
+	}
+}
+
+func TestMissingProfileStaysLoadedUntilRefresh(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		user, err := model.Query[User]().WithExists("profile").Find(ctx, b.abigail.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user.RelationLoaded("profile") || user.HasProfile == nil || *user.HasProfile || !model.Is(&user, &b.abigail) {
+			t.Fatalf("WithExists should identify Abigail without loading her profile: %+v", user)
+		}
+
+		if err := model.Load(ctx, &user, "profile"); err != nil || user.Profile != nil || !user.RelationLoaded("profile") {
+			t.Fatalf("Load returned %v with profile %v, want a loaded nil", err, user.Profile)
+		}
+		if err := model.Create(ctx, &Profile{UserID: user.ID, Bio: "New"}); err != nil {
+			t.Fatal(err)
+		}
+		users := []User{user, b.abigail}
+		if err := model.LoadManyMissing(ctx, users, "profile"); err != nil {
+			t.Fatal(err)
+		}
+		if users[0].Profile != nil || users[1].Profile == nil || users[1].Profile.Bio != "New" || !users[1].RelationLoaded("profile") {
+			t.Fatalf("LoadManyMissing loaded %v and %v, want only the second profile", users[0].Profile, users[1].Profile)
+		}
+		if err := model.Refresh(ctx, &user); err != nil || user.Profile == nil || user.Profile.Bio != "New" || user.RelationLoaded("articles") {
+			t.Errorf("Refresh loaded %+v (%v), want the new profile without articles", user, err)
+		}
+	})
+}
+
+func TestLoadedRelationshipsBelongToEachModelCopy(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		post, err := model.Query[Article]().With("user.profile", "comments").Find(ctx, b.second.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !post.RelationLoaded("user") || !post.RelationLoaded("comments") || !post.User.RelationLoaded("profile") || !model.Is(post.User, &b.taylor) {
+			t.Fatalf("With didn't load the author, profile and empty comments: %+v", post)
+		}
+		copy := post
+		if err := model.Load(ctx, &copy, "editor"); err != nil {
+			t.Fatal(err)
+		}
+		if post.RelationLoaded("editor") || !copy.RelationLoaded("editor") || copy.Editor != nil {
+			t.Fatal("only the copy should remember the missing editor")
+		}
+		if got := string(web.JSON([]Article{copy}).Body); !strings.Contains(got, `"editor":null`) || !strings.Contains(got, `"comments":[]`) || strings.Contains(got, `"tags":`) {
+			t.Errorf("JSON should include the loaded null and empty list but omit tags: %s", got)
+		}
+		replica := model.Replicate(copy)
+		if replica.RelationLoaded("user") || replica.RelationLoaded("editor") || !copy.RelationLoaded("user") {
+			t.Fatal("Replicate should clear only the new model's relationships")
+		}
+		model.Associate(&replica, "editor", &b.abigail)
+		if !replica.RelationLoaded("editor") || !model.Is(replica.Editor, &b.abigail) {
+			t.Fatal("Associate should load Abigail as editor")
+		}
+	})
+}
+
+func TestIsDistinguishesConnectionsButNotTransactions(t *testing.T) {
+	open := func() *db.DB {
+		conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	primary, archive := open(), open()
+	b := related(t, primary)
+	related(t, archive)
+	ctx := primary.Context(t.Context())
+	other, err := model.Query[Article]().On(archive).With("user").Find(ctx, b.hello.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.ID != b.hello.ID || other.User.ID != b.taylor.ID || model.Is(&other, &b.hello) || model.Is(other.User, &b.taylor) {
+		t.Fatal("the archived article and author should differ from the same IDs on the primary connection")
+	}
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		post, err := model.Find[Article](ctx, b.hello.ID)
+		if err == nil && !model.Is(&post, &b.hello) {
+			t.Error("the transaction should see the same article")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
