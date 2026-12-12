@@ -107,7 +107,7 @@ func (r *Request) Validate[T any]() (T, error) {
 // ValidateInto panics if dst is not a non-nil pointer to a struct or if a rule
 // names a field that the struct does not declare.
 func (r *Request) ValidateInto(dst any, fields ...validation.FieldRules) error {
-	return r.ValidateInInto("", dst, fields...)
+	return r.ValidateIntoBag("", dst, fields...)
 }
 
 // ValidateIn works like [Request.Validate] and stores validation errors under
@@ -117,14 +117,14 @@ func (r *Request) ValidateInto(dst any, fields ...validation.FieldRules) error {
 // bag.
 func (r *Request) ValidateIn[T any](bag string) (T, error) {
 	var form T
-	err := r.ValidateInInto(bag, &form)
+	err := r.ValidateIntoBag(bag, &form)
 
 	return form, err
 }
 
-// ValidateInInto works like [Request.ValidateInto] and stores validation
+// ValidateIntoBag works like [Request.ValidateInto] and stores validation
 // errors under the named error bag.
-func (r *Request) ValidateInInto(bag string, dst any, fields ...validation.FieldRules) error {
+func (r *Request) ValidateIntoBag(bag string, dst any, fields ...validation.FieldRules) error {
 	elem := structTarget("Validate", dst)
 	r.state.bag = bag
 	if err := r.authorize(elem); err != nil {

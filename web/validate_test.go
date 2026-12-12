@@ -1126,7 +1126,7 @@ func TestValidateIntoAndQueryIntoAcceptInlineRules(t *testing.T) {
 		var form struct {
 			Name string `json:"name"`
 		}
-		if err := r.ValidateInInto("rename", &form, rule.Field(&form.Name, rule.Required)); err != nil {
+		if err := r.ValidateIntoBag("rename", &form, rule.Field(&form.Name, rule.Required)); err != nil {
 			if inputErr, ok := errors.AsType[*web.InputError](err); ok {
 				return web.Text(inputErr.Bag)
 			}

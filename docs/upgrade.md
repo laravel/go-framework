@@ -9,6 +9,10 @@ When upgrading across multiple versions, apply each version section between your
 <a name="unreleased"></a>
 ## Unreleased
 
+### Renamed validation method
+
+Replace `r.ValidateInInto(bag, &form, rules...)` with `r.ValidateIntoBag(bag, &form, rules...)`. The arguments and behavior are unchanged.
+
 <a name="unreleased-behavioral-changes"></a>
 ### Behavioral changes and optional cleanups
 
