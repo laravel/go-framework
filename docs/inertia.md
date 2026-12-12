@@ -241,11 +241,11 @@ func Show(r *web.Request) *web.Response {
 
 	posts := model.Query[models.Post]().
 		WhereEq("user_id", user.ID).
-		Latest("created_at")
+		Latest()
 
 	activity := model.Query[models.Activity]().
 		WhereEq("user_id", user.ID).
-		Latest("created_at")
+		Latest()
 
 	return inertia.RenderPage(ShowUserPage{
 		User:     user,
@@ -276,6 +276,8 @@ return inertia.Render("Users/Show", inertia.Props{
 ```
 
 Keys keep the exact casing you write, and they're the names your components read, so name props the way your frontend expects, which is usually camelCase.
+
+For a button that only some users may see, pass an [ability's `Allowed` method](authorization.md#sharing-abilities-with-inertia) as a prop. For example, `"can.update": policies.UpdatePost(&post).Allowed` gives the component a boolean at `can.update`. Inertia skips the check on partial reloads that don't request it. The update handler still needs to authorize the request.
 
 To include a prop only sometimes, add it to the map in an `if` before you render:
 
@@ -316,7 +318,7 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	posts := model.Query[models.Post]().WhereEq("user_id", user.ID).Latest("created_at")
+	posts := model.Query[models.Post]().WhereEq("user_id", user.ID).Latest()
 
 	return inertia.Render("Users/Show", inertia.Props{
 		"user":  user,
