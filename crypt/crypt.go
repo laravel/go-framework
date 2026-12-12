@@ -12,6 +12,18 @@
 //
 //	token, err := crypt.DecryptString(r, payload)
 //
+// [Sign] and [Verify] produce keyed HMAC-SHA256 signatures, such as for
+// webhook payloads or download tokens. Signing uses the current APP_KEY and
+// verification accepts the current key and each APP_PREVIOUS_KEYS entry, so
+// signatures survive a key rotation:
+//
+//	signature, err := crypt.Sign(r, payload)
+//	if err != nil {
+//		return web.Fail(err)
+//	}
+//
+//	ok, err := crypt.Verify(r, payload, signature)
+//
 // [Encrypter] encrypts values into base64-encoded JSON payloads using AES-CBC
 // with an HMAC-SHA256 MAC or AES-GCM. Decryption tries the current key first
 // and then each previous key, so you can rotate APP_KEY without invalidating
@@ -144,8 +156,12 @@ var (
 // the current key or any configured previous key. It is safe for concurrent
 // use.
 type Encrypter struct {
-	keys   [][]byte // the current key, then the previous keys
-	cipher Cipher
+	keys [][]byte // the current key, then the previous keys
+	// rawKeys holds the keys as configured, before any "base64:" decoding.
+	// Keyed signatures use them exactly as APP_KEY and APP_PREVIOUS_KEYS
+	// appear in the environment, matching Laravel's signed URLs.
+	rawKeys []string
+	cipher  Cipher
 	// blocks are the AES ciphers of keys, which are safe for concurrent
 	// use, so each key's schedule is expanded once.
 	blocks []cipher.Block
@@ -179,7 +195,10 @@ func New(key string, cipher Cipher, previous ...string) (*Encrypter, error) {
 		keys = append(keys, k)
 	}
 
-	return newEncrypter(keys, cipher), nil
+	e := newEncrypter(keys, cipher)
+	e.rawKeys = append([]string{key}, previous...)
+
+	return e, nil
 }
 
 func newEncrypter(keys [][]byte, c Cipher) *Encrypter {
@@ -240,6 +259,33 @@ func (e *Encrypter) Cipher() Cipher {
 // during decryption.
 func (e *Encrypter) Keys() [][]byte {
 	return e.keys
+}
+
+// Sign returns the HMAC-SHA256 of message under the current key, written as
+// lowercase hex. Only the current key ever signs, so existing signatures keep
+// verifying through [Encrypter.Verify] as the key rotates.
+func (e *Encrypter) Sign(message string) string {
+	return hex.EncodeToString(signature(e.rawKeys[0], message))
+}
+
+// Verify reports whether sig is the lowercase hex [Encrypter.Sign] of message
+// under the current key or any previous key. Every key is checked in constant
+// time, without stopping at the first match, so the time taken does not reveal
+// which key signed.
+func (e *Encrypter) Verify(message, sig string) bool {
+	given, err := hex.DecodeString(sig)
+	if err != nil {
+		return false
+	}
+
+	valid := false
+	for _, key := range e.rawKeys {
+		if hmac.Equal(given, signature(key, message)) {
+			valid = true
+		}
+	}
+
+	return valid
 }
 
 // EncryptString encrypts value with the current key and returns the
@@ -353,6 +399,33 @@ func From(ctx context.Context) (*Encrypter, error) {
 	return encrypter(ctx, "crypt.From")
 }
 
+// Sign returns the HMAC-SHA256 of message under the current APP_KEY of the
+// application in ctx, as lowercase hex, as [Encrypter.Sign] does. [Verify]
+// accepts the current key and every APP_PREVIOUS_KEYS entry, so signatures stay
+// valid across a key rotation. Sign returns [ErrMissingKey] if the application
+// has no APP_KEY, and panics if ctx does not carry an application scope.
+func Sign(ctx context.Context, message string) (string, error) {
+	e, err := encrypter(ctx, "crypt.Sign")
+	if err != nil {
+		return "", err
+	}
+
+	return e.Sign(message), nil
+}
+
+// Verify reports whether sig is the lowercase hex [Sign] of message under the
+// current APP_KEY or any APP_PREVIOUS_KEYS entry of the application in ctx, as
+// [Encrypter.Verify] does. It returns [ErrMissingKey] if the application has no
+// APP_KEY, and panics if ctx does not carry an application scope.
+func Verify(ctx context.Context, message, sig string) (bool, error) {
+	e, err := encrypter(ctx, "crypt.Verify")
+	if err != nil {
+		return false, err
+	}
+
+	return e.Verify(message, sig), nil
+}
+
 func encrypter(ctx context.Context, function string) (*Encrypter, error) {
 	return scope.Get[interface{ Encrypter() (*Encrypter, error) }](ctx, function).Encrypter()
 }
@@ -376,6 +449,16 @@ func (e *Encrypter) mac(i int, iv, value []byte, dst *[sha256.Size]byte) []byte 
 	e.macPools[i].Put(h)
 
 	return sum
+}
+
+// signature returns the HMAC-SHA256 of message under key, as Laravel's keyed
+// signatures compute it: the key is used exactly as configured, before any
+// "base64:" decoding.
+func signature(key, message string) []byte {
+	h := hmac.New(sha256.New, []byte(key))
+	h.Write([]byte(message))
+
+	return h.Sum(nil)
 }
 
 func (e *Encrypter) encrypt(plaintext []byte) string {

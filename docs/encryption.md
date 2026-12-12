@@ -7,6 +7,7 @@
     - [Encrypting a value](#encrypting-a-value)
     - [Decrypting a value](#decrypting-a-value)
     - [Encrypting other types](#encrypting-other-types)
+- [Signing values](#signing-values)
 - [Encrypting model columns](#encrypting-model-columns)
     - [Lists and structs](#encrypted-lists-and-structs)
     - [Querying encrypted columns](#querying-encrypted-columns)
@@ -183,6 +184,26 @@ if err != nil {
 
 // Call GitHub with token.Access...
 ```
+
+<a name="signing-values"></a>
+## Signing values
+
+When you need to prove that a value is yours without encrypting it, such as a webhook payload or a download token, sign it with `crypt.Sign`. It returns the HMAC-SHA256 of the value under your current `APP_KEY` as lowercase hex. `crypt.Verify` checks a signature against the current key and every key in `APP_PREVIOUS_KEYS`, so a signature you already handed out keeps verifying after you rotate the key:
+
+```go
+signature, err := crypt.Sign(r, token)
+if err != nil {
+	return web.Fail(err)
+}
+
+// Later, after the key may have changed...
+ok, err := crypt.Verify(r, token, signature)
+if err != nil || !ok {
+	return web.Abort(403)
+}
+```
+
+Signing never uses a previous key; only verification does. This is the same keyed signature that [signed URLs](urls.md#signed-urls) use, so a value signed with `crypt.Sign` matches the signature that `urls` would append to it.
 
 <a name="encrypting-model-columns"></a>
 ## Encrypting model columns
