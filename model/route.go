@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"go.laravel.com/db"
+	"go.laravel.com/str"
 )
 
 // Request is the subset of an HTTP request needed by [FromRoute] and
@@ -17,9 +18,10 @@ type Request interface {
 }
 
 // FromRoute resolves the model of type T identified by the route parameter
-// param using the route's binding field or the model's route key:
+// using the route's binding field or the model's route key. The parameter
+// defaults to the snake-case model name, such as blog_post for BlogPost:
 //
-//	post, err := model.FromRoute[models.Post](r, "post")
+//	post, err := model.FromRoute[models.Post](r)
 //	if err != nil {
 //		return web.Fail(err)
 //	}
@@ -28,8 +30,8 @@ type Request interface {
 // method. The parameter string is parsed into the key field's type; if parsing
 // fails or no row matches, FromRoute returns [*db.NotFoundError], which maps
 // to HTTP 404.
-func FromRoute[T any](r Request, param string) (T, error) {
-	return Query[T]().FromRoute(r, param)
+func FromRoute[T any](r Request, param ...string) (T, error) {
+	return Query[T]().FromRoute(r, param...)
 }
 
 // FromRouteBy resolves the model of type T whose column matches the route
@@ -42,13 +44,22 @@ func FromRouteBy[T any](r Request, param, column string) (T, error) {
 	return Query[T]().FromRouteBy(r, param, column)
 }
 
-// FromRoute resolves the model matching both the builder's clauses and the
-// route parameter param, using the route's explicit binding column (such as
-// {post:slug}) or the model's route key. Scoping through a query or
-// relationship ensures a nested route returns 404 for another parent's child:
+// FromRoute applies the builder's clauses to [FromRoute]. It uses the route's
+// explicit binding column (such as {post:slug}) or the model's route key.
+// Scoping through a relationship returns 404 for another parent's child:
 //
-//	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
-func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
+//	post, err := model.Related[models.Post](&user, "posts").FromRoute(r)
+func (b *Builder[T]) FromRoute(r Request, params ...string) (T, error) {
+	var param string
+	switch len(params) {
+	case 0:
+		param = str.Snake(b.schema.name)
+	case 1:
+		param = params[0]
+	default:
+		panic("model.FromRoute accepts at most one route parameter; pass the name that identifies the model")
+	}
+
 	if fielded, ok := r.(interface{ RouteField(string) string }); ok {
 		if column := fielded.RouteField(param); column != "" {
 			return b.FromRouteBy(r, param, column)

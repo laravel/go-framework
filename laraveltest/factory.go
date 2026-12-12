@@ -69,6 +69,27 @@ func (c *Client) Make[M any](f *factory.Factory[M], states ...func(m *M)) M {
 	return f.Make(c.Context(), states...)
 }
 
+// Find retrieves a model by its primary key, failing the test if the lookup fails.
+func (c *Client) Find[M any](key any) M {
+	c.t.Helper()
+
+	m, err := model.Find[M](c.Context(), key)
+	if err != nil {
+		c.t.Fatalf("finding %T with key %v: %v", m, key, err)
+	}
+
+	return m
+}
+
+// Refresh reloads m in place, failing the test if the lookup fails.
+func (c *Client) Refresh[M any](m *M) {
+	c.t.Helper()
+
+	if err := model.Refresh(c.Context(), m); err != nil {
+		c.t.Fatalf("refreshing %T: %v", m, err)
+	}
+}
+
 // AssertModelExists fails the test unless a database row exists for m's ID,
 // and returns c for chaining.
 func (c *Client) AssertModelExists[M any](m *M) *Client {

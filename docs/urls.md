@@ -45,7 +45,7 @@ import (
 )
 
 func Store(r *web.Request) *web.Response {
-	link, err := urls.Route(r, "users.show", "user", 1) // "http://example.com/users/1"
+	link, err := urls.Route(r, "users.show", 1) // "http://example.com/users/1"
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -61,11 +61,11 @@ In a template, pass the route's name and parameters to `route` instead (`{{route
 <a name="route-parameters"></a>
 ### Route parameters
 
-Pass a route's parameters after its name, as names and values in pairs. A route without parameters takes only its name. Any parameter whose name doesn't match one of the route's `{placeholders}` is appended to the URL's query string:
+For a route with one parameter, pass its value after the route's name. If the domain and path together have more than one parameter, pass each name and value in pairs. Any extra names become query string parameters:
 
 ```go
 urls.Route(r, "home")                                   // "http://example.com"
-urls.Route(r, "users.show", "user", 1)                  // "http://example.com/users/1"
+urls.Route(r, "users.show", 1)                          // "http://example.com/users/1"
 urls.Route(r, "comments.show", "post", 1, "comment", 2) // "http://example.com/posts/1/comments/2"
 
 // "http://example.com/users?page=2"
@@ -99,7 +99,7 @@ urls.Route(r, "archive", "year", r.PathValue("year"), "month", r.PathValue("mont
 <a name="domain-parameters"></a>
 ### Domain parameters
 
-When a route is defined inside a [domain group](routing.md#domain-routing), `urls.Route` builds the URL's host from that domain. You must always pass the domain's parameters explicitly, because Laravel never takes them from the current request. Domain parameters are passed in the same pairs as the path's parameters.
+When a route is defined inside a [domain group](routing.md#domain-routing), `urls.Route` builds the URL's host from that domain. You must always pass the domain's parameters explicitly, because Laravel never takes them from the current request. If the route also has a path parameter, pass both names and values in pairs.
 
 For example, given a route named `users.show` at `/users/{user}` inside an `{account}.example.com` group:
 

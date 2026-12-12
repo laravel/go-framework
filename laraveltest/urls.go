@@ -4,12 +4,20 @@ import (
 	"time"
 
 	"go.laravel.com/urls"
+	"go.laravel.com/webtest"
 )
+
+// GetRoute sends a GET request to a named route using [Client.Route].
+func (c *Client) GetRoute(name string, params ...any) *webtest.Response {
+	c.t.Helper()
+
+	return c.Get(c.Route(name, params...))
+}
 
 // Route returns the URL for the named route formatted with params, failing the
 // test if the route does not exist or its parameters cannot be formatted:
 //
-//	client.Get(client.Route("posts.show", "post", post)).AssertOK()
+//	link := client.Route("posts.show", post)
 func (c *Client) Route(name string, params ...any) string {
 	c.t.Helper()
 

@@ -302,7 +302,7 @@ post := client.Create(factories.Post.Has("tags", 3, factories.Tag))
 
 tags := client.CreateMany(3, factories.Tag)
 
-posts := client.CreateMany(5, factories.Post.Attach("tags", tags[0], tags[1], tags[2]))
+posts := client.CreateMany(5, factories.Post.Attach("tags", tags...))
 ```
 
 The second call links the same three tags to every one of the five posts, and each returned post holds its tags. To set extra columns on the join table, like whether a tag is pinned to the post, use `HasWith`, which takes a function that returns each join row's values by the related model's zero-based index. In this example, the first tag is pinned and the second isn't:

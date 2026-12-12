@@ -347,7 +347,7 @@ import (
 )
 
 func Show(r *web.Request) *web.Response {
-	post, err := model.FromRoute[models.Post](r, "post")
+	post, err := model.FromRoute[models.Post](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -367,7 +367,7 @@ A name lets the rest of your application link to a route without repeating its p
 route.Get("/users/{user}", users.Show).Name("users.show")
 ```
 
-In a handler or middleware, pass the name and the route's parameters to `urls.Route` to generate the route's URL, or to `web.RedirectRoute` to redirect to it:
+In a handler or middleware, pass the route's name to `urls.Route` to build its URL or to `web.RedirectRoute` to redirect to it. If the route has one parameter, pass its value after the name:
 
 ```go
 import (
@@ -375,17 +375,17 @@ import (
 	"go.laravel.com/web"
 )
 
-link, err := urls.Route(r, "users.show", "user", 7) // http://localhost/users/7
+link, err := urls.Route(r, "users.show", 7) // http://localhost/users/7
 
-return web.RedirectRoute("users.show", "user", 7)
+return web.RedirectRoute("users.show", 7)
 ```
 
 You may pass a model in place of its ID. Laravel fills the parameter with the model's route key, which is its ID unless the model sets another column with [`RouteKeyName`](models.md#finding-a-model-from-a-route), or with the column that the route names, such as the slug for `/blog/{post:slug}`:
 
 ```go
-link, err := urls.Route(r, "posts.show", "post", &post) // http://localhost/posts/42
+link, err := urls.Route(r, "posts.show", &post) // http://localhost/posts/42
 
-return web.RedirectRoute("blog.show", "post", &post) // http://localhost/blog/hello-world
+return web.RedirectRoute("blog.show", &post) // http://localhost/blog/hello-world
 ```
 
 For a route with several parameters, pass each name and value in turn. Models work here too:
@@ -582,7 +582,7 @@ The routes are ordinary routes, so their handlers may find the photo as a [model
 ```go
 // handlers/photos/photos.go
 func Show(r *web.Request) *web.Response {
-	photo, err := model.FromRoute[models.Photo](r, "photo")
+	photo, err := model.FromRoute[models.Photo](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -592,7 +592,7 @@ func Show(r *web.Request) *web.Response {
 ```
 
 ```go
-link, err := urls.Route(r, "photos.show", "photo", &photo) // http://localhost/photos/42
+link, err := urls.Route(r, "photos.show", &photo) // http://localhost/photos/42
 ```
 
 The parameter is the singular of the resource's name, with dashes written as underscores. So `photos` has `{photo}`, and `blog-posts` has `{blog_post}`, which a handler reads with `r.PathValue("blog_post")`. If you'd like another name, set the `Parameter` field:

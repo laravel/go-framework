@@ -50,7 +50,7 @@ func TestURLsToRoutesTakeModels(t *testing.T) {
 			return web.Text(strings.Join(links, " "))
 		})
 		route.Get("/latest", func(*web.Request) *web.Response {
-			return web.RedirectRoute("blog.show", "post", &hello)
+			return web.RedirectRoute("blog.show", &hello)
 		})
 		route.Get("/broken", func(r *web.Request) *web.Response {
 			_, err := urls.Route(r, "tags.show", "tag", &hello)
@@ -59,6 +59,7 @@ func TestURLsToRoutesTakeModels(t *testing.T) {
 		})
 	}}})
 
+	client.GetRoute("blog.show", &hello).AssertOK().AssertSee("blog")
 	client.Get("/links").AssertOK().AssertSee("http://example.com/posts/42 http://example.com/blog/hello-world http://example.com/pages/about-us http://example.com/posts/1?related=42")
 	client.WithoutRedirects().Get("/latest").AssertHeader("Location", "http://example.com/blog/hello-world")
 	client.Get("/broken").AssertSee(`urls: route "tags.show": the "tag" parameter: model: laravel_test.linkedPost has no name column`)
