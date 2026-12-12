@@ -127,6 +127,26 @@ Keep the value receivers. A pointer receiver doesn't satisfy the interface. If y
 
 Laravel also no longer recognizes an `EmailVerified` bool field, or an `EmailVerifiedAt` of type `time.Time` or `sql.NullTime`. Whatever your fields are, `HasVerifiedEmail` now decides.
 
+---
+
+#### `WhereBelongsTo` takes the parent first
+
+`WhereBelongsTo` and `OrWhereBelongsTo` now take the parent model first and the relationship's name second, as Laravel's `whereBelongsTo` does. The name is optional: without it, Laravel uses the model's one `belongs_to` relationship to the parent's type, and panics if there is none or more than one. A `morph_to` relationship still needs its name.
+
+**What to search for:** `WhereBelongsTo(` and `OrWhereBelongsTo(` across `handlers/` and `models/`.
+
+Swap the arguments, and drop the name where the model has only one `belongs_to` relationship to the parent's type:
+
+```go
+// Before
+servers, err := model.Query[models.Server]().WhereBelongsTo("workspace", &workspace).Get(r)
+comments, err := model.Query[models.Comment]().WhereBelongsTo("commentable", &post).Get(r)
+
+// After
+servers, err := model.Query[models.Server]().WhereBelongsTo(&workspace).Get(r)
+comments, err := model.Query[models.Comment]().WhereBelongsTo(&post, "commentable").Get(r)
+```
+
 ### Behavioral changes and optional cleanups
 
 - **Fallbacks handle only `GET` and `HEAD`.** Any other request to an unknown path, such as a form posted to a page that doesn't exist, now gets a `404` without running the fallback or its middleware, so it no longer gets a `403` from `ValidateCSRFToken`. Under the API prefix, that `404` is JSON. If a fallback must accept other methods, such as one that forwards requests to another application, register it with `route.Any("/{path...}", ..)` instead.

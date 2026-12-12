@@ -9,6 +9,7 @@
     - [Has one through and has many through](#has-many-through)
     - [Filtered relationships](#filtered-relationships)
 - [Querying related models](#querying-related-models)
+    - [Querying by the parent model](#querying-by-the-parent-model)
 - [Filtering by related models](#filtering-by-related-models)
     - [Filtering by the number of related models](#filtering-by-the-number-of-related-models)
 - [Eager loading](#eager-loading)
@@ -496,6 +497,29 @@ posts, err := model.Related[models.Post](user, "posts").
 ```go
 tags, err := model.Related[models.Tag](&post, "tags").OrderBy("name").Get(r)
 ```
+
+<a name="querying-by-the-parent-model"></a>
+### Querying by the parent model
+
+`model.Related` starts from the parent. To start a query of the models that belong to a parent instead, pass the parent to `WhereBelongsTo`. Laravel finds the model's `belongs_to` relationship to the parent's type, so this query reads a workspace's servers:
+
+```go
+servers, err := model.Query[models.Server]().WhereBelongsTo(&workspace).Get(r)
+```
+
+This is how you keep a query to one tenant, such as a workspace or a team: give each of the tenant's models a `belongs_to` relationship to it, like ``Workspace *Workspace `model:"belongs_to"` ``, and add `WhereBelongsTo` to each query. It works with every read method, including `FromRoute`, so a request for another workspace's server returns `404`:
+
+```go
+server, err := model.Query[models.Server]().WhereBelongsTo(&workspace).FromRoute(r, "server")
+```
+
+When the model has more than one `belongs_to` relationship to the parent's type, such as a post's `User` and `Editor`, pass the name of the one to compare. `OrWhereBelongsTo` joins the condition to the ones before it with `or`:
+
+```go
+edited, err := model.Query[models.Post]().WhereBelongsTo(&user, "editor").Get(r)
+```
+
+A `morph_to` relationship always needs its name, as in [filtering by the model a relationship refers to](#filtering-polymorphic-relationships).
 
 <a name="filtering-by-related-models"></a>
 ## Filtering by related models
@@ -1451,10 +1475,10 @@ aboutGo, err := model.Query[models.Comment]().
 	Get(r)
 ```
 
-To find the comments on one model you already have, pass the parent to `WhereBelongsTo`. It compares both the type column and the key column, so a video with the post's ID doesn't match:
+To find the comments on one model you already have, pass the parent and the relationship's name to `WhereBelongsTo`. It compares both the type column and the key column, so a video with the post's ID doesn't match:
 
 ```go
-comments, err := model.Query[models.Comment]().WhereBelongsTo("commentable", &post).Get(r)
+comments, err := model.Query[models.Comment]().WhereBelongsTo(&post, "commentable").Get(r)
 ```
 
 `model.Related[models.Comment](&post, "comments")` reads the same rows from the parent's side.

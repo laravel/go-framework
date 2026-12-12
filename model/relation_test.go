@@ -1269,7 +1269,7 @@ func TestRelatedAndWhereBelongsToNeverMatchNullKeys(t *testing.T) {
 		if _, err := model.Related[NullableAuthor](&orphan, "author").First(ctx); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("Related on a null foreign_key returned %v, want NotFoundError", err)
 		}
-		byNull, err := model.Query[NullableNote]().WhereBelongsTo("author", &anonymous).Get(ctx)
+		byNull, err := model.Query[NullableNote]().WhereBelongsTo(&anonymous, "author").Get(ctx)
 		if err != nil || len(byNull) != 0 {
 			t.Errorf("WhereBelongsTo with a null owner_key returned %+v (%v), want none", byNull, err)
 		}
@@ -1282,7 +1282,7 @@ func TestRelatedAndWhereBelongsToNeverMatchNullKeys(t *testing.T) {
 		if err != nil || foundAuthor.ID != taylor.ID {
 			t.Errorf("Related on a non-null foreign_key returned %+v (%v), want Taylor", foundAuthor, err)
 		}
-		byTaylor, err := model.Query[NullableNote]().WhereBelongsTo("author", &taylor).Get(ctx)
+		byTaylor, err := model.Query[NullableNote]().WhereBelongsTo(&taylor, "author").Get(ctx)
 		if err != nil || len(byTaylor) != 1 || byTaylor[0].Body != "Signed" {
 			t.Errorf("WhereBelongsTo with a non-null owner_key returned %+v (%v), want Signed", byTaylor, err)
 		}
