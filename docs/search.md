@@ -339,7 +339,7 @@ posts, err := search.Query[models.Post](terms).
 	Get(r)
 ```
 
-By default, results are ranked by relevance. To sort by a different field, call `OrderBy` or `OrderByDesc`. `Latest()` and `Oldest()` sort by `created_at` unless you pass another column. Tag the column you use with `search:"sortable"`:
+By default, results are ranked by relevance. To sort by a different field, call `OrderBy` or `OrderByDesc`. `Latest()` and `Oldest()` sort by `created_at` unless you pass another column, as in `Latest("published_at")`. Tag the column you use with `search:"sortable"`:
 
 ```go
 posts, err := search.Query[models.Post](terms).

@@ -26,6 +26,9 @@ type Request interface {
 //		return web.Fail(err)
 //	}
 //
+// For a different parameter name, such as /articles/{article}, pass it
+// explicitly: model.FromRoute[models.Post](r, "article").
+//
 // The route key defaults to ID unless T defines a RouteKeyName() string
 // method. The parameter string is parsed into the key field's type; if parsing
 // fails or no row matches, FromRoute returns [*db.NotFoundError], which maps
@@ -49,6 +52,8 @@ func FromRouteBy[T any](r Request, param, column string) (T, error) {
 // Scoping through a relationship returns 404 for another parent's child:
 //
 //	post, err := model.Related[models.Post](&user, "posts").FromRoute(r)
+//
+// For /users/{user}/articles/{article}, use FromRoute(r, "article").
 func (b *Builder[T]) FromRoute(r Request, params ...string) (T, error) {
 	var param string
 	switch len(params) {

@@ -356,6 +356,12 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
+`FromRoute` looks for the snake-case name of the model type, so `Post` reads `{post}` and `BlogPost` reads `{blog_post}`. If your route uses another name, such as `/articles/{article}`, pass it explicitly:
+
+```go
+post, err := model.FromRoute[models.Post](r, "article")
+```
+
 To find the post by another column (like its slug), name the column after a colon, as in `/blog/{post:slug}`, and `model.FromRoute` looks the post up by that column. `FromRoute` works in [middleware](middleware.md) too, because it only needs the request. In a nested route like `/users/{user}/posts/{post}`, find the post through its user, so one user's post never shows under another user's URL. To learn more, check out the models guide's section on [finding a model from a route](models.md#finding-a-model-from-a-route).
 
 <a name="named-routes"></a>
@@ -378,6 +384,14 @@ import (
 link, err := urls.Route(r, "users.show", 7) // http://localhost/users/7
 
 return web.RedirectRoute("users.show", 7)
+```
+
+You may also name the parameter explicitly. Both forms generate the same URL for `/users/{user}`:
+
+```go
+link, err := urls.Route(r, "users.show", "user", 7)
+
+return web.RedirectRoute("users.show", "user", 7)
 ```
 
 You may pass a model in place of its ID. Laravel fills the parameter with the model's route key, which is its ID unless the model sets another column with [`RouteKeyName`](models.md#finding-a-model-from-a-route), or with the column that the route names, such as the slug for `/blog/{post:slug}`:

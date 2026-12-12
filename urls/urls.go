@@ -137,6 +137,8 @@ func To(ctx context.Context, path string) string {
 // It panics if ctx does not carry an application scope:
 //
 //	link, err := urls.Route(r, "posts.show", &post)
+//
+// You may also name the parameter: urls.Route(r, "posts.show", "post", &post).
 func Route(ctx context.Context, name string, params ...any) (string, error) {
 	return generatorOf(ctx, "urls.Route").Route(name, params...)
 }
@@ -221,11 +223,12 @@ func (g *Generator) To(path string) string {
 	return normalizeRoot(g.Root) + "/" + strings.TrimLeft(path, "/")
 }
 
-// Route builds the URL for the route registered under name. For a route with
-// one parameter, pass its value alone. Otherwise pass name-value pairs or a
-// single [Params] map:
+// Route builds the URL for the route registered under name. Pass name-value
+// pairs or a single [Params] map. For a route with one parameter, you may
+// omit its name:
 //
 //	link, err := g.Route("posts.show", "post", post.ID)
+//	link, err = g.Route("posts.show", post.ID)
 //
 // Route returns an error if no route matches name, if params are invalid,
 // if a required parameter is missing or empty, if an optional parameter

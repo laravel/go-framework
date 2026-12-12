@@ -61,11 +61,12 @@ In a template, pass the route's name and parameters to `route` instead (`{{route
 <a name="route-parameters"></a>
 ### Route parameters
 
-For a route with one parameter, pass its value after the route's name. If the domain and path together have more than one parameter, pass each name and value in pairs. Any extra names become query string parameters:
+For a route with one parameter, you may pass the value alone or give both the name and value. If the domain and path together have more than one parameter, pass each name and value in pairs. Any extra names become query string parameters:
 
 ```go
 urls.Route(r, "home")                                   // "http://example.com"
 urls.Route(r, "users.show", 1)                          // "http://example.com/users/1"
+urls.Route(r, "users.show", "user", 1)                  // "http://example.com/users/1"
 urls.Route(r, "comments.show", "post", 1, "comment", 2) // "http://example.com/posts/1/comments/2"
 
 // "http://example.com/users?page=2"

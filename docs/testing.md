@@ -206,6 +206,8 @@ link := client.TemporarySignedRoute("invitations.accept", time.Hour, "invitation
 client.Get(link).AssertOK()
 ```
 
+You may also pass the parameter name explicitly, as in `client.GetRoute("posts.show", "post", &post)` or `client.Route("posts.show", "post", &post)`. For routes with several parameters, pass each [name and value](urls.md#route-parameters) in turn.
+
 <a name="customizing-request-headers"></a>
 ### Customizing request headers
 
