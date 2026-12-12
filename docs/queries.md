@@ -624,6 +624,13 @@ You may use `Limit` and `Offset` to restrict how many rows are returned or skip 
 db.Table("users").OrderBy("id").ForPage(3, 15) // limit 15 offset 30
 ```
 
+If you reuse a paged query for an export, call `WithoutLimit` to remove the row limit and `Offset(0)` to start at the first row. The original query still returns the requested page:
+
+```go
+page := db.Table("users").OrderBy("id").ForPage(3, 15)
+allUsers := page.WithoutLimit().Offset(0)
+```
+
 A page that lists posts often shows each post's newest comments. `Limit(3)` would give you three comments in all, so add `LimitPer("post_id")` to apply the limit to each post's comments instead. When you load comments through a model relationship, a [constrained eager load](model-relationships.md#constraining-eager-loads) with a limit does this for you:
 
 ```go

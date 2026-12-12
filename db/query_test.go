@@ -785,6 +785,7 @@ func TestHavingFiltersGroupsByAggregates(t *testing.T) {
 func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		posts := db.Table("dbtest_posts").On(conn)
+		page := posts.OrderByDesc("id").ForPage(2, 1)
 		feed := db.TableSub(posts.Select("title").SelectRaw("-votes as created_at"), "feed").On(conn)
 		cases := []struct {
 			name  string
@@ -801,6 +802,9 @@ func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 			{"reorder", posts.Latest("votes").Reorder().OrderBy("title"), []string{"Draft", "Hello", "Popular"}},
 			{"for page", posts.OrderBy("id").ForPage(2, 2), []string{"Draft"}},
 			{"for page zero", posts.OrderBy("id").ForPage(0, 2), []string{"Hello", "Popular"}},
+			{"without limit", page.WithoutLimit(), []string{"Popular", "Hello"}},
+			{"without limit or offset", page.WithoutLimit().Offset(0), []string{"Draft", "Popular", "Hello"}},
+			{"original page", page, []string{"Popular"}},
 			{"direction", posts.OrderByDirection("votes", db.Desc), []string{"Draft", "Popular", "Hello"}},
 		}
 		for _, c := range cases {

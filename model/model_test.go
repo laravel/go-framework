@@ -258,6 +258,7 @@ func TestModelQueriesHaveTheQueryBuildersClauses(t *testing.T) {
 			"OrWhereLike":       {model.Query[Post]().WhereLike("title", "hel%", false).OrWhereLike("title", "dra%", false).OrderBy("title"), []string{"Draft", "Hello"}},
 			"OrWhereNotLike":    {model.Query[Post]().WhereLike("title", "hel%", false).OrWhereNotLike("title", "%o%", false).OrderBy("title"), []string{"Draft", "Hello"}},
 			"ForPage":           {model.Query[Post]().OrderBy("votes").ForPage(2, 1), []string{"Popular"}},
+			"WithoutLimit":      {model.Query[Post]().OrderBy("votes").Offset(1).Limit(0).WithoutLimit(), []string{"Draft", "Popular"}},
 			"Reorder":           {model.Query[Post]().OrderBy("title").Reorder().OrderByDesc("votes").Limit(1), []string{"Draft"}},
 			"WhereDistinctFrom": {model.Query[Post]().WhereDistinctFrom("published_at", nil), []string{"Hello", "Popular"}},
 			"WhereExists": {

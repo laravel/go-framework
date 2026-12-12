@@ -1431,7 +1431,16 @@ func (q *Query) Limit(n int) *Query {
 	return c
 }
 
-// Offset skips the first n matching rows.
+// WithoutLimit removes the row limit and keeps the offset. To read all
+// matching rows from the start, use q.WithoutLimit().Offset(0).
+func (q *Query) WithoutLimit() *Query {
+	c := q.clone()
+	c.limit, c.hasLimit = 0, false
+
+	return c
+}
+
+// Offset skips the first n matching rows. Offset(0) clears the offset.
 func (q *Query) Offset(n int) *Query {
 	c := q.clone()
 	c.offset = n

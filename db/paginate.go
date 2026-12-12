@@ -31,8 +31,8 @@ func (q *Query) Paginate[T any](ctx context.Context, page pagination.Page) (*pag
 // rows from the bounded query. Higher-level packages such as model pass a
 // custom loader to hydrate models and eager-loaded relationships.
 func (q *Query) PaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.Paginator[T], error) {
-	counted := q.clone()
-	counted.limit, counted.hasLimit, counted.offset = 0, false, 0
+	counted := q.WithoutLimit()
+	counted.offset = 0
 	total, err := counted.Count(ctx)
 	if err != nil {
 		return nil, err

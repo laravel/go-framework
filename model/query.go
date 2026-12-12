@@ -474,7 +474,12 @@ func (b *Builder[T]) Limit(n int) *Builder[T] {
 	return b.with(b.query.Limit(n))
 }
 
-// Offset skips the first n matching models.
+// WithoutLimit removes the model limit and keeps the offset.
+func (b *Builder[T]) WithoutLimit() *Builder[T] {
+	return b.with(b.query.WithoutLimit())
+}
+
+// Offset skips the first n matching models. Offset(0) clears the offset.
 func (b *Builder[T]) Offset(n int) *Builder[T] {
 	return b.with(b.query.Offset(n))
 }
