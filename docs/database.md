@@ -93,6 +93,8 @@ DATABASE_URL=sqlite:storage/database.sqlite
 
 The path is relative to your application's [base path](configuration.md#the-base-path), and a URL like `sqlite:///var/data/app.sqlite` holds an absolute path. Laravel creates the file on first use, provided its directory already exists, and turns on foreign key constraints so SQLite enforces them as the other databases do.
 
+Each connection to a database file also uses write-ahead logging, so reads don't wait for writes, and waits up to five seconds for another process's write to finish instead of failing with "database is locked". Transactions take the write lock when they begin, so two of them can't deadlock upgrading from a read. Together, these let your web server, queue workers, and scheduler share one SQLite file without any `Init` statements of your own.
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
