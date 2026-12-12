@@ -226,8 +226,9 @@ func (c *Console) drawEditor(e *editor, p *prompt) {
 	case p.multiline:
 		lines = append(lines, terminal.Muted.Paint("  Press Escape, then Enter, to submit.", colors))
 	}
-	for i, suggestion := range e.suggestions[:min(len(e.suggestions), maxSuggestions)] {
-		if i == e.selected {
+	first := max(0, e.selected-maxSuggestions+1)
+	for i, suggestion := range e.suggestions[first:min(len(e.suggestions), first+maxSuggestions)] {
+		if i+first == e.selected {
 			lines = append(lines, "  "+terminal.Accent.Paint("●", colors)+" "+suggestion)
 		} else {
 			lines = append(lines, "  "+terminal.Muted.Paint("○", colors)+" "+suggestion)
