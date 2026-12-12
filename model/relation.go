@@ -1056,10 +1056,13 @@ func compareCount(n int, operator string, count int) bool {
 	return n >= count
 }
 
-// Related returns a [Builder] scoped to m's related models of type R on
-// relation:
+// Related returns a [Builder] scoped to m's related models of type R:
 //
-//	comments, err := model.Related[Comment](&post, "comments").Latest("id").Get(ctx)
+//	comments, err := model.Related[Comment](&post).Latest("id").Get(ctx)
+//
+// If more than one relationship holds R, pass its name explicitly:
+//
+//	editor, err := model.Related[User](&post, "editor").First(ctx)
 //
 // Any additional clauses chain onto the relationship filter with AND, so wrap
 // OR conditions in [Builder.WhereGroup]:
@@ -1068,15 +1071,24 @@ func compareCount(n int, operator string, count int) bool {
 //		return q.Where("approved", "=", true).OrWhere("user_id", "=", user.ID)
 //	})
 //
-// Related panics if relation is a morph_to relationship (use [Load] or
-// [FindMorph] instead) or does not hold type R.
-func Related[R, T any](m *T, relation string) *Builder[R] {
+// Related panics if it can't identify a single relationship, if the named
+// relationship doesn't hold R, or if it's a morph_to relationship (use
+// [Load] or [FindMorph] instead).
+func Related[R, T any](m *T, name ...string) *Builder[R] {
 	s := schemaOf[T]()
-	r := s.relation(relation)
-	if r.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, relation))
+	var r *relation
+	switch len(name) {
+	case 0:
+		r = s.relationFor(schemaOf[R]())
+	case 1:
+		r = s.relation(name[0])
+	default:
+		panic("model: pass at most one relationship name to model.Related")
 	}
-	checkRelated[R](s, relation, "Related")
+	if r.kind == morphTo {
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, r.name))
+	}
+	checkRelated[R](s, r.name, "Related")
 	related := schemaOf[R]()
 	k := r.keys(s, related)
 
@@ -1088,4 +1100,25 @@ func Related[R, T any](m *T, relation string) *Builder[R] {
 	q := r.rows(s, related, []any{value}).Select(r.columns(s, related)...).Where(k.remote, "=", value)
 
 	return &Builder[R]{schema: related, query: q}
+}
+
+func (s *schema) relationFor(related *schema) *relation {
+	var matches []string
+	for _, r := range s.relations {
+		if r.kind == morphTo || (related.join != nil && !r.kind.joined()) {
+			continue
+		}
+		if r.related == related.model || (r.kind.joined() && schemaFor(r.related).model == related.model) {
+			matches = append(matches, r.name)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		panic(fmt.Sprintf("model: %s has no relationship that model.Related can query for %s", s.name, related.typ))
+	case 1:
+		return s.relation(matches[0])
+	default:
+		panic(fmt.Sprintf("model: %s has multiple relationships for %s: pass one of %s to model.Related", s.name, related.typ, strings.Join(matches, ", ")))
+	}
 }

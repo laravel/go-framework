@@ -1185,7 +1185,7 @@ func TestRelatedQueriesOneModelsRelatedModels(t *testing.T) {
 		ctx := conn.Context(t.Context())
 		b := related(t, conn)
 
-		approved, err := model.Related[Comment](&b.hello, "comments").Where("approved", "=", true).Count(ctx)
+		approved, err := model.Related[Comment](&b.hello).Where("approved", "=", true).Count(ctx)
 		if err != nil || approved != 2 {
 			t.Errorf("Hello has %d approved comments (%v), want 2", approved, err)
 		}
@@ -1752,6 +1752,18 @@ func TestRelationshipMistakesPanicWithTheFix(t *testing.T) {
 		"unknown": {
 			func() { model.Query[Article]().With("coments") },
 			`model: Article has no relationship "coments": its relationships are user, editor, author, comments, tags, labels, taggings, stamped, pinned_tags`,
+		},
+		"ambiguous related model": {
+			func() { model.Related[User](&article) },
+			"model: Article has multiple relationships for model_test.User: pass one of user, editor, author to model.Related",
+		},
+		"no related model": {
+			func() { model.Related[Profile](&article) },
+			"model: Article has no relationship that model.Related can query for model_test.Profile",
+		},
+		"multiple relationship names": {
+			func() { model.Related[User](&article, "editor", "author") },
+			"model: pass at most one relationship name to model.Related",
 		},
 		"unknown nested": {
 			func() { model.Query[Article]().With("comments.author") },

@@ -455,13 +455,15 @@ A [nested route](models.md#nested-models) that finds a model through a filtered 
 <a name="querying-related-models"></a>
 ## Querying related models
 
-Sometimes you want one model's related models with clauses of their own. `model.Related` starts a query of one model's related models. Its type argument is the related model, and it takes a pointer to the model and the relationship's name. For example, `model.Related[models.Post](user, "posts")` returns a [model query](models.md#retrieving-models) that already keeps only that user's posts, so you may use every clause and read method on it. This handler returns the signed-in user's drafts, newest first:
+Sometimes you only need a few of a user's posts. For example, you might want to show the signed-in user's drafts, newest first. `model.Related` starts a [model query](models.md#retrieving-models) that already limits the results to that user's posts.
+
+Pass the relationship's name to choose which posts to query, as in `model.Related[models.Post](user, "posts")`. If only one relationship on `User` returns `Post` models, you may omit the name:
 
 ```go
 func Drafts(r *web.Request) *web.Response {
 	user := r.User[models.User]()
 
-	drafts, err := model.Related[models.Post](user, "posts").
+	drafts, err := model.Related[models.Post](user).
 		WhereNull("published_at").
 		Latest().
 		Get(r)
@@ -473,10 +475,10 @@ func Drafts(r *web.Request) *web.Response {
 }
 ```
 
-Counting and deleting related rows follow the same pattern:
+If `User` defines both `Posts` and `PublishedPosts`, Laravel asks you to name the relationship rather than guessing which posts to include. For example, you may count only published posts but delete unpopular posts from all of the user's posts:
 
 ```go
-count, err := model.Related[models.Post](user, "posts").Count(r)
+count, err := model.Related[models.Post](user, "published_posts").Count(r)
 
 deleted, err := model.Related[models.Post](user, "posts").WhereLt("votes", -10).Delete(r)
 ```

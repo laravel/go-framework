@@ -782,7 +782,7 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
+	post, err := model.Related[models.Post](&user).FromRoute(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -790,6 +790,8 @@ func Show(r *web.Request) *web.Response {
 	return inertia.Render("Posts/Show", inertia.Props{"user": user, "post": post})
 }
 ```
+
+If `User` has more than one relationship to `Post`, pass the relationship name to `Related`. You may also name the route parameter explicitly. For example, `model.Related[models.Post](&user, "published_posts").FromRoute(r, "article")` looks up `{article}` among the user's published posts.
 
 This works across `belongs_to_many` relationships too (for example, `/teams/{team}/members/{user}`), matching only members of that team.
 
