@@ -202,7 +202,7 @@ func TestMorphToLoadsTheModelEachTypeColumnNames(t *testing.T) {
 
 		remarks, err := model.Query[Remark]().
 			With("commentable").
-			WithQuery("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] { return q.With("topics") }).
+			WithWhere("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] { return q.With("topics") }).
 			OrderBy("id").
 			Get(ctx)
 		if err != nil {
@@ -216,10 +216,10 @@ func TestMorphToLoadsTheModelEachTypeColumnNames(t *testing.T) {
 			t.Errorf("the remarks' parents are %v, want %v", parents, want)
 		}
 		if episode, ok := remarks[0].Commentable.(*Episode); !ok || !slices.Equal(names(episode.Topics, topicName), []string{"go", "rust"}) {
-			t.Errorf("the episode's WithQuery loaded %+v, want Intro with its topics go and rust", remarks[0].Commentable)
+			t.Errorf("the episode's WithWhere loaded %+v, want Intro with its topics go and rust", remarks[0].Commentable)
 		}
 		if video, ok := remarks[2].Commentable.(*Video); !ok || video.Topics != nil {
-			t.Errorf("the video holds %+v, want no topics, since only the episode's WithQuery loads them", remarks[2].Commentable)
+			t.Errorf("the video holds %+v, want no topics, since only the episode's WithWhere loads them", remarks[2].Commentable)
 		}
 
 		covers, err := model.Query[Cover]().With("imageable").OrderBy("id").Get(ctx)
@@ -348,30 +348,30 @@ func TestHasFiltersThroughPolymorphicRelationships(t *testing.T) {
 		if got := bodies(remarks.DoesntHave("commentable")); !slices.Equal(got, []string{"Orphan"}) {
 			t.Errorf("DoesntHave kept %v, want Orphan", got)
 		}
-		onIntro := remarks.WhereHas("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+		onIntro := remarks.HasWhere("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
 			return q.Where("title", "=", "Intro")
 		})
 		if got := bodies(onIntro); !slices.Equal(got, []string{"First", "Second"}) {
-			t.Errorf("WhereHas of episodes titled Intro kept %v, want First and Second, not the clip's Nice", got)
+			t.Errorf("HasWhere of episodes titled Intro kept %v, want First and Second, not the clip's Nice", got)
 		}
-		onVideos := remarks.WhereHas("commentable", func(q *model.Builder[Video]) *model.Builder[Video] { return q })
+		onVideos := remarks.HasWhere("commentable", func(q *model.Builder[Video]) *model.Builder[Video] { return q })
 		if got := bodies(onVideos); !slices.Equal(got, []string{"Nice"}) {
-			t.Errorf("WhereHas of videos kept %v, want Nice", got)
+			t.Errorf("HasWhere of videos kept %v, want Nice", got)
 		}
-		notOnIntro := remarks.WhereDoesntHave("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+		notOnIntro := remarks.DoesntHaveWhere("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
 			return q.Where("title", "=", "Intro")
 		})
 		if got := bodies(notOnIntro); !slices.Equal(got, []string{"Nice", "Orphan"}) {
-			t.Errorf("WhereDoesntHave of episodes titled Intro kept %v, want Nice and Orphan", got)
+			t.Errorf("DoesntHaveWhere of episodes titled Intro kept %v, want Nice and Orphan", got)
 		}
 		orderedDistinct := func(q *model.Builder[Episode]) *model.Builder[Episode] {
 			return q.Where("title", "=", "Intro").Distinct().OrderBy("title")
 		}
-		if got := bodies(remarks.WhereHas("commentable", orderedDistinct)); !slices.Equal(got, []string{"First", "Second"}) {
-			t.Errorf("WhereHas with OrderBy+Distinct kept %v, want First and Second", got)
+		if got := bodies(remarks.HasWhere("commentable", orderedDistinct)); !slices.Equal(got, []string{"First", "Second"}) {
+			t.Errorf("HasWhere with OrderBy+Distinct kept %v, want First and Second", got)
 		}
-		if got := bodies(remarks.WhereDoesntHave("commentable", orderedDistinct)); !slices.Equal(got, []string{"Nice", "Orphan"}) {
-			t.Errorf("WhereDoesntHave with OrderBy+Distinct kept %v, want Nice and Orphan", got)
+		if got := bodies(remarks.DoesntHaveWhere("commentable", orderedDistinct)); !slices.Equal(got, []string{"Nice", "Orphan"}) {
+			t.Errorf("DoesntHaveWhere with OrderBy+Distinct kept %v, want Nice and Orphan", got)
 		}
 		niceOrOrphan := remarks.Where("body", "=", "Nice").OrDoesntHave("commentable")
 		if got := bodies(niceOrOrphan); !slices.Equal(got, []string{"Nice", "Orphan"}) {
@@ -562,7 +562,7 @@ func TestPolymorphicMistakesPanicWithTheFix(t *testing.T) {
 	}{
 		"nested past morph to": {
 			func() { model.Query[Remark]().With("commentable.topics") },
-			`model: Remark's commentable is a morph_to relationship, so "commentable.topics" can't load past it: load each model's relationships with WithQuery("commentable", func(q *model.Builder[M]) *model.Builder[M] { return q.With(...) })`,
+			`model: Remark's commentable is a morph_to relationship, so "commentable.topics" can't load past it: load each model's relationships with WithWhere("commentable", func(q *model.Builder[M]) *model.Builder[M] { return q.With(...) })`,
 		},
 		"count a morph to": {
 			func() { model.Query[Remark]().WithCount("commentable") },
@@ -590,9 +590,9 @@ func TestPolymorphicMistakesPanicWithTheFix(t *testing.T) {
 		},
 		"builder of another model": {
 			func() {
-				model.Query[Remark]().WhereHas("commentable", func(q *model.Builder[Topic]) *model.Builder[Topic] { return q })
+				model.Query[Remark]().HasWhere("commentable", func(q *model.Builder[Topic]) *model.Builder[Topic] { return q })
 			},
-			"model: the commentable relationship holds a model_test.Commentable, but WhereHas was given a function of a *model.Builder[model_test.Topic], and *model_test.Topic doesn't implement model_test.Commentable",
+			"model: the commentable relationship holds a model_test.Commentable, but HasWhere was given a function of a *model.Builder[model_test.Topic], and *model_test.Topic doesn't implement model_test.Commentable",
 		},
 		"associate another model": {
 			func() { model.Associate(&Remark{}, "commentable", &Topic{ID: 1}) },
@@ -610,10 +610,10 @@ func TestPolymorphicMistakesPanicWithTheFix(t *testing.T) {
 		},
 		"where has a model outside morphs": {
 			func() {
-				query := model.Query[Remark]().WhereHas("commentable", func(q *model.Builder[Video]) *model.Builder[Video] { return q })
+				query := model.Query[Remark]().HasWhere("commentable", func(q *model.Builder[Video]) *model.Builder[Video] { return q })
 				_, _, _ = query.ToSQL(db.Unavailable(nil).WithMorphs(Episode{}).Context(context.Background()))
 			},
-			"model: WhereHas reads Remark's commentable as a model_test.Video, but laravel.Options.Morphs doesn't list it: add model_test.Video{}",
+			"model: HasWhere reads Remark's commentable as a model_test.Video, but laravel.Options.Morphs doesn't list it: add model_test.Video{}",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -667,9 +667,9 @@ func TestMorphDoesntHavePlansAntiJoinOnPostgres(t *testing.T) {
 				t.Errorf("morph_to DoesntHave plan did not use Anti Join without SubPlan:\n%s", plan)
 			}
 
-			// An ordered callback on morph_to WhereDoesntHave still drops ORDER BY
+			// An ordered callback on morph_to DoesntHaveWhere still drops ORDER BY
 			// so PostgreSQL can pull up the derived table into an Anti Join.
-			orderedDoesntSQL, orderedDoesntArgs, err := model.Query[Remark]().WhereDoesntHave("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+			orderedDoesntSQL, orderedDoesntArgs, err := model.Query[Remark]().DoesntHaveWhere("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
 				return q.Where("title", "=", "Ep 10").Latest("id")
 			}).ToSQL(ctx)
 			if err != nil {
@@ -681,7 +681,7 @@ func TestMorphDoesntHavePlansAntiJoinOnPostgres(t *testing.T) {
 			}
 			orderedDoesntPlan := strings.Join(orderedDoesntLines, "\n")
 			if !strings.Contains(orderedDoesntPlan, "Anti Join") || strings.Contains(orderedDoesntPlan, "SubPlan") {
-				t.Errorf("ordered morph_to WhereDoesntHave plan did not use Anti Join without SubPlan:\n%s", orderedDoesntPlan)
+				t.Errorf("ordered morph_to DoesntHaveWhere plan did not use Anti Join without SubPlan:\n%s", orderedDoesntPlan)
 			}
 
 			// Multi-type morph_to Has uses correlated EXISTS with index probes instead
@@ -714,20 +714,20 @@ func TestMorphDoesntHavePlansAntiJoinOnPostgres(t *testing.T) {
 				t.Errorf("morph_to Has plan materialized or scanned parent tables:\n%s", hasPlan)
 			}
 
-			// Single-type morph_to WhereHas pulls up into a relational join without SubPlan.
-			whereHasSQL, whereHasArgs, err := model.Query[Remark]().WhereHas("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+			// Single-type morph_to HasWhere pulls up into a relational join without SubPlan.
+			hasWhereSQL, hasWhereArgs, err := model.Query[Remark]().HasWhere("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
 				return q.Where("title", "=", "Ep 10")
 			}).ToSQL(ctx)
 			if err != nil {
 				return err
 			}
-			whereHasLines, err := db.Select[string](ctx, "explain "+whereHasSQL, whereHasArgs...)
+			hasWhereLines, err := db.Select[string](ctx, "explain "+hasWhereSQL, hasWhereArgs...)
 			if err != nil {
 				return err
 			}
-			whereHasPlan := strings.Join(whereHasLines, "\n")
-			if strings.Contains(whereHasPlan, "SubPlan") || strings.Contains(whereHasPlan, "Materialize") {
-				t.Errorf("morph_to WhereHas plan unexpectedly used SubPlan or Materialize:\n%s", whereHasPlan)
+			hasWherePlan := strings.Join(hasWhereLines, "\n")
+			if strings.Contains(hasWherePlan, "SubPlan") || strings.Contains(hasWherePlan, "Materialize") {
+				t.Errorf("morph_to HasWhere plan unexpectedly used SubPlan or Materialize:\n%s", hasWherePlan)
 			}
 
 			return nil

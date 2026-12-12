@@ -9,6 +9,30 @@ When upgrading across multiple versions, apply each version section between your
 <a name="unreleased"></a>
 ## Unreleased
 
+### Renamed relationship methods and functions
+
+The [relationship methods](model-relationships.md#filtering-by-related-models) that accept a query callback now end in `Where`. Rename these calls without changing their arguments. The callback still accepts the same builder, so you can keep any ordering and limits on eager loads.
+
+| Previous name | New name |
+| --- | --- |
+| `WithQuery` | `WithWhere` |
+| `WithCountQuery` | `WithCountWhere` |
+| `model.LoadQuery` | `model.LoadWhere` |
+| `model.LoadManyQuery` | `model.LoadManyWhere` |
+| `WhereHas` | `HasWhere` |
+| `OrWhereHas` | `OrHasWhere` |
+| `WhereDoesntHave` | `DoesntHaveWhere` |
+| `OrWhereDoesntHave` | `OrDoesntHaveWhere` |
+| `WhereHasCount` | `HasCountWhere` |
+
+Leave `WithQuery` on redirect responses and `WhereDoesntHaveRelation` on model queries unchanged.
+
+If you already chain `Has("posts").With("posts")`, you may replace both calls with `WithRequired("posts")`. When both queries use the same filter, `HasWhere("posts", published).WithWhere("posts", published)` becomes [`WithRequiredWhere("posts", published)`](model-relationships.md#constraining-eager-loads).
+
+### Optional column and route parameter names
+
+Existing calls to `Latest`, `Oldest`, and `FromRoute` still work. If you declare these methods in an interface or store them in a variable with an explicit function type, change the final `string` parameter to `...string`. The same applies to `model.FromRoute`.
+
 ### Renamed validation method
 
 Replace `r.ValidateInInto(bag, &form, rules...)` with `r.ValidateIntoBag(bag, &form, rules...)`. The arguments and behavior are unchanged.

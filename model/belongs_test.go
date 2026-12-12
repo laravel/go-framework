@@ -92,7 +92,7 @@ func TestOrHasJoinsTheExistenceConditionWithOr(t *testing.T) {
 		}
 
 		popular := func(q *model.Builder[Article]) *model.Builder[Article] { return q.Where("votes", ">", 20) }
-		users, err = model.Query[User]().Where("id", "=", b.abigail.ID).OrWhereHas("articles", popular).Get(ctx)
+		users, err = model.Query[User]().Where("id", "=", b.abigail.ID).OrHasWhere("articles", popular).Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestOrHasJoinsTheExistenceConditionWithOr(t *testing.T) {
 			t.Errorf("Taylor or the users without articles differ (-want +got):\n%s", diff)
 		}
 
-		users, err = model.Query[User]().Where("id", "=", b.nuno.ID).OrWhereDoesntHave("articles", popular).Get(ctx)
+		users, err = model.Query[User]().Where("id", "=", b.nuno.ID).OrDoesntHaveWhere("articles", popular).Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
