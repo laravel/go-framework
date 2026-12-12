@@ -3,8 +3,8 @@ package str
 import (
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
 	"time"
+	"uuid"
 )
 
 const (
@@ -52,32 +52,14 @@ func Password(n int) string {
 // UUID generates a random version 4 UUID string, such as
 // "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".
 func UUID() string {
-	var b [16]byte
-	rand.Read(b[:])
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-
-	return formatUUID(b)
+	return uuid.New().String()
 }
 
 // UUID7 generates a time-ordered version 7 UUID combining the current Unix
-// timestamp in milliseconds with random bits. Values sort chronologically by
-// creation millisecond, making them well suited for database primary keys;
-// values created within the same millisecond sort in random order.
+// timestamp with random bits. Values sort in the order they were generated,
+// making them well suited for database primary keys.
 func UUID7() string {
-	var b [16]byte
-	rand.Read(b[6:])
-	putMilliseconds(b[:6])
-	b[6] = b[6]&0x0f | 0x70
-	b[8] = b[8]&0x3f | 0x80
-
-	return formatUUID(b)
-}
-
-func formatUUID(b [16]byte) string {
-	h := hex.EncodeToString(b[:])
-
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+	return uuid.NewV7().String()
 }
 
 // crockford is the base-32 alphabet used by ULIDs, omitting I, L, O, and U.
