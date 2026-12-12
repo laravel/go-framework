@@ -1682,8 +1682,10 @@ func TestLockedAggregatesKeepTheLockOnDerivedQueries(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := db.Table("dbtest_posts").On(other).WhereEq("id", 1).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
-						t.Errorf("%s locked Count did not lock row 1: %v", tc.name, err)
+					// MariaDB indexes user_id for its foreign key, and a DISTINCT read from that
+					// index locks only its entries, so the competing lock reads the same ones.
+					if _, err := db.Table("dbtest_posts").On(other).WhereEq("user_id", 1).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+						t.Errorf("%s locked Count did not lock user 1's posts: %v", tc.name, err)
 					}
 					_ = other.Rollback(ctx)
 				}

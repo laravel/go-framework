@@ -26,6 +26,13 @@ jobs:
           MYSQL_DATABASE: laravel
         ports: ["3306:3306"]
         options: --health-cmd "mysqladmin ping -ppassword" --health-interval 5s --health-timeout 5s --health-retries 20
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: password
+          MARIADB_DATABASE: laravel
+        ports: ["3307:3306"]
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 5s --health-retries 20
       redis:
         image: redis:7
         ports: ["6379:6379"]
@@ -36,6 +43,7 @@ jobs:
     env:
       LARAVEL_TEST_POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/laravel
       LARAVEL_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3306/laravel
+      LARAVEL_TEST_MARIADB_URL: mariadb://root:password@127.0.0.1:3307/laravel
       LARAVEL_TEST_S3_URL: http://minio:password@127.0.0.1:9000/laravel
       LARAVEL_TEST_REDIS_URL: redis://127.0.0.1:6379
       LARAVEL_TEST_SQS_URL: http://127.0.0.1:9324
