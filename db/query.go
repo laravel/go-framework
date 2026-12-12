@@ -881,9 +881,9 @@ func (q *Query) WhereContains(column, text string) *Query {
 	})
 }
 
-// FilterContains adds [Query.WhereContains] unless text is empty.
-func (q *Query) FilterContains(column, text string) *Query {
-	if text == "" {
+// WhereContainsIf adds [Query.WhereContains] only when condition is true.
+func (q *Query) WhereContainsIf(condition bool, column, text string) *Query {
+	if !condition {
 		return q
 	}
 

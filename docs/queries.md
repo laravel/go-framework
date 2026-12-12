@@ -639,7 +639,7 @@ To read the current page from the request and generate pagination links automati
 <a name="conditional-clauses"></a>
 ## Conditional clauses
 
-On a search page, visitors may fill in any combination of filters. `FilterContains` skips an empty search string. `WhereEqIf` checks equality only when its first argument is true.
+On a search page, visitors may fill in any combination of filters. `WhereContainsIf` and `WhereEqIf` apply their clauses only when the first argument is true.
 
 For example, pass the `Present` field of a [`validation.Sometimes`](validation.md#fields-a-request-may-leave-out) value to distinguish `?votes=0` from a missing filter. The first finds posts without votes, while omitting `votes` lists posts with any number of votes:
 
@@ -654,7 +654,7 @@ func Search(r *web.Request) *web.Response {
 	}
 
 	posts, err := db.Table("posts").
-		FilterContains("title", filters.Title).
+		WhereContainsIf(filters.Title != "", "title", filters.Title).
 		WhereEqIf(filters.Votes.Present, "votes", filters.Votes.Value).
 		Latest().
 		Get[Post](r)

@@ -230,13 +230,13 @@ func TestModelQueriesHaveTheQueryBuildersClauses(t *testing.T) {
 			query *model.Builder[Post]
 			want  []string
 		}{
-			"FilterContains": {model.Query[Post]().FilterContains("title", "OPU"), []string{"Popular"}},
-			"WhereEqIf":      {model.Query[Post]().WhereEqIf(true, "votes", 12).WhereEqIf(false, "votes", 0), []string{"Hello"}},
-			"WhereYear":      {model.Query[Post]().WhereYear("published_at", "=", 2026), []string{"Hello"}},
-			"WhereMonth":     {model.Query[Post]().WhereMonth("published_at", "=", 11), []string{"Hello", "Popular"}},
-			"WhereDay":       {model.Query[Post]().WhereDay("published_at", "<>", 11), []string{"Hello", "Popular"}},
-			"WhereDate":      {model.Query[Post]().WhereDate("published_at", "<", "2026-01-01"), []string{"Popular"}},
-			"WhereTime":      {model.Query[Post]().WhereTime("published_at", "=", "12:00:00"), []string{"Hello", "Popular"}},
+			"WhereContainsIf": {model.Query[Post]().WhereContainsIf(true, "title", "OPU").WhereContainsIf(false, "title", "Hello"), []string{"Popular"}},
+			"WhereEqIf":       {model.Query[Post]().WhereEqIf(true, "votes", 12).WhereEqIf(false, "votes", 0), []string{"Hello"}},
+			"WhereYear":       {model.Query[Post]().WhereYear("published_at", "=", 2026), []string{"Hello"}},
+			"WhereMonth":      {model.Query[Post]().WhereMonth("published_at", "=", 11), []string{"Hello", "Popular"}},
+			"WhereDay":        {model.Query[Post]().WhereDay("published_at", "<>", 11), []string{"Hello", "Popular"}},
+			"WhereDate":       {model.Query[Post]().WhereDate("published_at", "<", "2026-01-01"), []string{"Popular"}},
+			"WhereTime":       {model.Query[Post]().WhereTime("published_at", "=", "12:00:00"), []string{"Hello", "Popular"}},
 			"Union": {
 				model.Query[Post]().Where("votes", ">", 400).Union(model.Query[Post]().Where("title", "=", "Hello")).OrderBy("title"),
 				[]string{"Draft", "Hello"},

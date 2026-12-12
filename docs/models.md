@@ -579,11 +579,11 @@ func By(userID int64) func(*model.Builder[Post]) *model.Builder[Post] {
 }
 ```
 
-For a search box, `FilterContains` skips an empty search and treats `%` and `_` as ordinary characters. Use [`WhereEqIf`](queries.md#conditional-clauses) to check equality when a condition is true, or `When` to apply several clauses together:
+Use [`WhereContainsIf`](queries.md#conditional-clauses) to search titles only when the visitor enters a search term. Laravel treats `%` and `_` as ordinary characters. To apply several clauses together, use `When`:
 
 ```go
 posts, err := model.Query[models.Post]().
-	FilterContains("title", search).
+	WhereContainsIf(search != "", "title", search).
 	When(publishedOnly, func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
 		return q.WhereNotNull("published_at").Latest("published_at")
 	}).

@@ -133,9 +133,9 @@ func (b *Builder[T]) WhereContains(column, text string) *Builder[T] {
 	return b.with(b.query.WhereContains(b.schema.column(column), text))
 }
 
-// FilterContains adds [Builder.WhereContains] unless text is empty.
-func (b *Builder[T]) FilterContains(column, text string) *Builder[T] {
-	if text == "" {
+// WhereContainsIf adds [Builder.WhereContains] only when condition is true.
+func (b *Builder[T]) WhereContainsIf(condition bool, column, text string) *Builder[T] {
+	if !condition {
 		return b
 	}
 
