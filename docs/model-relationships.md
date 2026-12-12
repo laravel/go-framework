@@ -200,6 +200,21 @@ If your columns don't follow the convention, name them in the tag. `foreign_key`
 Author *User `json:"author,omitzero" model:"belongs_to,foreign_key=author_email,owner_key=email"`
 ```
 
+If you already have a user, `WhereBelongsTo` finds their posts using the keys on the relationship. When a post has both a `User` and an `Editor`, pass the relationship name last. For example, use `OrWhereBelongsTo` to find posts the user wrote or edited:
+
+```go
+posts, err := model.Query[models.Post]().
+	WhereBelongsTo(&user, "user").
+	OrWhereBelongsTo(&user, "editor").
+	Get(r)
+```
+
+If only one parent relationship accepts a `User`, Laravel can infer the relationship for you:
+
+```go
+posts, err := model.Query[models.Post]().WhereBelongsTo(&user).Get(r)
+```
+
 <a name="belongs-to-many"></a>
 ### Belongs to many
 
@@ -362,7 +377,7 @@ deployments, err := model.Related[models.Deployment](&project, "deployments").
 	Get(r)
 ```
 
-A through relationship is read-only, because Laravel can't tell which environment a new deployment should belong to. Create the deployment through its environment instead: `model.CreateRelated(r, &environment, "deployments", &deployment)`. If you call `model.CreateRelated` through the project's `deployments` relationship, Laravel panics and points you to `Environment`'s `deployments` relationship.
+A through relationship is read-only, because Laravel can't tell which environment a new deployment should belong to. Create the deployment through its environment instead: `model.CreateRelated(r, &environment, &deployment, "deployments")`. If you call `model.CreateRelated` through the project's `deployments` relationship, Laravel panics and points you to `Environment`'s `deployments` relationship.
 
 <a name="filtered-relationships"></a>
 ### Filtered relationships
@@ -417,7 +432,7 @@ AdminRoles []Role `json:"admin_roles,omitzero" model:"belongs_to_many,table=role
 <a name="creating-and-updating-through-filtered-relationships"></a>
 #### Creating and updating through filtered relationships
 
-A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, "published_posts", &post)` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.Attach(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with [`model.AttachWith`](#writing-join-row-columns):
+A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, &post, "published_posts")` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.Attach(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with [`model.AttachWith`](#writing-join-row-columns):
 
 ```go
 err := model.AttachWith(r, &user, "admin_roles", map[int64]db.Values{
@@ -885,7 +900,7 @@ If you change `editor_id` with `model.Update` or `model.Save`, `LoadMissing` kee
 <a name="creating-related-models"></a>
 ## Creating and updating related models
 
-When a reader comments on a post, the new comment's `post_id` column must hold the post's ID. Rather than set the ID yourself, you may create the comment through the post's `comments` relationship. Pass `model.CreateRelated` the post, the relationship's name, and the comment, and Laravel sets `post_id` before it creates the comment, as [`model.Create`](models.md#creating-models) would:
+When a reader comments on a post, the new comment's `post_id` column must hold the post's ID. `model.CreateRelated` sets `post_id` before it creates the comment. You may name the relationship explicitly, as in `model.CreateRelated(r, &post, &comment, "comments")`. If only one writable relationship on `Post` holds comments, pass just the post and the comment after the request:
 
 ```go
 type StoreComment struct {
@@ -910,7 +925,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	comment := models.Comment{UserID: r.User[models.User]().ID, Body: form.Body}
-	if err := model.CreateRelated(r, &post, "comments", &comment); err != nil {
+	if err := model.CreateRelated(r, &post, &comment); err != nil {
 		return web.Fail(err)
 	}
 
@@ -920,20 +935,22 @@ func Store(r *web.Request) *web.Response {
 
 Afterward, `comment` holds its new ID and its `post_id`. If the relationship names its own keys (`foreign_key=author_email,local_key=email`), Laravel sets those columns instead. `model.CreateRelated` works through `has_one`, `has_many`, `morph_one`, `morph_many`, and the relationships with join tables.
 
+If you want to set the foreign key now and save the comment later, use `model.Relate(&post, &comment)`. You may also pass the name explicitly, as in `model.Relate(&post, &comment, "comments")`. `Relate` doesn't write to the database, so it can't link models through a join table.
+
 Through a `belongs_to_many` relationship, `model.CreateRelated` inserts the related model and the join row that links it in one transaction. For example, this code creates a tag and links it to the post. If inserting the join row fails, Laravel removes the new tag too:
 
 ```go
 tag := models.Tag{Name: "Go"}
-if err := model.CreateRelated(r, &post, "tags", &tag); err != nil {
+if err := model.CreateRelated(r, &post, &tag, "tags"); err != nil {
 	return web.Fail(err)
 }
 ```
 
-To create several related models at once, pass a slice to `model.CreateManyRelated`. Like [`model.CreateMany`](models.md#creating-many-models), it creates every model in one transaction, so if one insert fails, Laravel creates none of them:
+To create several related models at once, pass a slice to `model.CreateManyRelated`. You may pass the name after the slice, as in `model.CreateManyRelated(r, &post, tags, "tags")`. Like [`model.CreateMany`](models.md#creating-many-models), it creates every model in one transaction, so if one insert fails, Laravel creates none of them:
 
 ```go
 tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
-if err := model.CreateManyRelated(r, &post, "tags", tags); err != nil {
+if err := model.CreateManyRelated(r, &post, tags); err != nil {
 	return web.Fail(err)
 }
 ```
@@ -944,17 +961,17 @@ A `belongs_to` relationship works the other way, because the foreign key is on t
 
 ```go
 post := models.Post{Title: "Release notes"}
-model.Associate(&post, "user", r.User[models.User]())
+model.Associate(&post, r.User[models.User](), "user")
 
 if err := model.Create(r, &post); err != nil {
 	return web.Fail(err)
 }
 ```
 
-To move a post that already exists to another author (for example, when an editor transfers it), associate the new author and save the post with [`model.Save`](models.md#saving-every-column):
+If `User` is the post's only relationship to a parent of that type, you may omit `"user"`. To transfer an existing post to another author, associate the new author and save the post with [`model.Save`](models.md#saving-every-column):
 
 ```go
-model.Associate(&post, "user", &author)
+model.Associate(&post, &author)
 
 if err := model.Save(r, &post); err != nil {
 	return web.Fail(err)
@@ -1466,7 +1483,7 @@ aboutGo, err := model.Query[models.Comment]().
 To find the comments on one model you already have, pass the parent to `WhereBelongsTo`. It compares both the type column and the key column, so a video with the post's ID doesn't match:
 
 ```go
-comments, err := model.Query[models.Comment]().WhereBelongsTo("commentable", &post).Get(r)
+comments, err := model.Query[models.Comment]().WhereBelongsTo(&post, "commentable").Get(r)
 ```
 
 `model.Related[models.Comment](&post, "comments")` reads the same rows from the parent's side.
@@ -1486,7 +1503,7 @@ When you [create a comment through its parent's relationship](#creating-related-
 
 ```go
 comment := models.Comment{Body: form.Body}
-if err := model.CreateRelated(r, &post, "comments", &comment); err != nil {
+if err := model.CreateRelated(r, &post, &comment, "comments"); err != nil {
 	return web.Fail(err)
 }
 ```
@@ -1495,7 +1512,7 @@ To set the parent directly, pass any model that implements the interface to `mod
 
 ```go
 comment := models.Comment{Body: "Great video!"}
-model.Associate(&comment, "commentable", &video)
+model.Associate(&comment, &video, "commentable")
 
 if err := model.Create(r, &comment); err != nil {
 	return web.Fail(err)
@@ -1535,7 +1552,7 @@ func UpdateOwner(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	model.Associate(&image, "imageable", owner)
+	model.Associate(&image, owner, "imageable")
 
 	if err := model.Save(r, &image); err != nil {
 		return web.Fail(err)

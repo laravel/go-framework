@@ -833,7 +833,7 @@ If a test only needs one or two records, prefer [model factories](factories.md) 
 ```go
 user := client.Create(factories.User)
 
-posts := client.CreateMany(3, factories.Post.For("user", user))
+posts := client.CreateMany(3, factories.Post.For(user))
 ```
 
 When a test needs a larger set of rows, call the client's `Seed` with the name of one of your [seeders](seeding.md). It runs in the client's transaction, so its rows disappear when the test ends. With no names, it runs every seeder, as `db:seed` does:
@@ -1107,8 +1107,8 @@ import (
 func TestPopularPostsStartWithTheMostVoted(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
-	client.Create(factories.Post.For("user", user), func(p *models.Post) { p.Votes = 10 })
-	popular := client.Create(factories.Post.For("user", user), func(p *models.Post) { p.Votes = 150 })
+	client.Create(factories.Post.For(user), func(p *models.Post) { p.Votes = 10 })
+	popular := client.Create(factories.Post.For(user), func(p *models.Post) { p.Votes = 150 })
 
 	posts, err := digest.PopularPosts(client.Context(), user)
 	if err != nil {

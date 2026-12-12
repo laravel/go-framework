@@ -310,7 +310,7 @@ func TestInertiaDistinguishesUnloadedAndMissingRelationships(t *testing.T) {
 			if err := model.Load(r, &posts[1], "editor", "owner"); err != nil {
 				return web.Fail(err)
 			}
-			model.Associate(&posts[2], "editor", &Editor{ID: 42})
+			model.Associate(&posts[2], &Editor{ID: 42}, "editor")
 
 			return inertia.Render("Posts/Index", inertia.Props{"posts": posts})
 		})

@@ -1418,7 +1418,7 @@ In your tests, seed records with [factories](factories.md), exercise your routes
 func TestUsersCanDeleteTheirPosts(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
-	post := client.Create(factories.Post.For("user", user))
+	post := client.Create(factories.Post.For(user))
 
 	client.ActingAs(&user).Delete(fmt.Sprintf("/posts/%d", post.ID)).AssertRedirect("/posts")
 

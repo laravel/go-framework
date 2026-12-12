@@ -1076,20 +1076,14 @@ func compareCount(n int, operator string, count int) bool {
 // [Load] or [FindMorph] instead).
 func Related[R, T any](m *T, name ...string) *Builder[R] {
 	s := schemaOf[T]()
-	var r *relation
-	switch len(name) {
-	case 0:
-		r = s.relationFor(schemaOf[R]())
-	case 1:
-		r = s.relation(name[0])
-	default:
-		panic("model: pass at most one relationship name to model.Related")
-	}
+	related := schemaOf[R]()
+	r := s.relationFor(related.typ, name, "model.Related", func(r *relation) bool {
+		return (related.join == nil || r.kind.joined()) && r.holds(related.model)
+	})
 	if r.kind == morphTo {
 		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, r.name))
 	}
 	checkRelated[R](s, r.name, "Related")
-	related := schemaOf[R]()
 	k := r.keys(s, related)
 
 	value, ok := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
@@ -1102,23 +1096,52 @@ func Related[R, T any](m *T, name ...string) *Builder[R] {
 	return &Builder[R]{schema: related, query: q}
 }
 
-func (s *schema) relationFor(related *schema) *relation {
+// relationFor leaves explicit names to the caller's usual checks. When the
+// name is omitted, only relationships the operation can use compete.
+func (s *schema) relationFor(t reflect.Type, name []string, method string, matchesType func(*relation) bool) *relation {
+	if len(name) == 1 {
+		return s.relation(name[0])
+	}
+	if len(name) > 1 {
+		panic(fmt.Sprintf("model: pass at most one relationship name to %s", method))
+	}
+
 	var matches []string
 	for _, r := range s.relations {
-		if r.kind == morphTo || (related.join != nil && !r.kind.joined()) {
-			continue
-		}
-		if r.related == related.model || (r.kind.joined() && schemaFor(r.related).model == related.model) {
+		if matchesType(r) {
 			matches = append(matches, r.name)
 		}
 	}
 
 	switch len(matches) {
 	case 0:
-		panic(fmt.Sprintf("model: %s has no relationship that model.Related can query for %s", s.name, related.typ))
+		panic(fmt.Sprintf("model: %s has no relationship that %s can use for %s", s.name, method, t))
 	case 1:
 		return s.relation(matches[0])
 	default:
-		panic(fmt.Sprintf("model: %s has multiple relationships for %s: pass one of %s to model.Related", s.name, related.typ, strings.Join(matches, ", ")))
+		panic(fmt.Sprintf("model: %s has multiple relationships for %s: pass one of %s to %s", s.name, t, strings.Join(matches, ", "), method))
 	}
+}
+
+func (r *relation) holds(t reflect.Type) bool {
+	if r.kind.joined() {
+		return schemaFor(r.related).model == t
+	}
+	return r.related == t
+}
+
+func (r *relation) acceptsParent(t reflect.Type) bool {
+	return (r.kind == belongsTo && r.related == t) || (r.kind == morphTo && reflect.PointerTo(t).Implements(r.related))
+}
+
+func (s *schema) parentRelation(t reflect.Type, name []string, method string) *relation {
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.acceptsParent(t)
+	})
+}
+
+func (s *schema) childRelation(t reflect.Type, name []string, method string) *relation {
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.kind != belongsTo && r.kind != morphTo && !r.kind.isThrough() && r.holds(t)
+	})
 }

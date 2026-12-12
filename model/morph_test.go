@@ -408,14 +408,14 @@ func TestPolymorphicWritesSetTheTypeColumn(t *testing.T) {
 		ctx := conn.Context(t.Context())
 
 		remark := Remark{Body: "Last"}
-		if err := model.CreateRelated(ctx, &b.outro, "remarks", &remark); err != nil {
+		if err := model.CreateRelated(ctx, &b.outro, &remark, "remarks"); err != nil {
 			t.Fatal(err)
 		}
 		if remark.CommentableType != "episode" || remark.CommentableID != b.outro.ID {
 			t.Errorf("CreateRelated set %s %d, want episode %d", remark.CommentableType, remark.CommentableID, b.outro.ID)
 		}
 
-		model.Associate(&remark, "commentable", &b.clip)
+		model.Associate(&remark, &b.clip)
 		if video, ok := remark.Commentable.(*Video); remark.CommentableType != "clip" || remark.CommentableID != b.clip.ID || !ok || video.Name != "Intro clip" {
 			t.Errorf("Associate set %s %d and %v, want clip %d holding the clip", remark.CommentableType, remark.CommentableID, remark.Commentable, b.clip.ID)
 		}
@@ -430,7 +430,7 @@ func TestPolymorphicWritesSetTheTypeColumn(t *testing.T) {
 		}
 
 		cover := Cover{URL: "outro.png"}
-		model.Associate(&cover, "imageable", b.outro)
+		model.Associate(&cover, b.outro, "imageable")
 		if err := model.Create(ctx, &cover); err != nil {
 			t.Fatal(err)
 		}
@@ -446,7 +446,7 @@ func TestPolymorphicWritesSetTheTypeColumn(t *testing.T) {
 			t.Errorf("Sync changed %+v, want go attached and rust detached", changes)
 		}
 		php := Topic{Name: "php"}
-		if err := model.CreateRelated(ctx, &b.clip, "topics", &php); err != nil {
+		if err := model.CreateRelated(ctx, &b.clip, &php); err != nil {
 			t.Fatal(err)
 		}
 		if err := model.Attach(ctx, &b.outro, "topics", b.rust.ID); err != nil {
@@ -509,7 +509,7 @@ func TestFindMorphFindsTheModelATypeAndKeyName(t *testing.T) {
 
 func TestLoadedMorphToEncodesAsItsModel(t *testing.T) {
 	remark := Remark{ID: 4, Body: "Great video!"}
-	model.Associate(&remark, "commentable", Video{ID: 1, Name: "Intro"})
+	model.Associate(&remark, Video{ID: 1, Name: "Intro"}, "commentable")
 
 	got, err := json.Marshal(remark)
 	if err != nil {
@@ -595,7 +595,7 @@ func TestPolymorphicMistakesPanicWithTheFix(t *testing.T) {
 			"model: the commentable relationship holds a model_test.Commentable, but HasWhere was given a function of a *model.Builder[model_test.Topic], and *model_test.Topic doesn't implement model_test.Commentable",
 		},
 		"associate another model": {
-			func() { model.Associate(&Remark{}, "commentable", &Topic{ID: 1}) },
+			func() { model.Associate(&Remark{}, &Topic{ID: 1}, "commentable") },
 			"model: Remark's commentable holds a model_test.Commentable, but Associate was given a *model_test.Topic, which doesn't implement it",
 		},
 		"related through morph to": {

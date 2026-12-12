@@ -1278,7 +1278,7 @@ func TestRelatedAndWhereBelongsToNeverMatchNullKeys(t *testing.T) {
 		if _, err := model.Related[NullableAuthor](&orphan, "author").First(ctx); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("Related on a null foreign_key returned %v, want NotFoundError", err)
 		}
-		byNull, err := model.Query[NullableNote]().WhereBelongsTo("author", &anonymous).Get(ctx)
+		byNull, err := model.Query[NullableNote]().WhereBelongsTo(&anonymous).Get(ctx)
 		if err != nil || len(byNull) != 0 {
 			t.Errorf("WhereBelongsTo with a null owner_key returned %+v (%v), want none", byNull, err)
 		}
@@ -1291,7 +1291,7 @@ func TestRelatedAndWhereBelongsToNeverMatchNullKeys(t *testing.T) {
 		if err != nil || foundAuthor.ID != taylor.ID {
 			t.Errorf("Related on a non-null foreign_key returned %+v (%v), want Taylor", foundAuthor, err)
 		}
-		byTaylor, err := model.Query[NullableNote]().WhereBelongsTo("author", &taylor).Get(ctx)
+		byTaylor, err := model.Query[NullableNote]().WhereBelongsTo(&taylor).Get(ctx)
 		if err != nil || len(byTaylor) != 1 || byTaylor[0].Body != "Signed" {
 			t.Errorf("WhereBelongsTo with a non-null owner_key returned %+v (%v), want Signed", byTaylor, err)
 		}
@@ -1550,7 +1550,7 @@ func TestRelationshipsOnAnEmbeddedBaseBelongToTheOuterModel(t *testing.T) {
 		if got := string(web.JSON(post).Body); got != "{}" {
 			t.Errorf("a nil embedded base should have no loaded fields, got %s", got)
 		}
-		model.Associate(&post, "editor", &b.abigail)
+		model.Associate(&post, &b.abigail, "editor")
 		if !post.RelationLoaded("editor") {
 			t.Fatal("Associate did not initialize the embedded base")
 		}
@@ -1609,7 +1609,7 @@ func TestLoadedRelationshipsBelongToEachModelCopy(t *testing.T) {
 		if replica.RelationLoaded("user") || replica.RelationLoaded("editor") || !copy.RelationLoaded("user") {
 			t.Fatal("Replicate should clear only the new model's relationships")
 		}
-		model.Associate(&replica, "editor", &b.abigail)
+		model.Associate(&replica, &b.abigail, "editor")
 		if !replica.RelationLoaded("editor") || !model.Is(replica.Editor, &b.abigail) {
 			t.Fatal("Associate should load Abigail as editor")
 		}
@@ -1757,9 +1757,25 @@ func TestRelationshipMistakesPanicWithTheFix(t *testing.T) {
 			func() { model.Related[User](&article) },
 			"model: Article has multiple relationships for model_test.User: pass one of user, editor, author to model.Related",
 		},
+		"ambiguous parent": {
+			func() { model.Associate(&article, &User{}) },
+			"model: Article has multiple relationships for model_test.User: pass one of user, editor, author to model.Associate",
+		},
+		"ambiguous parent filter": {
+			func() { model.Query[Article]().WhereBelongsTo(&User{}) },
+			"model: Article has multiple relationships for model_test.User: pass one of user, editor, author to WhereBelongsTo",
+		},
+		"ambiguous join includes relationships with join rows": {
+			func() { _ = model.CreateRelated(conn.Context(t.Context()), &article, &Tag{}) },
+			"model: Article has multiple relationships for model_test.Tag: pass one of tags, labels, taggings, stamped, pinned_tags to model.CreateRelated",
+		},
+		"through relationships cannot create children": {
+			func() { _ = model.Relate(&User{}, &Comment{}) },
+			"model: User has no relationship that model.Relate can use for model_test.Comment",
+		},
 		"no related model": {
 			func() { model.Related[Profile](&article) },
-			"model: Article has no relationship that model.Related can query for model_test.Profile",
+			"model: Article has no relationship that model.Related can use for model_test.Profile",
 		},
 		"multiple relationship names": {
 			func() { model.Related[User](&article, "editor", "author") },
@@ -1804,16 +1820,16 @@ func TestRelationshipMistakesPanicWithTheFix(t *testing.T) {
 			"model: User's articles are model_test.Article models, but Related was given a function of a *model.Builder[model_test.ArticleTag]",
 		},
 		"create through belongs to": {
-			func() { _ = model.CreateRelated(conn.Context(t.Context()), &article, "user", &User{}) },
+			func() { _ = model.CreateRelated(conn.Context(t.Context()), &article, &User{}, "user") },
 			"model: CreateRelated creates a model whose row refers to the Article, but Article's user is the Article's foreign key: create the User with model.Create, then set the key",
 		},
 		"create the wrong model": {
-			func() { _ = model.CreateRelated(conn.Context(t.Context()), &article, "comments", &Tag{}) },
+			func() { _ = model.CreateRelated(conn.Context(t.Context()), &article, &Tag{}, "comments") },
 			"model: Article's comments are model_test.Comment models, but CreateRelated was given a model_test.Tag",
 		},
 		"create through a through relationship": {
 			func() {
-				_ = model.CreateRelated(conn.Context(t.Context()), &User{ID: 1}, "article_comments", &Comment{})
+				_ = model.CreateRelated(conn.Context(t.Context()), &User{ID: 1}, &Comment{}, "article_comments")
 			},
 			"model: CreateRelated writes through User's article_comments, but a through relationship only reads: write through Article's comments relationship instead",
 		},
@@ -1970,7 +1986,7 @@ func TestCreateRelatedSetsTheKeysThatLinkTheModels(t *testing.T) {
 		})
 
 		comment := Comment{UserID: b.nuno.ID, Body: "First!"}
-		if err := model.CreateRelated(ctx, &b.second, "comments", &comment); err != nil {
+		if err := model.CreateRelated(ctx, &b.second, &comment); err != nil {
 			t.Fatal(err)
 		}
 		if comment.ID == 0 || comment.ArticleID != b.second.ID {
@@ -1978,18 +1994,18 @@ func TestCreateRelatedSetsTheKeysThatLinkTheModels(t *testing.T) {
 		}
 
 		profile := Profile{Bio: "Pest"}
-		if err := model.CreateRelated(ctx, &b.nuno, "profile", &profile); err != nil || profile.UserID != b.nuno.ID {
+		if err := model.CreateRelated(ctx, &b.nuno, &profile, "profile"); err != nil || profile.UserID != b.nuno.ID {
 			t.Errorf("CreateRelated of a has_one profile returned %v and %+v, want user_id %d", err, profile, b.nuno.ID)
 		}
 
 		// authored matches author_email with the user's email, not an ID.
 		authored := Article{UserID: b.taylor.ID, Title: "By email"}
-		if err := model.CreateRelated(ctx, &b.nuno, "authored", &authored); err != nil || authored.AuthorEmail != b.nuno.Email {
+		if err := model.CreateRelated(ctx, &b.nuno, &authored, "authored"); err != nil || authored.AuthorEmail != b.nuno.Email {
 			t.Errorf("CreateRelated through a local_key returned %v and author_email %q, want %q", err, authored.AuthorEmail, b.nuno.Email)
 		}
 
 		laravel := Tag{Name: "laravel"}
-		if err := model.CreateRelated(ctx, &b.second, "tags", &laravel); err != nil || laravel.ID == 0 {
+		if err := model.CreateRelated(ctx, &b.second, &laravel, "tags"); err != nil || laravel.ID == 0 {
 			t.Fatalf("CreateRelated of a tag returned %v and %+v", err, laravel)
 		}
 		got, err := model.Related[Tag](&b.second, "tags").Pluck[string](ctx, "name")
@@ -1997,7 +2013,7 @@ func TestCreateRelatedSetsTheKeysThatLinkTheModels(t *testing.T) {
 			t.Errorf("Second's tags after CreateRelated differ (%v) (-want +got):\n%s", err, diff)
 		}
 		label := Tag{Name: "label"}
-		if err := model.CreateRelated(ctx, &b.second, "labels", &label); err != nil {
+		if err := model.CreateRelated(ctx, &b.second, &label, "labels"); err != nil {
 			t.Fatal(err)
 		}
 		labelIDs, err := db.Table("modeltest_labels").On(conn).Where("post_id", "=", b.second.ID).Pluck[int64](ctx, "label_id")
@@ -2006,7 +2022,7 @@ func TestCreateRelatedSetsTheKeysThatLinkTheModels(t *testing.T) {
 		}
 
 		comments := []Comment{{UserID: b.taylor.ID, Body: "One"}, {UserID: b.nuno.ID, Body: "Two"}}
-		if err := model.CreateManyRelated(ctx, &b.guest, "comments", comments); err != nil {
+		if err := model.CreateManyRelated(ctx, &b.guest, comments); err != nil {
 			t.Fatal(err)
 		}
 		if comments[0].ArticleID != b.guest.ID || comments[1].ArticleID != b.guest.ID || comments[1].ID == 0 {
@@ -2023,14 +2039,14 @@ func TestCreateRelatedSetsTheKeysThatLinkTheModels(t *testing.T) {
 			t.Fatal(err)
 		}
 		lost := Tag{Name: "lost"}
-		if err := model.CreateRelated(ctx, &b.hello, "labels", &lost); err == nil {
+		if err := model.CreateRelated(ctx, &b.hello, &lost, "labels"); err == nil {
 			t.Fatal("CreateRelated without its join table succeeded")
 		}
 		if exists, err := model.Query[Tag]().Where("name", "=", "lost").Exists(ctx); err != nil || exists || len(heard) != 0 {
 			t.Errorf("after a failed join row, the tag exists: %v (%v), and heard %v, want neither", exists, err, heard)
 		}
 
-		if err := model.CreateRelated(ctx, &Article{}, "comments", &Comment{}); err == nil || !strings.Contains(err.Error(), "model.Create") {
+		if err := model.CreateRelated(ctx, &Article{}, &Comment{}, "comments"); err == nil || !strings.Contains(err.Error(), "model.Create") {
 			t.Errorf("CreateRelated on an article without an ID returned %v, want an error that says to create it", err)
 		}
 	})
@@ -2106,7 +2122,7 @@ func TestJoinRowTimestampsAreSetWhenTheJoinRowDeclaresThem(t *testing.T) {
 		}
 
 		laravel := Tag{Name: "laravel"}
-		if err := model.CreateRelated(ctx, &b.guest, "stamped", &laravel); err != nil {
+		if err := model.CreateRelated(ctx, &b.guest, &laravel, "stamped"); err != nil {
 			t.Fatal(err)
 		}
 		if got := stampsOf(&b.guest, laravel.ID); !isNow(got.CreatedAt) || !isNow(got.UpdatedAt) {
