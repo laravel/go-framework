@@ -19,6 +19,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
+	"go.laravel.com/internal/disposition"
 	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/urls"
@@ -443,7 +444,7 @@ func Download(path, name string) *Response {
 func fileResponse(path, kind, name string) *Response {
 	res := newResponse("", nil)
 	if name != "" {
-		res.Header.Set("Content-Disposition", contentDisposition(kind, name))
+		res.Header.Set("Content-Disposition", disposition.Format(kind, name))
 	}
 
 	return res.Then(func(r *Request, res *Response) error {
@@ -528,40 +529,7 @@ func StreamDownload(name string, produce func(w io.Writer) error) *Response {
 
 	return Stream(produce).
 		WithHeader("Content-Type", contentType).
-		WithHeader("Content-Disposition", contentDisposition("attachment", name))
-}
-
-// contentDisposition returns a Content-Disposition value with an ASCII
-// filename for every browser and, when the name has more than ASCII, the
-// exact name in filename*, as RFC 6266 defines.
-func contentDisposition(kind, name string) string {
-	var fallback strings.Builder
-	for _, char := range name {
-		switch {
-		case char == '%':
-		case char < ' ' || char >= 0x7f || char == '"' || char == '\\' || char == '/':
-			fallback.WriteByte('_')
-		default:
-			fallback.WriteRune(char)
-		}
-	}
-
-	ascii := fallback.String()
-	value := fmt.Sprintf(`%s; filename="%s"`, kind, ascii)
-	if ascii == name {
-		return value
-	}
-
-	var exact strings.Builder
-	for _, b := range []byte(name) {
-		if b < 0x80 && (isAlphanumeric(b) || strings.IndexByte("!#$&+-.^_`|~", b) >= 0) {
-			exact.WriteByte(b)
-		} else {
-			fmt.Fprintf(&exact, "%%%02X", b)
-		}
-	}
-
-	return value + "; filename*=UTF-8''" + exact.String()
+		WithHeader("Content-Disposition", disposition.Format("attachment", name))
 }
 
 func isAlphanumeric(b byte) bool {

@@ -341,6 +341,17 @@ link, err := storage.TemporaryURL(r, "invoices/1.pdf", 5*time.Minute)
 
 On a local disk, Laravel signs the URL with your application key and serves the file from the disk's [mount](#the-public-disk). On S3 and Laravel Cloud, the signed URL sends the browser straight to your bucket.
 
+To prompt the browser to download a file instead of displaying it, pass `storage.DownloadAs` to `TemporaryURL`. You may also set the file's MIME type with `storage.ContentType`:
+
+```go
+link, err := storage.TemporaryURL(r, "invoices/1.pdf", 5*time.Minute,
+	storage.DownloadAs("Invoice.pdf"),
+	storage.ContentType("application/pdf"),
+)
+```
+
+For an inline preview, use `storage.InlineAs("Invoice.pdf")` instead of `storage.DownloadAs("Invoice.pdf")`.
+
 You may also let browsers upload a file straight to a disk, which keeps large files like videos from passing through your application on S3 or Laravel Cloud. `TemporaryUploadURL` returns the signed URL, along with the HTTP method and headers the browser must send:
 
 ```go
@@ -355,6 +366,14 @@ return web.JSON(map[string]any{
 	"headers": upload.Header,
 })
 ```
+
+To require the browser to send a particular `Content-Type` header, use `TemporaryUploadURLWithType`:
+
+```go
+upload, err := storage.TemporaryUploadURLWithType(r, "incoming/video.mp4", 5*time.Minute, "video/mp4")
+```
+
+This URL requires the `Content-Type: video/mp4` header, but a client can send that header even when uploading a text file. If your application only accepts MP4 videos, validate the uploaded file before processing it.
 
 <a name="file-paths"></a>
 ### File paths

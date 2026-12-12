@@ -592,15 +592,15 @@ func (s *s3) deleteDirectory(ctx context.Context, key string) error {
 
 // presign returns a URL that sends method to key until lifetime has passed.
 // S3 accepts lifetimes of a second to a week.
-func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Duration) (SignedRequest, error) {
+func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Duration, query url.Values, header http.Header) (SignedRequest, error) {
 	if lifetime < time.Second || lifetime > 7*24*time.Hour {
 		return SignedRequest{}, fmt.Errorf("storage: S3 signs URLs for a second to a week, not %s", lifetime)
 	}
 	region := s.region()
-	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, nil), lifetime)
+	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, query), header, lifetime)
 	if err != nil {
 		return SignedRequest{}, fmt.Errorf("storage: S3: %w", err)
 	}
 
-	return SignedRequest{URL: link, Method: method, Header: http.Header{}}, nil
+	return SignedRequest{URL: link, Method: method, Header: header}, nil
 }

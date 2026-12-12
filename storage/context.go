@@ -195,8 +195,8 @@ func URL(ctx context.Context, path string) (string, error) {
 // TemporaryURL returns a time-limited download URL for path on the default
 // disk of the application in ctx, as [Disk.TemporaryURL] does. It panics if
 // ctx does not carry an application scope.
-func TemporaryURL(ctx context.Context, path string, lifetime time.Duration) (string, error) {
-	return from(ctx, "storage.TemporaryURL").TemporaryURL(ctx, path, lifetime)
+func TemporaryURL(ctx context.Context, path string, lifetime time.Duration, options ...URLOption) (string, error) {
+	return from(ctx, "storage.TemporaryURL").TemporaryURL(ctx, path, lifetime, options...)
 }
 
 // TemporaryUploadURL returns a presigned upload request for path on the
@@ -204,6 +204,13 @@ func TemporaryURL(ctx context.Context, path string, lifetime time.Duration) (str
 // It panics if ctx does not carry an application scope.
 func TemporaryUploadURL(ctx context.Context, path string, lifetime time.Duration) (SignedRequest, error) {
 	return from(ctx, "storage.TemporaryUploadURL").TemporaryUploadURL(ctx, path, lifetime)
+}
+
+// TemporaryUploadURLWithType requires a Content-Type header on uploads to
+// the default disk, as [Disk.TemporaryUploadURLWithType] does. It panics if
+// ctx does not carry an application scope.
+func TemporaryUploadURLWithType(ctx context.Context, path string, lifetime time.Duration, contentType string) (SignedRequest, error) {
+	return from(ctx, "storage.TemporaryUploadURLWithType").TemporaryUploadURLWithType(ctx, path, lifetime, contentType)
 }
 
 // Path returns the local filesystem path for path on the default disk of the

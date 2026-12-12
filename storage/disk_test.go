@@ -475,9 +475,28 @@ func TestS3URLs(t *testing.T) {
 		t.Errorf("GET of the temporary URL = %d %q", res.StatusCode, body)
 	}
 
-	upload, err := disk.TemporaryUploadURL(ctx, path+".new", 5*time.Minute)
+	download, err := disk.TemporaryURL(ctx, path, time.Minute,
+		storage.DownloadAs("Q1 & Q2.pdf"), storage.ContentType("application/octet-stream"))
 	must(t, err)
+	res, err = http.Get(download)
+	must(t, err)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Disposition") != `attachment; filename="Q1 & Q2.pdf"` || res.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Errorf("signed download = %d, %v", res.StatusCode, res.Header)
+	}
+
+	upload, err := disk.TemporaryUploadURLWithType(ctx, path+".new", 5*time.Minute, "text/plain")
+	must(t, err)
+	wrong, _ := http.NewRequestWithContext(ctx, upload.Method, upload.URL, strings.NewReader("wrong"))
+	wrong.Header.Set("Content-Type", "text/html")
+	res, err = http.DefaultClient.Do(wrong)
+	must(t, err)
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("PUT with wrong Content-Type = %d, want 403", res.StatusCode)
+	}
 	req, _ := http.NewRequestWithContext(ctx, upload.Method, upload.URL, strings.NewReader("uploaded"))
+	req.Header = upload.Header
 	res, err = http.DefaultClient.Do(req)
 	must(t, err)
 	res.Body.Close()
