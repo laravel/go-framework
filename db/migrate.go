@@ -33,7 +33,7 @@ type Migration struct {
 	// also records the migration, so schema calls, queries, and model writes
 	// join it and roll back together on failure. On MySQL and MariaDB, DDL
 	// statements commit implicitly, so a failing migration can leave earlier
-	// DDL statements applied.
+	// DDL statements applied. Returning [SkipMigration] leaves it pending.
 	Run func(ctx context.Context) error
 	// NoTransaction runs the migration on the connection pool instead of inside
 	// a transaction. Use it for statements that cannot run in a transaction,
@@ -42,6 +42,14 @@ type Migration struct {
 	// returns nil, write NoTransaction migrations to be idempotent.
 	NoTransaction bool
 }
+
+// SkipMigration is returned by a [Migration]'s Run function to skip the
+// migration: Migrate rolls back its transaction and doesn't record it, so a
+// later Migrate runs it again. Return it before changing anything, since a
+// NoTransaction migration, or DDL on MySQL and MariaDB, can't roll back.
+//
+//lint:ignore ST1012 it signals a skip, not a failure, like fs.SkipDir.
+var SkipMigration = errors.New("db: skip this migration")
 
 // Migrator executes pending [Migration] entries against a database connection
 // pool:
@@ -56,6 +64,9 @@ type Migrator struct {
 	// Starting, when non-nil, is called with each migration's name immediately
 	// before it runs.
 	Starting func(name string)
+	// Skipped, when non-nil, is called with the name of each migration that
+	// returned [SkipMigration].
+	Skipped func(name string)
 	// Schema, when non-nil, is the schema dump that [Migrator.Migrate] and
 	// [Migrator.Fresh] load into a database whose migrations table has no
 	// rows, such as a new database, before they run the migrations that are
@@ -72,8 +83,9 @@ const migrationsTable = "migrations"
 
 // Migrate runs every pending migration in ascending name order and returns the
 // number of migrations applied. All migrations applied in a single call share
-// one batch number. If a migration fails, Migrate stops immediately while
-// keeping earlier migrations applied.
+// one batch number. A migration that returns [SkipMigration] stays pending,
+// and Migrate goes on to the next. If a migration fails, Migrate stops
+// immediately while keeping earlier migrations applied.
 //
 // Migrate acquires a database lock for its duration so concurrent deployments
 // do not run the same migration twice: an advisory lock on PostgreSQL, a named
@@ -145,6 +157,10 @@ func (m Migrator) migrate(ctx context.Context, fresh bool) (int, error) {
 
 		switch err := m.run(ctx, migration, batch); {
 		case errors.Is(err, errRanElsewhere):
+		case errors.Is(err, SkipMigration):
+			if m.Skipped != nil {
+				m.Skipped(migration.Name)
+			}
 		case err != nil:
 			return count, fmt.Errorf("migration `%s` failed: %w", migration.Name, err)
 		default:

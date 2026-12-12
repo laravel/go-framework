@@ -6,6 +6,7 @@
     - [Framework tables](#framework-tables)
     - [Changing a migration that has run](#changing-a-migration-that-has-run)
     - [Running a migration without a transaction](#running-a-migration-without-a-transaction)
+    - [Skipping a migration](#skipping-a-migration)
     - [Supporting several databases](#supporting-several-databases)
 - [Running migrations](#running-migrations)
     - [Creating a missing database](#creating-a-missing-database)
@@ -158,6 +159,29 @@ func indexPostsSlug(ctx context.Context) error {
 ```
 
 Each statement commits immediately, and Laravel records the migration once the function returns `nil`. If a migration without a transaction fails partway through, the statements that already ran stay applied, and the next `migrate` runs the whole migration again from the top. Write these migrations so they're safe to run twice (for example, using `if exists` as above).
+
+<a name="skipping-a-migration"></a>
+### Skipping a migration
+
+Sometimes a migration should only run in some deployments, like one that creates a table only your hosted version uses. If the migration simply returned `nil`, Laravel would record it and never run it again. Instead, return `db.SkipMigration`:
+
+```go
+// database/migrations/2026_11_12_090000_create_subscriptions_table.go
+func createSubscriptionsTable(ctx context.Context) error {
+	if !services.From(ctx).Cloud {
+		return db.SkipMigration
+	}
+
+	return schema.Create(ctx, "subscriptions", func(table *schema.Blueprint) {
+		table.ID()
+		table.ForeignID("workspace_id").Constrained().CascadeOnDelete()
+		table.String("stripe_id")
+		table.Timestamps()
+	})
+}
+```
+
+When a migration returns `db.SkipMigration`, `migrate` rolls back its transaction, prints that it skipped the migration, and goes on to the next one. The migration isn't recorded, so `migrate:status` lists it as pending and each later `migrate` runs it again. Return `db.SkipMigration` before the migration changes anything, since a migration [without a transaction](#running-a-migration-without-a-transaction), or a schema change on MySQL or MariaDB, can't be rolled back.
 
 <a name="supporting-several-databases"></a>
 ### Supporting several databases
