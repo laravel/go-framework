@@ -4,6 +4,7 @@
 - [Writing commands](#writing-commands)
     - [Arguments and options](#arguments-and-options)
     - [Exit status](#exit-status)
+    - [Calling other commands](#calling-other-commands)
 - [Registering commands](#registering-commands)
 - [Writing output](#writing-output)
     - [Styled text](#styled-text)
@@ -175,6 +176,25 @@ if len(problems) > 0 {
 	return console.Exit(3)
 }
 ```
+
+<a name="calling-other-commands"></a>
+### Calling other commands
+
+A command may run another command as one of its steps. For example, a package's install command may run your migrations before it seeds its tables. Pass `laravel.Call` the context and console your command received, followed by the other command's command line:
+
+```go
+func (*Install) Run(ctx context.Context, c *console.Console) error {
+	if err := laravel.Call(ctx, c, "migrate", "--force"); err != nil {
+		return err
+	}
+
+	// Seed the package's tables...
+
+	return nil
+}
+```
+
+The other command runs in the same process, against the same application, and writes to the same console, so it also works under [`client.Command`](#testing-commands) in your tests. Its arguments and its `-q`, `-v`, and `-n` options apply to it alone: when `laravel.Call` returns, `c.Args` and your command's verbosity are your command's again. `laravel.Call` returns the other command's error.
 
 <a name="registering-commands"></a>
 ## Registering commands

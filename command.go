@@ -93,6 +93,36 @@ func (a *App) Call(ctx context.Context, c *console.Console, args ...string) erro
 	return a.call(ctx, filepath.Base(os.Args[0]), args, c, false)
 }
 
+// Call runs a command from inside another, in the same process and against
+// the same application as ctx, writing to c:
+//
+//	func (*Install) Run(ctx context.Context, c *console.Console) error {
+//		if err := laravel.Call(ctx, c, "migrate", "--force"); err != nil {
+//			return err
+//		}
+//
+//		// Seed the package's tables.
+//	}
+//
+// The command's arguments, -q, -v, and -n apply to it alone: when it
+// returns, c has the caller's arguments, verbosity, and input again. Call
+// returns the command's error, and panics when ctx does not carry an
+// application scope, such as [context.Background].
+func Call(ctx context.Context, c *console.Console, args ...string) error {
+	return scope.Get[interface {
+		Call(ctx context.Context, c *console.Console, args ...string) error
+	}](ctx, "laravel.Call").Call(ctx, c, args...)
+}
+
+// callWithin runs a command on the console of the command that calls it,
+// then gives the caller back the console settings the command changed.
+func (a *App) callWithin(ctx context.Context, c *console.Console, args []string) error {
+	callerArgs, verbosity, input := c.Args, c.Verbosity, c.Input
+	defer func() { c.Args, c.Verbosity, c.Input = callerArgs, verbosity, input }()
+
+	return a.Call(ctx, c, args...)
+}
+
 func (a *App) run(ctx context.Context, program string, args []string, c *console.Console) error {
 	return a.call(ctx, program, args, c, true)
 }
