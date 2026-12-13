@@ -195,6 +195,33 @@ func TestMigrateAsksBeforeChangingAProductionDatabase(t *testing.T) {
 	}
 }
 
+func TestMigrateFreshCanBeProhibited(t *testing.T) {
+	dir := t.TempDir()
+	databaseURL := "sqlite:" + filepath.Join(dir, "database.sqlite")
+	app := migratingApp(t, dir, databaseURL, config.Production, commandMigrations)
+	if _, _, err := runCommand(t, app, "migrate", "--force"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := app.Context(t.Context())
+	if _, err := db.Exec(ctx, "insert into users default values"); err != nil {
+		t.Fatal(err)
+	}
+
+	app.Config().Database.ProhibitDestructiveCommands = true
+	for _, args := range [][]string{{"migrate:fresh"}, {"migrate:fresh", "--force"}, {"migrate:fresh", "--force", "--seed"}} {
+		stdout, stderr, err := answering(t, app, "yes\n", args...)
+		if !errors.Is(err, errCancelled) || stdout != "" || stderr != "This command is prohibited from running in this environment.\n" {
+			t.Errorf("%v printed %q and %q and returned %v", args, stdout, stderr, err)
+		}
+	}
+	if count, err := db.Table("users").Count(ctx); err != nil || count != 1 {
+		t.Errorf("%d users remain (%v)", count, err)
+	}
+	if _, stderr, err := runCommand(t, app, "migrate", "--force"); err != nil || stderr != "No pending migrations found.\n" {
+		t.Errorf("migrate --force printed %q with error %v", stderr, err)
+	}
+}
+
 func TestMigrateCreatesAMissingDatabase(t *testing.T) {
 	serverURL := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
 	if serverURL == "" {

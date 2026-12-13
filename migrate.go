@@ -30,8 +30,8 @@ import (
 	"go.laravel.com/str"
 )
 
-// errCancelled is a command that someone declined at its prompt. It exits
-// with status 1 and prints nothing more.
+// errCancelled is a command that someone declined at its prompt, or that the
+// application prohibits. It exits with status 1 and prints nothing more.
 var errCancelled = console.Exit(1)
 
 // migrationsDir is where make:migration writes migrations, relative to the
@@ -76,6 +76,11 @@ func (m *migrateCommand) Flags(flags *flag.FlagSet) {
 // runs every migration, then runs the seeders that --seed or --seeder
 // asks for.
 func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
+	if m.fresh && m.app.Config().Database.ProhibitDestructiveCommands {
+		c.Warn("This command is prohibited from running in this environment.")
+
+		return errCancelled
+	}
 	target, err := m.app.migrationTarget(m.database)
 	if err != nil {
 		return err

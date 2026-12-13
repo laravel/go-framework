@@ -41,6 +41,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 * [`laravel event:list`](docs/events.md#listing-listeners) shows listeners in execution order. `queue.JobProcessed.Err` tells listeners why a job failed, retried, or hit a rate limit. [#654](https://github.com/laravel/go-framework/pull/654), [#655](https://github.com/laravel/go-framework/pull/655)
 * `storage.Path` and `Disk.Path` return the [filesystem path](docs/filesystem.md#file-paths) of a file on a local disk. [#656](https://github.com/laravel/go-framework/pull/656)
 * Packages can [register other packages](docs/packages.md#registering-additional-packages) with `Registrar.Packages` and share a [configuration builder](docs/packages.md#custom-registrar-builders) during startup with `laravel.Builder[T]`. [#652](https://github.com/laravel/go-framework/pull/652)
+* Set `cfg.Database.ProhibitDestructiveCommands` to [keep `migrate:fresh` from running](docs/migrations.md#prohibiting-destructive-commands) in an environment such as production, even with `--force`.
 
 ### Changed
 

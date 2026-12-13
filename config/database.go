@@ -38,6 +38,11 @@ type Database struct {
 	//		"reporting": {URL: env.String("REPORTING_DATABASE_URL", "")},
 	//	}
 	Connections map[string]Connection
+	// ProhibitDestructiveCommands stops migrate:fresh from running, even with
+	// --force. Set it in code to protect an environment such as production:
+	//
+	//	cfg.Database.ProhibitDestructiveCommands = cfg.App.Env == config.Production
+	ProhibitDestructiveCommands bool
 }
 
 // Connection holds the settings for one database connection: the default
