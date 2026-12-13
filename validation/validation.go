@@ -319,7 +319,8 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 			break
 		}
 		b := &buckets[i]
-		messages, err := run.checkBucket(ctx, b)
+		parentFailed := hasInvalidAncestor(failed, b.ptr) || hasInvalidAncestor(run.oversized, b.ptr)
+		messages, err := run.checkBucket(ctx, b, parentFailed)
 		if err != nil {
 			return nil, err
 		}
@@ -374,6 +375,17 @@ func (r *run) plan(in Input) []plannedBucket {
 	bucketIndex := make(map[jsontext.Pointer]int, len(r.groups))
 	add := func(g ruleGroupEntry, found match) {
 		if in.Filter != nil && !in.Filter(found.path) {
+			// Precognition can select the items without selecting their list. Keep
+			// the limit on database work without reporting an unselected error.
+			for _, rule := range g.rules {
+				if limit, ok := rule.(interface{ ExceedsLimit(any) bool }); ok && limit.ExceedsLimit(found.value) {
+					if r.oversized == nil {
+						r.oversized = make(map[jsontext.Pointer]bool)
+					}
+					r.oversized[found.pointer] = true
+					break
+				}
+			}
 			return
 		}
 		if len(in.Invalid) > 0 {
@@ -400,6 +412,11 @@ func (r *run) plan(in Input) []plannedBucket {
 		}
 	}
 
+	// Check parents before children even when Each precedes Max. Sort the
+	// declarations before expanding wildcards, preserving order on each field.
+	slices.SortStableFunc(r.groups, func(a, b ruleGroupEntry) int {
+		return cmp.Compare(len(a.base)+strings.Count(a.pattern, "."), len(b.base)+strings.Count(b.pattern, "."))
+	})
 	for _, g := range r.groups {
 		if !strings.Contains(g.pattern, "*") {
 			add(g, r.expandConcrete(g.base, g.pattern))
@@ -415,7 +432,7 @@ func (r *run) plan(in Input) []plannedBucket {
 
 // checkBucket runs every planned check on one field and returns its failure
 // messages, stopping after the first failure when any of its rules is Bail.
-func (r *run) checkBucket(ctx context.Context, b *plannedBucket) ([]string, error) {
+func (r *run) checkBucket(ctx context.Context, b *plannedBucket, parentFailed bool) ([]string, error) {
 	bail := slices.ContainsFunc(b.first.group.rules, isBail)
 	for i := 0; !bail && i < len(b.extra); i++ {
 		bail = slices.ContainsFunc(b.extra[i].group.rules, isBail)
@@ -427,17 +444,18 @@ func (r *run) checkBucket(ctx context.Context, b *plannedBucket) ([]string, erro
 			stars = p.place.stars
 		}
 		field := Field{
-			Path:       p.found.path,
-			Value:      p.found.value,
-			Present:    p.found.present,
-			segments:   p.found.segments,
-			pointer:    p.found.pointer,
-			relPattern: p.group.pattern,
-			stars:      stars,
-			base:       p.found.base,
-			typ:        p.place.typ,
-			transform:  p.place.transform,
-			run:        r,
+			Path:         p.found.path,
+			Value:        p.found.value,
+			Present:      p.found.present,
+			parentFailed: parentFailed,
+			segments:     p.found.segments,
+			pointer:      p.found.pointer,
+			relPattern:   p.group.pattern,
+			stars:        stars,
+			base:         p.found.base,
+			typ:          p.place.typ,
+			transform:    p.place.transform,
+			run:          r,
 		}
 		got, stopped, err := r.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
 		messages = append(messages, got...)
@@ -570,11 +588,12 @@ type run struct {
 	transformedConfirmations map[confirmTransformKey]any
 	numbers                  map[jsontext.Pointer]string
 	invalidInputs            map[jsontext.Pointer]Failure
+	oversized                map[jsontext.Pointer]bool
 	omittedCheck             *omittedCheckState
 	ruleOtherReads           *[]string
 }
 
-func hasInvalidAncestor(invalid map[jsontext.Pointer]Failure, ptr jsontext.Pointer) bool {
+func hasInvalidAncestor[T any](invalid map[jsontext.Pointer]T, ptr jsontext.Pointer) bool {
 	if len(invalid) == 0 {
 		return false
 	}

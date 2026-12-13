@@ -220,6 +220,23 @@ func boundCmpUint64(v uint64, raw uint64, kind numBoundKind) (int, bool) {
 	}
 }
 
+// ExceedsLimit reports whether a collection exceeds the upper bound of a Max,
+// Between, or Size rule when only its items are selected for validation.
+func (c Check) ExceedsLimit(value any) bool {
+	if c.sizeOp != sizeOpMax && c.sizeOp != sizeOpBetween && c.sizeOp != sizeOpEq {
+		return false
+	}
+	f := validation.Field{Value: value}
+	if f.Kind() != validation.List {
+		return false
+	}
+	if c.sizeOp == sizeOpBetween {
+		c.boundA, c.boundAKind = c.boundB, c.boundBKind
+	}
+	c.sizeOp = sizeOpMax
+	return !c.checkSize(f)
+}
+
 func (c Check) checkSize(f validation.Field) bool {
 	if f.Kind() == validation.Number {
 		if ok, handled := c.cmpFastNumber(f.Value); handled {

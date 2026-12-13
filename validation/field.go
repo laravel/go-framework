@@ -67,10 +67,11 @@ type Field struct {
 	// fields are present and [Sometimes] fields report their Present flag.
 	Present bool
 
-	segments   []string
-	pointer    jsontext.Pointer
-	relPattern string
-	stars      []string
+	parentFailed bool
+	segments     []string
+	pointer      jsontext.Pointer
+	relPattern   string
+	stars        []string
 	// base holds the exact concrete path segments of the struct instance whose
 	// Rules method checks the field (such as ["items", "2"]), or nil for the
 	// root form.
@@ -78,6 +79,12 @@ type Field struct {
 	typ       reflect.Type
 	transform string
 	run       *run
+}
+
+// ParentFailed reports whether an enclosing field failed validation or exceeded
+// its item limit during a partial check. Database rules skip these fields.
+func (f Field) ParentFailed() bool {
+	return f.parentFailed
 }
 
 // Kind returns the field's [Kind], inferred from the target Go struct field

@@ -123,6 +123,11 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			if got := errs.Messages("items.1.slug"); len(got) != 0 {
 				t.Fatalf("items.1.slug errors = %v", got)
 			}
+
+			errs, err = validateTarget(ctx, b, validation.For(b, rule.Field(&b.Items, rule.Max(1))))
+			if err != nil || len(errs) != 1 || len(errs.Messages("items")) != 1 {
+				t.Fatalf("expected only the list error, got %v, %v", errs, err)
+			}
 		})
 
 		t.Run("Ignore accepts model value, model pointer, raw ID, and nil", func(t *testing.T) {

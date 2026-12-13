@@ -680,6 +680,49 @@ func (f *lookupEmailForm) Rules() validation.Rules {
 	)
 }
 
+func TestFailedListSkipsItemLookups(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite::memory:"
+	ctx := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}}).Context()
+	if _, err := db.Exec(ctx, "CREATE TABLE tags (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	lookups := 0
+	exists := rule.Exists("tags", "id").WhereGroup(func(q *db.Query) *db.Query {
+		lookups++
+		return q.Where("id", ">", 0)
+	})
+	var form struct {
+		Order struct {
+			Tags []int `json:"tags"`
+		} `json:"order"`
+	}
+	items := rule.Each(rule.Min(1), rule.Message(exists, "Unknown tag."))
+	for _, rules := range []validation.Rules{
+		validation.For(&form, rule.Field(&form.Order.Tags, rule.Max(2), items)),
+		validation.For(&form, rule.Field(&form.Order.Tags, items, rule.Max(2))),
+	} {
+		v := validation.Validator{Rules: rules}
+		form.Order.Tags = []int{1, 2, 0}
+		input := validation.Input{Target: &form}
+		invalid, err := v.Validate(ctx, input)
+		if err != nil || lookups != 0 || len(invalid) != 2 || len(invalid.Messages("order.tags")) != 1 || len(invalid.Messages("order.tags.2")) != 1 {
+			t.Fatalf("oversized: %v, %v, %d lookups", invalid, err, lookups)
+		}
+		input.Filter = func(path string) bool { return path != "order.tags" }
+		invalid, err = v.Validate(ctx, input)
+		if err != nil || lookups != 0 || len(invalid) != 1 || len(invalid.Messages("order.tags.2")) != 1 {
+			t.Fatalf("items only: %v, %v, %d lookups", invalid, err, lookups)
+		}
+		form.Order.Tags = []int{1, 2}
+		invalid, err = v.Validate(ctx, input)
+		if err != nil || lookups != 2 || len(invalid) != 2 || invalid.Messages("order.tags.1")[0] != "Unknown tag." {
+			t.Fatalf("within limit: %v, %v, %d lookups", invalid, err, lookups)
+		}
+		lookups = 0
+	}
+}
+
 func TestTransformPreservesOldInputAndQueriesDatabaseWithTransformedValues(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Database.URL = "sqlite::memory:"

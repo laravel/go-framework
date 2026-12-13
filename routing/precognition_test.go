@@ -107,6 +107,27 @@ func TestPrecognition(t *testing.T) {
 	}
 }
 
+func TestPrecognitionRespectsListLimitsWhenOnlyItemsAreSelected(t *testing.T) {
+	client := serve(t, func(route *routing.Router) {
+		route.Post("/tags", func(r *web.Request) *web.Response {
+			var f struct {
+				IDs []int `json:"ids"`
+			}
+			err := r.ValidateInto(&f, rule.Field(&f.IDs,
+				rule.Bail, rule.Message(rule.Max(2), "Too many tags."),
+				rule.Each(rule.Min(1), rule.Exists("tags", "id")),
+			))
+			if err != nil {
+				return web.Fail(err)
+			}
+			return web.NoContent()
+		}).Precognitive()
+	})
+	probe := client.WithPrecognition().WithHeader("Precognition-Validate-Only", "ids.*")
+	probe.PostJSON("/tags", map[string]any{"ids": []int{1, 2, 3}}).AssertSuccessfulPrecognition()
+	probe.PostJSON("/tags", map[string]any{"ids": []int{1, 2, 0}}).AssertInvalid("ids.2").AssertValid("ids")
+}
+
 func TestPrecognitionSkipsUnselectedRules(t *testing.T) {
 	lookups := 0
 	client := serve(t, func(route *routing.Router) {

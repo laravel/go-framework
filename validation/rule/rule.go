@@ -249,6 +249,9 @@ func Message(r validation.Rule, text string) validation.Rule {
 	if r == nil {
 		return nil
 	}
+	if check, ok := r.(Check); ok {
+		return check.Message(text)
+	}
 	if each, ok := r.(EachRule); ok {
 		each.rules = wrapMessages(each.rules, text)
 		return each
