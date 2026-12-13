@@ -76,3 +76,4 @@ When only one relationship matches, you may omit its name in calls like `model.R
 * Short streamed responses keep their implicit `Content-Length` when a route has a timeout. [#609](https://github.com/laravel/go-framework/pull/609)
 * Local disks treat a path beneath a file as missing. [#616](https://github.com/laravel/go-framework/pull/616)
 * Long links wrap inside the default email layout. [fd2e549](https://github.com/laravel/go-framework/commit/fd2e5497c32304efcc51819382404e66ea5c4619)
+* Requests whose `User-Agent` header isn't valid UTF-8 no longer fail when sessions are stored in PostgreSQL or MySQL. [#678](https://github.com/laravel/go-framework/pull/678)
