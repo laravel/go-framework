@@ -1308,7 +1308,7 @@ rule.Field(&f.CategoryID, rule.Required, rule.Exists("categories", "id")),
 
 Both pairs of rules query the request's [database](database.md), inside the request's transaction when it has one. When they fail, the user sees messages such as "The slug has already been taken." and "The selected category id is invalid."
 
-To check each ID in a list, put `model.Exists` inside `rule.Each`, as `TagIDs` does in this example. Laravel runs one query per ID, so limit the list with `rule.Max`. If the list fails validation, Laravel skips `Exists` and `Unique` for its items. The limit still applies when Precognition requests only the items.
+Each rule checks one value. To check each ID in a list, put `model.Exists` inside `rule.Each`, as `TagIDs` does in this example. That runs one query per item, so limit how many items the list may hold with `rule.Max`.
 
 The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. For fields whose casing you want to normalize before validation and storage (like email addresses), add `transform:"lowercase"` as [Transforming input fields](#transforming-input-fields) describes. When you want to keep the user's original casing (for example, a username or display name) while still rejecting case-insensitive duplicates across every database, call `IgnoreCase()` on `model.Unique` or `rule.Unique`:
 
