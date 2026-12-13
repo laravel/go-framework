@@ -464,6 +464,23 @@ func TestAStoredSessionRecordsTheClient(t *testing.T) {
 	}
 }
 
+func TestAStoredSessionRecordsAUserAgentThatIsValidText(t *testing.T) {
+	recorder := &recordingStore{Store: session.NewMemoryStore(time.Hour)}
+
+	// A bot that sends "café" in Latin-1. MySQL and PostgreSQL refuse to
+	// store its bytes.
+	serve(t, settings(), carts(middleware.StartSession{Store: recorder})).
+		WithHeader("User-Agent", "caf\xe9 bot").
+		Get("/cart")
+
+	if len(recorder.writes) != 1 {
+		t.Fatalf("the store got %d writes, want 1", len(recorder.writes))
+	}
+	if got, want := recorder.writes[0].UserAgent, "caf\uFFFD bot"; got != want {
+		t.Errorf("the user agent is %q, want %q", got, want)
+	}
+}
+
 // recordingStore records what each write says about its request.
 type recordingStore struct {
 	session.Store

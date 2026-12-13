@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.laravel.com/config"
@@ -217,9 +218,11 @@ func (d *storeDriver) save(r *web.Request, s *session.Session) (string, error) {
 	}
 
 	write := session.Write{
-		Existing:  d.found != "" && d.found == s.ID(),
-		IP:        r.IP(),
-		UserAgent: str.Take(r.UserAgent(), 500),
+		Existing: d.found != "" && d.found == s.ID(),
+		IP:       r.IP(),
+		// A client may send any bytes, but MySQL and PostgreSQL only store
+		// valid UTF-8.
+		UserAgent: str.Take(strings.ToValidUTF8(r.UserAgent(), "\uFFFD"), 500),
 	}
 	write.UserID, _ = s.Value[string](session.UserIDKey)
 
