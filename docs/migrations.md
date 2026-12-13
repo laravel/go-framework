@@ -11,6 +11,7 @@
     - [Creating a missing database](#creating-a-missing-database)
     - [Checking which migrations have run](#checking-which-migrations-have-run)
     - [Rebuilding the database](#rebuilding-the-database)
+    - [Rolling back migrations](#rolling-back-migrations)
     - [Choosing a connection](#choosing-a-connection)
     - [Running migrations in production](#running-migrations-in-production)
     - [Prohibiting destructive commands](#prohibiting-destructive-commands)
@@ -113,7 +114,7 @@ If you'd like to customize one of these tables later (adding an index or a colum
 <a name="changing-a-migration-that-has-run"></a>
 ### Changing a migration that has run
 
-Migrations only run forward: there's no `down` function or rollback command. Rolling back a schema change in production is often unsafe, because dropping tables or columns risks losing live data. To change or undo what an earlier migration did in a live application, write a new migration, like one that drops a column an earlier migration added:
+Rolling back a schema change in production is often unsafe, because dropping tables or columns risks losing live data. To change or undo what an earlier migration did in a live application, write a new migration, like one that drops a column an earlier migration added:
 
 ```go
 // database/migrations/2026_11_12_090000_drop_posts_published_at.go
@@ -127,7 +128,7 @@ func dropPostsPublishedAt(ctx context.Context) error {
 Laravel tracks each migration by the `Name` its entry in `All` gives it, which `make:migration` sets to the file's name without `.go`. Once a migration has run in a shared or production environment, never edit or rename it: an edited migration won't run again, and a renamed migration will run a second time.
 
 > [!NOTE]
-> During local development, before your application has launched or before a new migration has been deployed, you may edit the table's existing migration directly and run [`migrate:fresh`](#rebuilding-the-database) to rebuild your local database from scratch.
+> During local development, before your application has launched or before a new migration has been deployed, you may edit the table's existing migration directly and run [`migrate:fresh`](#rebuilding-the-database) to rebuild your local database from scratch, or [roll back](#rolling-back-migrations) only that migration.
 
 <a name="running-a-migration-without-a-transaction"></a>
 ### Running a migration without a transaction
@@ -238,10 +239,39 @@ To seed the database right after rebuilding it, pass `--seed` to run your [seede
 laravel migrate:fresh --seed
 ```
 
+<a name="rolling-back-migrations"></a>
+### Rolling back migrations
+
+A migration may have a `Down` function, which undoes what `Run` did:
+
+```go
+var All = []db.Migration{
+	{Name: "2026_11_10_120000_create_posts_table", Run: createPostsTable, Down: dropPostsTable},
+}
+
+func dropPostsTable(ctx context.Context) error {
+	return schema.Drop(ctx, "posts")
+}
+```
+
+The `migrate:rollback` command undoes the latest batch, which is every migration that the last `migrate` ran. Pass `--step` to undo that many of the latest migrations instead:
+
+```shell
+laravel migrate:rollback
+laravel migrate:rollback --step=1
+```
+
+`Down` is optional. If a migration that would be rolled back doesn't have one, the command names it and undoes nothing. `Down` runs in a transaction, unless the migration sets `NoTransaction`.
+
+`migrate:rollback` undoes only the migrations your application registers. When several applications share a `migrations` table, each one's rollback leaves the others' migrations as they are.
+
+> [!WARNING]
+> Rolling back usually drops tables or columns along with their data. In production, the command asks first unless you pass `--force`, and you may [prohibit it](#prohibiting-destructive-commands) altogether.
+
 <a name="choosing-a-connection"></a>
 ### Choosing a connection
 
-Migrations run on your default database, the one `DATABASE_URL` names, unless you pass `--database` to `migrate`, `migrate:fresh`, or `migrate:status` with the name of [another connection](database.md#using-more-than-one-database), like a reporting database:
+Migrations run on your default database, the one `DATABASE_URL` names, unless you pass `--database` to `migrate`, `migrate:fresh`, `migrate:rollback`, or `migrate:status` with the name of [another connection](database.md#using-more-than-one-database), like a reporting database:
 
 ```shell
 laravel migrate --database reporting
@@ -252,7 +282,7 @@ The migration's `ctx` carries that connection, so the schema builder and `db.Exe
 <a name="running-migrations-in-production"></a>
 ### Running migrations in production
 
-Because migrations can change or drop production data, `migrate` and `migrate:fresh` ask for confirmation whenever `APP_ENV` is `production` or isn't set. Pass `--force` to run without the prompt (in a deploy script, for example). Without `--force`, a deploy script that has no terminal to answer the prompt fails rather than migrating. On a server, run your compiled binary directly rather than `laravel`:
+Because migrations can change or drop production data, `migrate`, `migrate:fresh`, and `migrate:rollback` ask for confirmation whenever `APP_ENV` is `production` or isn't set. Pass `--force` to run without the prompt (in a deploy script, for example). Without `--force`, a deploy script that has no terminal to answer the prompt fails rather than migrating. On a server, run your compiled binary directly rather than `laravel`:
 
 ```shell
 ./app migrate --force
@@ -266,7 +296,7 @@ When you deploy to several servers, run `migrate` from a single server or deploy
 <a name="prohibiting-destructive-commands"></a>
 ### Prohibiting destructive commands
 
-`migrate:fresh --force` drops every table in a production database without asking. To keep it from running at all, set `ProhibitDestructiveCommands` in your application's `Configure` function:
+`migrate:fresh --force` drops every table in a production database without asking. To keep it and `migrate:rollback` from running at all, set `ProhibitDestructiveCommands` in your application's `Configure` function:
 
 ```go
 Configure: func(cfg *config.Config, _ *config.Env) {
@@ -274,7 +304,7 @@ Configure: func(cfg *config.Config, _ *config.Env) {
 },
 ```
 
-`migrate:fresh` then prints a warning and exits with status 1, even with `--force`. `migrate` still runs.
+`migrate:fresh` and `migrate:rollback` then print a warning and exit with status 1, even with `--force`. `migrate` still runs.
 
 <a name="registering-migrations"></a>
 ## Registering migrations

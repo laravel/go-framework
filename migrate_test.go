@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -195,7 +196,7 @@ func TestMigrateAsksBeforeChangingAProductionDatabase(t *testing.T) {
 	}
 }
 
-func TestMigrateFreshCanBeProhibited(t *testing.T) {
+func TestDestructiveCommandsCanBeProhibited(t *testing.T) {
 	dir := t.TempDir()
 	databaseURL := "sqlite:" + filepath.Join(dir, "database.sqlite")
 	app := migratingApp(t, dir, databaseURL, config.Production, commandMigrations)
@@ -208,7 +209,7 @@ func TestMigrateFreshCanBeProhibited(t *testing.T) {
 	}
 
 	app.Config().Database.ProhibitDestructiveCommands = true
-	for _, args := range [][]string{{"migrate:fresh"}, {"migrate:fresh", "--force"}, {"migrate:fresh", "--force", "--seed"}} {
+	for _, args := range [][]string{{"migrate:fresh"}, {"migrate:fresh", "--force"}, {"migrate:fresh", "--force", "--seed"}, {"migrate:rollback"}, {"migrate:rollback", "--force"}} {
 		stdout, stderr, err := answering(t, app, "yes\n", args...)
 		if !errors.Is(err, errCancelled) || stdout != "" || stderr != "This command is prohibited from running in this environment.\n" {
 			t.Errorf("%v printed %q and %q and returned %v", args, stdout, stderr, err)
@@ -219,6 +220,43 @@ func TestMigrateFreshCanBeProhibited(t *testing.T) {
 	}
 	if _, stderr, err := runCommand(t, app, "migrate", "--force"); err != nil || stderr != "No pending migrations found.\n" {
 		t.Errorf("migrate --force printed %q with error %v", stderr, err)
+	}
+}
+
+func TestMigrateRollbackUndoesMigrations(t *testing.T) {
+	dir := t.TempDir()
+	dropTable := func(name string) func(ctx context.Context) error {
+		return func(ctx context.Context) error { return db.From(ctx).Schema().Drop(ctx, name) }
+	}
+	migrations := slices.Clone(commandMigrations)
+	migrations[1].Down = dropTable("posts")
+	app := migratingApp(t, dir, "sqlite:"+filepath.Join(dir, "database.sqlite"), config.Production, migrations)
+	if _, _, err := runCommand(t, app, "migrate", "--force"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, stderr, err := answering(t, app, "n\n", "migrate:rollback"); !errors.Is(err, errCancelled) || !strings.Contains(stderr, "Are you sure you want to run this command?") {
+		t.Errorf("migrate:rollback without --force printed %q with error %v", stderr, err)
+	}
+	if _, _, err := runCommand(t, app, "migrate:rollback", "--force"); err == nil || !strings.Contains(err.Error(), "`2026_11_10_120000_create_users_table` has no Down function") {
+		t.Errorf("migrate:rollback without every Down failed with %v", err)
+	}
+	for _, step := range []string{"0", "-1", "all"} {
+		if _, _, err := runCommand(t, app, "migrate:rollback", "--force", "--step="+step); err == nil || !strings.Contains(err.Error(), "expected a whole number, 1 or more") {
+			t.Errorf("migrate:rollback --step=%s failed with %v", step, err)
+		}
+	}
+	_, stderr, err := runCommand(t, app, "migrate:rollback", "--force", "--step=1")
+	if err != nil || stderr != "Rolling back `2026_11_10_130000_create_posts_table`...\n1 migration rolled back.\n" {
+		t.Errorf("migrate:rollback --step=1 printed %q with error %v", stderr, err)
+	}
+
+	app.migrations[0].Down = dropTable("users")
+	if _, stderr, err := runCommand(t, app, "migrate:rollback", "--force"); err != nil || !strings.HasSuffix(stderr, "1 migration rolled back.\n") {
+		t.Errorf("migrate:rollback printed %q with error %v", stderr, err)
+	}
+	if _, stderr, err := runCommand(t, app, "migrate:rollback", "--force"); err != nil || stderr != "No migrations to roll back.\n" {
+		t.Errorf("a second migrate:rollback printed %q with error %v", stderr, err)
 	}
 }
 

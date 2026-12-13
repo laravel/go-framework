@@ -41,6 +41,10 @@ type Migration struct {
 	// statement commits on its own and the migration is recorded only after Run
 	// returns nil, write NoTransaction migrations to be idempotent.
 	NoTransaction bool
+	// Down, when non-nil, undoes what Run did, so [Migrator.Rollback] can roll
+	// the migration back. It runs the way Run does: in a transaction that also
+	// deletes the migration's record, or on the pool with NoTransaction.
+	Down func(ctx context.Context) error
 }
 
 // Migrator executes pending [Migration] entries against a database connection
@@ -49,12 +53,13 @@ type Migration struct {
 //	ran, err := db.Migrator{DB: conn, Migrations: migrations.All}.Migrate(ctx)
 type Migrator struct {
 	// DB is the target database connection pool. Passing a transaction causes
-	// [Migrator.Migrate] and [Migrator.Fresh] to return an error.
+	// [Migrator.Migrate], [Migrator.Fresh], and [Migrator.Rollback] to return
+	// an error.
 	DB *DB
 	// Migrations lists the application's migrations in any order.
 	Migrations []Migration
 	// Starting, when non-nil, is called with each migration's name immediately
-	// before it runs.
+	// before it runs or is rolled back.
 	Starting func(name string)
 	// Schema, when non-nil, is the schema dump that [Migrator.Migrate] and
 	// [Migrator.Fresh] load into a database whose migrations table has no
@@ -172,9 +177,101 @@ func (m Migrator) loadSchema(ctx context.Context) (map[string]migrationRecord, e
 	return m.ran(ctx)
 }
 
-// errRanElsewhere is a migration that another process ran while this one
-// waited for SQLite's write lock.
+// errRanElsewhere is a migration that another process ran or rolled back while
+// this one waited for SQLite's write lock.
 var errRanElsewhere = errors.New("db: the migration ran in another process")
+
+// Rollback undoes migrations with their [Migration.Down] functions, latest
+// first, and returns how many it undid. It undoes the given number of steps,
+// one migration each, or with 0 steps, every migration in the latest batch.
+//
+// If any of those migrations has no Down function, Rollback returns an error
+// before it undoes anything. If a Down function fails, Rollback stops and
+// keeps what it has already undone. Migrations that aren't in
+// [Migrator.Migrations], such as those of another application that shares the
+// database, stay as they are and don't count as steps. Rollback holds the
+// same lock as [Migrator.Migrate].
+func (m Migrator) Rollback(ctx context.Context, steps int) (int, error) {
+	if steps < 0 {
+		return 0, fmt.Errorf("db: can't roll back %d steps", steps)
+	}
+	m.DB = m.DB.Writer()
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+
+	if exists, err := m.DB.Schema().HasTable(ctx, migrationsTable); err != nil || !exists {
+		return 0, err
+	}
+	ran, err := m.ran(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	undo := slices.DeleteFunc(m.sorted(), func(migration Migration) bool { return ran[migration.Name].Batch == 0 })
+	slices.SortFunc(undo, func(a, b Migration) int {
+		return cmp.Or(cmp.Compare(ran[b.Name].Batch, ran[a.Name].Batch), strings.Compare(b.Name, a.Name))
+	})
+	if steps > 0 {
+		undo = undo[:min(steps, len(undo))]
+	} else if len(undo) > 0 {
+		latest := ran[undo[0].Name].Batch
+		undo = slices.DeleteFunc(undo, func(migration Migration) bool { return ran[migration.Name].Batch != latest })
+	}
+	for _, migration := range undo {
+		if migration.Down == nil {
+			return 0, fmt.Errorf("nothing was rolled back, because the migration `%s` has no Down function", migration.Name)
+		}
+	}
+
+	count := 0
+	for _, migration := range undo {
+		if m.Starting != nil {
+			m.Starting(migration.Name)
+		}
+		switch err := m.undo(ctx, migration); {
+		case errors.Is(err, errRanElsewhere):
+		case err != nil:
+			return count, fmt.Errorf("rolling back the migration `%s` failed: %w", migration.Name, err)
+		default:
+			count++
+		}
+	}
+
+	return count, nil
+}
+
+// undo rolls one migration back and deletes its record.
+func (m Migrator) undo(ctx context.Context, migration Migration) error {
+	forget := func(conn *DB) error {
+		_, err := Table(migrationsTable).On(conn).Where("migration", "=", migration.Name).Delete(ctx)
+
+		return err
+	}
+
+	if migration.NoTransaction {
+		if err := migration.Down(m.DB.Context(ctx)); err != nil {
+			return err
+		}
+
+		return forget(m.DB)
+	}
+
+	return m.transaction(ctx, func(tx *DB) error {
+		// On SQLite, another process may have rolled it back while this one
+		// waited for the write lock.
+		if recorded, err := Table(migrationsTable).On(tx).Where("migration", "=", migration.Name).Exists(ctx); err != nil || !recorded {
+			return cmp.Or(err, errRanElsewhere)
+		}
+		if err := migration.Down(tx.Context(ctx)); err != nil {
+			return err
+		}
+
+		return forget(tx)
+	})
+}
 
 // run runs one migration and records it with the batch number.
 func (m Migrator) run(ctx context.Context, migration Migration, batch int) error {
@@ -190,17 +287,7 @@ func (m Migrator) run(ctx context.Context, migration Migration, batch int) error
 		return record(m.DB)
 	}
 
-	transaction := m.DB.transaction
-	if m.DB.dialect == SQLite {
-		// SQLite's guide to schema changes turns foreign key checks off, so
-		// rebuilding a table doesn't delete the rows that refer to it. The
-		// checks run once, before the commit.
-		transaction = func(ctx context.Context, fn func(tx *DB) error) error {
-			return m.DB.sqliteWithoutForeignKeys(ctx, true, fn)
-		}
-	}
-
-	return transaction(ctx, func(tx *DB) error {
+	return m.transaction(ctx, func(tx *DB) error {
 		// On SQLite, the transaction's write lock is what keeps two
 		// processes from running one migration, so the record is read again
 		// under it.
@@ -213,6 +300,18 @@ func (m Migrator) run(ctx context.Context, migration Migration, batch int) error
 
 		return record(tx)
 	})
+}
+
+// transaction runs a migration's fn in a transaction.
+func (m Migrator) transaction(ctx context.Context, fn func(tx *DB) error) error {
+	if m.DB.dialect == SQLite {
+		// SQLite's guide to schema changes turns foreign key checks off, so
+		// rebuilding a table doesn't delete the rows that refer to it. The
+		// checks run once, before the commit.
+		return m.DB.sqliteWithoutForeignKeys(ctx, true, fn)
+	}
+
+	return m.DB.transaction(ctx, fn)
 }
 
 // createTable creates the migrations table, with Laravel's columns, when

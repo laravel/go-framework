@@ -76,9 +76,7 @@ func (m *migrateCommand) Flags(flags *flag.FlagSet) {
 // runs every migration, then runs the seeders that --seed or --seeder
 // asks for.
 func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
-	if m.fresh && m.app.Config().Database.ProhibitDestructiveCommands {
-		c.Warn("This command is prohibited from running in this environment.")
-
+	if m.fresh && m.app.destructiveCommandsProhibited(c) {
 		return errCancelled
 	}
 	target, err := m.app.migrationTarget(m.database)
@@ -139,6 +137,75 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 	}
 	if seed {
 		return m.app.runSeeders(ctx, c, target.conn, seeders)
+	}
+
+	return nil
+}
+
+// destructiveCommandsProhibited reports whether the application prohibits the
+// commands that drop tables, and if so, says so.
+func (a *App) destructiveCommandsProhibited(c *console.Console) bool {
+	prohibited := a.Config().Database.ProhibitDestructiveCommands
+	if prohibited {
+		c.Warn("This command is prohibited from running in this environment.")
+	}
+
+	return prohibited
+}
+
+type migrateRollbackCommand struct {
+	app *App
+
+	force    bool
+	step     int
+	database string
+}
+
+func (*migrateRollbackCommand) Name() string        { return "migrate:rollback" }
+func (*migrateRollbackCommand) Description() string { return "Undo the latest batch of migrations" }
+
+func (m *migrateRollbackCommand) Flags(flags *flag.FlagSet) {
+	flags.BoolVar(&m.force, "force", false, "Run without asking in production")
+	flags.StringVar(&m.database, "database", "", "Roll back the connection with this `name`, instead of the default database")
+	flags.Func("step", "Undo this `number` of migrations, instead of the latest batch", func(value string) error {
+		step, err := strconv.Atoi(value)
+		if err != nil || step < 1 {
+			return errors.New("expected a whole number, 1 or more")
+		}
+		m.step = step
+
+		return nil
+	})
+}
+
+func (m *migrateRollbackCommand) Run(ctx context.Context, c *console.Console) error {
+	if m.app.destructiveCommandsProhibited(c) {
+		return errCancelled
+	}
+	target, err := m.app.migrationTarget(m.database)
+	if err != nil {
+		return err
+	}
+	if ok, err := c.ConfirmToProceed(ctx, m.force); err != nil {
+		return err
+	} else if !ok {
+		return errCancelled
+	}
+
+	undone, err := db.Migrator{
+		DB:         target.conn,
+		Migrations: m.app.migrations,
+		Starting:   func(name string) { c.Step("Rolling back `" + name + "`...") },
+	}.Rollback(ctx, m.step)
+	switch {
+	case db.FailureOf(err) == db.MissingDatabase:
+		return fmt.Errorf("database `%s` doesn't exist on connection `%s`", databaseName(target.url), target.connection)
+	case err != nil:
+		return err
+	case undone == 0:
+		c.Info("No migrations to roll back.")
+	default:
+		c.Successf("%d %s rolled back.", undone, str.Plural("migration", undone))
 	}
 
 	return nil

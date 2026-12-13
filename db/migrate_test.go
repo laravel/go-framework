@@ -289,15 +289,157 @@ func TestNoTransactionMigrationsRunOnThePool(t *testing.T) {
 			return nil
 		}
 		migrator := db.Migrator{DB: conn, Migrations: []db.Migration{
-			{Name: "2026_11_10_120000_a", Run: run},
-			{Name: "2026_11_10_120000_b", Run: run, NoTransaction: true},
+			{Name: "2026_11_10_120000_a", Run: run, Down: run},
+			{Name: "2026_11_10_120000_b", Run: run, Down: run, NoTransaction: true},
 		}}
 
 		if _, err := migrator.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if diff := cmp.Diff([]bool{true, false}, inTransaction); diff != "" {
+		if _, err := migrator.Rollback(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]bool{true, false, false, true}, inTransaction); diff != "" {
 			t.Errorf("InTransaction differs (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func dropTable(name string) func(ctx context.Context) error {
+	return func(ctx context.Context) error { return db.From(ctx).Schema().Drop(ctx, name) }
+}
+
+func TestRollbackUndoesTheLatestBatchOrTheGivenSteps(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
+		ctx := conn.Context(t.Context())
+		users := db.Migration{Name: "2026_11_10_120000_create_users_table", Run: createTable("users"), Down: dropTable("users")}
+		posts := db.Migration{Name: "2026_11_10_130000_create_posts_table", Down: dropTable("posts"), Run: func(ctx context.Context) error {
+			return db.From(ctx).Schema().Create(ctx, "posts", func(table *db.Blueprint) {
+				table.ID()
+				table.ForeignID("user_id").Constrained()
+			})
+		}}
+		tags := db.Migration{Name: "2026_11_10_110000_create_tags_table", Run: createTable("tags"), Down: dropTable("tags")}
+		migrator := db.Migrator{DB: conn, Migrations: []db.Migration{users, posts}}
+		if undone, err := migrator.Rollback(ctx, 0); err != nil || undone != 0 {
+			t.Fatalf("Rollback on a new database undid %d (%v), want 0", undone, err)
+		}
+		if _, err := migrator.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// A migration that runs later is undone first, whatever its name.
+		migrator.Migrations = append(migrator.Migrations, tags)
+		if _, err := migrator.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		var undone []string
+		migrator.Starting = func(name string) { undone = append(undone, name) }
+		if count, err := migrator.Rollback(ctx, 0); err != nil || count != 1 {
+			t.Fatalf("Rollback undid %d (%v), want the latest batch of 1", count, err)
+		}
+		if count, err := migrator.Rollback(ctx, 1); err != nil || count != 1 {
+			t.Fatalf("Rollback of 1 step undid %d (%v)", count, err)
+		}
+		if count, err := migrator.Rollback(ctx, 5); err != nil || count != 1 {
+			t.Fatalf("Rollback of 5 steps undid %d (%v), want the 1 that's left", count, err)
+		}
+		if diff := cmp.Diff([]string{tags.Name, posts.Name, users.Name}, undone); diff != "" {
+			t.Errorf("undone differ (-want +got):\n%s", diff)
+		}
+		for _, table := range []string{"users", "posts", "tags"} {
+			if has, err := conn.Schema().HasTable(ctx, table); err != nil || has {
+				t.Errorf("HasTable(%s) = %t (%v)", table, has, err)
+			}
+		}
+
+		migrator.Starting = nil
+		if ran, err := migrator.Migrate(ctx); err != nil || ran != 3 {
+			t.Errorf("Migrate after Rollback ran %d (%v), want 3", ran, err)
+		}
+	})
+}
+
+func TestRollbackStopsBeforeItUndoesAnythingWhenAMigrationHasNoDown(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
+		ctx := conn.Context(t.Context())
+		migrator := db.Migrator{DB: conn, Migrations: []db.Migration{
+			{Name: "2026_11_10_120000_create_users_table", Run: createTable("users")},
+			{Name: "2026_11_10_130000_create_posts_table", Run: createTable("posts"), Down: dropTable("posts")},
+		}}
+		if _, err := migrator.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		undone, err := migrator.Rollback(ctx, 0)
+		if undone != 0 || err == nil || err.Error() != "nothing was rolled back, because the migration `2026_11_10_120000_create_users_table` has no Down function" {
+			t.Errorf("Rollback undid %d and returned %v", undone, err)
+		}
+		if has, err := conn.Schema().HasTable(ctx, "posts"); err != nil || !has {
+			t.Errorf("HasTable(posts) = %t (%v)", has, err)
+		}
+		// The latest step has a Down function, so it can be undone alone.
+		if undone, err := migrator.Rollback(ctx, 1); err != nil || undone != 1 {
+			t.Errorf("Rollback of 1 step undid %d (%v)", undone, err)
+		}
+	})
+}
+
+func TestRollbackLeavesTheMigrationsOfOtherApplications(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
+		ctx := conn.Context(t.Context())
+		blog := db.Migrator{DB: conn, Migrations: []db.Migration{
+			{Name: "2026_11_10_120000_create_posts_table", Run: createTable("posts"), Down: dropTable("posts")},
+		}}
+		shop := db.Migrator{DB: conn, Migrations: []db.Migration{
+			{Name: "2026_11_10_130000_create_products_table", Run: createTable("products")},
+		}}
+		for _, migrator := range []db.Migrator{blog, shop} {
+			if _, err := migrator.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if undone, err := blog.Rollback(ctx, 0); err != nil || undone != 1 {
+			t.Errorf("Rollback undid %d (%v), want its own migration", undone, err)
+		}
+		if has, err := conn.Schema().HasTable(ctx, "products"); err != nil || !has {
+			t.Errorf("HasTable(products) = %t (%v)", has, err)
+		}
+		if statuses, err := shop.Status(ctx); err != nil || len(statuses) != 1 || statuses[0].Batch != 2 {
+			t.Errorf("statuses are %+v (%v), want only the shop's migration, still run", statuses, err)
+		}
+	})
+}
+
+func TestAFailedRollbackKeepsTheRecord(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
+		ctx := conn.Context(t.Context())
+		broken := errors.New("the rollback broke")
+		migrator := db.Migrator{DB: conn, Migrations: []db.Migration{
+			{Name: "2026_11_10_120000_create_users_table", Run: createTable("users"), Down: func(ctx context.Context) error {
+				if err := dropTable("users")(ctx); err != nil {
+					return err
+				}
+
+				return broken
+			}},
+		}}
+		if _, err := migrator.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		undone, err := migrator.Rollback(ctx, 0)
+		if undone != 0 || !errors.Is(err, broken) || !strings.Contains(err.Error(), "rolling back the migration `2026_11_10_120000_create_users_table` failed") {
+			t.Errorf("Rollback undid %d and returned %v", undone, err)
+		}
+		if statuses, err := migrator.Status(ctx); err != nil || statuses[0].Batch != 1 {
+			t.Errorf("statuses are %+v (%v)", statuses, err)
+		}
+		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
+			if has, err := conn.Schema().HasTable(ctx, "users"); err != nil || !has {
+				t.Errorf("HasTable(users) = %t (%v), want the table kept", has, err)
+			}
 		}
 	})
 }

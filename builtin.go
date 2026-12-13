@@ -38,6 +38,7 @@ func (a *App) commands(program string) []Command {
 		&cachePruneCommand{app: a},
 		&migrateCommand{app: a},
 		&migrateCommand{app: a, fresh: true},
+		&migrateRollbackCommand{app: a},
 		&migrateStatusCommand{app: a},
 		&schemaDumpCommand{app: a},
 		&dbSeedCommand{app: a},
