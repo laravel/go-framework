@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
@@ -151,26 +152,26 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	// stay for the next, and tests may run a command at the same time.
 	command = fresh(command)
 
-	flags, global := declare(command)
+	flags, options := declare(command)
 	rest, help, err := parse(program, command, flags, args)
 	if err != nil {
 		return err
 	}
 
 	switch {
-	case global.quiet && global.verbose > 0:
+	case options.quiet && options.verbose > 0:
 		return rejectArguments(program, command, "argument `--quiet` can't be used with `--verbose`")
-	case global.quiet:
+	case options.quiet:
 		c.Verbosity = console.Quiet
-	case global.verbose > 0:
-		c.Verbosity = min(console.Verbosity(global.verbose), console.Debug)
+	case options.verbose > 0:
+		c.Verbosity = min(console.Verbosity(options.verbose), console.Debug)
 	}
 	if help {
 		_, err := io.WriteString(c.Stdout(), commandHelp(program, command, flags, terminal.Detect(c.Stdout()))+"\n")
 
 		return err
 	}
-	if global.noInteraction {
+	if options.noInteraction {
 		c.Input = nil
 	}
 	c.Args = rest
@@ -185,38 +186,80 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	if !isLongRunning(command) {
 		ctx = values.WithEntry(ctx, slog.String("command", command.Name()))
 	}
-	var (
-		tickHost  Host
-		stopTicks chan struct{}
-		ticking   <-chan struct{}
-	)
-	if isLongRunning(command) && withTicks(command) {
-		tickHost = Host{Kind: HostCommand, Command: command.Name()}
-		ctx = withHost(ctx, tickHost)
-		stopTicks = make(chan struct{})
-		ticking = a.startTicks(stopTicks, tickHost)
-	}
 	started := time.Now()
 	ctx, span := a.startCommandSpan(ctx, command)
 	// A panic becomes a *web.PanicError, so it's reported and exits with
 	// status 1, as a returned error does.
-	err = runRecovered(ctx, func(ctx context.Context) error { return command.Run(ctx, c) })
+	err = runRecovered(ctx, func(ctx context.Context) error {
+		return a.runCommand(ctx, command, c, options.isolated)
+	})
 	if mistake, ok := errors.AsType[*console.UsageError](err); ok {
 		err = rejectArguments(program, command, "%s", mistake.Error())
 	}
 	if listen && errors.Is(err, context.Canceled) && ctx.Err() != nil && parent.Err() == nil {
 		err = errInterrupted
 	}
-	if stopTicks != nil {
-		close(stopTicks)
-		a.finishTicks(ctx, ticking, tickHost, c.Warnf)
-	} else {
-		a.waitForBackground(ctx, c.Warnf)
-	}
 	a.finishCommand(ctx, command, err, started)
 	endCommandSpan(span, err)
 
 	return err
+}
+
+type isolatable interface {
+	Isolation(args []string) console.Isolation
+}
+
+func (a *App) runCommand(ctx context.Context, command Command, c *console.Console, isolated isolationFlag) error {
+	run := func(ctx context.Context) error {
+		if isLongRunning(command) && withTicks(command) {
+			host := Host{Kind: HostCommand, Command: command.Name()}
+			ctx = withHost(ctx, host)
+			stop := make(chan struct{})
+			ticking := a.startTicks(stop, host)
+			defer func() {
+				close(stop)
+				a.finishTicks(ctx, ticking, host, c.Warnf)
+			}()
+		} else {
+			defer a.waitForBackground(ctx, c.Warnf)
+		}
+
+		return command.Run(ctx, c)
+	}
+
+	var isolation console.Isolation
+	if configurable, ok := command.(isolatable); ok {
+		isolation = configurable.Isolation(c.Args)
+	}
+	if !isolation.Always && !isolated.requested {
+		return run(ctx)
+	}
+
+	name := command.Name()
+	if isolation.ExpiresAfter < 0 {
+		return fmt.Errorf("command `%s` needs a positive isolation lock duration", name)
+	}
+
+	// A command name can contain the same separator as its lock ID.
+	key := fmt.Sprintf("framework/command:%d:%s", len(name), name)
+	if isolation.ID != "" {
+		key += ":" + isolation.ID
+	}
+	ttl := cmp.Or(isolation.ExpiresAfter, time.Hour)
+	ran, err := cache.Lock(key, ttl).Run(ctx, run)
+	if err != nil || ran {
+		return err
+	}
+
+	c.Linef("The [%s] command is already running.", name)
+	if isolated.code != nil {
+		isolation.ExitCode = *isolated.code
+	}
+	if isolation.ExitCode == 0 {
+		return nil
+	}
+
+	return console.Exit(int(isolation.ExitCode))
 }
 
 // commandName returns the command that args name and the args without its
@@ -316,6 +359,10 @@ func exitCode(err error) int {
 //   - Arguments() []Argument describes positional arguments, which Run reads
 //     from [console.Console.Args]. Commands without this method accept no
 //     positional arguments.
+//   - Isolation(args []string) [console.Isolation] adds --isolated[=CODE].
+//     Laravel passes the positional arguments after parsing flags. If an
+//     isolated run can't take the lock because another run holds it, Laravel
+//     skips Run and exits with CODE, which defaults to zero.
 //   - Signals() []os.Signal traps the listed signals and delivers them on
 //     [console.Console.Signals] instead of canceling the command's context. A
 //     command that traps SIGINT or SIGTERM controls its own shutdown, even on
@@ -387,11 +434,30 @@ func fresh(c Command) Command {
 	return copied.Interface().(Command)
 }
 
-// globalOptions are the options every command accepts.
-type globalOptions struct {
+// commandOptions holds the options Laravel parses on the command's behalf.
+type commandOptions struct {
 	quiet, noInteraction bool
 	// verbose counts the -v options, so -vv is 2.
-	verbose int
+	verbose  int
+	isolated isolationFlag
+}
+
+// A bare --isolated uses the command's exit code. Only --isolated=CODE sets it.
+type isolationFlag struct {
+	requested bool
+	code      *uint8
+}
+
+func (*isolationFlag) String() string { return "" }
+
+func (f *isolationFlag) Set(value string) error {
+	code, err := strconv.ParseUint(value, 10, 8)
+	if err != nil {
+		return errors.New("expected a number from 0 to 255")
+	}
+	f.code = new(uint8(code))
+
+	return nil
 }
 
 // A counterFlag is a bool option that counts each time it's given, by its
@@ -441,14 +507,17 @@ func isGlobal(name string) bool {
 
 // declare returns the flag set with the command's options and the options
 // every command accepts.
-func declare(c Command) (*flag.FlagSet, *globalOptions) {
+func declare(c Command) (*flag.FlagSet, *commandOptions) {
 	flags := flag.NewFlagSet(c.Name(), flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	if declared, ok := c.(flagged); ok {
 		declared.Flags(flags)
 	}
 
-	options := &globalOptions{}
+	options := &commandOptions{}
+	if _, ok := c.(isolatable); ok {
+		flags.Var(&options.isolated, "isolated", "Skip the command if another instance is already running")
+	}
 	for _, name := range []string{"q", "quiet"} {
 		flags.BoolVar(&options.quiet, name, false, "")
 	}
@@ -462,8 +531,8 @@ func declare(c Command) (*flag.FlagSet, *globalOptions) {
 	return flags, options
 }
 
-// checkFlags reports a command whose options can't be declared, or that
-// declares one that every command has.
+// checkFlags reports a command whose options can't be declared or conflict
+// with an option Laravel adds.
 func checkFlags(c Command, from string) (err error) {
 	if _, ok := c.(flagged); !ok {
 		return nil
@@ -482,6 +551,9 @@ func checkFlags(c Command, from string) (err error) {
 	flags.VisitAll(func(f *flag.Flag) {
 		if isGlobal(f.Name) {
 			errs = append(errs, fmt.Errorf("laravel: the command %s from %s has the option %s, which every command has: give it another name", c.Name(), from, optionName(f.Name)))
+		}
+		if _, ok := c.(isolatable); ok && f.Name == "isolated" {
+			errs = append(errs, fmt.Errorf("laravel: the command %s from %s declares --isolated, which Isolation already adds: give it another name", c.Name(), from))
 		}
 	})
 
@@ -652,6 +724,16 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 			return nil, false, rejectArguments(program, c, "unexpected argument `%s`", given)
 		}
 
+		if isolated, ok := f.Value.(*isolationFlag); ok {
+			if isolated.requested {
+				return nil, false, rejectArguments(program, c, "give `--isolated` only once")
+			}
+			isolated.requested = true
+			if !hasValue {
+				continue
+			}
+		}
+
 		switch {
 		case isBool(f) && !hasValue:
 			value = "true"
@@ -785,7 +867,9 @@ func commandHelp(program string, c Command, flags *flag.FlagSet, colors terminal
 		if len(f.Name) == 1 {
 			name = "  " + accent(optionName(f.Name))
 		}
-		if !isBool(f) && value != "" {
+		if _, ok := f.Value.(*isolationFlag); ok {
+			name += terminal.Muted.Paint("[=<CODE>]", colors)
+		} else if !isBool(f) && value != "" {
 			name += " " + terminal.Muted.Paint("<"+strings.ToUpper(value)+">", colors)
 		}
 		if !slices.Contains([]string{"", "0", "false", "0s", "[]"}, f.DefValue) {

@@ -862,6 +862,7 @@ func TestCommandsThatCantBeAddedStopTheApplication(t *testing.T) {
 		named("posts:prune"),
 		named("posts publish"),
 		&quietCommand{},
+		&conflictingIsolation{},
 		nil,
 	)
 
@@ -870,6 +871,7 @@ func TestCommandsThatCantBeAddedStopTheApplication(t *testing.T) {
 		"Options.Commands has a command named posts:prune, which another command already has",
 		`Options.Commands has a command named "posts publish"`,
 		"the command posts:hush from Options.Commands has the option -q, which every command has",
+		"the command posts:sync from Options.Commands declares --isolated, which Isolation already adds",
 		"Options.Commands has a nil command",
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -887,6 +889,14 @@ func (*quietCommand) Run(context.Context, *console.Console) error { return nil }
 
 func (q *quietCommand) Flags(flags *flag.FlagSet) {
 	flags.BoolVar(&q.quiet, "q", false, "")
+}
+
+type conflictingIsolation struct{ testCommand }
+
+func (*conflictingIsolation) Name() string                         { return "posts:sync" }
+func (*conflictingIsolation) Isolation([]string) console.Isolation { return console.Isolation{} }
+func (*conflictingIsolation) Flags(flags *flag.FlagSet) {
+	flags.Bool("isolated", false, "")
 }
 
 func TestMigrateRunsThePackagesMigrationsInNameOrder(t *testing.T) {

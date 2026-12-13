@@ -4,6 +4,7 @@
 - [Writing commands](#writing-commands)
     - [Arguments and options](#arguments-and-options)
     - [Exit status](#exit-status)
+    - [Isolatable commands](#isolatable-commands)
 - [Registering commands](#registering-commands)
 - [Writing output](#writing-output)
     - [Styled text](#styled-text)
@@ -173,6 +174,89 @@ if len(problems) > 0 {
 	c.Errorf("%d posts have broken links.", len(problems))
 
 	return console.Exit(3)
+}
+```
+
+<a name="isolatable-commands"></a>
+### Isolatable commands
+
+Sometimes you may want to ensure that only one instance of a command can run at a time. For example, if your nightly cleanup is still running, you may want to skip a second cleanup. To let callers run `posts:prune` in isolation, add an `Isolation` method to `PrunePosts`:
+
+```go
+func (*PrunePosts) Isolation([]string) console.Isolation {
+	return console.Isolation{}
+}
+```
+
+Laravel automatically adds an `--isolated` option to the command. You don't need to declare it in `Flags`. When you run the command with `--isolated`, Laravel tries to acquire an [atomic lock](cache.md#atomic-locks) using your application's default cache store:
+
+```shell
+laravel posts:prune --isolated
+```
+
+If another instance holds the lock, Laravel prints `The [posts:prune] command is already running.` and skips `Run`. Without `--isolated`, the command runs normally without checking or acquiring the lock.
+
+> [!WARNING]
+> To coordinate locks across processes or servers, configure each instance to use the same [cache store](cache.md#configuration) and prefix. New applications use the `database` store. You may also use `redis`. The `memory` store only coordinates runs within a single process.
+
+If you'd like the command to acquire the lock on every run without callers needing to pass `--isolated`, set `Always` to `true`:
+
+```go
+func (*PrunePosts) Isolation([]string) console.Isolation {
+	return console.Isolation{Always: true}
+}
+```
+
+<a name="customizing-the-exit-code"></a>
+#### Customizing the exit code
+
+By default, a command that Laravel skips because another instance holds the lock exits with status `0` (success). If a script or monitoring job needs to know that Laravel skipped the command, pass a custom exit code between `0` and `255`:
+
+```shell
+laravel posts:prune --isolated=12
+```
+
+You may also set a default exit code on the command. An explicit code such as `--isolated=12` takes precedence over this default. Neither changes the exit status when `Run` executes:
+
+```go
+func (*PrunePosts) Isolation([]string) console.Isolation {
+	return console.Isolation{ExitCode: 1}
+}
+```
+
+<a name="lock-id"></a>
+#### Lock ID
+
+By default, Laravel uses the command's name for the lock, regardless of its arguments. Sometimes you may want to allow concurrent runs for different inputs. For example, you might let two teams import users at the same time while preventing duplicate imports for the same team.
+
+Laravel calls `Isolation` after parsing your flags and checking the required arguments. You may use the command's fields or the positional arguments passed to `Isolation` to choose the lock ID. For example, on a `users:import` command, use the required team ID as the lock ID:
+
+```go
+func (*ImportUsers) Arguments() []laravel.Argument {
+	return []laravel.Argument{
+		{Name: "TEAM", Description: "The team to import", Required: true},
+	}
+}
+
+func (*ImportUsers) Isolation(args []string) console.Isolation {
+	return console.Isolation{Always: true, ID: args[0]}
+}
+```
+
+<a name="lock-expiration"></a>
+#### Lock expiration
+
+Laravel releases the lock as soon as your command finishes, even if it returns an error. If the process stops before it can release the lock, the lock expires automatically after one hour.
+
+To change the expiration, set `ExpiresAfter` to a `time.Duration`. Choose a duration longer than the command's expected runtime, since another instance can start once the lock expires:
+
+```go
+func (*ImportUsers) Isolation(args []string) console.Isolation {
+	return console.Isolation{
+		Always:       true,
+		ID:           args[0],
+		ExpiresAfter: 15 * time.Minute,
+	}
 }
 ```
 

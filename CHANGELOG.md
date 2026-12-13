@@ -18,6 +18,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Added
 
+* [Isolatable commands](docs/console.md#isolatable-commands) let callers pass `--isolated` to skip a command when another instance holds the lock. Return `console.Isolation{Always: true}` from `Isolation` to take the lock on every run.
 * [Laravel Precognition](docs/validation.md#precognition) lets Inertia validate fields as users fill out a form. Call `Precognitive()` on a route or group. In your handler, return `web.Fail(err)` when `r.Validate` returns a non-nil error so live checks stop before saving. [#675](https://github.com/laravel/go-framework/pull/675)
 * Listen for [authentication events](docs/authentication.md#events) such as `auth.LoggedIn[models.User]`, `auth.LoginThrottled`, and `auth.PasswordReset[models.User]`.
 * [`auth.AttemptThrottled`](docs/authentication.md#throttling-login-attempts) limits login attempts by login and IP address, tells the user how long to wait, and clears the count on success.
