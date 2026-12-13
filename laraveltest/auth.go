@@ -64,6 +64,12 @@ func (c *Client) WithToken(token string) *Client {
 	return c.with(c.Client.WithToken(token))
 }
 
+// WithPrecognition returns a copy of c that sends live validation requests.
+// The returned client shares cookies with c.
+func (c *Client) WithPrecognition() *Client {
+	return c.with(c.Client.WithPrecognition())
+}
+
 // From returns a copy of c whose requests set the Referer header to page,
 // matching [webtest.Client.From]. The returned client shares cookies with c.
 func (c *Client) From(page string) *Client {

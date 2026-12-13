@@ -44,6 +44,10 @@ type JobProcessed struct {
 	Outcome Outcome
 	// Duration is the total elapsed time to process and settle the job.
 	Duration time.Duration
+	// Err is the error the attempt ended with, if any. It is non-nil when
+	// Outcome is [Retrying] or [Failed], and when Outcome is [Released]
+	// because a rate limit released the job.
+	Err error
 }
 
 // JobFailed is emitted after a job fails permanently on a worker.
@@ -139,7 +143,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	if res.kind == ranFailed {
 		processed.Err = res.err
 	}
-	w.q.emit(ctx, JobProcessed{Job: info(p, pl), Outcome: outcome, Duration: processed.Duration})
+	w.q.emit(ctx, JobProcessed{Job: info(p, pl), Outcome: outcome, Duration: processed.Duration, Err: res.err})
 
 	return processed, nil
 }
@@ -367,7 +371,7 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 // limited to its timeout, with its [Attempt], as Config.Unit makes it.
 func (q *Queue) runContext(ctx context.Context, p *payload, pl place, options Options) (context.Context, *Attempt, context.CancelFunc) {
 	timeout := options.timeout()
-	ctx, cancel := context.WithTimeoutCause(ctx, timeout, &TimeoutError{Timeout: timeout})
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, &TimeoutError{Job: p.Job, Timeout: timeout})
 	a := &Attempt{id: p.ID, name: p.Job, connection: pl.connection, queue: pl.queue, number: pl.number, batch: p.Batch, q: q}
 	ctx = context.WithValue(ctx, attemptKey{}, a)
 	if unit := q.shared.cfg.Unit; unit != nil {

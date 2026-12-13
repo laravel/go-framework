@@ -301,7 +301,7 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 		create(t, conn, "dbtest_settings", func(table *db.Blueprint) {
 			table.ID()
 			table.String("name")
-			table.JSON("options")
+			table.JSON("options").Nullable()
 		})
 		settings := db.Table("dbtest_settings").On(conn)
 		err := settings.Insert(ctx,
@@ -397,6 +397,22 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 			t.Errorf("after Update, names differ (-want +got):\n%s", diff)
 		}
 
+		err = settings.Insert(ctx,
+			db.Values{"name": "null", "options": nil},
+			db.Values{"name": "empty", "options": "{}"},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unset := settings.WhereIn("name", []string{"null", "empty"})
+		n, err = unset.Update(ctx, db.Values{"options->theme": "dark", "options->size": 5})
+		if err != nil || n != 2 {
+			t.Fatalf("Update on null and empty matched %d (%v), want 2", n, err)
+		}
+		if diff := cmp.Diff([]string{"null", "empty"}, names(unset.Where("options->theme", "=", "dark").Where("options->size", "=", 5))); diff != "" {
+			t.Errorf("after Update on null and empty, names differ (-want +got):\n%s", diff)
+		}
+
 		if _, err := settings.Where("options->bad key", "=", 1).Count(ctx); err == nil || !strings.Contains(err.Error(), "bad key") {
 			t.Errorf("a key with a space counted with %v, want an error that names it", err)
 		}
@@ -426,8 +442,8 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		})
 		settings := db.Table("dbtest_json_nulls").On(conn)
 		err := settings.Insert(ctx,
-			db.Values{"name": "null", "options": `{"theme": null}`},
-			db.Values{"name": "text", "options": `{"theme": "null"}`},
+			db.Values{"name": "null", "options": `{"theme": null, "size": null, "enabled": null}`},
+			db.Values{"name": "text", "options": `{"theme": "null", "size": 2, "enabled": false}`},
 			db.Values{"name": "missing", "options": `{}`},
 		)
 		if err != nil {
@@ -450,6 +466,21 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"null", "missing"}, names(settings.Where("options->theme", "=", nil))); diff != "" {
 			t.Errorf("Where = nil differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNe("options->size", 3))); diff != "" {
+			t.Errorf("WhereNe number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereLt("options->size", 3))); diff != "" {
+			t.Errorf("WhereLt number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNotIn("options->size", []int{3}))); diff != "" {
+			t.Errorf("WhereNotIn number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNe("options->enabled", true))); diff != "" {
+			t.Errorf("WhereNe bool differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereLt("options->enabled", true))); diff != "" {
+			t.Errorf("WhereLt bool differs (-want +got):\n%s", diff)
 		}
 
 		themes, err := settings.OrderBy("id").Pluck[*string](ctx, "options->theme")
@@ -714,23 +745,66 @@ func TestHavingFiltersGroupsByAggregates(t *testing.T) {
 		if _, err := byUser.Having("sum(*)", ">", 1).Count(ctx); err == nil {
 			t.Error("sum(*) counted, want an error")
 		}
+
+		// Counting grouped or aggregate Having queries without an explicit Select
+		// must not project * inside the grouped subquery.
+		grouped := db.Table("dbtest_posts").On(conn).GroupBy("user_id")
+		countCases := []struct {
+			name  string
+			query *db.Query
+			want  int
+		}{
+			{"grouped having count", grouped.Having("count(*)", "=", 3), 1},
+			{"grouped having sum", grouped.Having("sum(votes)", ">", 600), 2},
+			{"grouped having column", grouped.Having("user_id", "=", abigail), 1},
+			{"grouped having raw", grouped.HavingRaw("sum(votes) > ?", 600), 2},
+		}
+		if conn.Dialect() != db.SQLite {
+			countCases = append(countCases,
+				struct {
+					name  string
+					query *db.Query
+					want  int
+				}{"ungrouped having aggregate match", db.Table("dbtest_posts").On(conn).Having("sum(votes)", ">", 600), 1},
+				struct {
+					name  string
+					query *db.Query
+					want  int
+				}{"ungrouped having aggregate miss", db.Table("dbtest_posts").On(conn).Having("sum(votes)", ">", 100000), 0},
+			)
+		}
+		for _, c := range countCases {
+			got, err := c.query.Count(ctx)
+			if err != nil || got != c.want {
+				t.Errorf("%s: Count = (%d, %v), want (%d, nil)", c.name, got, err, c.want)
+			}
+		}
 	})
 }
 
 func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		posts := db.Table("dbtest_posts").On(conn)
+		page := posts.OrderByDesc("id").ForPage(2, 1)
+		feed := db.TableSub(posts.Select("title").SelectRaw("-votes as created_at"), "feed").On(conn)
 		cases := []struct {
 			name  string
 			query *db.Query
 			want  []string
 		}{
+			{"latest", feed.Latest(), []string{"Hello", "Popular", "Draft"}},
+			{"oldest", feed.Oldest(), []string{"Draft", "Popular", "Hello"}},
+			{"latest by votes", posts.Latest("votes"), []string{"Draft", "Popular", "Hello"}},
+			{"oldest by votes", posts.Oldest("votes"), []string{"Hello", "Popular", "Draft"}},
 			{"in order of", posts.InOrderOf("title", "Draft", "Hello").OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
 			{"in order of nothing", posts.InOrderOf("title").OrderByDesc("id"), []string{"Draft", "Popular", "Hello"}},
 			{"in order of null", posts.InOrderOf("published_at", nil).OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
 			{"reorder", posts.Latest("votes").Reorder().OrderBy("title"), []string{"Draft", "Hello", "Popular"}},
 			{"for page", posts.OrderBy("id").ForPage(2, 2), []string{"Draft"}},
 			{"for page zero", posts.OrderBy("id").ForPage(0, 2), []string{"Hello", "Popular"}},
+			{"without limit", page.WithoutLimit(), []string{"Popular", "Hello"}},
+			{"without limit or offset", page.WithoutLimit().Offset(0), []string{"Draft", "Popular", "Hello"}},
+			{"original page", page, []string{"Popular"}},
 			{"direction", posts.OrderByDirection("votes", db.Desc), []string{"Draft", "Popular", "Hello"}},
 		}
 		for _, c := range cases {
@@ -804,6 +878,30 @@ func TestRelativeDatesCompareWithNowWhenTheQueryRuns(t *testing.T) {
 		}
 		if bound, ok := args[1].(time.Time); !ok || bound.Before(now) || bound.Location() != time.UTC {
 			t.Errorf("ToSQL bound %#v for now, want the time in UTC when it ran", args[1])
+		}
+	})
+}
+
+func TestOptionalFiltersAndLiteralSubstrings(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		posts := db.Table("dbtest_posts").On(conn).OrderBy("id")
+		user, err := db.Table("dbtest_users").On(conn).Value[int64](t.Context(), "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range []string{`Save 50%_\today`, `Save 500A\today`, `Save 50%x\today`} {
+			insert(t, conn, "dbtest_posts", db.Values{"user_id": user, "title": title})
+		}
+		matches := posts.WhereContainsIf(true, "title", `VE 50%_\T`).WhereEqIf(false, "votes", 99)
+		if got := titles(t, matches); !slices.Equal(got, []string{`Save 50%_\today`}) {
+			t.Errorf("literal substring matched %v", got)
+		}
+		if got := titles(t, posts.WhereEqIf(true, "votes", 0)); !slices.Equal(got, []string{`Save 50%_\today`, `Save 500A\today`, `Save 50%x\today`}) {
+			t.Errorf("zero votes matched %v", got)
+		}
+		all := posts.WhereEqIf(false, "votes", 0).WhereContainsIf(false, "title", "Save")
+		if got := titles(t, all); len(got) != 6 {
+			t.Errorf("omitted filters matched %v", got)
 		}
 	})
 }
@@ -891,6 +989,11 @@ func TestUpdateOrInsertUpdatesTheMatchOrInsertsOne(t *testing.T) {
 		}
 		if err := users.Where("email", "=", "joe@laravel.com").UpdateOrInsert(ctx, nil, db.Values{"email": "joe@laravel.com", "name": "Joe"}); err != nil {
 			t.Fatal(err)
+		}
+		for _, empty := range []db.Values{nil, {}} {
+			if err := users.UpdateOrInsert(ctx, empty, db.Values{"name": "Overwritten"}); err == nil {
+				t.Errorf("UpdateOrInsert(%#v) without Where succeeded, want an error", empty)
+			}
 		}
 
 		type userSummary struct{ Name, Email string }

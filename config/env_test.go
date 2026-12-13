@@ -33,6 +33,27 @@ func TestRootIsTheDirectoryOfTheNearestGoMod(t *testing.T) {
 	}
 }
 
+func TestEnvFallbacksAreOptional(t *testing.T) {
+	env := config.NewEnv(map[string]string{"NAME": "Taylor", "COUNT": "7", "DEBUG": "yes", "EMPTY": "", "BAD": "oops"})
+	if env.String("NAME") != "Taylor" || env.Int("COUNT") != 7 || !env.Bool("DEBUG") {
+		t.Error("reading a variable without a fallback lost its value")
+	}
+	for _, name := range []string{"EMPTY", "MISSING"} {
+		if env.String(name) != "" || env.Int(name) != 0 || env.Bool(name) {
+			t.Errorf("%s should use the type's zero value", name)
+		}
+		if env.String(name, "app") != "app" || env.Int(name, 5) != 5 || !env.Bool(name, true) {
+			t.Errorf("%s should use the supplied fallback", name)
+		}
+	}
+	if err := env.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if env.Int("BAD") != 0 || env.Err() == nil {
+		t.Error("an invalid integer should return zero and record an error")
+	}
+}
+
 func TestEnvRequireRecordsMissingVariables(t *testing.T) {
 	env := config.NewEnv(map[string]string{"STRIPE_KEY": "sk_test_123", "EMPTY": ""})
 

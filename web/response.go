@@ -20,6 +20,8 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
+	"go.laravel.com/internal/disposition"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/urls"
 )
@@ -81,7 +83,7 @@ var lenient = jsontext.AllowInvalidUTF8(true)
 // Content-Type "application/json". If marshaling fails, the response renders
 // as a 500 Internal Server Error.
 func JSON(value any) *Response {
-	body, err := json.Marshal(value, lenient)
+	body, err := json.Marshal(value, modelstate.JSON, lenient)
 	res := newResponse("application/json", body)
 	if err != nil {
 		res.err = fmt.Errorf("web: encoding a JSON response: %w", err)
@@ -115,7 +117,9 @@ func Redirect(location string) *Response {
 // RedirectRoute returns a 302 Found redirect [*Response] to the named route,
 // accepting route parameters the same way as [urls.Route]:
 //
-//	return web.RedirectRoute("posts.show", "post", &post)
+//	return web.RedirectRoute("posts.show", &post)
+//
+// You may also name the parameter: web.RedirectRoute("posts.show", "post", &post).
 //
 // If the route name or parameters are invalid, the response renders as a 500
 // Internal Server Error.
@@ -203,6 +207,61 @@ func (res *Response) WithStatus(status int) *Response {
 // and returns res.
 func (res *Response) WithHeader(key, value string) *Response {
 	res.Header.Set(key, value)
+
+	return res
+}
+
+var replacedBodyHeaders = [...]string{
+	"Content-Length",
+	"Content-Encoding",
+	"Content-Range",
+	"Transfer-Encoding",
+	"Content-Type",
+	"ETag",
+}
+
+// WithBody replaces res's body with body's while keeping res's status,
+// non-body headers (such as Retry-After and Set-Cookie), cookies, and error
+// cause. Headers that describe the body itself (Content-Type, Content-Length,
+// Content-Encoding, Content-Range, Transfer-Encoding, and ETag) come from body
+// instead.
+//
+// If res already carries an error, WithBody returns res unchanged. If body
+// carries an error (such as a [JSON] marshaling failure), WithBody returns
+// body without modifying res.
+func (res *Response) WithBody(body *Response) *Response {
+	if res.err != nil {
+		return res
+	}
+	if body != nil && body.err != nil {
+		return body
+	}
+
+	if res.Header == nil {
+		res.Header = http.Header{}
+	}
+	for _, key := range replacedBodyHeaders {
+		res.Header.Del(key)
+	}
+
+	if body == nil {
+		res.Body = nil
+		res.stream = nil
+		res.view = nil
+
+		return res
+	}
+
+	for key, values := range body.Header {
+		res.Header[key] = slices.Clone(values)
+	}
+	res.Body = body.Body
+	res.stream = body.stream
+	res.view = body.view
+	res.pending = append(res.pending, body.pending...)
+	if res.origin[0] == 0 {
+		res.origin = body.origin
+	}
 
 	return res
 }
@@ -390,7 +449,7 @@ func Download(path, name string) *Response {
 func fileResponse(path, kind, name string) *Response {
 	res := newResponse("", nil)
 	if name != "" {
-		res.Header.Set("Content-Disposition", contentDisposition(kind, name))
+		res.Header.Set("Content-Disposition", disposition.Format(kind, name))
 	}
 
 	return res.Then(func(r *Request, res *Response) error {
@@ -475,40 +534,7 @@ func StreamDownload(name string, produce func(w io.Writer) error) *Response {
 
 	return Stream(produce).
 		WithHeader("Content-Type", contentType).
-		WithHeader("Content-Disposition", contentDisposition("attachment", name))
-}
-
-// contentDisposition returns a Content-Disposition value with an ASCII
-// filename for every browser and, when the name has more than ASCII, the
-// exact name in filename*, as RFC 6266 defines.
-func contentDisposition(kind, name string) string {
-	var fallback strings.Builder
-	for _, char := range name {
-		switch {
-		case char == '%':
-		case char < ' ' || char >= 0x7f || char == '"' || char == '\\' || char == '/':
-			fallback.WriteByte('_')
-		default:
-			fallback.WriteRune(char)
-		}
-	}
-
-	ascii := fallback.String()
-	value := fmt.Sprintf(`%s; filename="%s"`, kind, ascii)
-	if ascii == name {
-		return value
-	}
-
-	var exact strings.Builder
-	for _, b := range []byte(name) {
-		if b < 0x80 && (isAlphanumeric(b) || strings.IndexByte("!#$&+-.^_`|~", b) >= 0) {
-			exact.WriteByte(b)
-		} else {
-			fmt.Fprintf(&exact, "%%%02X", b)
-		}
-	}
-
-	return value + "; filename*=UTF-8''" + exact.String()
+		WithHeader("Content-Disposition", disposition.Format("attachment", name))
 }
 
 func isAlphanumeric(b byte) bool {

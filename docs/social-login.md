@@ -258,8 +258,8 @@ func Callback(r *web.Request) *web.Response {
 
 func findOrCreateUser(ctx context.Context, profile *social.Profile) (*models.User, error) {
 	linked, err := model.Query[models.User]().
-		Where("provider", "=", profile.Provider).
-		Where("provider_id", "=", profile.ID).
+		WhereEq("provider", profile.Provider).
+		WhereEq("provider_id", profile.ID).
 		First(ctx)
 	if err == nil {
 		return &linked, nil
@@ -273,7 +273,7 @@ func findOrCreateUser(ctx context.Context, profile *social.Profile) (*models.Use
 		return nil, nil
 	}
 
-	user, err := model.Query[models.User]().Where("email", "=", email).First(ctx)
+	user, err := model.Query[models.User]().WhereEq("email", email).First(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		now := date.Now(ctx)
 		user = models.User{
@@ -447,8 +447,8 @@ func Options() laravel.Options {
 				AuthorizeURL: gitlab + "/oauth/authorize",
 				TokenURL:     gitlab + "/oauth/token",
 				Scopes:       []string{"openid", "profile", "email"},
-				ClientID:     app.Env().String("GITLAB_CLIENT_ID", ""),
-				ClientSecret: app.Env().String("GITLAB_CLIENT_SECRET", ""),
+				ClientID:     app.Env().String("GITLAB_CLIENT_ID"),
+				ClientSecret: app.Env().String("GITLAB_CLIENT_SECRET"),
 				User:         social.UserInfo(gitlab + "/oauth/userinfo"),
 			})
 
@@ -486,8 +486,8 @@ Register: func(app *laravel.Registrar) error {
 		AuthorizeURL: "https://discord.com/oauth2/authorize",
 		TokenURL:     "https://discord.com/api/oauth2/token",
 		Scopes:       []string{"identify", "email"},
-		ClientID:     app.Env().String("DISCORD_CLIENT_ID", ""),
-		ClientSecret: app.Env().String("DISCORD_CLIENT_SECRET", ""),
+		ClientID:     app.Env().String("DISCORD_CLIENT_ID"),
+		ClientSecret: app.Env().String("DISCORD_CLIENT_SECRET"),
 		User:         sociallogin.DiscordUser,
 	})
 

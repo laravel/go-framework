@@ -7,6 +7,7 @@
     - [Defining more connections](#defining-more-connections)
     - [Time precision](#time-precision)
     - [Driver options](#driver-options)
+    - [Short-lived passwords](#short-lived-passwords)
 - [Running queries](#running-queries)
     - [Running a select query](#running-a-select-query)
     - [Running insert, update, and delete statements](#running-insert-update-and-delete-statements)
@@ -106,7 +107,7 @@ import "go.laravel.com/config"
 func configure(cfg *config.Config, env *config.Env) {
 	cfg.Database.Connections = map[string]config.Connection{
 		"reporting": {
-			URL:            env.String("REPORTING_DATABASE_URL", ""),
+			URL:            env.String("REPORTING_DATABASE_URL"),
 			MaxConnections: 20,
 		},
 	}
@@ -158,7 +159,7 @@ For named connections, set the `TimePrecision` field of `config.Connection` in y
 ```go
 cfg.Database.Connections = map[string]config.Connection{
 	"legacy": {
-		URL:           env.String("LEGACY_DATABASE_URL", ""),
+		URL:           env.String("LEGACY_DATABASE_URL"),
 		TimePrecision: time.Second,
 	},
 }
@@ -183,6 +184,46 @@ DATABASE_URL=mysql://app:secret@db.internal/app?tls=true
 ```
 
 PostgreSQL takes the same parameters as its `psql` tool, such as `sslmode` and `connect_timeout`. MySQL and MariaDB take the [options of Go's MySQL driver](https://github.com/go-sql-driver/mysql#parameters), including `tls` and `timeout`. If your password contains characters like `@`, `/`, or `:`, percent-encode it in the URL, so `p@ss` becomes `p%40ss`.
+
+<a name="short-lived-passwords"></a>
+### Short-lived passwords
+
+Some databases log in with a password that expires, such as an [IAM authentication token](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html) for Amazon RDS or Aurora, which is valid for 15 minutes, or a password that a secrets manager rotates. Instead of putting the password in `DATABASE_URL`, set `Password` on `cfg.Database` or a named `config.Connection` in your `configure` function. The pool calls it each time it opens a new physical connection, with the caller's context and the host, port, and user that connection logs in to:
+
+```go
+// bootstrap/app.go
+package bootstrap
+
+import (
+	"context"
+
+	"go.laravel.com/config"
+)
+
+func configure(cfg *config.Config, env *config.Env) {
+	cfg.Database.Password = func(
+		ctx context.Context,
+		req config.PasswordRequest,
+	) (string, error) {
+		// Retrieve the password from AWS RDS IAM auth, a secrets manager, etc...
+		return fetchPassword(ctx, req.Host, req.Port, req.Username)
+	}
+}
+```
+
+The callback only runs when a connection opens, so a connection that has logged in keeps working after its password expires. It receives the caller's context, so cancellation and deadlines stop a stalled provider, and any error it returns fails the query with `db.ErrPassword` wrapping your error. Each writer and read replica host receives its own `config.PasswordRequest`, so a token signed for one host is never reused for another. Schema dumps and loads pass the callback's password to `pg_dump`, `psql`, `mysqldump`, and `mysql` as well. SQLite connections don't log in with a password and reject a `Password` callback.
+
+For RDS and Aurora IAM authentication, sign tokens inside the callback (for example with the AWS SDK's `auth.BuildAuthToken`), leave the password out of `DATABASE_URL`, and require TLS:
+
+```ini
+DATABASE_URL=postgres://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/rds-global-bundle.pem
+```
+
+For MySQL or Aurora MySQL IAM authentication, include `allowCleartextPasswords=true` alongside mandatory TLS (such as `tls=true` or a registered TLS config carrying the RDS CA bundle):
+
+```ini
+DATABASE_URL=mysql://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?tls=true&allowCleartextPasswords=true
+```
 
 <a name="running-queries"></a>
 ## Running queries
@@ -707,6 +748,8 @@ To run a transaction on a named connection, pass `Transaction` or `TransactionVa
 Inside the function, everything that runs with its context joins the transaction: raw queries, the [query builder](queries.md), [model](models.md) writes and their hooks, [factories](factories.md), the [`Unique` and `Exists`](validation.md#database-records) validation rules, and any function of yours that you pass the context to. Writes to the [database cache store](cache.md#the-database-store) join it too, when the cache lives on the same database.
 
 Calling `db.Transaction` with a context that's already in a transaction creates a savepoint. When the inner function fails, only its writes roll back, and the outer transaction carries on. So a function like `accounts.Transfer` may wrap its own writes in `db.Transaction`, and it works the same whether or not its caller is in a transaction.
+
+To check whether a context is inside an active transaction, call `db.InTransaction(ctx)`. To check a named connection, pass `db.InTransaction` the context that `db.Connection` returns.
 
 A few queries behave differently inside a transaction:
 

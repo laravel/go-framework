@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,63 @@ func TestPrivateFilesNeedATemporaryURL(t *testing.T) {
 	client.Get(link).AssertOK().AssertSee("%PDF-1.7 March")
 }
 
+func TestTemporaryURLSignsDownloadHeaders(t *testing.T) {
+	client := storageApp(t)
+	ctx := client.Context()
+	client.Disk("local").Put(ctx, "report", []byte("%PDF"))
+	link, err := storage.TemporaryURL(ctx, "report", time.Minute, storage.DownloadAs("Q1 & Q2.pdf"), storage.ContentType("application/pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Get(link).AssertOK().AssertHeader("Content-Type", "application/pdf").
+		AssertHeader("Content-Disposition", `attachment; filename="Q1 & Q2.pdf"`).
+		AssertHeader("Cache-Control", "private, no-store")
+	client.Get(strings.Replace(link, "Q1", "Q3", 1)).AssertNotFound()
+
+	client.Disk("public").Put(ctx, "report", []byte("%PDF"))
+	client.Get("/storage/report?response-content-disposition=attachment&response-content-type=text/html").AssertOK().
+		AssertHeader("Content-Disposition", `inline; filename="report"`).AssertHeader("Content-Type", "application/octet-stream")
+	preview, err := storage.Use("public").TemporaryURL(ctx, "report", time.Minute, storage.InlineAs("Résumé.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Head(preview).AssertOK().AssertHeader("Content-Disposition", `inline; filename="R_sum_.pdf"; filename*=UTF-8''R%C3%A9sum%C3%A9.pdf`)
+}
+
+func TestTemporaryURLsRejectInvalidContentTypeHeaders(t *testing.T) {
+	ctx := storageApp(t).Context()
+	for _, value := range []string{"", " text/plain", "text/plain\r\nX-Test: 1"} {
+		if _, err := storage.TemporaryURL(ctx, "report", time.Minute, storage.ContentType(value)); err == nil {
+			t.Errorf("TemporaryURL accepted Content-Type %q", value)
+		}
+		if _, err := storage.TemporaryUploadURLWithType(ctx, "report", time.Minute, value); err == nil {
+			t.Errorf("TemporaryUploadURLWithType accepted Content-Type %q", value)
+		}
+	}
+}
+
+func TestTemporaryUploadURLRequiresTheSignedContentType(t *testing.T) {
+	client := storageApp(t)
+	ctx := client.Context()
+	upload, err := storage.TemporaryUploadURLWithType(ctx, "video", time.Minute, "video/mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := upload.Header.Get("Content-Type"); got != "video/mp4" {
+		t.Fatalf("signed Content-Type = %q, want video/mp4", got)
+	}
+	for _, values := range [][]string{nil, {"text/plain"}, {"video/mp4", "text/plain"}} {
+		req := httptest.NewRequest(http.MethodPut, upload.URL, strings.NewReader("wrong"))
+		req.Header["Content-Type"] = values
+		client.Do(req).AssertForbidden()
+	}
+	client.Disk("local").AssertMissing("video")
+	req := httptest.NewRequest(upload.Method, upload.URL, strings.NewReader("bytes"))
+	req.Header = upload.Header
+	client.Do(req).AssertNoContent()
+	client.Disk("local").AssertContents("video", "bytes")
+}
+
 func TestTemporaryURLsExpire(t *testing.T) {
 	client := storageApp(t)
 	link, err := client.Disk("local").TemporaryURL(context.Background(), "invoices/1.pdf", -time.Second)
@@ -203,6 +261,14 @@ func TestRoutesWinOverMounts(t *testing.T) {
 
 	client.Get("/storage/taken").AssertOK().AssertSee("the route")
 	client.Post("/storage/taken", nil).AssertStatus(http.StatusMethodNotAllowed)
+}
+
+func TestPathsBeneathAFileOnAMountedDiskAreNotFound(t *testing.T) {
+	client := storageApp(t)
+	client.Disk("public").Put(context.Background(), "avatars/7.png", png)
+
+	client.Get("/storage/avatars/7.png").AssertOK()
+	client.Get("/storage/avatars/7.png/thumbnail").AssertNotFound()
 }
 
 func TestInvalidDisksStopTheApplication(t *testing.T) {
@@ -272,6 +338,20 @@ func TestDisksAreReachedFromAJobAndATestsContext(t *testing.T) {
 	link, err := storage.Use("public").URL(ctx, "avatars/1.png")
 	if err != nil || link != "http://localhost/storage/avatars/1.png" {
 		t.Errorf("URL outside a request = %q, %v, want the file at APP_URL", link, err)
+	}
+	reportPath, err := storage.Path(ctx, "reports/job.csv")
+	if err != nil {
+		t.Fatalf("storage.Path: %v", err)
+	}
+	if contents, err := os.ReadFile(reportPath); err != nil || string(contents) != "from the job" {
+		t.Errorf("ReadFile(%q) = %q, %v, want %q", reportPath, contents, err, "from the job")
+	}
+	avatarPath, err := storage.Use("public").Path(ctx, "avatars/1.png")
+	if err != nil {
+		t.Fatalf("storage.Use(public).Path: %v", err)
+	}
+	if contents, err := os.ReadFile(avatarPath); err != nil || string(contents) != string(png) {
+		t.Errorf("ReadFile(%q) = %q, %v, want png bytes", avatarPath, contents, err)
 	}
 }
 

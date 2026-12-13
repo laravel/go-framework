@@ -119,6 +119,45 @@ func childNamed(t *testing.T, spans tracetest.SpanStubs, parent tracetest.SpanSt
 	return tracetest.SpanStub{}
 }
 
+func TestIgnoringIncomingTracesPropagatesTheApplicationsOwnTrace(t *testing.T) {
+	options := laravel.Options{
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Tracing.IgnoreIncomingTraces = true
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/posts", func(r *web.Request) *web.Response {
+				if _, err := httpclient.Get(r, "https://api.example.com/posts"); err != nil {
+					return web.Fail(err)
+				}
+
+				return web.Text("posts")
+			})
+		}},
+	}
+	exporter := traced(&options)
+	client := laraveltest.New(t, options)
+	fake := httpclienttest.New(client).Respond("api.example.com/*", httpclienttest.JSON([]string{}))
+
+	client.WithHeader("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01").
+		WithHeader("tracestate", "vendor=value").Get("/posts").AssertOK()
+
+	spans := exporter.GetSpans()
+	request := spanNamed(t, spans, "GET /posts")
+	if request.Parent.IsValid() || request.SpanContext.TraceID().String() == incomingTrace {
+		t.Errorf("the request continued trace %s under %s, want a new trace", request.SpanContext.TraceID(), request.Parent.SpanID())
+	}
+	outgoing := spanNamed(t, spans, "GET")
+	assertChild(t, outgoing, request)
+	headers := fake.Sent()[0].Header
+	want := "00-" + request.SpanContext.TraceID().String() + "-" + outgoing.SpanContext.SpanID().String() + "-01"
+	if got := headers.Get("traceparent"); got != want {
+		t.Errorf("the outgoing request sent traceparent %q, want %q", got, want)
+	}
+	if got := headers.Get("tracestate"); got != "" {
+		t.Errorf("the outgoing request sent tracestate %q, want no caller state", got)
+	}
+}
+
 func TestARequestIsASpanWithTheWorkItDoesInside(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")

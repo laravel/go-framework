@@ -2,7 +2,6 @@ package laravel
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -103,7 +102,7 @@ func (s *workflowSelection) flags(flags *flag.FlagSet) {
 
 		return nil
 	})
-	flags.IntVar(&s.limit, "limit", 50, "Select at most this `count` of runs")
+	flags.IntVar(&s.limit, "limit", workflow.DefaultRunLimit, "Select at most this `count` of runs")
 }
 
 func (s *workflowSelection) empty() bool {
@@ -131,37 +130,13 @@ func (l *workflowListCommand) Flags(flags *flag.FlagSet) {
 	flags.BoolVar(&l.asJSON, "json", false, "Print the runs as JSON")
 }
 
-// listedRun is a run as workflow:list --json prints it.
-type listedRun struct {
-	ID         workflow.RunID    `json:"id"`
-	Workflow   string            `json:"workflow"`
-	Status     workflow.Status   `json:"status"`
-	Attributes map[string]string `json:"attributes"`
-	WakeAt     time.Time         `json:"wake_at,omitzero"`
-	CreatedAt  time.Time         `json:"created_at"`
-	FinishedAt time.Time         `json:"finished_at,omitzero"`
-}
-
 func (l *workflowListCommand) Run(ctx context.Context, c *console.Console) error {
-	runs, err := workflow.From(ctx).Store().List(ctx, l.selection.filter())
+	runs, err := workflow.Runs(ctx, l.selection.filter())
 	if err != nil {
 		return err
 	}
 	if l.asJSON {
-		listed := make([]listedRun, len(runs))
-		for i, run := range runs {
-			listed[i] = listedRun{ID: run.ID, Workflow: run.Workflow, Status: run.Status, Attributes: run.Attributes, CreatedAt: run.CreatedAt, FinishedAt: run.FinishedAt}
-			if !run.Status.Ended() {
-				listed[i].WakeAt = run.WakeAt
-			}
-		}
-		encoded, err := json.Marshal(listed)
-		if err != nil {
-			return err
-		}
-		c.Line(string(encoded))
-
-		return nil
+		return printJSON(c, runs)
 	}
 	if len(runs) == 0 {
 		c.Info("No workflow runs found.")
@@ -225,13 +200,7 @@ func (s *workflowShowCommand) Run(ctx context.Context, c *console.Console) error
 		return err
 	}
 	if s.asJSON {
-		encoded, err := json.Marshal(workflow.NewRunInfo(run, entries))
-		if err != nil {
-			return err
-		}
-		c.Line(string(encoded))
-
-		return nil
+		return printJSON(c, workflow.NewRunInfo(run, entries))
 	}
 	showRun(c, run)
 	if len(entries) > 0 {
@@ -301,29 +270,25 @@ func (*workflowRetryCommand) Arguments() []Argument {
 }
 
 func (*workflowRetryCommand) Run(ctx context.Context, c *console.Console) error {
-	workflows := workflow.From(ctx)
 	failing := false
 	for _, given := range c.Args {
 		id := workflow.RunID(given)
-		_, found, err := workflows.Store().Find(ctx, id)
+		retried, err := workflow.Retry(ctx, id)
 		if err != nil {
 			return err
 		}
-		if !found {
-			c.Error(noWorkflowRun(given).Error())
-			failing = true
+		if retried {
+			c.Successf("Workflow run `%s` retried.", id)
 			continue
 		}
-		retried, err := workflows.Retry(ctx, id)
-		if err != nil {
+		failing = true
+		if _, found, err := workflow.From(ctx).Store().Find(ctx, id); err != nil {
 			return err
-		}
-		if !retried {
+		} else if found {
 			c.Errorf("workflow run `%s` hasn't failed, or its data was deleted", id)
-			failing = true
-			continue
+		} else {
+			c.Error(noWorkflowRun(given).Error())
 		}
-		c.Successf("Workflow run `%s` retried.", id)
 	}
 	if failing {
 		return console.Exit(1)

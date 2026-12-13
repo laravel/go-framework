@@ -40,6 +40,10 @@ type Tracing struct {
 	// samplers, read from OTEL_TRACES_SAMPLER_ARG. A value of 1 keeps every
 	// trace, and 0.1 keeps one in ten.
 	SamplerRatio float64
+	// IgnoreIncomingTraces tells Laravel to ignore traceparent and tracestate
+	// headers on incoming HTTP requests. It preserves any span already in the
+	// request context.
+	IgnoreIncomingTraces bool
 }
 
 func tracingFromEnv(env *Env) Tracing {

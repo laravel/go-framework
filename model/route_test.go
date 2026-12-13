@@ -35,12 +35,12 @@ func TestFromRouteFindsTheModelByItsRouteKey(t *testing.T) {
 		ctx := conn.Context(t.Context())
 		hello := find(t, conn, "hello")
 
-		byID, err := model.FromRoute[Post](request{ctx, map[string]string{"post": "1"}}, "post")
+		byID, err := model.FromRoute[Post](request{ctx, map[string]string{"post": "1"}})
 		if err != nil || byID.ID != 1 {
 			t.Errorf("FromRoute by ID found %+v (%v), want post 1", byID, err)
 		}
 
-		bySlug, err := model.FromRoute[SluggedPost](request{ctx, map[string]string{"post": "hello"}}, "post")
+		bySlug, err := model.FromRoute[SluggedPost](request{ctx, map[string]string{"slugged_post": "hello", "post": "draft"}})
 		if err != nil || bySlug.ID != hello.ID {
 			t.Errorf("FromRoute by RouteKeyName found %+v (%v), want Hello", bySlug, err)
 		}
@@ -142,7 +142,7 @@ func TestNestedRoutesFindTheParentsOwnChild(t *testing.T) {
 		ctx := conn.Context(t.Context())
 
 		mine := request{ctx, map[string]string{"article": strconv.FormatInt(b.hello.ID, 10)}}
-		article, err := model.Related[Article](&b.taylor, "articles").FromRoute(mine, "article")
+		article, err := model.Related[Article](&b.taylor, "articles").FromRoute(mine)
 		if err != nil || article.ID != b.hello.ID {
 			t.Errorf("Taylor's article route found %+v (%v), want Hello", article, err)
 		}

@@ -230,11 +230,13 @@ func TestModelQueriesHaveTheQueryBuildersClauses(t *testing.T) {
 			query *model.Builder[Post]
 			want  []string
 		}{
-			"WhereYear":  {model.Query[Post]().WhereYear("published_at", "=", 2026), []string{"Hello"}},
-			"WhereMonth": {model.Query[Post]().WhereMonth("published_at", "=", 11), []string{"Hello", "Popular"}},
-			"WhereDay":   {model.Query[Post]().WhereDay("published_at", "<>", 11), []string{"Hello", "Popular"}},
-			"WhereDate":  {model.Query[Post]().WhereDate("published_at", "<", "2026-01-01"), []string{"Popular"}},
-			"WhereTime":  {model.Query[Post]().WhereTime("published_at", "=", "12:00:00"), []string{"Hello", "Popular"}},
+			"WhereContainsIf": {model.Query[Post]().WhereContainsIf(true, "title", "OPU").WhereContainsIf(false, "title", "Hello"), []string{"Popular"}},
+			"WhereEqIf":       {model.Query[Post]().WhereEqIf(true, "votes", 12).WhereEqIf(false, "votes", 0), []string{"Hello"}},
+			"WhereYear":       {model.Query[Post]().WhereYear("published_at", "=", 2026), []string{"Hello"}},
+			"WhereMonth":      {model.Query[Post]().WhereMonth("published_at", "=", 11), []string{"Hello", "Popular"}},
+			"WhereDay":        {model.Query[Post]().WhereDay("published_at", "<>", 11), []string{"Hello", "Popular"}},
+			"WhereDate":       {model.Query[Post]().WhereDate("published_at", "<", "2026-01-01"), []string{"Popular"}},
+			"WhereTime":       {model.Query[Post]().WhereTime("published_at", "=", "12:00:00"), []string{"Hello", "Popular"}},
 			"Union": {
 				model.Query[Post]().Where("votes", ">", 400).Union(model.Query[Post]().Where("title", "=", "Hello")).OrderBy("title"),
 				[]string{"Draft", "Hello"},
@@ -256,6 +258,7 @@ func TestModelQueriesHaveTheQueryBuildersClauses(t *testing.T) {
 			"OrWhereLike":       {model.Query[Post]().WhereLike("title", "hel%", false).OrWhereLike("title", "dra%", false).OrderBy("title"), []string{"Draft", "Hello"}},
 			"OrWhereNotLike":    {model.Query[Post]().WhereLike("title", "hel%", false).OrWhereNotLike("title", "%o%", false).OrderBy("title"), []string{"Draft", "Hello"}},
 			"ForPage":           {model.Query[Post]().OrderBy("votes").ForPage(2, 1), []string{"Popular"}},
+			"WithoutLimit":      {model.Query[Post]().OrderBy("votes").Offset(1).Limit(0).WithoutLimit(), []string{"Draft", "Popular"}},
 			"Reorder":           {model.Query[Post]().OrderBy("title").Reorder().OrderByDesc("votes").Limit(1), []string{"Draft"}},
 			"WhereDistinctFrom": {model.Query[Post]().WhereDistinctFrom("published_at", nil), []string{"Hello", "Popular"}},
 			"WhereExists": {
@@ -908,6 +911,18 @@ func TestFirstOrCreateFindsOrCreates(t *testing.T) {
 		updated, isNew, err := model.UpdateOrCreate[Post](ctx, db.Values{"slug": "fresh"}, db.Values{"title": "Updated"})
 		if err != nil || isNew || updated.ID != created.ID || updated.Title != "Updated" || find(t, conn, "fresh").Title != "Updated" {
 			t.Errorf("UpdateOrCreate returned %+v (%v), want the fresh post with the title Updated", updated, err)
+		}
+
+		for _, empty := range []db.Values{nil, {}} {
+			if _, _, err := model.FirstOrCreate[Post](ctx, empty, db.Values{"title": "Unfiltered"}); err == nil {
+				t.Errorf("FirstOrCreate(%#v) succeeded, want an error", empty)
+			}
+			if _, _, err := model.UpdateOrCreate[Post](ctx, empty, db.Values{"title": "Overwritten"}); err == nil {
+				t.Errorf("UpdateOrCreate(%#v) succeeded, want an error", empty)
+			}
+		}
+		if find(t, conn, "hello").Title != "Hello" || find(t, conn, "fresh").Title != "Updated" {
+			t.Error("empty lookup attributes modified existing posts")
 		}
 	})
 }
@@ -1782,10 +1797,15 @@ func TestSometimesAndAttachModels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := model.Attach(ctx, &post, "tags", goTag, webTag); err != nil {
+	if err := model.Attach(ctx, &post, goTag); err != nil {
 		t.Fatal(err)
 	}
-	if err := model.UpdateJoinRow(ctx, &post, "tags", &goTag, db.Values{
+	tags := []*PartialTag{&goTag, &webTag}
+	added, err := model.AttachMissing(ctx, &post, tags...)
+	if err != nil || !slices.Equal(added.Attached, tags[1:]) {
+		t.Fatalf("AttachMissing = %+v, %v, want only webTag", added, err)
+	}
+	if err := model.UpdateJoinRow(ctx, &post, &goTag, db.Values{
 		"role":   validation.Sometimes[string]{Value: "primary", Present: true},
 		"pinned": validation.Sometimes[bool]{Value: true, Present: false},
 	}); err != nil {
@@ -1815,9 +1835,13 @@ func TestSometimesAndAttachModels(t *testing.T) {
 		t.Errorf("SyncWith Updated = %v, want [%d]", changes.Updated, webTag.ID)
 	}
 
-	removed, err := model.Detach(ctx, &post, "tags", webTag)
+	removed, err := model.Detach(ctx, &post, webTag)
 	if err != nil || removed != 1 {
 		t.Fatalf("Detach(model) = %d, %v", removed, err)
+	}
+	linked, err := model.AttachMissingWith(ctx, &post, map[PartialTag]db.Values{webTag: {"role": "reader"}})
+	if err != nil || !slices.Equal(linked.Attached, []PartialTag{webTag}) {
+		t.Fatalf("AttachMissingWith = %+v, %v, want webTag", linked, err)
 	}
 }
 
@@ -1910,6 +1934,9 @@ func TestAutoGeneratedUUIDAndULIDPrimaryKeys(t *testing.T) {
 		}
 		if len(order.ID) != 26 {
 			t.Fatalf("generated ULID = %q (len %d), want 26 chars", order.ID, len(order.ID))
+		}
+		if lower := strings.ToLower(string(order.ID)); string(order.ID) != lower {
+			t.Fatalf("generated ULID = %q, want lowercase %q", order.ID, lower)
 		}
 		loaded, err := model.Find[ulidOrder](ctx, order.ID)
 		if err != nil || loaded.ID != order.ID || loaded.Number != "ORD-1" {

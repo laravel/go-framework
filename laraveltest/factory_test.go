@@ -40,6 +40,15 @@ func TestCreateInsertsTheFactorysModels(t *testing.T) {
 		}
 		client.AssertDatabaseHas("laraveltest_flights", db.Values{"id": one.ID, "name": one.Name, "status": "delayed"})
 
+		stored := client.Find[flight](one.ID)
+		if err := model.Update(client.Context(), &one, db.Values{"status": "departed"}); err != nil {
+			t.Fatal(err)
+		}
+		client.Refresh(&stored)
+		if stored.ID != one.ID || stored.Status == nil || *stored.Status != "departed" {
+			t.Errorf("refreshed flight = %+v, want flight %d after departure", stored, one.ID)
+		}
+
 		many := client.CreateMany(3, flightFactory)
 		if len(many) != 3 || many[0].ID == 0 || many[0].Name == many[1].Name {
 			t.Errorf("CreateMany returned %+v, want three rows with IDs and different names", many)

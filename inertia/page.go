@@ -21,6 +21,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/head"
 	"go.laravel.com/internal/inertiadevtools"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/view"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
@@ -166,7 +167,7 @@ func render(r *web.Request, res *web.Response, component string, props Props) er
 	}
 
 	// Escaping HTML lets the root view hold the page in a script element.
-	encoded, err := json.Marshal(p, json.Deterministic(true), jsontext.EscapeForHTML(true), lenient)
+	encoded, err := json.Marshal(p, modelstate.JSON, json.Deterministic(true), jsontext.EscapeForHTML(true), lenient)
 	if err != nil {
 		return fmt.Errorf("inertia: encoding the props of %s: %w", component, err)
 	}
@@ -201,12 +202,8 @@ func (st *state) page(r *web.Request, component string, props Props) (*page, err
 	}
 	if r.HasSession() {
 		s := r.Session()
-		if _, ok := s.Pull[any](clearHistoryKey); ok {
-			p.ClearHistory = true
-		}
-		if _, ok := s.Pull[any](preserveFragmentKey); ok {
-			p.PreserveFragment = true
-		}
+		_, p.ClearHistory = s.Pull[any](clearHistoryKey)
+		_, p.PreserveFragment = s.Pull[any](preserveFragmentKey)
 		if flashed, ok := s.Value[map[string]string](flashKey); ok && len(flashed) > 0 {
 			s.Forget(flashKey)
 			values := make(map[string]jsontext.Value, len(flashed))
@@ -347,7 +344,7 @@ func Location(url string) *web.Response {
 func Flash(r *web.Request, key string, value any) {
 	// The session keeps each value's JSON, so a number reaches the page
 	// exactly as it encoded, rather than as a float64.
-	encoded, err := json.Marshal(value, json.Deterministic(true), lenient)
+	encoded, err := json.Marshal(value, modelstate.JSON, json.Deterministic(true), lenient)
 	if err != nil {
 		panic(fmt.Sprintf("inertia.Flash: the %T flashed as %q can't encode as JSON: %v", value, key, err))
 	}
@@ -503,7 +500,7 @@ const maxSafeInteger = "9007199254740991"
 // JavaScript's safe range is {"$bigint": "digits"}, the marker that the
 // client turns into a BigInt.
 func bigIntegers(value any) (jsontext.Value, error) {
-	encoded, err := json.Marshal(value, json.Deterministic(true), lenient)
+	encoded, err := json.Marshal(value, modelstate.JSON, json.Deterministic(true), lenient)
 	if err != nil {
 		return nil, err
 	}

@@ -389,6 +389,42 @@ func (w *Workflows) resume(ctx context.Context, token, value string) (Resumed, e
 	return resumed, err
 }
 
+// DefaultRunLimit is the default number of runs returned by [Runs] and workflow:list.
+const DefaultRunLimit = 50
+
+// Runs returns summaries of matching runs, newest first, without loading their
+// steps. Set [Filter.Limit] to a positive number to override [DefaultRunLimit]:
+//
+//	runs, err := workflow.Runs(ctx, workflow.Filter{Status: workflow.Failed, Limit: 10})
+//
+// Runs panics if ctx does not carry an application scope.
+func Runs(ctx context.Context, filter Filter) ([]RunSummary, error) {
+	if filter.Limit <= 0 {
+		filter.Limit = DefaultRunLimit
+	}
+	records, err := from(ctx, "workflow.Runs").store.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+
+	runs := make([]RunSummary, len(records))
+	for i, record := range records {
+		runs[i] = RunSummary{
+			ID:         record.ID,
+			Workflow:   record.Workflow,
+			Status:     record.Status,
+			Attributes: record.Attributes,
+			CreatedAt:  record.CreatedAt,
+			FinishedAt: record.FinishedAt,
+		}
+		if !record.Status.Ended() {
+			runs[i].WakeAt = record.WakeAt
+		}
+	}
+
+	return runs, nil
+}
+
 // Find loads the [RunInfo] for run id along with its recorded steps, returning
 // false if no run matches id. [RunInfo] encodes directly to JSON for progress
 // endpoints:
@@ -444,6 +480,27 @@ func WaitingFor[S ~string](ctx context.Context, token S) (RunInfo, bool, error) 
 	}
 
 	return w.find(ctx, id)
+}
+
+// Retry queues a failed run again, keeping the results of completed steps
+// and resetting the attempt count for failed steps:
+//
+//	retried, err := workflow.Retry(ctx, id)
+//
+// Retry returns false if the run doesn't exist, hasn't failed, or Laravel
+// has purged its data. It panics if ctx does not carry an application scope.
+func Retry(ctx context.Context, id RunID) (bool, error) {
+	w := from(ctx, "workflow.Retry")
+	record, found, err := w.store.Find(ctx, id)
+	if err != nil || !found {
+		return false, err
+	}
+	retried, err := w.store.Retry(ctx, id, scope.Now(ctx))
+	if err != nil || !retried {
+		return false, err
+	}
+
+	return true, w.schedule(ctx, id, record.Connection, record.Queue, time.Time{})
 }
 
 // Cancel marks run id as [Cancelled] so it will not advance again, and

@@ -30,7 +30,7 @@ import (
 )
 
 func (u *User) ProfileURL(ctx context.Context) (string, error) {
-	return urls.Route(ctx, "users.show", "user", u.ID)
+	return urls.Route(ctx, "users.show", u)
 }
 ```
 

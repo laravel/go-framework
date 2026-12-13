@@ -801,6 +801,9 @@ func TestAnAttemptOverItsRateLimitIsReleasedAsTheWorkerReleasesIt(t *testing.T) 
 	if limited.Delay <= 0 || limited.Delay > time.Minute {
 		t.Errorf("the job was released for %s, want the rate limit's wait of up to a minute", limited.Delay)
 	}
+	if _, ok := errors.AsType[*rate.TooManyAttemptsError](limited.Err); !ok {
+		t.Errorf("limited.Err = %v, want *rate.TooManyAttemptsError", limited.Err)
+	}
 
 	brief := briefLimitedJob{limitedJob{Key: t.Name() + "-brief"}}
 	client.Attempt(brief).AssertSucceeded()
@@ -1359,8 +1362,8 @@ func TestAttemptReportsHowAJobEnded(t *testing.T) {
 	queuetest.Attempt(t, ctx, uploadJob{Gone: true}).AssertDeleted()
 
 	result := queuetest.Attempt(t, ctx, slowJob{}).AssertFailed()
-	if _, ok := errors.AsType[*queue.TimeoutError](result.Err); !ok {
-		t.Errorf("the slow job failed with %v, want a timeout", result.Err)
+	if _, ok := errors.AsType[*queue.TimeoutError](result.Err); !ok || result.Err.Error() != "queue: go.laravel.com_test.slowJob ran longer than its 20ms timeout" {
+		t.Errorf("the slow job failed with %v, want a timeout naming the job", result.Err)
 	}
 
 	key := noteKey(t)
@@ -1755,4 +1758,69 @@ func TestABatchInAChainRunsOnTheChainsConnectionAndQueue(t *testing.T) {
 	if got := noted(key); !slices.Equal(got, want) {
 		t.Fatalf("pipeline ran %q, want %q", got, want)
 	}
+}
+
+func TestQueueClearAsksInProductionUnlessForced(t *testing.T) {
+	url := "sqlite://" + filepath.Join(t.TempDir(), "queue.sqlite")
+	cfg := laraveltest.Config()
+	cfg.App.Env = config.Production
+	cfg.Database.URL = url
+	conn, err := db.Open(db.Config{URL: url}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	useQueueTables(t, cfg, conn)
+
+	client := laraveltest.New(t, queueOptions(cfg))
+	ctx := client.Context()
+
+	if _, err := queue.Dispatch(ctx, noteJob{Key: noteKey(t), Note: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+
+	client.Command("queue:clear",
+		laraveltest.Answer("Are you sure you want to run this command?", "n"),
+	).
+		AssertExitCode(1).
+		AssertErrorOutputContains("The application is in production.").
+		AssertErrorOutputContains("Command cancelled.")
+
+	client.Command("queue:clear").
+		AssertExitCode(1).
+		AssertErrorOutputContains("Command cancelled.")
+
+	sizes, ok, err := queue.From(ctx).Sizes(ctx, "database", "default")
+	if err != nil || !ok || sizes.Pending != 1 {
+		t.Fatalf("Sizes after cancelling = %+v, %t, %v, want 1 pending", sizes, ok, err)
+	}
+
+	client.Command("queue:clear",
+		laraveltest.Answer("Are you sure you want to run this command?", "yes"),
+	).
+		AssertSuccessful().
+		AssertErrorOutputContains("1 job cleared from `database:default`.")
+
+	sizes, ok, err = queue.From(ctx).Sizes(ctx, "database", "default")
+	if err != nil || !ok || sizes.Pending != 0 {
+		t.Fatalf("Sizes after confirming = %+v, %t, %v, want 0 pending", sizes, ok, err)
+	}
+
+	if _, err := queue.Dispatch(ctx, noteJob{Key: noteKey(t), Note: "forced"}); err != nil {
+		t.Fatal(err)
+	}
+	client.Command("queue:clear --force").
+		AssertSuccessful().
+		AssertErrorOutputMissing("production").
+		AssertErrorOutputContains("1 job cleared from `database:default`.")
+
+	sizes, ok, err = queue.From(ctx).Sizes(ctx, "database", "default")
+	if err != nil || !ok || sizes.Pending != 0 {
+		t.Fatalf("Sizes after --force = %+v, %t, %v, want 0 pending", sizes, ok, err)
+	}
+
+	client.Command("queue:clear unknown").
+		AssertExitCode(1).
+		AssertErrorOutputMissing("production").
+		AssertErrorOutputContains("queue connection `unknown` isn't defined")
 }

@@ -69,11 +69,23 @@ func (m mountedDisk) serve(r *web.Request) *web.Response {
 	path := r.PathValue("path")
 	if !upload {
 		res := web.DiskFile(disk, path)
+		if query.Has("operation") {
+			if value := query.Get("response-content-disposition"); value != "" {
+				res.Header.Set("Content-Disposition", value)
+			}
+			if value := query.Get("response-content-type"); value != "" {
+				res.Header.Set("Content-Type", value)
+			}
+		}
 		if !m.public {
 			res.Header.Set("Cache-Control", "private, no-store")
 		}
 
 		return res
+	}
+
+	if expected := query.Get("upload-content-type"); expected != "" && !slices.Equal(r.Header.Values("Content-Type"), []string{expected}) {
+		return web.Abort(http.StatusForbidden)
 	}
 
 	// The body streams to the disk whatever its type, so it's held to

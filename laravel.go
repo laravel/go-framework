@@ -393,6 +393,7 @@ type App struct {
 	db           *db.DB
 	connections  map[string]*db.DB
 	events       *event.Dispatcher
+	listeners    []listedListener
 	redis        *redis.Connections
 	cache        *cache.Cache
 	namedCache   func(name string) (*cache.Cache, error)
@@ -601,7 +602,7 @@ func New(options Options) (*App, error) {
 	assets.Cache = !cfg.App.Debug
 
 	if cfg.App.Env == config.Local && cfg.Inertia.DevTools {
-		m.Global.Append(&inertiadevtools.Recorder{})
+		m.Global.Append(&inertiadevtools.Recorder{Hosts: cfg.Inertia.DevToolsHosts})
 	}
 
 	*app = App{
@@ -625,6 +626,7 @@ func New(options Options) (*App, error) {
 		db:           conn,
 		connections:  connections,
 		events:       events,
+		listeners:    listListeners(listeners),
 		redis:        redisConnections,
 		cache:        appCache,
 		namedCache:   namedCache,
@@ -661,13 +663,14 @@ func New(options Options) (*App, error) {
 		ticks: ticks,
 	}
 	app.urls = &urls.Generator{
-		Root:         cfg.App.URL,
-		Key:          cfg.App.Key,
-		PreviousKeys: cfg.App.PreviousKeys,
-		Ignore:       cfg.App.SignedURLIgnore,
-		Lookup:       router.Lookup,
-		RouteKey:     model.RouteKey,
-		Now:          app.clock.Now,
+		Root:           cfg.App.URL,
+		Key:            cfg.App.Key,
+		PreviousKeys:   cfg.App.PreviousKeys,
+		Ignore:         cfg.App.SignedURLIgnore,
+		Lookup:         router.Lookup,
+		RouteParameter: model.RouteParameter,
+		RouteKey:       model.RouteKey,
+		Now:            app.clock.Now,
 	}
 	if err := app.startTracing(cfg, logger, options.TracerProvider); err != nil {
 		_ = app.Close()
@@ -857,6 +860,7 @@ func openDatabase(cfg *config.Config, name string, connection config.Connection,
 		TimePrecision:  connection.TimePrecision,
 		MaxLifetime:    connection.MaxLifetime,
 		Init:           connection.Init,
+		Password:       connection.Password,
 		Name:           name,
 		Logger:         logger,
 		Listener:       listener,

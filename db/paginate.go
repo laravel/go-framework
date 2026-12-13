@@ -31,8 +31,8 @@ func (q *Query) Paginate[T any](ctx context.Context, page pagination.Page) (*pag
 // rows from the bounded query. Higher-level packages such as model pass a
 // custom loader to hydrate models and eager-loaded relationships.
 func (q *Query) PaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.Paginator[T], error) {
-	counted := q.clone()
-	counted.limit, counted.hasLimit, counted.offset = 0, false, 0
+	counted := q.WithoutLimit()
+	counted.offset = 0
 	total, err := counted.Count(ctx)
 	if err != nil {
 		return nil, err
@@ -70,7 +70,7 @@ func (q *Query) SimplePaginateFunc[T any](ctx context.Context, page pagination.P
 // backward cursor) scanned into T. Each page encodes cursors for its first and
 // last rows from the values of the query's ordered columns:
 //
-//	posts, err := db.Table("posts").Latest("created_at").Latest("id").CursorPaginate[Post](ctx, r.Page(15))
+//	posts, err := db.Table("posts").Latest().Latest("id").CursorPaginate[Post](ctx, r.Page(15))
 //
 // Because cursor pagination filters by column values rather than skipping rows
 // with an offset, deep pages remain fast and concurrent inserts do not cause

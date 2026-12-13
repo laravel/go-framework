@@ -199,10 +199,13 @@ func (rs *resolver) prop(ctx context.Context, prop Prop, path string, parentReso
 	}
 	// A Func may return a Prop, which then takes part like one.
 	if inner, ok := value.(*Prop); ok {
-		if err := inner.checkLive(path); err != nil {
-			return nil, false, err
+		if inner != nil {
+			if err := inner.checkLive(path); err != nil {
+				return nil, false, err
+			}
+			return rs.prop(ctx, *inner, path, parentResolved)
 		}
-		return rs.prop(ctx, *inner, path, parentResolved)
+		value = nil
 	}
 	if prop.scroll {
 		page, ok := value.(interface {
@@ -222,7 +225,10 @@ func (rs *resolver) prop(ctx context.Context, prop Prop, path string, parentReso
 
 func asProp(value any) Prop {
 	if prop, ok := value.(*Prop); ok {
-		return *prop
+		if prop != nil {
+			return *prop
+		}
+		value = nil
 	}
 
 	return Prop{value: value, load: loadEager}
@@ -401,16 +407,13 @@ func within(path string, paths []string) bool {
 // nested prop.
 func unpack(props Props) map[string]any {
 	result := make(map[string]any, len(props))
-	var dotted []string
+	// Each parent sorts before its dotted keys.
 	for _, key := range slices.Sorted(maps.Keys(props)) {
 		if strings.Contains(key, ".") {
-			dotted = append(dotted, key)
+			set(result, strings.Split(key, "."), props[key])
 		} else {
 			result[key] = props[key]
 		}
-	}
-	for _, key := range dotted {
-		set(result, strings.Split(key, "."), props[key])
 	}
 
 	return result

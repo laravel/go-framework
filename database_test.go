@@ -289,10 +289,10 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 	rollback := errors.New("abort")
 	err = db.Transaction(ctx, func(txCtx context.Context) error {
 		named := db.Connection(txCtx, "main")
-		if !db.From(named).InTransaction() {
+		if !db.InTransaction(named) || !db.From(named).InTransaction() {
 			t.Fatal(`db.Connection(txCtx, "main") did not join the default transaction`)
 		}
-		if db.From(db.Connection(txCtx, "audit")).InTransaction() {
+		if db.InTransaction(db.Connection(txCtx, "audit")) || db.From(db.Connection(txCtx, "audit")).InTransaction() {
 			t.Fatal(`db.Connection(txCtx, "audit") joined the default connection's transaction`)
 		}
 		if _, err := db.Exec(named, "insert into marker (name) values (?)", "rolled-back"); err != nil {
@@ -308,7 +308,7 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 	}
 
 	err = db.Transaction(db.Connection(ctx, "audit"), func(txCtx context.Context) error {
-		if !db.From(db.Connection(txCtx, "audit")).InTransaction() {
+		if !db.InTransaction(db.Connection(txCtx, "audit")) || !db.From(db.Connection(txCtx, "audit")).InTransaction() {
 			t.Fatal(`db.Connection(txCtx, "audit") did not keep the active audit transaction`)
 		}
 		return nil
@@ -560,7 +560,7 @@ func TestHandlersLoadTheModelsThatMorphsLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	like := Like{}
-	model.Associate(&like, "likeable", photo)
+	model.Associate(&like, photo, "likeable")
 	if err := model.Create(client.Context(), &like); err != nil {
 		t.Fatal(err)
 	}
@@ -568,4 +568,49 @@ func TestHandlersLoadTheModelsThatMorphsLists(t *testing.T) {
 	client.Get("/api/likes").AssertOK().AssertJSON([]any{
 		map[string]any{"id": like.ID, "likeable_type": "photo", "likeable_id": photo.ID, "likeable": map[string]any{"id": photo.ID, "caption": "Sunset"}},
 	})
+}
+
+func TestConfigDatabasePasswordWiresThroughApp(t *testing.T) {
+	defaultErr := errors.New("default provider ran")
+	namedErr := errors.New("named provider ran")
+	var gotDefault, gotNamed config.PasswordRequest
+
+	client := laraveltest.New(t, laravel.Options{
+		Config:  laraveltest.Config(),
+		Drivers: []db.Driver{postgres.Driver},
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Database.URL = "postgres://app@db.internal:5433/orders"
+			cfg.Database.Password = func(_ context.Context, req config.PasswordRequest) (string, error) {
+				gotDefault = req
+				return "", defaultErr
+			}
+			cfg.Database.Connections = map[string]config.Connection{
+				"analytics": {
+					URL: "postgres://reader@analytics.internal:5434/warehouse",
+					Password: func(_ context.Context, req config.PasswordRequest) (string, error) {
+						gotNamed = req
+						return "", namedErr
+					},
+				},
+			}
+		},
+	})
+
+	_, err := db.Exec(client.Context(), "select 1")
+	if !errors.Is(err, db.ErrPassword) || !errors.Is(err, defaultErr) {
+		t.Fatalf("default Exec error = %v, want db.ErrPassword wrapping %v", err, defaultErr)
+	}
+	wantDefault := config.PasswordRequest{Host: "db.internal", Port: 5433, Username: "app"}
+	if gotDefault != wantDefault {
+		t.Errorf("default provider received %+v, want %+v", gotDefault, wantDefault)
+	}
+
+	_, err = db.Exec(db.Connection(client.Context(), "analytics"), "select 1")
+	if !errors.Is(err, db.ErrPassword) || !errors.Is(err, namedErr) {
+		t.Fatalf("named Exec error = %v, want db.ErrPassword wrapping %v", err, namedErr)
+	}
+	wantNamed := config.PasswordRequest{Host: "analytics.internal", Port: 5434, Username: "reader"}
+	if gotNamed != wantNamed {
+		t.Errorf("named provider received %+v, want %+v", gotNamed, wantNamed)
+	}
 }

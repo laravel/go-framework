@@ -163,11 +163,8 @@ func New(cfg Config) (*Workflows, error) {
 	return w, errors.Join(errs...)
 }
 
-// From returns the [Workflows] registry from the application scope in ctx. Use
-// it for operations not covered by package-level helpers, such as querying the
-// backing [Store] directly:
-//
-//	runs, err := workflow.From(ctx).Store().List(ctx, workflow.Filter{Status: workflow.Failed})
+// From returns the [Workflows] registry from the application scope in ctx.
+// Use [Runs] to list runs without accessing the backing [Store] directly.
 //
 // From panics if ctx does not carry an application scope or if the application
 // has no workflows service registered.

@@ -47,6 +47,23 @@ func TestValueConvertsStoredJSONTypes(t *testing.T) {
 	}
 }
 
+func TestValueOrFallsBackOnlyWhenTheValueCannotBeRead(t *testing.T) {
+	s := session.New("", nil)
+	s.Put("settings.compact", false)
+	s.Put("offset", 0)
+	s.Put("locale", "")
+	s.Put("theme", nil)
+
+	if s.ValueOr("settings.compact", true) || s.ValueOr("offset", 1) != 0 || s.ValueOr("locale", "en") != "" {
+		t.Error("ValueOr replaced a stored zero value")
+	}
+	for _, key := range []string{"missing", "theme", "offset"} {
+		if got := s.ValueOr(key, "light"); got != "light" {
+			t.Errorf("ValueOr(%s) = %q, want light", key, got)
+		}
+	}
+}
+
 func TestValuesReadFromTheSessionAreCopies(t *testing.T) {
 	s := session.New("", nil)
 	items := []string{"book"}

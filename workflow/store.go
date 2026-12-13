@@ -365,7 +365,7 @@ type Outcome struct {
 	Error string
 }
 
-// Filter selects which runs [Store.List] returns.
+// Filter selects which runs [Runs] and [Store.List] return.
 type Filter struct {
 	// Status matches runs with this status, or all statuses when empty.
 	Status Status
@@ -374,7 +374,8 @@ type Filter struct {
 	Workflow string
 	// Attributes matches runs that contain every key-value pair in this map.
 	Attributes map[string]string
-	// Limit caps the number of returned runs. Zero means no limit.
+	// Limit caps the number of returned runs. With a zero limit, [Runs]
+	// returns up to [DefaultRunLimit] runs and [Store.List] returns all matches.
 	Limit int
 }
 

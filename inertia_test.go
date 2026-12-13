@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/internal/testviews"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/middleware"
+	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -128,6 +129,49 @@ func TestInertiaDevToolsRecordsOnlyLocalOptIn(t *testing.T) {
 				t.Fatalf("remote DevTools request returned %d, want 404", remote.Code)
 			}
 		})
+	}
+}
+
+func TestInertiaDevToolsRecordsListedHostsFromAnyAddress(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Env, cfg.Inertia.DevTools, cfg.Inertia.DevToolsHosts = config.Local, true, []string{"*.tunnel.test"}
+	app, err := laravel.New(laravel.Options{
+		Config: cfg, Views: testviews.Files, ViewFuncs: testviews.Funcs,
+		Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(inertia.Middleware{}) },
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/settings", func(*web.Request) *web.Response {
+				return inertia.Render("Settings", inertia.Props{"name": "Avery"})
+			})
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	request := func(host, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		r.RemoteAddr = "192.0.2.4:10000"
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		return w
+	}
+
+	id := request("dev.tunnel.test", "/settings").Header().Get("X-Inertia-Devtools-Id")
+	if id == "" {
+		t.Fatal("a listed host was not recorded")
+	}
+	entry := request("dev.tunnel.test", "/_inertia/devtools/entries/"+id)
+	var body struct {
+		Meta struct {
+			Component string `json:"component"`
+		} `json:"__meta"`
+	}
+	if err := json.Unmarshal(entry.Body.Bytes(), &body); err != nil || entry.Code != http.StatusOK || body.Meta.Component != "Settings" {
+		t.Fatalf("unexpected DevTools entry: %d %s", entry.Code, entry.Body.String())
+	}
+
+	if id := request("tunnel.test.example", "/settings").Header().Get("X-Inertia-Devtools-Id"); id != "" {
+		t.Fatal("an unlisted host was recorded")
 	}
 }
 
@@ -247,6 +291,36 @@ func TestAnInertiaVisitReceivesThePageAsJSON(t *testing.T) {
 			"version":     "v1",
 			"sharedProps": []string{"errors", "head"},
 		})
+}
+
+func TestInertiaDistinguishesUnloadedAndMissingRelationships(t *testing.T) {
+	type Editor struct {
+		ID int64 `json:"id"`
+	}
+	type Post struct {
+		model.Model
+		ID       int64   `json:"id"`
+		EditorID *int64  `json:"-"`
+		Editor   *Editor `json:"editedBy,omitzero" model:"belongs_to"`
+		Owner    *Editor `json:"-" model:"belongs_to,foreign_key=editor_id"`
+	}
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/posts", func(r *web.Request) *web.Response {
+			posts := []Post{{ID: 1}, {ID: 2}, {ID: 3}}
+			if err := model.Load(r, &posts[1], "editor", "owner"); err != nil {
+				return web.Fail(err)
+			}
+			model.Associate(&posts[2], &Editor{ID: 42}, "editor")
+
+			return inertia.Render("Posts/Index", inertia.Props{"posts": posts})
+		})
+	}})
+
+	visit(client).Get("/posts").AssertOK().AssertInertia("Posts/Index").AssertProp("posts", []any{
+		map[string]any{"id": 1},
+		map[string]any{"id": 2, "editedBy": nil},
+		map[string]any{"id": 3, "editedBy": map[string]any{"id": 42}},
+	})
 }
 
 func TestFlashDataLastsUntilAPageShowsIt(t *testing.T) {
@@ -1137,6 +1211,39 @@ type showPostPage struct {
 }
 
 func (showPostPage) Component() string { return "Posts/Show" }
+
+type optionalPropPage struct {
+	Title string        `json:"title"`
+	Stats *inertia.Prop `json:"stats"`
+}
+
+func (optionalPropPage) Component() string { return "Dashboard" }
+
+func TestNilPropPointersRenderAsNull(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/page", func(*web.Request) *web.Response {
+			return inertia.RenderPage(optionalPropPage{Title: "Overview"})
+		})
+		route.Get("/props", func(*web.Request) *web.Response {
+			var stats *inertia.Prop
+			return inertia.Render("Dashboard", inertia.Props{
+				"stats":  stats,
+				"loaded": func(context.Context) (*inertia.Prop, error) { return nil, nil },
+				"always": inertia.Always(stats),
+			})
+		})
+	}})
+
+	v := visit(client)
+	v.Get("/page").AssertOK().
+		AssertProp("title", "Overview").
+		AssertProp("stats", nil)
+
+	v.Get("/props").AssertOK().
+		AssertProp("stats", nil).
+		AssertProp("loaded", nil).
+		AssertProp("always", nil)
+}
 
 func TestRenderMergesPropsAndRenderPageReadsAStruct(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
