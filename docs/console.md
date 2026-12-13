@@ -216,14 +216,6 @@ By default, a command that Laravel skips because another instance holds the lock
 laravel posts:prune --isolated=12
 ```
 
-You may also set a default exit code on the command. An explicit code such as `--isolated=12` takes precedence over this default. Neither changes the exit status when `Run` executes:
-
-```go
-func (*PrunePosts) Isolation([]string) console.Isolation {
-	return console.Isolation{ExitCode: 1}
-}
-```
-
 <a name="lock-id"></a>
 #### Lock ID
 
