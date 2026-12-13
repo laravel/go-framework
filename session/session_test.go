@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -321,5 +322,24 @@ func TestFlashInputScrubsNestedPasswordFieldsWithoutMutatingCaller(t *testing.T)
 	}
 	if nestedSlice[0].(map[string]any)["password"] != "p1" {
 		t.Errorf("caller's nestedSlice[0][password] was mutated")
+	}
+}
+
+func TestFlashInputBoundsLargePayloadsAndStillScrubsPasswords(t *testing.T) {
+	s := session.New("", nil)
+	s.FlashInput(map[string]any{
+		"a_huge":   strings.Repeat("x", 512<<10),
+		"email":    "taylor@laravel.com",
+		"password": "secret",
+	})
+
+	if _, ok := s.OldInput("a_huge"); ok {
+		t.Error("oversized field a_huge should be omitted from old input")
+	}
+	if email, ok := s.OldInput("email"); !ok || email != "taylor@laravel.com" {
+		t.Errorf("OldInput(email) = (%v, %t), want (taylor@laravel.com, true)", email, ok)
+	}
+	if _, ok := s.OldInput("password"); ok {
+		t.Error("password should never be flashed")
 	}
 }

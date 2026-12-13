@@ -65,6 +65,14 @@ func (m StartSession) Handle(r *web.Request, next web.Next) *web.Response {
 
 	value, err := driver.save(r, s)
 	if err != nil {
+		if oversized, ok := errors.AsType[*oversizedSessionCookieError](err); ok {
+			appCfg := config.From(r).App
+			if !appCfg.Debug && appCfg.Env != config.Testing {
+				r.Report(oversized)
+				return res
+			}
+		}
+
 		return web.Fail(err)
 	}
 
@@ -140,14 +148,36 @@ func (cookieDriver) load(r *web.Request, value string) (*session.Session, error)
 	return session.New(payload.ID, payload.Session), nil
 }
 
+// browserCookieLimit matches web's browser cookie size cap so oversized cookie
+// session payloads fail before EncryptCookies encrypts or emits them.
+const browserCookieLimit = 4096
+
+type oversizedSessionCookieError struct {
+	name string
+	size int
+}
+
+func (e *oversizedSessionCookieError) Error() string {
+	return fmt.Sprintf(
+		"web: the %s cookie payload is %d bytes, and browsers ignore cookies over %d bytes, so they won't keep it: store less in it, or, for the session cookie, choose another session driver",
+		e.name, e.size, browserCookieLimit)
+}
+
 func (cookieDriver) save(r *web.Request, s *session.Session) (string, error) {
+	cfg := config.From(r).Session
 	payload, err := json.Marshal(cookiePayload{
 		ID:      s.ID(),
 		Session: s.Encode(),
-		Expires: scope.Now(r).Add(config.From(r).Session.Lifetime).Unix(),
+		Expires: scope.Now(r).Add(cfg.Lifetime).Unix(),
 	})
+	if err != nil {
+		return "", err
+	}
+	if len(payload) > browserCookieLimit {
+		return "", &oversizedSessionCookieError{name: cfg.Cookie, size: len(payload)}
+	}
 
-	return string(payload), err
+	return string(payload), nil
 }
 
 // storeDriver keeps sessions in a store, and the cookie carries the

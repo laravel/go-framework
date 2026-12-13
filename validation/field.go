@@ -442,7 +442,7 @@ func (f Field) Items() []Field {
 		return Field{
 			Path:       f.Path + "." + key,
 			segments:   append(baseSegs[:len(baseSegs):len(baseSegs)], key),
-			pointer:    basePtr.AppendToken(key),
+			pointer:    appendPointerToken(basePtr, key),
 			relPattern: f.relPattern + ".*",
 			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
 			base:       f.base,

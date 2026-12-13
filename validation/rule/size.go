@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
@@ -484,6 +485,8 @@ func contains[T Scalar](name string, values []T, want bool) Check {
 	}
 }
 
+const maxUnexpectedKeyBytes = 4 << 10
+
 // AllowedKeys requires every key in a map or object field to appear in keys,
 // such as restricting a settings payload to known options:
 //
@@ -501,9 +504,40 @@ func AllowedKeys(keys ...string) Check {
 		replace: func(f validation.Field) map[string]string {
 			submitted, _ := keysOf(f)
 			unexpected := slices.DeleteFunc(submitted, func(key string) bool { return slices.Contains(keys, key) })
-			return map[string]string{"values": strings.Join(keys, ", "), "unexpected": strings.Join(unexpected, ", ")}
+			return map[string]string{"values": strings.Join(keys, ", "), "unexpected": joinCapped(unexpected, maxUnexpectedKeyBytes)}
 		},
 	}
+}
+
+func joinCapped(items []string, limit int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, item := range items {
+		sep := ""
+		if i > 0 {
+			sep = ", "
+		}
+		if b.Len()+len(sep)+len(item) <= limit {
+			b.WriteString(sep)
+			b.WriteString(item)
+			continue
+		}
+		if i == 0 {
+			cut := limit
+			for cut > 0 && !utf8.RuneStart(item[cut]) {
+				cut--
+			}
+			b.WriteString(item[:cut])
+			b.WriteString("...")
+		} else {
+			b.WriteString(", ...")
+		}
+		break
+	}
+
+	return b.String()
 }
 
 // RequiredKeys requires a map or object field to contain every key listed in

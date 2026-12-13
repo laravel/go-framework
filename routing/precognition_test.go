@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,4 +218,44 @@ func TestPrecognitionPreservesFlash(t *testing.T) {
 		AssertSuccessfulPrecognition().
 		AssertCookieMissing("XSRF-TOKEN")
 	client.Get("/notice").AssertJSON("saved")
+}
+
+func TestPrecognitionMatchesLargeWildcardValidateOnlyWithoutRegexAmplification(t *testing.T) {
+	client := serve(t, func(route *routing.Router) {
+		route.Post("/register", func(r *web.Request) *web.Response {
+			var f registration
+			if err := r.ValidateInto(&f,
+				rule.Field(&f.Email, rule.Required, rule.Email),
+				rule.Field(&f.Age, rule.Required, rule.Min(18)),
+			); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text("saved")
+		}).Precognitive()
+	})
+
+	large := strings.Repeat("z*,", 50_000) + "contacts.*.email"
+	client.WithPrecognition().
+		WithHeader("Precognition-Validate-Only", large).
+		PostJSON("/register", map[string]any{
+			"email":    "bad",
+			"age":      5,
+			"contacts": []map[string]any{{"email": "not-an-email"}},
+		}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("contacts.0.email").
+		AssertValid("email", "age")
+
+	// Wildcards match one or more non-dot runes and treat regex syntax literally.
+	client.WithPrecognition().
+		WithHeader("Precognition-Validate-Only", "contacts.**email,e*l").
+		PostJSON("/register", map[string]any{
+			"email":    "bad",
+			"age":      5,
+			"contacts": []map[string]any{{"email": "not-an-email"}},
+		}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("email").
+		AssertValid("age", "contacts.0.email")
 }

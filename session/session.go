@@ -327,12 +327,19 @@ func (s *Session) AgeFlash() {
 	s.payload.FlashOld, s.payload.FlashNew = s.payload.FlashNew, nil
 }
 
+const (
+	maxFlashedInputBytes = 256 << 10
+	maxFlashedInputUnits = 4096
+)
+
 // FlashInput flashes form input for the next request so a form can repopulate
 // what the visitor typed. Password fields (password, password_confirmation,
 // current_password) at any nesting depth and top-level _form are excluded
-// automatically.
+// automatically. Inputs exceeding the flash budget are truncated so oversized
+// submissions cannot blow up session storage.
 func (s *Session) FlashInput(input map[string]any) {
-	copied, _ := jsonCopy(input).(map[string]any)
+	bounded := dot.CloneBounded(input, maxFlashedInputBytes, maxFlashedInputUnits)
+	copied, _ := jsonCopy(bounded).(map[string]any)
 	if copied == nil {
 		copied = map[string]any{}
 	}

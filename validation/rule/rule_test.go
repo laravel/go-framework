@@ -831,6 +831,31 @@ func TestAllowedKeysNamesTheUnexpectedKeys(t *testing.T) {
 	}
 }
 
+func TestAllowedKeysCapsUnexpectedMessageAndSortsWithoutAmplification(t *testing.T) {
+	type form struct {
+		Data map[string]int `json:"data"`
+	}
+	f := form{Data: make(map[string]int, 400)}
+	pad := strings.Repeat("k", 100)
+	for i := range 400 {
+		f.Data[fmt.Sprintf("%04d_%s", i, pad)] = 1
+	}
+
+	failed := mustValidate(t, validation.For(&f, rule.Field(&f.Data, rule.AllowedKeys("ok").Message("Unexpected: :unexpected"))), validation.Input{
+		Target: &f,
+	})
+	msgs := failed.Messages("data")
+	if len(msgs) != 1 {
+		t.Fatalf("got %d messages, want 1", len(msgs))
+	}
+	if len(msgs[0]) > 4200 {
+		t.Fatalf("unexpected message too long: %d bytes", len(msgs[0]))
+	}
+	if !strings.HasSuffix(msgs[0], ", ...") {
+		t.Fatalf("expected truncated message to end with ', ...', got %q", msgs[0][len(msgs[0])-20:])
+	}
+}
+
 func TestURLRejectsMalformedHosts(t *testing.T) {
 	type form struct {
 		Link string `json:"link"`

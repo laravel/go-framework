@@ -1604,6 +1604,80 @@ func TestJSONAndQueryInputLimits(t *testing.T) {
 		AssertStatus(http.StatusBadRequest)
 }
 
+func TestJSONIntoRejectsTinyContainerAmplification(t *testing.T) {
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		var dst any
+		if err := r.JSONInto(&dst); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("ok")
+	})
+	c := client(t, handler).WithHeader("Accept", "application/json")
+
+	// With text/plain, ParseInput skips JSON parsing so JSONInto enforces its own limits.
+	tinyObjects := []byte("[" + strings.Repeat(`{"":0},`, 50_000) + `{"":0}]`)
+	c.PostBody("/", "text/plain", tinyObjects).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	emptyObjects := []byte("[" + strings.Repeat(`{},`, 50_000) + `{}]`)
+	c.PostBody("/", "text/plain", emptyObjects).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+}
+
+func TestFormAndMultipartContainerHeaderAndEmptyPartLimits(t *testing.T) {
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		if err := r.ParseInput(); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("ok")
+	}).Through(middleware.TrimStrings{})
+	c := client(t, handler).WithHeader("Accept", "application/json")
+
+	// Hundreds of deeply nested form fields exceed the nested container cap.
+	var sb strings.Builder
+	nest := strings.Repeat("[0]", 63)
+	for i := range 200 {
+		if i > 0 {
+			sb.WriteByte('&')
+		}
+		sb.WriteString("k")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString(nest)
+		sb.WriteString("=1")
+	}
+	c.PostBody("/", "application/x-www-form-urlencoded", []byte(sb.String())).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	// Multipart rejects a part with headers over 16 KiB.
+	bigHeader := "--b\r\nContent-Disposition: form-data; name=\"" + strings.Repeat("a", 17<<10) + "\"\r\n\r\n1\r\n--b--\r\n"
+	c.PostBody("/", "multipart/form-data; boundary=b", []byte(bigHeader)).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	// Multipart counts text field names against Limits.Body.
+	var bigNames bytes.Buffer
+	pad := strings.Repeat("x", 10<<10)
+	for i := range 220 {
+		fmt.Fprintf(&bigNames, "--b\r\nContent-Disposition: form-data; name=\"f%03d_%s\"\r\n\r\n1\r\n", i, pad)
+	}
+	bigNames.WriteString("--b--\r\n")
+	c.PostBody("/", "multipart/form-data; boundary=b", bigNames.Bytes()).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	// Multipart rejects floods of empty file-input parts while allowing ordinary empty file inputs.
+	var emptyParts bytes.Buffer
+	for range 100 {
+		emptyParts.WriteString("--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n\r\n\r\n")
+	}
+	emptyParts.WriteString("--b--\r\n")
+	c.PostBody("/", "multipart/form-data; boundary=b", emptyParts.Bytes()).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	fewEmpty := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n\r\n\r\n--b--\r\n"
+	c.PostBody("/", "multipart/form-data; boundary=b", []byte(fewEmpty)).AssertOK()
+}
+
 func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
 	var kept string

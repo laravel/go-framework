@@ -628,19 +628,70 @@ func targetKeys(cur reflect.Value) []string {
 }
 
 func compareCollectionKeys(a, b string) int {
-	x, xErr := strconv.Atoi(a)
-	y, yErr := strconv.Atoi(b)
-	if xErr == nil && yErr == nil {
+	x, xOK := parseIntKey(a)
+	y, yOK := parseIntKey(b)
+	if xOK && yOK {
 		return cmp.Compare(x, y)
 	}
-	if (xErr == nil) != (yErr == nil) {
-		if xErr == nil {
+	if xOK != yOK {
+		if xOK {
 			return -1
 		}
 		return 1
 	}
 
 	return strings.Compare(a, b)
+}
+
+// parseIntKey parses a base-10 signed integer matching strconv.Atoi without
+// allocating a *strconv.NumError (and cloning the key) on non-numeric keys.
+func parseIntKey(s string) (int, bool) {
+	if len(s) == 0 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	switch s[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	}
+	if i == len(s) {
+		return 0, false
+	}
+	const maxUint = ^uint(0)
+	const maxInt = int(maxUint >> 1)
+	cutoff := uint(maxInt)
+	if neg {
+		cutoff++
+	}
+	var n uint
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint(c - '0')
+		if n > (cutoff-d)/10 {
+			return 0, false
+		}
+		n = n*10 + d
+	}
+	if neg {
+		return -int(n), true
+	}
+
+	return int(n), true
+}
+
+func appendPointerToken(base jsontext.Pointer, token string) jsontext.Pointer {
+	if !strings.ContainsAny(token, "~/") {
+		return base + "/" + jsontext.Pointer(token)
+	}
+
+	return base.AppendToken(token)
 }
 
 func isPlainStruct(t reflect.Type) bool {
@@ -675,8 +726,8 @@ func isListNode(node any) bool {
 
 func allIndexKeys(keys []string) bool {
 	for _, key := range keys {
-		index, err := strconv.Atoi(key)
-		if err != nil || index < 0 || strconv.Itoa(index) != key {
+		index, ok := parseIntKey(key)
+		if !ok || index < 0 || strconv.Itoa(index) != key {
 			return false
 		}
 	}

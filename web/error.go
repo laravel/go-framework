@@ -519,10 +519,15 @@ func redirectInvalid(r *Request, invalid *InputError) *Response {
 	return res
 }
 
-// flashInput flashes input to the session as old input, without the fields
-// the application never flashes.
+const (
+	maxFlashedInputBytes = 256 << 10
+	maxFlashedInputUnits = 4096
+)
+
+// flashInput flashes input to the session as old input, bounded in size and
+// without the fields the application never flashes.
 func (r *Request) flashInput(input map[string]any) {
-	input = dot.Clone(input)
+	input = dot.CloneBounded(input, maxFlashedInputBytes, maxFlashedInputUnits)
 	for _, field := range r.state.kernel.Errors.DontFlash {
 		dot.ForgetPattern(input, field)
 	}

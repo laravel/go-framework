@@ -2,10 +2,9 @@ package web
 
 import (
 	"errors"
-	"net/http"
-	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // HandlePrecognitiveRequests enables live validation before the route's other
@@ -57,13 +56,103 @@ func (r *Request) validationFilter() (func(string) bool, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
-	pattern := regexp.QuoteMeta(strings.Join(values, ","))
-	pattern = strings.ReplaceAll(pattern, `\*`, `[^.]+`)
-	pattern = strings.ReplaceAll(pattern, ",", "|")
-	fields, err := regexp.Compile(`^(?:` + pattern + `)$`)
-	if err != nil {
-		return nil, Errorf(http.StatusBadRequest, "Invalid Precognition-Validate-Only header.")
+
+	var exact map[string]struct{}
+	var wildcards []string
+	var seenWildcard map[string]struct{}
+
+	for _, header := range values {
+		for item := range strings.SplitSeq(header, ",") {
+			if strings.ContainsRune(item, '*') {
+				if seenWildcard == nil {
+					seenWildcard = map[string]struct{}{}
+				}
+				if _, exists := seenWildcard[item]; !exists {
+					seenWildcard[item] = struct{}{}
+					wildcards = append(wildcards, item)
+				}
+				continue
+			}
+			if exact == nil {
+				exact = map[string]struct{}{}
+			}
+			exact[item] = struct{}{}
+		}
 	}
 
-	return fields.MatchString, nil
+	return func(path string) bool {
+		if _, ok := exact[path]; ok {
+			return true
+		}
+		for _, pattern := range wildcards {
+			if matchFieldPattern(pattern, path) {
+				return true
+			}
+		}
+
+		return false
+	}, nil
+}
+
+// matchFieldPattern reports whether path matches a Precognition-Validate-Only
+// entry, where each '*' stands for one or more non-dot runes (matching [^.]+).
+func matchFieldPattern(pattern, path string) bool {
+	for {
+		patSeg, patRest, patMore := strings.Cut(pattern, ".")
+		pathSeg, pathRest, pathMore := strings.Cut(path, ".")
+		if patMore != pathMore || !matchFieldSegment(patSeg, pathSeg) {
+			return false
+		}
+		if !patMore {
+			return true
+		}
+		pattern, path = patRest, pathRest
+	}
+}
+
+func matchFieldSegment(pattern, value string) bool {
+	star := strings.IndexByte(pattern, '*')
+	if star < 0 {
+		return pattern == value
+	}
+	if pattern == "*" {
+		return len(value) > 0
+	}
+	prefix := pattern[:star]
+	if !strings.HasPrefix(value, prefix) {
+		return false
+	}
+	value = value[len(prefix):]
+	pattern = pattern[star:]
+
+	for len(pattern) > 0 {
+		stars := 0
+		for len(pattern) > 0 && pattern[0] == '*' {
+			stars++
+			pattern = pattern[1:]
+		}
+		for range stars {
+			if len(value) == 0 {
+				return false
+			}
+			_, size := utf8.DecodeRuneInString(value)
+			value = value[size:]
+		}
+		if len(pattern) == 0 {
+			return true
+		}
+		next := strings.IndexByte(pattern, '*')
+		if next < 0 {
+			return strings.HasSuffix(value, pattern)
+		}
+		lit := pattern[:next]
+		idx := strings.Index(value, lit)
+		if idx < 0 {
+			return false
+		}
+		value = value[idx+len(lit):]
+		pattern = pattern[next:]
+	}
+
+	return len(value) == 0
 }
