@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -24,19 +25,25 @@ import (
 // that ends sooner is one plain upload.
 const partSize = 8 << 20
 
-// s3Client disables automatic gzip negotiation so S3 objects stored with
-// Content-Encoding: gzip keep their stored bytes and Content-Length.
-var s3Client = newS3Client()
+var defaultS3Client = newS3Client(0)
 
-func newS3Client() *http.Client {
+// Disable automatic gzip negotiation so S3 objects stored with
+// Content-Encoding: gzip keep their stored bytes and Content-Length.
+func newS3Client(connectTimeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	if connectTimeout > 0 {
+		dialer := &net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}
+		transport.DialContext = dialer.DialContext
+	}
 
 	return &http.Client{Transport: transport}
 }
 
 // s3 keeps files in an S3-compatible bucket, through its REST API.
 type s3 struct {
+	client      *http.Client
+	timeout     time.Duration
 	bucket      string
 	endpoint    string
 	endpointURL *url.URL
@@ -75,7 +82,14 @@ func newS3(cfg config.S3Disk) (driver, error) {
 		return nil, fmt.Errorf("the bucket %s can't be part of a host name: set AWS_USE_PATH_STYLE_ENDPOINT", cfg.Bucket)
 	}
 
+	client := defaultS3Client
+	if cfg.ConnectTimeout > 0 {
+		client = newS3Client(cfg.ConnectTimeout)
+	}
+
 	return &s3{
+		client:      client,
+		timeout:     cfg.Timeout,
 		bucket:      cfg.Bucket,
 		endpoint:    strings.TrimRight(cfg.Endpoint, "/"),
 		endpointURL: endpointURL,
@@ -178,7 +192,7 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
 
-	res, err := s3Client.Do(req)
+	res, err := s.request(req)
 	if err != nil {
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
@@ -189,6 +203,44 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	}
 
 	return res, nil
+}
+
+// http.Client.Timeout would interrupt a download while the caller reads it.
+// Stop the timer at the headers for object reads, but keep it for XML responses.
+func (s *s3) request(req *http.Request) (*http.Response, error) {
+	if s.timeout <= 0 {
+		return s.client.Do(req)
+	}
+
+	ctx, cancel := context.WithCancelCause(req.Context())
+	timer := time.AfterFunc(s.timeout, func() { cancel(context.DeadlineExceeded) })
+	res, err := s.client.Do(req.WithContext(ctx))
+	if err != nil {
+		timer.Stop()
+		cancel(nil)
+		return nil, err
+	}
+	download := req.Method == http.MethodGet && req.URL.RawQuery == "" && res.StatusCode < 300
+	if download && !timer.Stop() {
+		cancel(context.DeadlineExceeded)
+		res.Body.Close()
+		return nil, context.Cause(ctx)
+	}
+	res.Body = &s3Body{ReadCloser: res.Body, timer: timer, cancel: cancel}
+
+	return res, nil
+}
+
+type s3Body struct {
+	io.ReadCloser
+	timer  *time.Timer
+	cancel context.CancelCauseFunc
+}
+
+func (b *s3Body) Close() error {
+	b.timer.Stop()
+	defer b.cancel(nil)
+	return b.ReadCloser.Close()
 }
 
 // send sends a request like do, for an answer whose body says nothing, and

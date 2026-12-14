@@ -18,6 +18,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Added
 
+* [S3 disks](docs/filesystem.md#s3-timeouts) now support `ConnectTimeout` to limit how long opening a connection takes and `Timeout` to limit each request.
 * [`event.HasListeners[events.OrderPlaced](ctx)`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need.
 * [Batch tests](docs/queues.md#testing-batches) can assert directly on batched jobs, including jobs inside chains within a batch, with `AssertBatchedJob`, `AssertBatchedJobTimes`, and `BatchedJobs`.
 * [Isolatable commands](docs/console.md#isolatable-commands) let callers pass `--isolated` to skip a command when another instance holds the lock. Return `console.Isolation{Always: true}` from `Isolation` to take the lock on every run.

@@ -5,6 +5,7 @@
     - [The public disk](#the-public-disk)
     - [Laravel Cloud Object Storage](#laravel-cloud-object-storage)
     - [S3-compatible disks](#s3-compatible-disks)
+        - [Timeouts](#s3-timeouts)
         - [AWS credentials](#aws-credentials)
     - [Read-through disks](#read-through-disks)
 - [Obtaining disk instances](#obtaining-disk-instances)
@@ -148,6 +149,22 @@ cfg.Filesystems.Disks["documents"] = config.S3Disk{
 	},
 }
 ```
+
+<a name="s3-timeouts"></a>
+#### Timeouts
+
+By default, an S3 disk waits up to 30 seconds to open a TCP connection and has no request timeout. To change these limits, set `ConnectTimeout` and `Timeout` on your `config.S3Disk`:
+
+```go
+cfg.Filesystems.Disks["documents"] = config.S3Disk{
+	Bucket:         "acme-documents",
+	Region:         "eu-west-1",
+	ConnectTimeout: 5 * time.Second,
+	Timeout:        30 * time.Second,
+}
+```
+
+`Timeout` applies to each request, including the time it takes to send the file. For multipart uploads, each part gets its own timeout. For downloads, the timeout ends when S3 returns the response headers, so you can take longer to read the file.
 
 <a name="aws-credentials"></a>
 #### AWS credentials

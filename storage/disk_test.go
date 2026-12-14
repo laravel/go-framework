@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -879,6 +880,64 @@ func s3At(endpoint, bucket string) config.S3Disk {
 		Endpoint:    endpoint,
 		PathStyle:   true,
 		Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"},
+	}
+}
+
+func TestS3ConnectTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+	cfg := s3At(server.URL, "acme")
+	cfg.ConnectTimeout = time.Nanosecond
+	disk := open(t, map[string]config.Disk{"main": cfg})
+
+	err := disk.Put(t.Context(), "report.txt", []byte("hello"))
+	if failure, ok := errors.AsType[net.Error](err); !ok || !failure.Timeout() {
+		t.Fatalf("Put = %v, want a connection timeout", err)
+	}
+}
+
+func TestS3RequestTimeout(t *testing.T) {
+	received := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = io.Copy(io.Discard, r.Body)
+			close(received)
+			<-r.Context().Done()
+			return
+		}
+
+		w.(http.Flusher).Flush()
+		if r.URL.Query().Has("list-type") {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+		_, _ = io.WriteString(w, "hello")
+	}))
+	defer server.Close()
+	cfg := s3At(server.URL, "acme")
+	cfg.Timeout = 100 * time.Millisecond
+	disk := open(t, map[string]config.Disk{"main": cfg})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	err := disk.Put(ctx, "report.txt", []byte("hello"))
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("Put = %v, context = %v, want the disk timeout", err, ctx.Err())
+	}
+	select {
+	case <-received:
+	default:
+		t.Fatal("the upload timed out before reaching S3")
+	}
+
+	if _, err := disk.DirectoryExists(ctx, "reports"); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("DirectoryExists = %v, context = %v, want the disk timeout reading the listing", err, ctx.Err())
+	}
+
+	// Once the download starts, the caller can take longer than Timeout to read it.
+	if got, err := disk.Get(ctx, "report.txt"); err != nil || string(got) != "hello" {
+		t.Fatalf("Get = %q, %v, want hello", got, err)
 	}
 }
 
