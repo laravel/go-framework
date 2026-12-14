@@ -533,3 +533,96 @@ func TestMigrateLoadsTheEmbeddedOrGivenDump(t *testing.T) {
 		t.Errorf("migrate:fresh --schema-only made the tables %s", got)
 	}
 }
+
+func TestMigrateStatusPendingAndJSON(t *testing.T) {
+	dir := t.TempDir()
+	databaseURL := "sqlite:" + filepath.Join(dir, "database.sqlite")
+	app := migratingApp(t, dir, databaseURL, config.Local, nil)
+
+	// Before the migrations table exists, --json prints an empty array.
+	stdout, stderr, err := runCommand(t, app, "migrate:status", "--json")
+	if err != nil || stdout != "[]\n" || stderr != "" {
+		t.Errorf("empty migrate:status --json printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+	stdout, stderr, err = runCommand(t, app, "migrate:status", "--pending")
+	if err != nil || stdout != "" || stderr != "No pending migrations found.\n" {
+		t.Errorf("empty migrate:status --pending printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	app = migratingApp(t, dir, databaseURL, config.Local, commandMigrations)
+	if _, _, err := runCommand(t, app, "migrate"); err != nil {
+		t.Fatal(err)
+	}
+
+	// All migrations have run, so --pending reports none and --pending --json prints [].
+	stdout, stderr, err = runCommand(t, app, "migrate:status", "--pending")
+	if err != nil || stdout != "" || stderr != "No pending migrations found.\n" {
+		t.Errorf("ran migrate:status --pending printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+	stdout, stderr, err = runCommand(t, app, "migrate:status", "--pending", "--json")
+	if err != nil || stdout != "[]\n" || stderr != "" {
+		t.Errorf("ran migrate:status --pending --json printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	// Add an older pending migration, leave the first unregistered, and keep an unlisted file.
+	app = migratingApp(t, dir, databaseURL, config.Local, append(commandMigrations[1:], db.Migration{Name: "2026_11_09_090000_create_teams_table", Run: createTable("teams")}))
+	migrations := filepath.Join(dir, "database", "migrations")
+	if err := os.MkdirAll(migrations, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(migrations, "2026_11_11_080000_create_tags_table.go"), []byte("package migrations\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// --pending keeps the out-of-order status label and warns about unlisted files.
+	stdout, stderr, err = runCommand(t, app, "migrate:status", "--pending")
+	wantPending := "" +
+		"Migration                             Batch  Status\n" +
+		"2026_11_09_090000_create_teams_table         pending, out of order\n"
+	wantWarn := "The migration in `database/migrations/2026_11_11_080000_create_tags_table.go` isn't in `All`, so `migrate` doesn't run it.\n"
+	if err != nil || stdout != wantPending || stderr != wantWarn {
+		t.Errorf("migrate:status --pending printed stdout=%q stderr=%q err=%v, want stdout=%q stderr=%q", stdout, stderr, err, wantPending, wantWarn)
+	}
+
+	// --json emits all statuses with clean stderr.
+	stdout, stderr, err = runCommand(t, app, "migrate:status", "--json")
+	wantJSON := `[{"migration":"2026_11_09_090000_create_teams_table","batch":null,"status":"pending, out of order","pending":true},` +
+		`{"migration":"2026_11_10_120000_create_users_table","batch":1,"status":"ran, not registered","pending":false},` +
+		`{"migration":"2026_11_10_130000_create_posts_table","batch":1,"status":"ran","pending":false}]` + "\n"
+	if err != nil || stdout != wantJSON || stderr != "" {
+		t.Errorf("migrate:status --json printed stdout=%q stderr=%q err=%v, want %q", stdout, stderr, err, wantJSON)
+	}
+
+	// --pending --json filters to pending entries only.
+	stdout, stderr, err = runCommand(t, app, "migrate:status", "--pending", "--json")
+	wantPendingJSON := `[{"migration":"2026_11_09_090000_create_teams_table","batch":null,"status":"pending, out of order","pending":true}]` + "\n"
+	if err != nil || stdout != wantPendingJSON || stderr != "" {
+		t.Errorf("migrate:status --pending --json printed stdout=%q stderr=%q err=%v, want %q", stdout, stderr, err, wantPendingJSON)
+	}
+
+	// Passing a schema dump does not re-introduce squashed migrations into --pending output.
+	dumpApp, err := New(Options{
+		Config: func() *config.Config {
+			cfg := config.Default()
+			cfg.App.Env = config.Local
+			cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)
+			cfg.App.BasePath = dir
+			cfg.Database.URL = databaseURL
+			return cfg
+		}(),
+		Drivers:    []db.Driver{sqlite.Driver},
+		Migrations: commandMigrations[1:],
+		Schema: fstest.MapFS{
+			"default-schema.sql": {Data: []byte("create table users (id integer primary key);\n")},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dumpApp.Close() })
+
+	stdout, stderr, err = runCommand(t, dumpApp, "migrate:status", "--pending")
+	if err != nil || stdout != "" || stderr != "No pending migrations found.\n"+wantWarn {
+		t.Errorf("squashed migrate:status --pending printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+}

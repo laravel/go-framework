@@ -220,6 +220,13 @@ Migration                                Batch  Status
 
 When `database/migrations` has a migration file that `All` doesn't list (one you added by hand, for example), `migrate:status` warns you about it, because `migrate` won't run it until you add it to `All`.
 
+Pass `--pending` to list only migrations that have not run yet, or `--json` to print the migration statuses as JSON:
+
+```shell
+laravel migrate:status --pending
+laravel migrate:status --json
+```
+
 <a name="rebuilding-the-database"></a>
 ### Rebuilding the database
 
