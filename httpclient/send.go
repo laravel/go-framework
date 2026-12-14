@@ -185,7 +185,7 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 		hres.Body.Close()
 		done()
 	default:
-		watch.reset()
+		watch.stop()
 		hres.Body = &idleBody{ReadCloser: hres.Body, ctx: attemptCtx, url: c.displayURL(u), done: done, watch: watch}
 	}
 	c.log(ctx, req, res.Status, nil, started)
@@ -284,7 +284,7 @@ func (c *Client) log(ctx context.Context, req *http.Request, status int, err err
 	c.logger.DebugContext(ctx, fmt.Sprintf("%s %d", target, status), "status", status, "duration_ms", durationMS)
 }
 
-// A watchdog cancels an attempt once its timeout passes without a reset.
+// A watchdog cancels an attempt once its timeout passes without a reset or a stop.
 type watchdog struct {
 	timeout time.Duration
 	timer   *time.Timer
@@ -314,7 +314,8 @@ func (w *watchdog) stop() {
 }
 
 // An idleBody is a streamed response's body, whose timeout limits each wait
-// for more of it rather than the whole of it.
+// for more of it rather than the whole of it. The watchdog runs only during a
+// read, so the time the caller takes between reads doesn't count.
 type idleBody struct {
 	io.ReadCloser
 	ctx      context.Context
@@ -341,9 +342,10 @@ func (b *idleBody) finishSpan(err error) {
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
+	b.watch.reset()
 	n, err := b.ReadCloser.Read(p)
+	b.watch.stop()
 	if err == nil {
-		b.watch.reset()
 		return n, nil
 	}
 	if err != io.EOF && context.Cause(b.ctx) == errTimedOut {
