@@ -1,9 +1,12 @@
 package webtest
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -11,6 +14,7 @@ import (
 	"testing"
 
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 )
 
 // AssertJSON fails the test unless the response body is JSON containing want
@@ -55,7 +59,7 @@ func (res *Response) assertJSON(want any, m match) *Response {
 	if !ok {
 		return res
 	}
-	expected := normalize(res.t, want)
+	expected := normalize(res.t, want, exactIntegers)
 	if m == similar {
 		got, expected = sorted(got), sorted(expected)
 	}
@@ -76,7 +80,7 @@ func (res *Response) AssertJSONPath(path string, want any) *Response {
 	if !ok {
 		return res
 	}
-	expected := normalize(res.t, want)
+	expected := normalize(res.t, want, exactIntegers)
 	if diff := difference(got, expected, path, exact); diff != "" {
 		res.fail("want %s to be %s, but %s", subject(path), encode(expected), diff)
 	}
@@ -152,7 +156,7 @@ func (res *Response) AssertJSONFragment(fragment any) *Response {
 	if !ok {
 		return res
 	}
-	want := normalize(res.t, fragment)
+	want := normalize(res.t, fragment, exactIntegers)
 	if _, found := findFragment(body, want, ""); !found {
 		res.fail("the JSON body doesn't contain the fragment %s", encode(want))
 	}
@@ -170,7 +174,7 @@ func (res *Response) AssertJSONMissing(fragment any) *Response {
 	if !ok {
 		return res
 	}
-	want := normalize(res.t, fragment)
+	want := normalize(res.t, fragment, exactIntegers)
 	if path, found := findFragment(body, want, ""); found {
 		res.fail("%s contains the fragment %s, want it nowhere", subject(path), encode(want))
 	}
@@ -234,17 +238,17 @@ func (res *Response) AssertJSONMatches(assert func(j *JSON)) *Response {
 	res.t.Helper()
 
 	if body, ok := res.decoded(); ok {
-		res.matches(body, "the JSON body", assert, false, false)
+		res.matches(body, "the JSON body", assert, false, exactIntegers)
 	}
 
 	return res
 }
 
 // matches runs assert on a JSON at the root of value.
-func (res *Response) matches(value any, name string, assert func(j *JSON), etc, preserveBigInts bool) {
+func (res *Response) matches(value any, name string, assert func(j *JSON), etc bool, numbers json.Options) {
 	res.t.Helper()
 
-	root := &JSON{res: res, value: value, name: name, seen: map[string]bool{}, etc: etc, preserveBigInts: preserveBigInts}
+	root := &JSON{res: res, value: value, name: name, seen: map[string]bool{}, etc: etc, numbers: numbers}
 	assert(root)
 	root.checkSeen()
 }
@@ -270,7 +274,7 @@ func (res *Response) decoded() (any, bool) {
 	res.t.Helper()
 
 	var body any
-	if err := json.Unmarshal([]byte(res.Body), &body); err != nil {
+	if err := json.Unmarshal([]byte(res.Body), &body, exactIntegers); err != nil {
 		res.fail("body isn't JSON: %v", err)
 		return nil, false
 	}
@@ -278,31 +282,51 @@ func (res *Response) decoded() (any, bool) {
 	return body, true
 }
 
-// normalize turns a value into what decoding its JSON gives, so a struct
-// compares equal to the body it encodes to.
-func normalize(t testing.TB, value any) any {
-	t.Helper()
+var exactIntegers = integerDecoding(true)
 
-	return normalizeFor(t, value, false)
+// integerDecoding keeps large integers as decimal digits so IDs one apart
+// don't round to the same float64. Inertia only wraps integer literals,
+// while JSON assertions also match equivalent forms such as 1e18.
+func integerDecoding(includeDecimals bool) json.Options {
+	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
+		if dec.PeekKind() != '0' {
+			return errors.ErrUnsupported
+		}
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		raw := tok.String()
+		if unsafeInteger(raw) {
+			*value = bigInt(raw)
+			return nil
+		}
+
+		n, err := tok.Float()
+		if err != nil {
+			return err
+		}
+		*value = n
+		if includeDecimals && math.Abs(n) >= 1<<53 {
+			if exact, ok := scalar.ParseRat(raw); ok && exact.IsInt() {
+				*value = bigInt(exact.Num().String())
+			}
+		}
+		return nil
+	}))
 }
 
-func normalizeFor(t testing.TB, value any, preserveBigInts bool) any {
+// normalize turns a value into what decoding its JSON gives, so a struct
+// compares equal to the body it encodes to.
+func normalize(t testing.TB, value any, opts ...json.Options) any {
 	t.Helper()
 
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatalf("webtest: the expected value doesn't encode to JSON: %v", err)
 	}
-	if preserveBigInts {
-		normalized, err := unmarshalWithBigInts(encoded)
-		if err != nil {
-			t.Fatalf("webtest: %v", err)
-		}
-		return normalized
-	}
-
 	var normalized any
-	if err := json.Unmarshal(encoded, &normalized); err != nil {
+	if err := json.Unmarshal(encoded, &normalized, opts...); err != nil {
 		t.Fatalf("webtest: %v", err)
 	}
 

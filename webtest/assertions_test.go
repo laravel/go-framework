@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -85,6 +86,25 @@ func TestAssertJSONContainsTheExpectedJSON(t *testing.T) {
 		`it has "data" too`,
 		`"data" has 2 items, not 1`,
 	)
+}
+
+func TestJSONAssertionsKeepLargeIntegersExact(t *testing.T) {
+	const id int64 = 9007199254740993
+	orders := body(`{"ids":[9007199254740993,18446744073709551615]}`)
+
+	webtest.New(t, orders).Get("/").
+		AssertJSONPath("ids.0", id).
+		AssertJSONPathWhere("ids.1", func(n uint64) bool { return n == math.MaxUint64 }).
+		AssertJSONMissing(id - 1).
+		AssertJSONMatches(func(j *webtest.JSON) {
+			j.Contains("ids", id).Equals("ids.0", id)
+		})
+
+	webtest.New(t, body(`[9007199254740993.0,1e18]`)).Get("/").AssertExactJSON([]int64{id, 1e18})
+
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, orders).Get("/").AssertJSONPath("ids.0", id-1)
+	}, `want "ids.0" to be 9007199254740992, but "ids.0" is 9007199254740993`)
 }
 
 func TestAssertSimilarJSONComparesListsInAnyOrder(t *testing.T) {

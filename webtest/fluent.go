@@ -1,6 +1,7 @@
 package webtest
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"slices"
@@ -33,9 +34,9 @@ type JSON struct {
 	// path is where the value this JSON checks sits in the whole JSON.
 	path string
 	// seen are the keys of the value that assertions have checked.
-	seen            map[string]bool
-	etc             bool
-	preserveBigInts bool
+	seen    map[string]bool
+	etc     bool
+	numbers json.Options
 }
 
 // Has fails the test unless path exists (including when its value is null),
@@ -95,7 +96,7 @@ func (j *JSON) Equals(path string, want any) *JSON {
 	if path == "" {
 		j.etc = true
 	}
-	expected := normalizeFor(j.res.t, want, j.preserveBigInts)
+	expected := normalize(j.res.t, want, j.numbers)
 	if diff := difference(got, expected, join(j.path, path), exact); diff != "" {
 		j.res.fail("want %s to be %s, but %s", j.where(path), encode(expected), diff)
 	}
@@ -136,7 +137,7 @@ func (j *JSON) Contains(path string, item any) *JSON {
 	if !ok {
 		return j
 	}
-	want := normalizeFor(j.res.t, item, j.preserveBigInts)
+	want := normalize(j.res.t, item, j.numbers)
 	var items []any
 	switch got := got.(type) {
 	case []any:
@@ -250,7 +251,7 @@ func (j *JSON) Etc() *JSON {
 func (j *JSON) scope(path string, assert func(j *JSON)) {
 	j.res.t.Helper()
 
-	scoped := &JSON{res: j.res, value: j.value, name: j.name, path: path, seen: map[string]bool{}, preserveBigInts: j.preserveBigInts}
+	scoped := &JSON{res: j.res, value: j.value, name: j.name, path: path, seen: map[string]bool{}, numbers: j.numbers}
 	assert(scoped)
 	scoped.checkSeen()
 }

@@ -1,10 +1,8 @@
 package webtest
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -145,7 +143,7 @@ func (res *Response) AssertInertiaMatches(assert func(props *JSON)) *Response {
 	res.t.Helper()
 
 	if page, ok := res.page(); ok {
-		res.matches(page.Props, "the Inertia page's props", assert, true, page.PreserveBigIntegers)
+		res.matches(page.Props, "the Inertia page's props", assert, true, inertiaNumbers(page.PreserveBigIntegers))
 	}
 
 	return res
@@ -186,7 +184,7 @@ func (res *Response) assertAt(kind string, values map[string]any, path string, w
 		res.fail("the Inertia page has no %s %q, only %v", kind, path, values)
 		return
 	}
-	if diff := cmp.Diff(normalizeFor(res.t, want, preserveBigInts), got); diff != "" {
+	if diff := cmp.Diff(normalize(res.t, want, inertiaNumbers(preserveBigInts)), got); diff != "" {
 		res.fail("Inertia %s %q differs (-want +got):\n%s", kind, path, diff)
 	}
 }
@@ -490,64 +488,12 @@ func unsafeInteger(number string) bool {
 		(len(digits) > len(maxSafeInteger) || len(digits) == len(maxSafeInteger) && digits > maxSafeInteger)
 }
 
-func unmarshalWithBigInts(data []byte) (any, error) {
-	return decodeJSONValue(jsontext.NewDecoder(bytes.NewReader(data)))
-}
+var inertiaIntegers = integerDecoding(false)
 
-func decodeJSONValue(dec *jsontext.Decoder) (any, error) {
-	switch dec.PeekKind() {
-	case '{':
-		if _, err := dec.ReadToken(); err != nil {
-			return nil, err
-		}
-		m := map[string]any{}
-		for dec.PeekKind() != '}' {
-			key, err := dec.ReadToken()
-			if err != nil {
-				return nil, err
-			}
-			name := key.String()
-			val, err := decodeJSONValue(dec)
-			if err != nil {
-				return nil, err
-			}
-			m[name] = val
-		}
-		_, err := dec.ReadToken()
-		return m, err
-	case '[':
-		if _, err := dec.ReadToken(); err != nil {
-			return nil, err
-		}
-		items := []any{}
-		for dec.PeekKind() != ']' {
-			val, err := decodeJSONValue(dec)
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, val)
-		}
-		_, err := dec.ReadToken()
-		return items, err
-	default:
-		tok, err := dec.ReadToken()
-		if err != nil {
-			return nil, err
-		}
-		switch tok.Kind() {
-		case 'n':
-			return nil, nil
-		case 't', 'f':
-			return tok.Bool(), nil
-		case '"':
-			return tok.String(), nil
-		case '0':
-			if raw := tok.String(); unsafeInteger(raw) {
-				return bigInt(raw), nil
-			}
-			return tok.Float()
-		default:
-			return nil, fmt.Errorf("unexpected JSON token %v", tok.Kind())
-		}
+func inertiaNumbers(preserve bool) json.Options {
+	if preserve {
+		return inertiaIntegers
 	}
+
+	return nil
 }
