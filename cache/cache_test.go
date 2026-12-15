@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -277,6 +279,28 @@ func TestIncrementsThatRaceAddUp(t *testing.T) {
 		}
 		if has, err := c.Has(ctx, "gone"); has || err != nil {
 			t.Errorf("a counter added for no time was stored (%v)", err)
+		}
+	})
+}
+
+func TestCacheHitsPreserveLargeIntegers(t *testing.T) {
+	each(t, func(t *testing.T, c *cache.Cache, expire func()) {
+		ctx := t.Context()
+		const id int64 = 1<<53 + 1
+		load := func(context.Context) (any, error) { return id, nil }
+
+		for range 2 {
+			if got, err := c.Remember(ctx, "order:id", time.Minute, load); err != nil || got != id {
+				t.Errorf("Remember returned %v (%T), %v, want %d", got, got, err, id)
+			}
+		}
+
+		ids := []any{-id, uint64(math.MaxUint64), float64(7), 3.25}
+		if err := c.Put(ctx, "orders", ids, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := c.Get[[]any](ctx, "orders"); err != nil || !ok || !slices.Equal(got, ids) {
+			t.Errorf("Get returned %v, %t, %v, want %v", got, ok, err, ids)
 		}
 	})
 }

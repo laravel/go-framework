@@ -17,6 +17,7 @@ package cache
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -545,9 +546,34 @@ func (c *Cache) decoded[T any](ctx context.Context, key string) (T, bool, error)
 	return value, err == nil, nil
 }
 
+// Keep large integer IDs distinct when decoding into any, including
+// fields inside maps and slices. Ordinary numbers still decode as float64.
+var jsonNumbers = json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
+	if dec.PeekKind() != '0' {
+		return errors.ErrUnsupported
+	}
+	token, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+
+	if n, err := token.Int(); err == nil {
+		if n > 1<<53 || n < -1<<53 {
+			*value = n
+			return nil
+		}
+	} else if u, err := token.Uint(); err == nil {
+		*value = u
+		return nil
+	}
+
+	*value, err = token.Float()
+	return err
+}))
+
 func decode[T any](key string, raw []byte) (T, error) {
 	var value T
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := json.Unmarshal(raw, &value, jsonNumbers); err != nil {
 		return value, decodeError{fmt.Errorf("cache: the value of %s isn't a %T: %w", key, value, err)}
 	}
 
