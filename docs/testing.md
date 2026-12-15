@@ -563,9 +563,10 @@ client.Post("/settings/password", url.Values{"password": {"short"}}).
 | Assertion | Asserts |
 | --- | --- |
 | `AssertInvalid(fields...)` | That validation failed with an error for each field |
+| `AssertOnlyInvalid(fields...)` | That validation failed for exactly the listed fields, each with a non-empty error message |
 | `AssertValid(fields...)` | That none of the fields has an error, or with no fields, that validation passed |
 | `AssertInvalidMessage(field, text)` | That one of the field's error messages contains the text |
-| `AssertInvalidIn(bag, fields...)`, `AssertInvalidMessageIn(bag, field, text)`, `AssertValidIn(bag, fields...)` | The same checks, for a form that puts its errors in a [named bag](validation.md#pages-with-several-forms) |
+| `AssertInvalidIn(bag, fields...)`, `AssertOnlyInvalidIn(bag, fields...)`, `AssertInvalidMessageIn(bag, field, text)`, `AssertValidIn(bag, fields...)` | The same checks, for a form that puts its errors in a [named bag](validation.md#pages-with-several-forms) |
 
 <a name="inspecting-responses-directly"></a>
 ### Inspecting responses directly

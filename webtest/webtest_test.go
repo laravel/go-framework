@@ -175,6 +175,36 @@ func TestAFailedAssertionDescribesTheResponse(t *testing.T) {
 	)
 }
 
+func TestAssertOnlyInvalidChecksTheExactFields(t *testing.T) {
+	client := blog(t).WithoutRedirects()
+	client.Post("/posts", nil).AssertOnlyInvalid("title")
+	client.Post("/posts", url.Values{"_form": {"post"}}).AssertOnlyInvalidIn("post", "title")
+
+	rejected := func(t testing.TB, body string) *webtest.Response {
+		return webtest.New(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			io.WriteString(w, body)
+		})).Get("/")
+	}
+	const invalid = `{"errors":{"title":["Required."],"body":["Too short."],"slug":["Taken."]}}`
+	rejected(t, invalid).AssertInvalid("title").AssertOnlyInvalid("slug", "title", "body")
+
+	wantFailures(t, func(t testing.TB) {
+		rejected(t, invalid).AssertOnlyInvalid("title")
+		rejected(t, invalid+"!").AssertOnlyInvalid("title", "body", "slug")
+		rejected(t, `{"errors":{"title":[null]}}`).AssertOnlyInvalid("title")
+		client := blog(t).WithoutRedirects()
+		client.Post("/posts", nil).AssertOnlyInvalid("title", "body")
+		client.Post("/posts", url.Values{"title": {"Hello"}}).AssertOnlyInvalid("title")
+	},
+		`validation has unexpected errors for ["body" "slug"]`,
+		"validation failed with a 422 that has no JSON errors",
+		`validation has no error for ["title"]`,
+		`validation has no error for ["body"]`,
+		"validation didn't fail",
+	)
+}
+
 func TestAssertInvalidMessageReadsFormsAndJSON(t *testing.T) {
 	client := blog(t)
 

@@ -608,18 +608,52 @@ func (res *Response) AssertInvalid(fields ...string) *Response {
 func (res *Response) AssertInvalidIn(bag string, fields ...string) *Response {
 	res.t.Helper()
 
+	return res.assertInvalid(bag, fields, false)
+}
+
+// AssertOnlyInvalid fails the test unless exactly the listed fields have
+// validation errors. Each field must have at least one non-empty message.
+// To check that validation passed, use [Response.AssertValid] with no fields.
+func (res *Response) AssertOnlyInvalid(fields ...string) *Response {
+	res.t.Helper()
+
+	return res.AssertOnlyInvalidIn("", fields...)
+}
+
+// AssertOnlyInvalidIn behaves like [Response.AssertOnlyInvalid] for a named
+// session error bag. For 422 JSON responses, it checks the JSON errors directly.
+func (res *Response) AssertOnlyInvalidIn(bag string, fields ...string) *Response {
+	res.t.Helper()
+
+	return res.assertInvalid(bag, fields, true)
+}
+
+func (res *Response) assertInvalid(bag string, fields []string, only bool) *Response {
+	res.t.Helper()
+
 	errors := res.validationErrors(bag)
+	nonEmpty := func(message string) bool { return message != "" }
 	var missing []string
 	for _, field := range fields {
-		if len(errors[field]) == 0 {
+		messages := errors[field]
+		if len(messages) == 0 || (only && !slices.ContainsFunc(messages, nonEmpty)) {
 			missing = append(missing, field)
 		}
 	}
 	switch {
+	case res.Status == http.StatusUnprocessableEntity && len(errors) == 0:
+		res.fail("validation failed with a 422 that has no JSON errors")
 	case len(errors) == 0:
 		res.fail("validation didn't fail")
 	case len(missing) > 0:
 		res.fail("validation has no error for %q", missing)
+	case only:
+		for _, field := range fields {
+			delete(errors, field)
+		}
+		if len(errors) > 0 {
+			res.fail("validation has unexpected errors for %q", slices.Sorted(maps.Keys(errors)))
+		}
 	}
 
 	return res
@@ -689,7 +723,9 @@ func (res *Response) validationErrors(bag string) map[string][]string {
 		var body struct {
 			Errors map[string][]string `json:"errors"`
 		}
-		json.Unmarshal([]byte(res.Body), &body)
+		if err := json.Unmarshal([]byte(res.Body), &body); err != nil {
+			return nil
+		}
 		return body.Errors
 	}
 	if sent := res.sent(); sent.isRedirect() && sent.Request != nil && sent.Request.HasSession() {
