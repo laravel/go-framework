@@ -17,6 +17,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/session"
 	"go.laravel.com/urls"
 )
@@ -55,6 +56,7 @@ type state struct {
 	captured     *Captured
 	cancel       context.CancelFunc
 	cleanup      *cleanup
+	finisher     *scope.Finisher
 
 	pipeline
 }
@@ -700,13 +702,18 @@ func (r *Request) SetLimits(limits Limits) {
 	*r.state.limits = limits
 }
 
-// OnFinish registers a cleanup callback to run after the HTTP response is
+// AfterResponse registers a cleanup callback to run after the HTTP response is
 // flushed to the client. Callbacks run in registration order regardless of
 // whether the request succeeded or failed, and are excluded from the logged
 // request duration. The request context is canceled before callbacks run, and
 // a callback registered after the response has already finished runs
 // immediately.
-func (r *Request) OnFinish(clean func()) {
+//
+// Use AfterResponse for quick post-response cleanup such as deleting a
+// temporary download file. To run context-aware cleanup or flush buffered
+// changes before the response is sent, use laravel.OnFinish or
+// laravel.OnFinishFor.
+func (r *Request) AfterResponse(clean func()) {
 	c := r.state.cleanup
 	c.mu.Lock()
 	finished := c.finished

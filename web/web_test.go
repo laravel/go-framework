@@ -1817,7 +1817,7 @@ func TestFilesAnswerRangeRequestsAndDownloadsAreNamed(t *testing.T) {
 		case "/missing":
 			return web.File(filepath.Join(dir, "nope.txt"))
 		case "/export":
-			r.OnFinish(func() { close(removed) })
+			r.AfterResponse(func() { close(removed) })
 
 			return web.Attachment("export.csv", strings.NewReader("id,name\n1,Taylor\n"))
 		}
@@ -1846,7 +1846,7 @@ func TestFilesAnswerRangeRequestsAndDownloadsAreNamed(t *testing.T) {
 	select {
 	case <-removed:
 	default:
-		t.Error("OnFinish didn't run once the response was sent")
+		t.Error("AfterResponse didn't run once the response was sent")
 	}
 }
 
@@ -2098,11 +2098,11 @@ func TestTheLogReportsTheStatusThatWasSent(t *testing.T) {
 func TestCleanupDoesNotDelayTheResponse(t *testing.T) {
 	received := make(chan struct{})
 	k, _ := kernel(func(r *web.Request) *web.Response {
-		r.OnFinish(func() {
+		r.AfterResponse(func() {
 			select {
 			case <-received:
 			case <-time.After(2 * time.Second):
-				t.Error("the visitor waited for OnFinish before getting the response")
+				t.Error("the visitor waited for AfterResponse before getting the response")
 			}
 		})
 

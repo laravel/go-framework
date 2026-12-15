@@ -224,6 +224,9 @@ func (a *App) runCommand(ctx context.Context, command Command, c *console.Consol
 			defer a.waitForBackground(ctx, c.Warnf)
 		}
 
+		ctx, finish := scope.WithFinish(ctx)
+		defer finish.Close(ctx)
+
 		return command.Run(ctx, c)
 	}
 

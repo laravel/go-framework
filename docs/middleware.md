@@ -124,7 +124,7 @@ func wrapNotFound(r *web.Request, next web.Next) *web.Response {
 
 To inspect or reformat responses produced by Laravel's error handler inside middleware, call `res.Cause()`. To learn more about customizing error responses, check out the [error handling guide](errors.md#formatting-json-error-responses).
 
-To do something after the response has been sent (for example, removing a temporary file), register a function with `r.OnFinish`. To learn more, check out the context guide's section on [running work after the response](context.md#running-work-after-the-response).
+To do something after the response has been sent (for example, removing a temporary file), register a function with `r.AfterResponse`. To learn more, check out the context guide's section on [running work after the response](context.md#running-work-after-the-response).
 
 <a name="registering-middleware"></a>
 ## Registering middleware

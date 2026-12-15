@@ -434,9 +434,9 @@ func File(path string) *Response {
 // resolution, Range requests, and 404 behavior match [File].
 //
 // To delete a temporary file after the response finishes, register cleanup
-// with [Request.OnFinish]:
+// with [Request.AfterResponse]:
 //
-//	r.OnFinish(func() { os.Remove(path) })
+//	r.AfterResponse(func() { os.Remove(path) })
 func Download(path, name string) *Response {
 	return fileResponse(path, "attachment", cmp.Or(name, filepath.Base(path)))
 }

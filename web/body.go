@@ -643,7 +643,7 @@ func (r *Request) saveUpload(part *multipart.Part) (*Upload, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.OnFinish(func() { os.Remove(temp.Name()) })
+	r.AfterResponse(func() { os.Remove(temp.Name()) })
 
 	size, err := io.Copy(temp, part)
 	if closeErr := temp.Close(); err == nil {

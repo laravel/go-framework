@@ -7,6 +7,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 )
 
@@ -53,6 +54,9 @@ func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) 
 					err = recovered(value)
 				}
 			}()
+
+			ctx, finish := scope.WithFinish(ctx)
+			defer finish.Close(ctx)
 
 			return work(ctx)
 		}()

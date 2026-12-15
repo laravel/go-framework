@@ -227,6 +227,14 @@ func (a *appScope) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	a.app.kernel.Report(ctx, err, attrs...)
 }
 
+// RunFinish executes a finish callback with panic recovery and reports any
+// non-shutdown error without failing the surrounding unit of work.
+func (a *appScope) RunFinish(ctx context.Context, fn func(context.Context) error) {
+	if err := runRecovered(ctx, fn); err != nil && !endedByShutdown(ctx, err) {
+		a.Report(ctx, err)
+	}
+}
+
 // requestScope is the application scope in a request's context, whose URLs
 // start at root, the scheme and host the request arrived at.
 type requestScope struct {
@@ -256,4 +264,12 @@ func (a *requestScope) Report(ctx context.Context, err error) {
 // ReportFailure reports err as appScope.ReportFailure does, during the request.
 func (a *requestScope) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	a.app.kernel.Report(a.request.WithContext(ctx), err, attrs...)
+}
+
+// RunFinish executes a request finish callback and reports any non-shutdown
+// error in the request's context.
+func (a *requestScope) RunFinish(ctx context.Context, fn func(context.Context) error) {
+	if err := runRecovered(ctx, fn); err != nil && !endedByShutdown(ctx, err) {
+		a.Report(ctx, err)
+	}
 }

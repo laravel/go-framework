@@ -79,6 +79,10 @@ Existing calls to `env.String`, `env.Int`, and `env.Bool` still work. You may [o
 
 Replace `r.ValidateInInto(bag, &form, rules...)` with `r.ValidateIntoBag(bag, &form, rules...)`. The arguments and behavior are unchanged.
 
+### Renamed request cleanup method
+
+Replace `r.OnFinish(fn)` with [`r.AfterResponse(fn)`](context.md#running-work-after-the-response) for quick cleanup that runs after the HTTP response is flushed. Use [`laravel.OnFinish`](context.md#finish-callbacks) or `laravel.OnFinishFor` when you need a context-aware finish callback that runs before the response is sent or across commands, jobs, and scheduled tasks.
+
 <a name="unreleased-behavioral-changes"></a>
 ### Behavioral changes and optional cleanups
 

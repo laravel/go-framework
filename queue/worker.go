@@ -358,6 +358,8 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 	}
 	ctx, _, cancel := q.runContext(ctx, p, pl, options)
 	defer cancel()
+	ctx, finish := scope.WithFinish(ctx)
+	defer finish.Close(ctx)
 	job, decodeErr := q.decode(ctx, d, p.Data)
 	if decodeErr != nil {
 		return
@@ -424,6 +426,8 @@ func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) 
 	}
 	ctx, a, cancel := q.runContext(ctx, p, pl, options)
 	defer cancel()
+	ctx, finish := scope.WithFinish(ctx)
+	defer finish.Close(ctx)
 	job, err := q.decode(ctx, d, p.Data)
 	if err != nil {
 		return q.unrestorable(ctx, options, err), nil
@@ -591,6 +595,8 @@ func (q *Queue) emit(ctx context.Context, event any) {
 	if q.shared.cfg.Events == nil {
 		return
 	}
+	ctx, finish := scope.WithFinish(ctx)
+	defer finish.Close(ctx)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			q.shared.logger.ErrorContext(ctx, newPanicError(recovered).Error())

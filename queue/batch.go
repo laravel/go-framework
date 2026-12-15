@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 )
 
@@ -341,6 +342,8 @@ func (q *Queue) callback(ctx context.Context, callback encoded, method string, b
 	if err != nil {
 		return err
 	}
+	ctx, finish := scope.WithFinish(ctx)
+	defer finish.Close(ctx)
 	switch method {
 	case "Then":
 		return d.then.call(value, ctx, batch)
