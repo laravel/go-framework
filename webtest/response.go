@@ -700,7 +700,13 @@ func (res *Response) validationErrors(bag string) map[string][]string {
 }
 
 func (res *Response) isRedirect() bool {
-	return res.Status >= 300 && res.Status < 400
+	switch res.Status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return res.Header.Get("Location") != ""
+	}
+
+	return false
 }
 
 // AssertHeader fails the test unless header key equals value, and returns res

@@ -537,6 +537,21 @@ func shop(t testing.TB) *laraveltest.Client {
 	})
 }
 
+func TestRedirectAssertionsRequireARedirectStatusAndLocation(t *testing.T) {
+	missingLocation := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusFound)
+	})
+	notModified := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/profile")
+		w.WriteHeader(http.StatusNotModified)
+	})
+
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, missingLocation).From("/profile").Get("/profile").AssertRedirectBack()
+		webtest.New(t, notModified).Get("/profile").AssertNotModified().AssertRedirect("/profile")
+	}, "want a redirect back to /profile", "want a redirect to /profile")
+}
+
 func TestAssertRedirectBackComparesWithThePageTheRequestCameFrom(t *testing.T) {
 	client := shop(t).WithoutRedirects()
 
