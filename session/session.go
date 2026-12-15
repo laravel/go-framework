@@ -7,9 +7,9 @@
 //	r.Session().Put("locale", "fr")
 //	locale, _ := r.Session().Value[string]("locale")
 //
-// Session payloads are encoded as JSON, so values read back with [Session.Get]
-// have their JSON types (numbers as float64, structs as maps). Use
-// [Session.Value] to decode a value back into a concrete Go type.
+// Session payloads are encoded as JSON. [Session.Get] returns structs as
+// maps and numbers as float64, except for large integers kept as int64 or
+// uint64. Use [Session.Value] to read a value as a concrete Go type.
 //
 // Built-in [Store] implementations include [MemoryStore], [FileStore], and
 // [DatabaseStore].
@@ -20,11 +20,13 @@ import (
 	"crypto/rand"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/validation"
 )
 
@@ -38,6 +40,21 @@ const (
 // lenient replaces text that isn't UTF-8, which any client can send, rather
 // than failing to encode it.
 var lenient = jsontext.AllowInvalidUTF8(true)
+
+// Keep large integers exact when copying a value into the session and
+// when reading it back on the next request.
+var jsonNumbers = json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
+	if dec.PeekKind() != '0' {
+		return errors.ErrUnsupported
+	}
+	raw, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	*value, err = scalar.ParseJSONNumber(string(raw))
+
+	return err
+}))
 
 // Session holds one visitor's session data, flash values, and CSRF token. Keys
 // support dot notation, so "cart.items" addresses the "items" key inside a
@@ -77,7 +94,7 @@ func New(id string, encoded []byte) *Session {
 	}
 
 	s := &Session{id: id}
-	if json.Unmarshal(encoded, &s.payload) != nil {
+	if json.Unmarshal(encoded, &s.payload, jsonNumbers) != nil {
 		s.payload = payload{}
 	}
 	if s.payload.Data == nil {
@@ -184,7 +201,7 @@ func decodeValue[T any](value any) (T, bool) {
 	// The session holds only JSON values, so encoding one can't fail.
 	encoded, _ := json.Marshal(value)
 	var typed T
-	if err := json.Unmarshal(encoded, &typed); err != nil {
+	if err := json.Unmarshal(encoded, &typed, jsonNumbers); err != nil {
 		return zero, false
 	}
 
@@ -232,7 +249,7 @@ func jsonCopy(value any) any {
 	}
 
 	var decoded any
-	json.Unmarshal(encoded, &decoded)
+	json.Unmarshal(encoded, &decoded, jsonNumbers)
 
 	return decoded
 }

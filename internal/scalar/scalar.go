@@ -111,6 +111,23 @@ func ParseBool(value any) (bool, bool) {
 	return false, false
 }
 
+// ParseJSONNumber decodes a JSON number as an int64 or uint64 when float64 would
+// lose its precision past 2^53, and as a float64 otherwise.
+func ParseJSONNumber(text string) (any, error) {
+	if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
+		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+			return integer, nil
+		}
+		if text[0] != '-' {
+			if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+				return unsigned, nil
+			}
+		}
+	}
+
+	return strconv.ParseFloat(text, 64)
+}
+
 // ParseFloat parses s as a finite decimal or scientific-notation float64,
 // rejecting Go-only syntax such as underscores ("1_000") and hexadecimal
 // floats ("0x1p10"), as well as NaN and Infinity.

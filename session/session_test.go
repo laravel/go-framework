@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,27 @@ func TestValueConvertsStoredJSONTypes(t *testing.T) {
 	}
 	if _, ok := s.Value[string]("missing"); ok {
 		t.Error("Value of a missing key should report false")
+	}
+}
+
+func TestSessionPreservesLargeIntegersAcrossRequests(t *testing.T) {
+	const id int64 = 1<<53 + 1
+	s := session.New("", nil)
+	s.Put("cart", map[string]any{"id": id, "quantity": 2, "price": 3.25})
+	s.Flash("order_id", uint64(math.MaxUint64))
+
+	if got, ok := s.Value[int64]("cart.id"); !ok || got != id {
+		t.Errorf("Value after Put = %d, %t, want %d, true", got, ok, id)
+	}
+
+	s.AgeFlash()
+	next := session.New(s.ID(), s.Encode())
+	want := map[string]any{"id": id, "quantity": float64(2), "price": 3.25}
+	if diff := cmp.Diff(want, next.Get("cart")); diff != "" {
+		t.Errorf("cart after reload (-want +got):\n%s", diff)
+	}
+	if got, ok := next.Pull[uint64]("order_id"); !ok || got != math.MaxUint64 {
+		t.Errorf("Pull after reload = %d, %t, want %d, true", got, ok, uint64(math.MaxUint64))
 	}
 }
 

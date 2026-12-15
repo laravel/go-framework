@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.laravel.com/internal/scalar"
 )
 
 // readBody reads the body by its content type. A body of any other type,
@@ -284,7 +286,7 @@ func (in *input) jsonNumbers() json.Options {
 			return err
 		}
 		text := string(raw)
-		*value, err = parseNumber(text)
+		*value, err = scalar.ParseJSONNumber(text)
 		if _, isFloat := (*value).(float64); isFloat && err == nil {
 			if path := dec.StackPointer(); path != "" {
 				if in.numberText == nil {
@@ -296,23 +298,6 @@ func (in *input) jsonNumbers() json.Options {
 
 		return err
 	}))
-}
-
-// parseNumber decodes a JSON number as an int64 or uint64 when float64 would
-// lose its precision past 2^53, and as a float64 otherwise.
-func parseNumber(text string) (any, error) {
-	if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
-		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-			return integer, nil
-		}
-		if text[0] != '-' {
-			if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
-				return unsigned, nil
-			}
-		}
-	}
-
-	return strconv.ParseFloat(text, 64)
 }
 
 // transformJSON runs transforms on each scalar value in raw, keyed by its dot
@@ -432,7 +417,7 @@ func jsonScalar(tok jsontext.Token, rawToken []byte) (any, bool) {
 			number, err := tok.Float()
 			return number, err == nil
 		}
-		number, err := parseNumber(string(rawToken))
+		number, err := scalar.ParseJSONNumber(string(rawToken))
 		return number, err == nil
 	}
 
