@@ -238,6 +238,21 @@ func (driver) Code(err error) string {
 	return ""
 }
 
+func (d driver) CommitRejected(err error) bool {
+	if errors.Is(err, pgx.ErrTxCommitRollback) {
+		return true
+	}
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok {
+		return false
+	}
+	if pgErr.Code == "40003" || d.Failure(err) == db.LostConnection {
+		return false
+	}
+
+	return true
+}
+
 func (driver) Failure(err error) db.Failure {
 	var code string
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {

@@ -191,6 +191,20 @@ func (driver) Code(err error) string {
 	return ""
 }
 
+func (driver) CommitRejected(err error) bool {
+	mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err)
+	if !ok {
+		return false
+	}
+
+	switch mysqlErr.Number {
+	case 1020, 1205, 1206, 1213:
+		return true
+	default:
+		return false
+	}
+}
+
 func (driver) Failure(err error) db.Failure {
 	// The driver returns the network's error only when it dials.
 	if _, ok := errors.AsType[*net.OpError](err); ok {

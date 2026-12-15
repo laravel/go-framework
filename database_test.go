@@ -614,3 +614,61 @@ func TestConfigDatabasePasswordWiresThroughApp(t *testing.T) {
 		t.Errorf("named provider received %+v, want %+v", gotNamed, wantNamed)
 	}
 }
+
+func TestObserveTransactionWithBackgroundWork(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "app.sqlite")
+	app, err := laravel.New(laravel.Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	ctx := app.Context(t.Context())
+	if _, err := db.Exec(ctx, "create table outcomes (order_id integer primary key, label text not null)"); err != nil {
+		t.Fatal(err)
+	}
+
+	track := func(ctx context.Context, orderID int) {
+		observer, ok := db.ObserveTransaction(ctx)
+		if !ok {
+			t.Error("ObserveTransaction = false inside transaction")
+			return
+		}
+		laravel.Background(db.Outside(ctx), func(ctx context.Context) error {
+			outcome, err := observer.Wait(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = db.Exec(ctx, "insert into outcomes (order_id, label) values (?, ?)", orderID, outcome.String())
+			return err
+		})
+	}
+
+	if err := db.Transaction(ctx, func(ctx context.Context) error {
+		track(ctx, 1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rollbackErr := errors.New("abort")
+	if err := db.Transaction(ctx, func(ctx context.Context) error {
+		track(ctx, 2)
+		return rollbackErr
+	}); !errors.Is(err, rollbackErr) {
+		t.Fatalf("Transaction returned %v, want %v", err, rollbackErr)
+	}
+
+	if err := app.WaitBackground(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	labels, err := db.Select[string](ctx, "select label from outcomes order by order_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"committed", "rolled back"}, labels); diff != "" {
+		t.Errorf("recorded outcomes (-want +got):\n%s", diff)
+	}
+}
