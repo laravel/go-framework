@@ -328,3 +328,165 @@ func TestConfirmToProceedGuardsDestructiveCommandsInProduction(t *testing.T) {
 		AssertOutputContains("Purged.").
 		AssertErrorOutputMissing("production")
 }
+
+type banUser struct {
+	failOnce bool
+}
+
+func (*banUser) Name() string        { return "users:ban" }
+func (*banUser) Description() string { return "Ban a user" }
+
+func (b *banUser) Run(ctx context.Context, c *console.Console) error {
+	directory := []console.Item[int64]{
+		{Value: 1, Label: "Taylor Otwell", Hint: "taylor@laravel.com"},
+		{Value: 2, Label: "Jess Archer", Hint: "jess@laravel.com"},
+		{Value: 3, Label: "Taylor Swift", Hint: "swift@example.com"},
+	}
+	search := func(_ context.Context, query string) ([]console.Item[int64], error) {
+		if query == "fail" {
+			return nil, errors.New("search service unavailable")
+		}
+		var matches []console.Item[int64]
+		for _, item := range directory {
+			if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
+				matches = append(matches, item)
+			}
+		}
+
+		return matches, nil
+	}
+	validate := console.Validate(func(id int64) error {
+		if id == 1 {
+			return errors.New("That user is protected.")
+		}
+
+		return nil
+	})
+
+	id, err := c.Search(ctx, "Which user?", search, validate)
+	if err != nil {
+		if !b.failOnce {
+			return err
+		}
+		c.Warn("Retrying search.")
+		id, err = c.Search(ctx, "Which user?", search, validate)
+		if err != nil {
+			return err
+		}
+	}
+
+	confirmed, err := c.Confirm(ctx, "Ban this user?", false)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		c.Warn("Cancelled.")
+		return console.Exit(3)
+	}
+	c.Linef("Banned user %d", id)
+
+	return nil
+}
+
+func TestAnswerSearchScriptsSearchPrompts(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&banUser{}}})
+
+	// Pick by label.
+	client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Swift"),
+		laraveltest.Answer("Ban this user?", "yes"),
+	).
+		AssertSuccessful().
+		AssertOutputContains("Banned user 3")
+
+	// Pick by 1-based position in the filtered results.
+	client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "jess", "1"),
+		laraveltest.Answer("Ban this user?", "yes"),
+	).
+		AssertSuccessful().
+		AssertOutputContains("Banned user 2")
+
+	// Answer not among results for the query.
+	notFound := client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "jess", "Taylor Swift"),
+	)
+	if notFound.Code == 0 || notFound.Err == nil || !strings.Contains(notFound.Err.Error(), `isn't among the results for "jess"`) {
+		t.Errorf("notFound = (%d, %v), want error naming query", notFound.Code, notFound.Err)
+	}
+
+	// Validate rejects the chosen value.
+	rejected := client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Otwell"),
+	)
+	if rejected.Code == 0 || rejected.Err == nil || !strings.Contains(rejected.Err.Error(), "That user is protected.") {
+		t.Errorf("rejected = (%d, %v), want validation error", rejected.Code, rejected.Err)
+	}
+
+	// Failed search returns its error to the command without failing scripted assertions.
+	client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "fail", "Taylor Swift"),
+	).
+		AssertFailed().
+		AssertErrorOutputContains("search service unavailable")
+
+	// Command can catch a failed search and retry with a second scripted search.
+	retrying := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&banUser{failOnce: true}}})
+	retrying.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "fail", "Taylor Swift"),
+		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Swift"),
+		laraveltest.Answer("Ban this user?", "yes"),
+	).
+		AssertSuccessful().
+		AssertErrorOutputContains("Retrying search.").
+		AssertOutputContains("Banned user 3")
+}
+
+func TestAnswerSearchMismatchesFailTheTest(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		cmd     string
+		answers []laraveltest.CommandOption
+		want    string
+	}{
+		{
+			"Answer used for a search prompt",
+			"users:ban",
+			[]laraveltest.CommandOption{laraveltest.Answer("Which user?", "Taylor Swift")},
+			`the command asked a search prompt "Which user?"; answer it with AnswerSearch instead of Answer`,
+		},
+		{
+			"AnswerSearch used for a non-search prompt",
+			"user:create",
+			[]laraveltest.CommandOption{laraveltest.AnswerSearch("What is the user's name?", "tay", "Taylor")},
+			`the command asked "What is the user's name?", which isn't a search prompt; answer it with Answer instead of AnswerSearch`,
+		},
+		{
+			"wrong question for search prompt",
+			"users:ban",
+			[]laraveltest.CommandOption{laraveltest.AnswerSearch("Which team?", "tay", "Taylor Swift")},
+			`the command asked "Which user?", but the test's next answer is to "Which team?"`,
+		},
+		{
+			"unused AnswerSearch",
+			"users:ban",
+			[]laraveltest.CommandOption{
+				laraveltest.AnswerSearch("Which user?", "tay", "Taylor Swift"),
+				laraveltest.Answer("Ban this user?", "no"),
+				laraveltest.AnswerSearch("Extra?", "q", "a"),
+			},
+			`the command didn't ask "Extra?"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failing := &recorder{TB: t}
+			client := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&banUser{}, &createUser{}}})
+
+			client.Command(test.cmd, test.answers...)
+
+			if !strings.Contains(strings.Join(failing.failures, "\n"), test.want) {
+				t.Errorf("the test recorded %q, want a failure containing %q", failing.failures, test.want)
+			}
+		})
+	}
+}

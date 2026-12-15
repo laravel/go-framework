@@ -18,6 +18,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Added
 
+* [`c.Search`](docs/console.md#searching) prompts users to search for and pick an option whose results load dynamically as they type, with `console.Placeholder`, `console.Hint`, `console.Validate`, and `laraveltest.AnswerSearch` for testing.
 * [`laravel.OnFinish` and `laravel.OnFinishFor`](docs/context.md#finish-callbacks) let handlers, commands, queued jobs, scheduled tasks, ticks, background tasks, and packages run cleanup or flush buffered changes when a unit of work finishes.
 * [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login. Set `social.Options.Client` and pass the options to `social.RedirectWith` and `social.UserWith`.
 * [S3 disks](docs/filesystem.md#s3-timeouts) now support `ConnectTimeout` to limit how long opening a connection takes and `Timeout` to limit each request.
