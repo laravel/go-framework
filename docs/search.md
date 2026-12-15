@@ -79,7 +79,7 @@ Laravel reads your search settings from environment variables. The defaults work
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `SEARCH_ENGINE` | `database` | Selects the search engine: `database`, `meilisearch`, `typesense`, `turbopuffer`, or `discard`. |
+| `SEARCH_ENGINE` | `database` | Selects `database`, `meilisearch`, `typesense`, `turbopuffer`, `discard`, or a [custom engine](#custom-engines) registered by your application or a package. |
 | `SEARCH_QUEUE` | `false` | Runs index syncs from a [queued job](#queueing-syncs) instead of during the request. |
 | `SEARCH_PREFIX` | No prefix | Prepends text (`staging_`, for example) to every index name and sync lock key so applications that share a search service or cache don't collide. |
 
@@ -806,7 +806,9 @@ For a model that defines [`SearchEmbeddingDimensions`](#embedding-your-models), 
 <a name="custom-engines"></a>
 ## Custom engines
 
-If you want to use a search service that Laravel doesn't ship with, such as Algolia, implement `search.Engine`. An engine stores documents and answers searches with matching keys. Laravel converts each query into a `search.Request`, validates filters and sorts against your tags, and loads the models for the keys the engine returns, so an engine never sees a model or a database query:
+If a package provides an engine for your search service, [install the package](packages.md#installing-a-package) and set `SEARCH_ENGINE` to the name it registers. For example, to use the community-maintained [OpenSearch driver](https://github.com/icansemiz/laravel-go-opensearch), add `opensearch.New()` to `Packages` in `bootstrap/app.go` and set `SEARCH_ENGINE=opensearch` in your `.env` file.
+
+To build your own engine, implement `search.Engine`. An engine stores documents and answers searches with matching keys. Laravel converts each query into a `search.Request`, validates filters and sorts against your tags, and loads the models for the keys the engine returns, so an engine never sees a model or a database query:
 
 ```go
 type Engine interface {
