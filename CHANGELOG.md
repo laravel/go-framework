@@ -75,6 +75,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 * Scoped many-to-many writes (`model.Detach`, `model.DetachFrom`, and `model.UpdateJoinRow`) read matching keys from the write connection to avoid stale replicas.
 * Model writes convert numbers and strings for pointer fields and treat typed nil pointers as nil. [#568](https://github.com/laravel/go-framework/pull/568)
 * Updating a JSON path in a `NULL` column starts with an empty object. PostgreSQL comparisons against numbers and booleans now treat JSON `null` as SQL `NULL`. [a544b78](https://github.com/laravel/go-framework/commit/a544b78e3e85015ae9fe86e0e3b328765a97f4ac), [0d85cdb](https://github.com/laravel/go-framework/commit/0d85cdb687d47dd4cb1aa134fecfe0132671a627)
+* On PostgreSQL, `CursorPaginate` can seek past rows with the same first sort value using a composite index when all columns sort in the same direction.
 * `Count` works on queries with `Having` and no explicit `Select`. [#518](https://github.com/laravel/go-framework/pull/518)
 * `db.InTransaction` no longer counts ended transactions or the transaction that `RefreshDatabase` uses to isolate a test. [b8c32fd](https://github.com/laravel/go-framework/commit/b8c32fdda8a7bcb80f16455e2a28aeb91460c5c4)
 * Selecting the default database connection by name reuses its pool. PostgreSQL and MySQL pool checks now count time spent in hibernation when deciding whether to reuse a connection. [#578](https://github.com/laravel/go-framework/pull/578), [#582](https://github.com/laravel/go-framework/pull/582)
