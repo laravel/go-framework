@@ -378,6 +378,20 @@ func TestTwoActionTypesWithOneNameStopTheApplication(t *testing.T) {
 	}
 }
 
+type uniqueAction struct{}
+
+func (uniqueAction) JobOptions() queue.Options { return queue.Options{Unique: true} }
+
+func (uniqueAction) Handle(context.Context, *slack.Interaction) error { return nil }
+
+func TestUniqueSlackActionsStopTheApplication(t *testing.T) {
+	_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), SlackActions: []slack.Action{uniqueAction{}}})
+
+	if err == nil || !strings.Contains(err.Error(), "can't be unique") {
+		t.Errorf("New returned %v, want an error rejecting unique Slack actions", err)
+	}
+}
+
 type renamed struct{}
 
 func (renamed) ActionName() string { return "tests.priority" }

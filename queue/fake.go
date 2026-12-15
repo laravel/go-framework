@@ -2,7 +2,11 @@ package queue
 
 import (
 	"cmp"
+	"context"
+	"sync"
 	"time"
+
+	"go.laravel.com/internal/scope"
 )
 
 // Recorder intercepts dispatched jobs and batches in tests instead of pushing
@@ -18,11 +22,35 @@ type Recorder interface {
 	RecordBatch(batch Batched)
 }
 
+// activeFake pairs an installed [Recorder] with its own unique-job lock table,
+// so faked unique jobs suppress duplicates without touching the application's
+// cache store.
+type activeFake struct {
+	recorder Recorder
+	mu       sync.Mutex
+	unique   map[string]time.Time
+}
+
+func (f *activeFake) suppressUnique(now time.Time, job string, u *uniqueLock) bool {
+	if u == nil {
+		return false
+	}
+	key := u.key(job)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if until, ok := f.unique[key]; ok && now.Before(until) {
+		return true
+	}
+	f.unique[key] = now.Add(u.ttl())
+
+	return false
+}
+
 // Fake installs r to record matching jobs and all batches instead of pushing
 // them to a driver. It returns false and makes no change if a fake is already
 // installed. Tests typically install a fake through queuetest.New.
 func (q *Queue) Fake(r Recorder) bool {
-	return q.shared.fake.Set(r)
+	return q.shared.fake.Set(&activeFake{recorder: r, unique: map[string]time.Time{}})
 }
 
 // Pushed describes a dispatched job captured by a [Recorder].
@@ -65,17 +93,20 @@ type Batched struct {
 
 // recorded hands the job to the fake, and reports whether the fake took
 // it.
-func (q *Queue) recorded(out routed, delay time.Duration) bool {
-	fake, ok := q.shared.fake.Get()
-	if !ok || !fake.Records(out.value) {
+func (q *Queue) recorded(ctx context.Context, out routed, delay time.Duration) bool {
+	active, ok := q.shared.fake.Get()
+	if !ok || !active.recorder.Records(out.value) {
 		return false
 	}
 	p := out.p
+	if active.suppressUnique(scope.Now(ctx), p.Job, p.Unique) {
+		return true
+	}
 	job, err := q.readBack(p.Job, p.Data, out.value)
 	if err != nil {
 		panic(err)
 	}
-	fake.Record(Pushed{
+	active.recorder.Record(Pushed{
 		ID:         p.ID,
 		Job:        job,
 		Connection: out.connection,

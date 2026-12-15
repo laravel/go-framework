@@ -18,6 +18,7 @@
     - [Database transactions](#jobs-and-database-transactions)
     - [Synchronous dispatching](#synchronous-dispatching)
     - [Dispatching jobs in bulk](#dispatching-jobs-in-bulk)
+    - [Unique jobs](#unique-jobs)
     - [Debounced jobs](#debounced-jobs)
 - [Retries and timeouts](#job-options)
     - [Limiting errors](#limiting-errors)
@@ -522,6 +523,59 @@ if _, err := queue.OnQueue("notifications").Bulk(r, notify); err != nil {
 
 `Bulk` returns the jobs' IDs in order. If pushing fails partway through, earlier jobs may already be queued. When you need to track a group of jobs together or run callbacks once they complete, use a [job batch](#job-batches) instead.
 
+<a name="unique-jobs"></a>
+### Unique jobs
+
+Sometimes you want to ensure that only one instance of a job is on the queue at any given time. Set `Unique: true` in `JobOptions` to prevent duplicate dispatches while an existing instance is waiting or running:
+
+```go
+type UpdateSearchIndex struct{}
+
+func (UpdateSearchIndex) JobOptions() queue.Options {
+	return queue.Options{Unique: true}
+}
+
+func (UpdateSearchIndex) Handle(ctx context.Context) error {
+	// Update the search index...
+
+	return nil
+}
+```
+
+While `UpdateSearchIndex` is queued or running, Laravel silently ignores additional dispatches across all connections and queues. The lock is released automatically once the job finishes or fails permanently.
+
+> [!WARNING]
+> Unique jobs rely on [atomic cache locks](cache.md#atomic-locks), so all dispatchers and workers must share the same default cache store (like `database` or `redis`).
+
+<a name="unique-id-and-lock-duration"></a>
+#### Unique ID and lock duration
+
+By default, uniqueness applies to the job type as a whole. If you want to allow concurrent jobs for different records (for example, updating search indexes for different products at the same time), define a `UniqueID() string` method. You may also set `UniqueFor` instead of `Unique` to cap how long the lock is held:
+
+```go
+type UpdateSearchIndex struct {
+	ProductID int64
+}
+
+func (UpdateSearchIndex) JobOptions() queue.Options {
+	return queue.Options{UniqueFor: time.Hour}
+}
+
+func (j UpdateSearchIndex) UniqueID() string {
+	return strconv.FormatInt(j.ProductID, 10)
+}
+
+func (j UpdateSearchIndex) Handle(ctx context.Context) error {
+	// Update the product's search index...
+
+	return nil
+}
+```
+
+With `UniqueFor: time.Hour`, Laravel ignores duplicate dispatches for the same product until the job finishes, fails permanently, or an hour passes (including delays and retries). Setting a lock duration also prevents a lost or cleared job from holding the lock indefinitely.
+
+Jobs dispatched inside a [chain](#job-chains) release their lock before the next job in the chain is dispatched; if the next job's lock is already held, the remainder of the chain is skipped. Jobs in [batches](#job-batches) and direct `DispatchSync` calls bypass uniqueness. If you want to keep the *latest* dispatch rather than the first, use a [debounced job](#debounced-jobs) instead.
+
 <a name="debounced-jobs"></a>
 ### Debounced jobs
 
@@ -583,6 +637,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `Timeout` | Maximum duration for a single attempt | 60 seconds |
 | `RetryFor` | Time window after dispatch during which the job may be retried, replacing `Tries` | No limit |
 | `MaxErrors` | Maximum failed attempts before [stopping retries](#limiting-errors) | Governed by `Tries` |
+| `Unique`, `UniqueFor` | Ignore duplicate dispatches of [unique jobs](#unique-jobs) | Accept duplicates |
 | `DebounceFor`, `MaxWait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
 | `FailWhenMissingModels` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
 
@@ -1289,6 +1344,8 @@ laravel queue:retry 01a1cd68-56b9-7d71-b378-e1ee2d238aa1
 laravel queue:retry all
 ```
 
+When you retry a [unique job](#unique-jobs), Laravel takes a fresh lock. If another dispatch holds the lock, `queue:retry` leaves the failed job in place so you can retry it later.
+
 To delete a single failed job, pass its ID to `queue:forget`. To clear the entire table, run `queue:flush`, or pass `--hours=48` to delete only jobs that failed more than 48 hours ago. You may [schedule](scheduling.md) `queue:flush` to keep the table manageable:
 
 ```shell
@@ -1622,7 +1679,7 @@ func TestUploadingAPodcastQueuesItForProcessing(t *testing.T) {
 
 The match function receives a `queuetest.Job`, which holds the job in `Job` along with its `ID`, `Connection`, `Queue`, and `Delay`. `Connection` reflects the connection requested at dispatch, and `Delay` is a `time.Duration`, so you may compare it directly (`job.Delay == 10*time.Minute`). You may also assert with `AssertNotPushed[T]()`, which takes the same optional match function, and `AssertNothingPushed()`, and `Pushed[T]()` returns the recorded jobs of a type.
 
-The fake respects database transactions and records jobs only after commit. It also stores and reads back each job as the queue would, so a job the queue can't store fails your test immediately.
+The fake respects database transactions and records jobs only after commit. It also tracks [unique jobs](#unique-jobs) without taking locks in your application's cache, and stores and reads back each job as the queue would, so a job the queue can't store fails your test immediately.
 
 To fake only specific job types, or fake everything except certain jobs, pass `queuetest.Only` or `queuetest.Except` with a value of each type. Unfaked jobs dispatch normally:
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.3.0...0.x)
 
+### Unique jobs
+
+Set `Unique: true` in `JobOptions` to [ignore duplicate dispatches](docs/queues.md#unique-jobs) while a job is waiting or running. Add a `UniqueID() string` method to keep one job per record, or set `UniqueFor: time.Hour` to limit how long the lock lasts.
+
 ### Relationship queries
 
 You can now [filter an eager load](docs/model-relationships.md#constraining-eager-loads) and decide whether to keep users who have no matching posts. In these examples, `published` is a callback that limits the query to published posts. [#663](https://github.com/laravel/go-framework/pull/663)

@@ -232,6 +232,7 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 			if !kept {
 				w.q.recordFailed(ctx, FailedJob{ID: p.ID, Connection: pl.connection, Queue: pl.queue, Payload: job.Payload(), Error: res.err.Error(), FailedAt: scope.Now(ctx)})
 			}
+			w.q.releaseUniqueBestEffort(ctx, p)
 			w.q.failForGood(spanCtx, p, pl, options, res.err)
 		}
 		if counted != nil {
@@ -240,7 +241,10 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 
 		return Failed, nil
 	}
-	_, err := job.Delete(ctx)
+	held, err := job.Delete(ctx)
+	if err == nil && held {
+		w.q.releaseUniqueBestEffort(ctx, p)
+	}
 	if counted != nil {
 		counted.forget(ctx)
 	}
@@ -386,19 +390,27 @@ func (q *Queue) runContext(ctx context.Context, p *payload, pl place, options Op
 // attempt runs one attempt of the job: its middleware and Handle, then the
 // rest of its chain and its batch's bookkeeping.
 func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Options) result {
+	res, a := q.runAttempt(ctx, p, pl, options)
+
+	return q.finishAttempt(ctx, p, res, a)
+}
+
+func (q *Queue) runAttempt(ctx context.Context, p *payload, pl place, options Options) (result, *Attempt) {
 	cancelled := false
 	if p.Batch != "" && q.shared.cfg.Batches != nil {
 		var err error
 		if cancelled, err = q.shared.cfg.Batches.cancelled(ctx, p.Batch); err != nil {
-			return failure(err, true)
+			return failure(err, true), nil
 		}
 	}
-	res := result{kind: ranSkipped}
-	var a *Attempt
-	if !cancelled {
-		res, a = q.run(ctx, p, pl, options)
+	if cancelled {
+		return result{kind: ranSkipped}, nil
 	}
 
+	return q.run(ctx, p, pl, options)
+}
+
+func (q *Queue) finishAttempt(ctx context.Context, p *payload, res result, a *Attempt) result {
 	var err error
 	switch res.kind {
 	case ranSkipped, ranDebounced, ranMissingModels:
@@ -498,6 +510,14 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 	added, cancel := a.added, a.cancel
 	a.mu.Unlock()
 	if p.Batch == "" {
+		if len(rest.Jobs) == 0 {
+			return nil
+		}
+		// The next link may need the same lock. If the cache is down, retry rather than lose the chain.
+		if err := q.releaseUnique(ctx, p); err != nil {
+			return err
+		}
+
 		return q.dispatchChain(ctx, rest, "", 0)
 	}
 
@@ -569,22 +589,43 @@ func (q *Queue) recordMember(ctx context.Context, p *payload, to memberStatus, r
 }
 
 // runOnce runs a job on the sync connection: one attempt, then its Failed
-// method when it fails. It returns the job's error.
-func (q *Queue) runOnce(ctx context.Context, job routed) error {
+// method when it fails. It returns whether the job ran (false only when
+// another dispatch holds its unique lock) and any error.
+func (q *Queue) runOnce(ctx context.Context, job routed) (bool, error) {
 	p := job.p
 	ctx = p.entry(ctx)
 	pl := place{connection: job.connection, queue: job.queue, number: 1}
 	ctx, span := startSpan(ctx, p, pl, "sync")
 	var res result
 	defer func() { endSpan(span, res) }()
-	res = q.attempt(ctx, p, pl, job.options)
+
+	var a *Attempt
+	if p.Unique != nil {
+		acquired, release, err := q.acquireUnique(ctx, p)
+		if err != nil {
+			res = failure(err, false)
+			return false, err
+		}
+		if !acquired {
+			return false, nil
+		}
+		p.Unique = nil
+		func() {
+			defer release()
+			res, a = q.runAttempt(ctx, p, pl, job.options)
+		}()
+	} else {
+		res, a = q.runAttempt(ctx, p, pl, job.options)
+	}
+
+	res = q.finishAttempt(ctx, p, res, a)
 	if res.kind != ranFailed {
-		return nil
+		return true, nil
 	}
 	q.failChainAndBatch(ctx, p, res.err)
 	q.runFailed(ctx, p, pl, job.options, res.err)
 
-	return res.err
+	return true, res.err
 }
 
 func info(p *payload, pl place) JobInfo {
