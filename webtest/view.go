@@ -34,7 +34,7 @@ func (res *Response) AssertViewHas(path string, want any) *Response {
 	if !ok {
 		return res
 	}
-	if diff := cmp.Diff(normalize(res.t, want), normalize(res.t, got)); diff != "" {
+	if diff := cmp.Diff(normalize(res.t, want, exactIntegers), normalize(res.t, got, exactIntegers)); diff != "" {
 		res.fail("the view's data at %q differs (-want +got):\n%s", path, diff)
 	}
 

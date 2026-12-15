@@ -545,9 +545,10 @@ func shop(t testing.TB) *laraveltest.Client {
 			route.Get("/", func(*web.Request) *web.Response { return web.Text("home") })
 			route.Get("/greeting", func(*web.Request) *web.Response {
 				return web.View("greeting", struct {
+					ID    int64
 					Name  string
 					Posts []string
-				}{"Taylor", []string{"Hello", "Again"}})
+				}{9007199254740993, "Taylor", []string{"Hello", "Again"}})
 			})
 			route.Post("/checkout", func(r *web.Request) *web.Response {
 				r.Report(fmt.Errorf("charging the card: %w", &ProviderError{Code: "rate_limited", Err: errRateLimited}))
@@ -649,6 +650,7 @@ func TestTheAuthAssertionsReadTheSessionsUser(t *testing.T) {
 func TestTheViewAssertionsReadTheViewsData(t *testing.T) {
 	shop(t).Get("/greeting").
 		AssertViewIs("greeting").
+		AssertViewHas("ID", 9007199254740993).
 		AssertViewHas("Name", "Taylor").
 		AssertViewHas("Posts.1", "Again").
 		AssertViewWhere("Posts", func(posts []string) bool { return len(posts) == 2 }).
@@ -660,6 +662,7 @@ func TestTheViewAssertionsReadTheViewsData(t *testing.T) {
 		client := shop(t)
 		client.Get("/greeting").
 			AssertViewIs("welcome").
+			AssertViewHas("ID", 9007199254740992).
 			AssertViewHas("Name", "Abigail").
 			AssertViewWhere("Name", func(n int) bool { return true }).
 			AssertViewPresent("Email").
@@ -667,6 +670,7 @@ func TestTheViewAssertionsReadTheViewsData(t *testing.T) {
 		client.Get("/").AssertViewIs("greeting")
 	},
 		`rendered the view "greeting", want "welcome"`,
+		`the view's data at "ID" differs`,
 		`the view's data at "Name" differs`,
 		`the view's data at "Name" is a string, not a int`,
 		`the view's data has nothing at "Email"`,
