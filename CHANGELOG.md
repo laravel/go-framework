@@ -18,6 +18,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Added
 
+* [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login. Set `social.Options.Client` and pass the options to `social.RedirectWith` and `social.UserWith`.
 * [S3 disks](docs/filesystem.md#s3-timeouts) now support `ConnectTimeout` to limit how long opening a connection takes and `Timeout` to limit each request.
 * [`event.HasListeners[events.OrderPlaced](ctx)`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need.
 * [Batch tests](docs/queues.md#testing-batches) can assert directly on batched jobs, including jobs inside chains within a batch, with `AssertBatchedJob`, `AssertBatchedJobTimes`, and `BatchedJobs`.

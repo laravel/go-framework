@@ -11,10 +11,7 @@ import (
 	"go.laravel.com/internal/socialdrivers"
 )
 
-// A driver returns how provider logs users in, or a notConfigured error. It
-// is one of Laravel's, or the flow method of an [OAuth2] provider the
-// application adds.
-type driver func(ctx context.Context, provider Provider) (*flow, error)
+type driver func(ctx context.Context, provider Provider, client *config.OAuthClient) (*flow, error)
 
 type flow struct {
 	client       config.OAuthClient
@@ -79,13 +76,16 @@ type OAuth2 struct {
 	User func(ctx context.Context, token Token) (*Profile, error)
 }
 
-func (o OAuth2) flow(ctx context.Context, provider Provider) (*flow, error) {
-	if o.ClientID == "" {
+func (o OAuth2) flow(ctx context.Context, provider Provider, client *config.OAuthClient) (*flow, error) {
+	if client == nil {
+		client = &config.OAuthClient{ClientID: o.ClientID, ClientSecret: o.ClientSecret, RedirectURI: o.RedirectURI}
+	}
+	if client.ClientID == "" {
 		return nil, &notConfigured{fmt.Sprintf("set the ClientID of the %s social provider to log in with it", provider)}
 	}
 
 	return &flow{
-		client:       config.OAuthClient{ClientID: o.ClientID, ClientSecret: o.ClientSecret, RedirectURI: o.RedirectURI},
+		client:       *client,
 		authorizeURL: o.AuthorizeURL,
 		tokenURL:     o.TokenURL,
 		scopes:       o.Scopes,

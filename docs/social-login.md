@@ -12,6 +12,7 @@
     - [Linking existing accounts](#linking-existing-accounts)
     - [When the user cancels](#when-the-user-cancels)
     - [Access scopes and optional parameters](#access-scopes-and-optional-parameters)
+    - [Dynamic client credentials](#dynamic-client-credentials)
 - [Retrieving user details](#retrieving-user-details)
     - [Restricting logins to your organization](#restricting-logins-to-your-organization)
 - [Adding providers](#adding-providers)
@@ -360,6 +361,30 @@ return social.RedirectWith(r, social.Google, social.Options{
 
 Don't put `state`, `scope`, or `redirect_uri` in `Params`. Social login sets them itself, and `RedirectWith` panics on them. Use `Scopes` to ask for scopes.
 
+<a name="dynamic-client-credentials"></a>
+### Dynamic client credentials
+
+By default, Laravel reads each provider's OAuth credentials from your `.env` file. If each team in your application stores its own OAuth client in the database, you may load the credentials at runtime. Pass the team's `config.OAuthClient` to both `social.RedirectWith` and `social.UserWith`:
+
+```go
+options := social.Options{Client: &config.OAuthClient{
+	ClientID:     team.GoogleClientID,
+	ClientSecret: team.GoogleClientSecret,
+	RedirectURI:  fmt.Sprintf("/auth/google/callback?team=%d", team.ID),
+}}
+
+// Redirect...
+return social.RedirectWith(r, social.Google, options)
+
+// Callback...
+profile, err := social.UserWith(r, social.Google, options)
+if err != nil {
+	return web.Fail(err)
+}
+```
+
+When you supply `Client`, you may leave the provider's client ID, secret, and redirect URI unset in `.env`. Register each callback URL with your OAuth provider, including the query string.
+
 <a name="retrieving-user-details"></a>
 ## Retrieving user details
 
@@ -467,7 +492,7 @@ GITLAB_CLIENT_SECRET=
 
 `social.UserInfo` reads standard OpenID Connect user info endpoints, which providers like GitLab, Okta, Keycloak, and Auth0 support. It maps `sub` to `ID`, `preferred_username` to `Nickname`, `picture` to `Avatar`, and `name`, `email`, and `email_verified` to their matching fields on `social.Profile`. Every field the endpoint returns is also available in `Raw` (GitLab's `groups`, for example). Include `"openid"` in `Scopes` so the provider returns standard OpenID Connect claims.
 
-If a provider's `ClientID` is empty, its routes return a `404` response. To request additional scopes for a single login, pass them to [`social.RedirectWith`](#access-scopes-and-optional-parameters).
+If a provider's `ClientID` is empty, its routes return a `404` response unless you supply [dynamic client credentials](#dynamic-client-credentials). To request additional scopes for a single login, pass them to [`social.RedirectWith`](#access-scopes-and-optional-parameters).
 
 If you're distributing a provider in a [package](packages.md), register it inside the package's `Register` method with `app.SocialProvider("gitlab", provider)`. Providers registered in your application's `Register` function take precedence over both package providers and Laravel's built-in `google`, `github`, and `microsoft` providers.
 

@@ -22,8 +22,8 @@ var builtins = map[Provider]driver{Google: googleFlow, GitHub: gitHubFlow, Micro
 
 var openIDScopes = []string{"openid", "email", "profile"}
 
-func googleFlow(ctx context.Context, provider Provider) (*flow, error) {
-	client := config.From(ctx).Social.Google
+func googleFlow(ctx context.Context, provider Provider, client *config.OAuthClient) (*flow, error) {
+	client = cmp.Or(client, config.From(ctx).Social.Google)
 	if client == nil {
 		return nil, unconfigured(provider)
 	}
@@ -39,9 +39,9 @@ func googleFlow(ctx context.Context, provider Provider) (*flow, error) {
 	}, nil
 }
 
-func gitHubFlow(ctx context.Context, provider Provider) (*flow, error) {
+func gitHubFlow(ctx context.Context, provider Provider, client *config.OAuthClient) (*flow, error) {
 	cfg := config.From(ctx)
-	client := cfg.Social.GitHub
+	client = cmp.Or(client, cfg.Social.GitHub)
 	if client == nil {
 		return nil, unconfigured(provider)
 	}
@@ -63,9 +63,9 @@ func gitHubFlow(ctx context.Context, provider Provider) (*flow, error) {
 	}, nil
 }
 
-func microsoftFlow(ctx context.Context, provider Provider) (*flow, error) {
+func microsoftFlow(ctx context.Context, provider Provider, client *config.OAuthClient) (*flow, error) {
 	social := config.From(ctx).Social
-	client := social.Microsoft
+	client = cmp.Or(client, social.Microsoft)
 	if client == nil {
 		return nil, unconfigured(provider)
 	}

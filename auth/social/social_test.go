@@ -156,6 +156,75 @@ func TestGoogleLoginsReturnTheIDTokensProfile(t *testing.T) {
 	client.Get("/auth/google/callback?" + res.Request.URL.RawQuery).AssertForbidden().AssertSee("The login has expired. Please try again.")
 }
 
+func TestLoginWithDynamicClientCredentials(t *testing.T) {
+	provider := &fakeProvider{claims: map[string]any{
+		"iss": "https://accounts.google.com", "aud": "team-client", "sub": "google-123",
+	}}
+	cfg := laraveltest.Config()
+	cfg.Social.Google = &config.OAuthClient{ClientID: "default-client", ClientSecret: "default-secret"}
+	options := func(name string) social.Options {
+		return social.Options{Client: &config.OAuthClient{
+			ClientID: "team-client", ClientSecret: "team-secret", RedirectURI: "/sso/" + name + "/callback?team=42",
+		}}
+	}
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg,
+		SocialProviders: map[social.Provider]social.OAuth2{
+			"gitlab": {
+				AuthorizeURL: "https://gitlab.example.com/oauth/authorize",
+				TokenURL:     "https://gitlab.example.com/oauth/token",
+				User: func(ctx context.Context, token social.Token) (*social.Profile, error) {
+					return &social.Profile{ID: "gitlab-123"}, nil
+				},
+			},
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
+			routes(route, cfg)
+			route.Get("/sso/{provider}/redirect", func(r *web.Request) *web.Response {
+				name := r.PathValue("provider")
+				return social.RedirectWith(r, social.Provider(name), options(name))
+			})
+			route.Get("/sso/{provider}/callback", func(r *web.Request) *web.Response {
+				name := r.PathValue("provider")
+				profile, err := social.UserWith(r, social.Provider(name), options(name))
+				if err != nil {
+					return web.Fail(err)
+				}
+
+				return web.JSON(profile)
+			})
+		}},
+	}).WithContext(func(ctx context.Context) context.Context {
+		return social.WithTransport(ctx, provider)
+	})
+
+	for _, name := range []string{"google", "gitlab"} {
+		location := client.Get("/sso/" + name + "/redirect").AssertStatus(http.StatusFound).Header.Get("Location")
+		authorize, _ := url.Parse(location)
+		query := authorize.Query()
+		callback := "/sso/" + name + "/callback?team=42"
+		if query.Get("client_id") != "team-client" || query.Get("redirect_uri") != "http://example.com"+callback || strings.Contains(location, "team-secret") {
+			t.Fatalf("the authorization URL is %s", location)
+		}
+		provider.challenge = query.Get("code_challenge")
+		profile := profileOf(t, client.Get(callback+"&state="+query.Get("state")+"&code=the-code"))
+		if profile.ID != name+"-123" {
+			t.Errorf("the profile is %+v", profile)
+		}
+		form := provider.exchanged
+		if form.Get("client_id") != "team-client" || form.Get("client_secret") != "team-secret" || form.Get("redirect_uri") != "http://example.com"+callback {
+			t.Errorf("the token exchange sent %v", form)
+		}
+	}
+
+	client.Get("/auth/gitlab/redirect").AssertNotFound()
+	location := client.Get("/auth/google/redirect").AssertStatus(http.StatusFound).Header.Get("Location")
+	authorize, _ := url.Parse(location)
+	if authorize.Query().Get("client_id") != "default-client" {
+		t.Errorf("the default authorization URL is %s", location)
+	}
+}
+
 func TestCallbacksThatDontMatchTheLoginFail(t *testing.T) {
 	claims := map[string]any{"iss": "https://accounts.google.com", "aud": "google-client", "sub": "google-123"}
 	tests := []struct {
