@@ -474,6 +474,54 @@ func TestFlexibleServesAStaleValueWhileOneCallerRefreshesIt(t *testing.T) {
 	})
 }
 
+func TestFlexibleRespectsChangesMadeDuringARefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		c := cache.New(cache.NewMemoryStore(), "app_")
+		initial := func(context.Context) (int, error) { return 1, nil }
+		release := make(chan struct{})
+		for _, key := range []string{"forgotten", "replaced", "refilled"} {
+			if _, err := c.Flexible(ctx, key, 0, time.Hour, initial); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.Flexible(ctx, key, 0, time.Hour, func(context.Context) (int, error) {
+				<-release
+				return 2, nil
+			})
+			if err != nil || got != 1 {
+				t.Fatalf("expected the stale value 1, got %d (%v)", got, err)
+			}
+		}
+		synctest.Wait()
+
+		if err := c.Forget(ctx, "forgotten"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Put(ctx, "replaced", 3, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		// Refill with the same bytes but a later creation time.
+		time.Sleep(time.Second)
+		if err := c.Forget(ctx, "refilled"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Flexible(ctx, "refilled", time.Minute, time.Hour, initial); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		synctest.Wait()
+
+		if found, err := c.Has(ctx, "forgotten"); err != nil || found {
+			t.Errorf("the refresh restored a forgotten value (%v)", err)
+		}
+		for key, want := range map[string]int{"replaced": 3, "refilled": 1} {
+			if got, _, err := c.Get[int](ctx, key); err != nil || got != want {
+				t.Errorf("the refresh left %s at %d, want %d (%v)", key, got, want, err)
+			}
+		}
+	})
+}
+
 func TestFlexibleRefreshesOutsideTheCallersTransaction(t *testing.T) {
 	conn, err := db.Open(db.Config{URL: "sqlite:database.sqlite", BasePath: t.TempDir()}, sqlite.Driver)
 	if err != nil {
