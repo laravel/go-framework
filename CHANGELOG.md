@@ -65,6 +65,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Fixed
 
+* A [`cache.Flexible`](docs/cache.md#retrieving-items) background refresh no longer puts back a value that was forgotten or replaced while it ran. [#705](https://github.com/laravel/go-framework/pull/705)
 * Laravel Cloud managed queues (`cloud`) sign SQS requests with the platform's role credentials instead of picking up the application's `AWS_*` environment variables or shared profiles.
 * Closed several request and WebSocket memory amplification paths: `Precognition-Validate-Only` matches wildcard patterns without compiling a regex; form, query, and multipart parsing enforce nested container limits and avoid quadratic path allocations in input transforms; multipart uploads cap per-part header size, count field names against `Limits.Body`, and limit empty file-input parts; `r.JSON` and `r.JSONInto` charge JSON container overhead against `Limits.Body`; validation sorts collection keys without allocating per-comparison errors and caps `:unexpected` in `AllowedKeys`; validation redirects bound flashed `_old_input` (and oversized cookie sessions skip encrypting and emitting `Set-Cookie` in production); and Reverb discards untrusted `channel_data` on public channels and defers parsing until authorization succeeds.
 * Laravel skips `Exists` and `Unique` checks inside a list or object that fails validation. List limits still apply when Precognition selects only the items.

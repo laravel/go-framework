@@ -17,6 +17,7 @@ package cache
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -298,11 +299,6 @@ func (c *Cache) CompareAndSwap(ctx context.Context, key string, old, value any, 
 			return false, err
 		}
 	}
-
-	return c.compareAndSwap(ctx, key, oldRaw, value, ttl)
-}
-
-func (c *Cache) compareAndSwap(ctx context.Context, key string, oldRaw []byte, value any, ttl time.Duration) (bool, error) {
 	raw, err := encode(key, value)
 	if err != nil {
 		return false, err
@@ -385,7 +381,7 @@ func (c *Cache) IncrementOrAdd(ctx context.Context, key string, by int64, ttl ti
 // Concurrent callers that miss at the same time each run fn. Coordinate them
 // with [Cache.Lock] if the work must run only once.
 func (c *Cache) Remember[T any](ctx context.Context, key string, ttl time.Duration, fn func(ctx context.Context) (T, error)) (T, error) {
-	if value, raw, err := c.decoded[T](ctx, key); err != nil || raw != nil {
+	if value, ok, err := c.decoded[T](ctx, key); err != nil || ok {
 		return value, err
 	}
 
@@ -416,11 +412,11 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 	}
 
 	if found {
-		value, raw, err := c.decoded[T](ctx, key)
+		value, ok, err := c.decoded[T](ctx, key)
 		if err != nil {
 			return value, err
 		}
-		if raw != nil {
+		if ok {
 			if scope.Now(ctx).Before(time.UnixMilli(created).Add(fresh)) {
 				return value, nil
 			}
@@ -428,7 +424,7 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 			// The refresh reads past the memo, which may still remember
 			// the creation time another caller's refresh replaced.
 			startRefresh(ctx, func(ctx context.Context) {
-				c.root.refreshFlexible(ctx, key, created, raw, stale, fn)
+				c.root.refreshFlexible(ctx, key, created, stale, fn)
 			})
 
 			return value, nil
@@ -440,7 +436,7 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 		return value, err
 	}
 
-	return value, c.putFlexible(ctx, key, nil, value, stale)
+	return value, c.putFlexible(ctx, key, value, stale)
 }
 
 // Forget deletes key from the cache.
@@ -498,7 +494,7 @@ func startRefresh(ctx context.Context, work func(ctx context.Context)) {
 
 // refreshFlexible replaces a stale value, unless another caller is
 // replacing it or already has.
-func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created int64, old []byte, stale time.Duration, fn func(ctx context.Context) (T, error)) {
+func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created int64, stale time.Duration, fn func(ctx context.Context) (T, error)) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			scope.Logger(ctx).ErrorContext(ctx, fmt.Sprintf("refreshing the cache key %s panicked: %v", key, recovered))
@@ -506,37 +502,35 @@ func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created 
 	}()
 
 	_, err := c.Lock("laravel:flexible:lock:"+key, max(stale, time.Second)).Run(ctx, func(ctx context.Context) error {
-		current, found, err := c.Get[int64](ctx, flexibleCreated(key))
-		if err != nil || !found || current != created {
+		current, _, err := c.Get[int64](ctx, flexibleCreated(key))
+		if err != nil || current != created {
+			return err
+		}
+		old, err := c.ops().Get(ctx, c.prefix+key, nil)
+		if err != nil || old == nil {
 			return err
 		}
 		value, err := fn(ctx)
-		if err != nil || stale <= 0 {
+		if err != nil {
 			return err
 		}
 
-		// Another request may have refilled the key with the same value
-		// while the refresh was running.
-		current, found, err = c.Get[int64](ctx, flexibleCreated(key))
-		if err != nil || !found || current != created {
+		// Swapping keeps a value that was forgotten or replaced while fn
+		// ran, rather than putting back what fn computed before.
+		swapped, err := c.CompareAndSwap(ctx, key, jsontext.Value(old), value, stale)
+		if err != nil || !swapped {
 			return err
 		}
 
-		return c.putFlexible(ctx, key, old, value, stale)
+		return c.Put(ctx, flexibleCreated(key), scope.Now(ctx).UnixMilli(), stale)
 	})
 	if err != nil {
 		scope.Logger(ctx).ErrorContext(telemetry.LoggingError(ctx, err), fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
 	}
 }
 
-func (c *Cache) putFlexible(ctx context.Context, key string, old []byte, value any, stale time.Duration) error {
-	if old != nil {
-		// A background refresh must not restore a forgotten value or
-		// overwrite a newer one. Compare the exact bytes we read.
-		if swapped, err := c.compareAndSwap(ctx, key, old, value, stale); err != nil || !swapped {
-			return err
-		}
-	} else if err := c.Put(ctx, key, value, stale); err != nil {
+func (c *Cache) putFlexible(ctx context.Context, key string, value any, stale time.Duration) error {
+	if err := c.Put(ctx, key, value, stale); err != nil {
 		return err
 	}
 
@@ -549,20 +543,18 @@ func flexibleCreated(key string) string {
 	return "laravel:flexible:created:" + key
 }
 
-// decoded returns the value and its stored bytes. Remember and Flexible
-// treat a value that no longer decodes as a cache miss.
-func (c *Cache) decoded[T any](ctx context.Context, key string) (T, []byte, error) {
+// decoded returns the key's value as a T, and reports false when the key
+// has no value or its value doesn't decode as a T, which [Cache.Remember]
+// and [Cache.Flexible] treat as missing.
+func (c *Cache) decoded[T any](ctx context.Context, key string) (T, bool, error) {
 	raw, err := c.read(ctx, key, nil)
 	if err != nil || raw == nil {
 		var zero T
-		return zero, nil, err
+		return zero, false, err
 	}
 	value, err := decode[T](key, raw)
-	if err != nil {
-		return value, nil, nil
-	}
 
-	return value, raw, nil
+	return value, err == nil, nil
 }
 
 func decode[T any](key string, raw []byte) (T, error) {
