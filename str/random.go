@@ -101,12 +101,6 @@ func ULID() string {
 	return string(id[:])
 }
 
-func putMilliseconds(b []byte) {
-	var ms [8]byte
-	binary.BigEndian.PutUint64(ms[:], uint64(time.Now().UnixMilli()))
-	copy(b, ms[2:])
-}
-
 // below returns a random number from 0 to n-1, each as likely as the others.
 func below(n int) int {
 	bound := uint64(n)
