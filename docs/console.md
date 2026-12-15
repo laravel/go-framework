@@ -12,6 +12,7 @@
 - [Prompting for input](#prompting-for-input)
     - [Validating answers](#validating-answers)
     - [Menus](#menus)
+    - [Searching](#searching)
     - [Suggestions and multiline answers](#suggestions-and-multiline-answers)
     - [Running unattended](#running-unattended)
 - [Showing progress](#showing-progress)
@@ -534,6 +535,47 @@ env, err := c.Select(ctx, "Which environment?", []console.Item[Environment]{
 
 `c.MultiSelect` does the same for several choices and returns their values. Defaults and validation functions take the items' values (like `Staging`) rather than their labels.
 
+<a name="searching"></a>
+### Searching
+
+A searchable menu filters choices that are already in memory, so picking one user from thousands would mean loading every user first. Use `c.Search` to query the options as the person types instead. Laravel calls your function with the current query, starting with an empty string when the prompt opens, and lists the `console.Item` results it returns. Like `c.Select`, `c.Search` returns the chosen item's `Value`:
+
+```go
+userID, err := c.Search(ctx, "Which user?", func(ctx context.Context, query string) ([]console.Item[int64], error) {
+	users, err := model.Query[models.User]().
+		WhereContains("name", query).
+		Limit(10).
+		Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]console.Item[int64], len(users))
+	for i, user := range users {
+		items[i] = console.Item[int64]{Value: user.ID, Label: user.Name, Hint: user.Email}
+	}
+
+	return items, nil
+}, console.Placeholder("Search by name..."))
+```
+
+Laravel waits for each search to finish before redrawing the prompt, so limit the result count and keep the query fast. If your search function returns an error, `c.Search` closes the prompt and returns that error. You may also pass `console.Hint` and `console.Validate` to guide the user or check the selected value before accepting it:
+
+```go
+userID, err := c.Search(ctx, "Which user?", findUsers,
+	console.Hint("Search by name or email."),
+	console.Validate(func(id int64) error {
+		if id == 1 {
+			return errors.New("That user is protected.")
+		}
+
+		return nil
+	}),
+)
+```
+
+Search prompts don't accept `console.Default`, so they fail when the command [runs unattended](#running-unattended). Accept the value as a flag or positional argument as well, and prompt only when it's omitted.
+
 <a name="suggestions-and-multiline-answers"></a>
 ### Suggestions and multiline answers
 
@@ -909,7 +951,16 @@ client.Command("user:create",
 ).AssertSuccessful()
 ```
 
-Answer a `MultiChoice` with the choices separated by commas (like `"admin, editor"`), a `Select` or `MultiSelect` with the items' labels (like `"Staging"`), and a multiline prompt with the lines joined by `\n`. The test fails when the command asks a question that the next answer isn't for, or never asks a question that you answered. Without any answers, each prompt takes its default, as with `-n`.
+Answer a `MultiChoice` with the choices separated by commas (like `"admin, editor"`), a `Select` or `MultiSelect` with the items' labels (like `"Staging"`), and a multiline prompt with the lines joined by `\n`. For `c.Search` prompts, pass `laraveltest.AnswerSearch` with the query to run and the label or 1-based position of the result to pick:
+
+```go
+client.Command("users:ban",
+	laraveltest.AnswerSearch("Which user?", "tay", "Taylor Otwell"),
+	laraveltest.Answer("Ban this user?", "yes"),
+).AssertSuccessful()
+```
+
+The test fails when the command asks a question that the next answer isn't for, or never asks a question that you answered. Without any answers, each prompt takes its default, as with `-n`.
 
 To test signal traps, send a simulated signal with `laraveltest.Signal`:
 

@@ -26,6 +26,9 @@ type item struct{ label, hint string }
 type picker struct {
 	items             []item
 	multi, searchable bool
+	// query, when non-nil, reloads items from the search text on each edit
+	// instead of filtering a fixed slice.
+	query func(string) ([]item, error)
 	// accept returns the message to show when the choices picked aren't
 	// accepted.
 	accept func(indexes []int) error
@@ -51,35 +54,55 @@ func (c *Console) menu(ctx context.Context, file *os.File, p *prompt, items []it
 	m.filter()
 	m.at = max(at, 0)
 
+	return c.runMenu(ctx, file, p, m)
+}
+
+// searchMenu shows a searchable menu whose items come from query as the user
+// types, starting from initial, and returns the index of the picked item in
+// the most recent query's results.
+func (c *Console) searchMenu(ctx context.Context, file *os.File, p *prompt, initial []item, query func(string) ([]item, error), accept func(indexes []int) error) (int, error) {
+	m := &picker{searchable: true, query: query, accept: accept}
+	m.setResults(initial)
+
+	indexes, err := c.runMenu(ctx, file, p, m)
+	if err != nil {
+		return 0, err
+	}
+
+	return indexes[0], nil
+}
+
+func (c *Console) runMenu(ctx context.Context, file *os.File, p *prompt, m *picker) ([]int, error) {
 	var indexes []int
 	err := c.raw(ctx, file, func() { c.drawMenu(m, p) }, func(answer string, cancelled bool) { c.finish(m.rows, p.question, answer, cancelled) },
-		func(key string) (string, bool) {
+		func(key string) (string, bool, error) {
 			var done bool
-			if indexes, done = m.press(key); !done {
-				return "", false
+			var err error
+			if indexes, done, err = m.press(key); err != nil || !done {
+				return "", false, err
 			}
 			names := make([]string, len(indexes))
 			for i, index := range indexes {
-				names[i] = items[index].label
+				names[i] = m.items[index].label
 			}
 
-			return strings.Join(names, ", "), true
+			return strings.Join(names, ", "), true, nil
 		})
 
 	return indexes, err
 }
 
 // press handles one key, and reports the choices picked once they're
-// accepted.
-func (m *picker) press(key string) ([]int, bool) {
+// accepted, or an error when a dynamic search query fails.
+func (m *picker) press(key string) ([]int, bool, error) {
 	switch key {
-	case "\x1b[A":
+	case "\x1b[A", "\x1bOA":
 		m.move(-1)
-	case "\x1b[B", "\t":
+	case "\x1b[B", "\x1bOB", "\t":
 		m.move(1)
 	case " ":
 		if !m.multi {
-			m.typed(key)
+			return nil, false, m.typed(key)
 		} else if len(m.visible) > 0 {
 			m.picked[m.visible[m.at]] = !m.picked[m.visible[m.at]]
 			m.invalid = ""
@@ -94,44 +117,89 @@ func (m *picker) press(key string) ([]int, bool) {
 				}
 			}
 		case len(m.visible) == 0:
-			return nil, false
+			if m.query != nil {
+				m.invalid = "No results."
+			}
+			return nil, false, nil
 		default:
 			indexes = []int{m.visible[m.at]}
 		}
 		if err := m.accept(indexes); err != nil {
 			m.invalid = err.Error()
-			return nil, false
+			return nil, false, nil
 		}
 
-		return indexes, true
+		return indexes, true, nil
 	case "\x7f", "\b":
 		if m.searchable && len(m.search) > 0 {
 			m.search = m.search[:len(m.search)-1]
-			m.filter()
+			return nil, false, m.update()
 		}
 	case "\x15":
-		m.search = m.search[:0]
-		m.filter()
+		if m.searchable && len(m.search) > 0 {
+			m.search = m.search[:0]
+			return nil, false, m.update()
+		}
+	case "\x17":
+		if m.searchable && len(m.search) > 0 {
+			end := len(m.search)
+			for end > 0 && unicode.IsSpace(m.search[end-1]) {
+				end--
+			}
+			for end > 0 && !unicode.IsSpace(m.search[end-1]) {
+				end--
+			}
+			m.search = m.search[:end]
+			return nil, false, m.update()
+		}
 	default:
-		m.typed(key)
+		return nil, false, m.typed(key)
 	}
 
-	return nil, false
+	return nil, false, nil
 }
 
 // typed handles printable keys: they filter a searchable menu, and k and j
 // move through another.
-func (m *picker) typed(key string) {
+func (m *picker) typed(key string) error {
 	switch {
 	case m.searchable:
 		if r := []rune(key); len(r) > 0 && unicode.IsPrint(r[0]) {
 			m.search = append(m.search, r...)
-			m.filter()
+			return m.update()
 		}
 	case key == "k":
 		m.move(-1)
 	case key == "j":
 		m.move(1)
+	}
+
+	return nil
+}
+
+// update refreshes the visible choices after m.search changes.
+func (m *picker) update() error {
+	m.invalid = ""
+	if m.query != nil {
+		items, err := m.query(string(m.search))
+		if err != nil {
+			return err
+		}
+		m.setResults(items)
+
+		return nil
+	}
+	m.filter()
+
+	return nil
+}
+
+// setResults replaces m.items with the results of a dynamic search query.
+func (m *picker) setResults(items []item) {
+	m.items = items
+	m.visible, m.at = m.visible[:0], 0
+	for i := range items {
+		m.visible = append(m.visible, i)
 	}
 }
 
@@ -179,8 +247,12 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 	if m.invalid != "" {
 		lines = append(lines, "  "+terminal.Warning.Paint("▲", colors)+" "+m.invalid)
 	}
-	if len(m.visible) == 0 {
-		lines = append(lines, muted("  No matches."))
+	if len(m.visible) == 0 && m.invalid == "" {
+		empty := "  No matches."
+		if m.query != nil {
+			empty = "  No results."
+		}
+		lines = append(lines, muted(empty))
 	}
 
 	first := max(0, m.at-maxMenuRows+1)

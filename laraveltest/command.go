@@ -28,13 +28,42 @@ type CommandOption func(run *commandRun)
 //	).AssertSuccessful()
 //
 // When no Answer options are provided, every prompt uses its default value.
+// For [console.Console.Search] prompts, use [AnswerSearch].
 func Answer(question, answer string) CommandOption {
 	return func(run *commandRun) {
-		run.answers = append(run.answers, scripted{question, answer})
+		run.answers = append(run.answers, scripted{question: question, answer: answer})
 	}
 }
 
-type scripted struct{ question, answer string }
+// AnswerSearch scripts a response to an interactive [console.Console.Search]
+// prompt. The prompt runs its search function with query and picks the item
+// matching answer by its label or 1-based position in the returned results:
+//
+//	client.Command("users:ban",
+//		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Otwell"),
+//		laraveltest.Answer("Ban this user?", "yes"),
+//	).AssertSuccessful()
+//
+// If the search function itself returns an error, the prompt returns that
+// error to the command without failing the scripted answer assertion, so tests
+// can verify error handling and recovery.
+func AnswerSearch(question, query, answer string) CommandOption {
+	return func(run *commandRun) {
+		run.answers = append(run.answers, scripted{
+			question: question,
+			query:    query,
+			answer:   answer,
+			search:   true,
+		})
+	}
+}
+
+type scripted struct {
+	question string
+	query    string
+	answer   string
+	search   bool
+}
 
 // Signal delivers sig to the command through [console.Console.Signals] for
 // commands that trap signals. The command receives the signal as soon as it
@@ -74,9 +103,40 @@ func (r *commandRun) Answer(question string) (string, error) {
 
 		return "", fmt.Errorf("the prompt `%s` isn't the one the test answers next", question)
 	}
+	if next.search {
+		r.t.Errorf("the command asked %q, which isn't a search prompt; answer it with Answer instead of AnswerSearch", question)
+
+		return "", fmt.Errorf("the prompt `%s` isn't a search prompt", question)
+	}
 	r.answers = r.answers[1:]
 
 	return next.answer, nil
+}
+
+// AnswerSearch returns the next scripted search query and answer for a
+// [console.Console.Search] prompt.
+func (r *commandRun) AnswerSearch(question string) (string, string, error) {
+	r.t.Helper()
+
+	if len(r.answers) == 0 {
+		r.t.Errorf("the command asked %q, which the test doesn't answer", question)
+
+		return "", "", fmt.Errorf("the prompt `%s` has no answer in the test", question)
+	}
+	next := r.answers[0]
+	if next.question != question {
+		r.t.Errorf("the command asked %q, but the test's next answer is to %q", question, next.question)
+
+		return "", "", fmt.Errorf("the prompt `%s` isn't the one the test answers next", question)
+	}
+	if !next.search {
+		r.t.Errorf("the command asked a search prompt %q; answer it with AnswerSearch instead of Answer", question)
+
+		return "", "", fmt.Errorf("the prompt `%s` is a search prompt", question)
+	}
+	r.answers = r.answers[1:]
+
+	return next.query, next.answer, nil
 }
 
 // Read reads nothing. The console asks Answer for each answer instead, so

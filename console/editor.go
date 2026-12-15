@@ -42,21 +42,21 @@ func (c *Console) edit(ctx context.Context, file *os.File, p *prompt) (string, e
 
 	var value string
 	err := c.raw(ctx, file, func() { c.drawEditor(e, p) }, func(answer string, cancelled bool) { c.finish(e.rows, p.question, answer, cancelled) },
-		func(key string) (string, bool) {
+		func(key string) (string, bool, error) {
 			var done bool
 			value, done = e.press(key, p)
 
-			return value, done
+			return value, done, nil
 		})
 
 	return value, err
 }
 
 // raw puts the terminal in raw mode and hands each key pressed to press
-// until it reports an answer, drawing the prompt first and again after
-// each read. finish replaces the prompt with the answer, or with none when
-// ctx ends or Ctrl+C cancels it.
-func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish func(answer string, cancelled bool), press func(key string) (answer string, done bool)) error {
+// until it reports an answer or an error, drawing the prompt first and again
+// after each read. finish replaces the prompt with the answer, or with none
+// when ctx ends, Ctrl+C cancels it, or press fails.
+func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish func(answer string, cancelled bool), press func(key string) (answer string, done bool, err error)) error {
 	c.spaceAfterPrompt()
 
 	fd := int(file.Fd())
@@ -85,7 +85,12 @@ func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish fu
 				finish("", true)
 				return interrupted
 			}
-			if answer, done := press(key); done {
+			answer, done, err := press(key)
+			if err != nil {
+				finish("", true)
+				return err
+			}
+			if done {
 				finish(answer, false)
 				return nil
 			}
@@ -160,6 +165,8 @@ func splitKeys(read string) []string {
 			if n < 3 {
 				n = len(read)
 			}
+		case r == '\x1b' && len(read) >= 3 && read[1] == 'O':
+			n = 3
 		case r < 0x20 || r == 0x7f:
 			n = 1
 		default:
