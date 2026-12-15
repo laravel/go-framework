@@ -554,6 +554,46 @@ func TestLoginThrottleIgnoresAccents(t *testing.T) {
 	client.Get("/whoami").AssertSee("guest")
 }
 
+func TestSigningInToAnotherAccountLeavesALoginsCountAlone(t *testing.T) {
+	// Each of these logins belongs to its own account, yet differs from
+	// taylor@laravel.com only in case or in a character str.ASCII drops.
+	for _, other := range []string{"TAYLOR@laravel.com", "taylor一@laravel.com"} {
+		t.Run(other, func(t *testing.T) {
+			app := options()
+			base := app.Routes.Web
+			app.Routes.Web = func(route *routing.Router, cfg *config.Config) {
+				base(route, cfg)
+				route.Post("/throttled-login", func(r *web.Request) *web.Response {
+					form, err := r.Validate[login]()
+					if err != nil {
+						return web.Fail(err)
+					}
+					if err := auth.AttemptThrottled(r, form.Email, form.Password, form.Remember, rate.PerMinute(2)); err != nil {
+						return web.Fail(err)
+					}
+
+					return web.Redirect("/dashboard")
+				})
+			}
+			client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+			client.Freeze()
+			createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+			createUser(t, client, "Mallory", other, "mallory")
+			guess := url.Values{"email": {"taylor@laravel.com"}, "password": {"wrong"}}
+
+			client.Post("/throttled-login", guess).
+				AssertInvalidMessage("email", "These credentials do not match our records.")
+			client.Post("/throttled-login", url.Values{"email": {other}, "password": {"mallory"}}).
+				AssertRedirect("/dashboard")
+			client.Post("/logout", nil).AssertRedirect("/")
+			client.Post("/throttled-login", guess).
+				AssertInvalidMessage("email", "These credentials do not match our records.")
+			client.Post("/throttled-login", guess).
+				AssertInvalidMessage("email", "Too many login attempts. Please try again in 30 seconds.")
+		})
+	}
+}
+
 func TestAUserWhoFailsToLoadFailsTheRequestRatherThanBecomingAGuest(t *testing.T) {
 	client, _ := newClient(t)
 	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")

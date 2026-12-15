@@ -308,6 +308,11 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 	if err != nil {
 		return nil, false, err
 	}
+
+	return a.check(ctx, user, password)
+}
+
+func (a accounts[U]) check(ctx context.Context, user *U, password string) (*U, bool, error) {
 	hashed := ""
 	if user != nil {
 		hashed = (*user).AuthPassword()
@@ -485,9 +490,15 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
 	}
-	var key string
+	var (
+		user *U
+		key  string
+	)
 	if throttle != nil {
-		key = "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + throttle.ip
+		var err error
+		if user, key, err = g.throttleKey(ctx, login, throttle.ip); err != nil {
+			return err
+		}
 		if _, err := rate.Attempt(ctx, key, throttle.limit); err != nil {
 			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 				hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})
@@ -499,7 +510,13 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	}
 
 	hooks.DispatchReported(ctx, AttemptingLogin{Login: login, Remember: remember})
-	user, valid, err := g.accounts.validate(ctx, login, password)
+	if throttle == nil {
+		var err error
+		if user, err = g.accounts.users.FindForLogin(ctx, login); err != nil {
+			return err
+		}
+	}
+	user, valid, err := g.accounts.check(ctx, user, password)
 	if err != nil {
 		return err
 	}
@@ -519,6 +536,31 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	}
 
 	return nil
+}
+
+func (g *guard[U]) throttleKey(ctx context.Context, login, ip string) (*U, string, error) {
+	user, err := g.accounts.users.FindForLogin(ctx, login)
+	if err != nil {
+		return nil, "", err
+	}
+	counted := user
+	normalized := strings.ToLower(str.ASCII(strings.TrimSpace(login)))
+	if normalized != "" && normalized != login {
+		// Look the normalized login up even when login matched, so the
+		// number of lookups doesn't reveal whether an account exists.
+		match, err := g.accounts.users.FindForLogin(ctx, normalized)
+		if err != nil {
+			return nil, "", err
+		}
+		if counted == nil {
+			counted = match
+		}
+	}
+	if counted != nil {
+		return user, "login-user:" + (*counted).AuthIdentifier() + "|" + ip, nil
+	}
+
+	return user, "login:" + normalized + "|" + ip, nil
 }
 
 func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
