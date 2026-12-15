@@ -2439,6 +2439,34 @@ func TestPreparedStatementsInATransactionReachTheListener(t *testing.T) {
 	}
 }
 
+func TestQueryLogCarriesTheErrorOfAFailedQuery(t *testing.T) {
+	var logs strings.Builder
+	conn, err := db.Open(db.Config{
+		URL:    "sqlite::memory:",
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+
+	if _, err := db.From(ctx).ExecContext(ctx, "select 1"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "error=") {
+		t.Errorf("the logger logged %s for a successful query, want no error", logs.String())
+	}
+
+	logs.Reset()
+	if _, err := db.From(ctx).ExecContext(ctx, "select * from missing"); err == nil {
+		t.Fatal("a query on a missing table succeeded")
+	}
+	if !strings.Contains(logs.String(), "no such table") {
+		t.Errorf("the logger logged %s for a failed query, want its error", logs.String())
+	}
+}
+
 func TestCanceledQueryContextReportsTheCancellation(t *testing.T) {
 	var mu sync.Mutex
 	var executed []string
