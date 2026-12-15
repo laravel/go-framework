@@ -44,9 +44,7 @@ import (
 // application's error reporter, or logs it when ctx carries no application.
 // Transaction panics if ctx carries no database connection.
 func Transaction(ctx context.Context, fn func(ctx context.Context) error) error {
-	return connection(ctx, "db.Transaction").transaction(ctx, func(tx *DB) error {
-		return fn(tx.Context(ctx))
-	})
+	return connection(ctx, "db.Transaction").attempt(ctx, 1, fn)
 }
 
 // TransactionValue executes fn inside a database transaction on ctx's
@@ -61,18 +59,7 @@ func Transaction(ctx context.Context, fn func(ctx context.Context) error) error 
 // value of T and that error. TransactionValue panics if ctx carries no database
 // connection.
 func TransactionValue[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (T, error) {
-	var result T
-	err := connection(ctx, "db.TransactionValue").transaction(ctx, func(tx *DB) error {
-		var err error
-		result, err = fn(tx.Context(ctx))
-		return err
-	})
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-
-	return result, nil
+	return attemptValue(ctx, connection(ctx, "db.TransactionValue"), 1, fn)
 }
 
 // transaction runs fn in a transaction on d, as [Transaction] does.
@@ -139,22 +126,7 @@ func (d *DB) report(ctx context.Context, err error) {
 // transaction on a deadlock. TransactionWithAttempts panics if ctx carries no
 // database connection.
 func TransactionWithAttempts(ctx context.Context, attempts int, fn func(ctx context.Context) error) error {
-	conn := connection(ctx, "db.TransactionWithAttempts")
-	if conn.tx != nil {
-		attempts = 1
-	}
-	var err error
-	for range max(attempts, 1) {
-		err = conn.transaction(ctx, func(tx *DB) error { return fn(tx.Context(ctx)) })
-		if failure := FailureOf(err); failure != Deadlock && failure != LockTimeout {
-			return err
-		}
-		if ctx.Err() != nil {
-			return err
-		}
-	}
-
-	return err
+	return connection(ctx, "db.TransactionWithAttempts").attempt(ctx, attempts, fn)
 }
 
 // TransactionValueWithAttempts runs fn in a transaction like [TransactionValue]
@@ -163,29 +135,36 @@ func TransactionWithAttempts(ctx context.Context, attempts int, fn func(ctx cont
 // fails, it returns the zero value of T and the final error.
 // TransactionValueWithAttempts panics if ctx carries no database connection.
 func TransactionValueWithAttempts[T any](ctx context.Context, attempts int, fn func(ctx context.Context) (T, error)) (T, error) {
-	conn := connection(ctx, "db.TransactionValueWithAttempts")
-	if conn.tx != nil {
+	return attemptValue(ctx, connection(ctx, "db.TransactionValueWithAttempts"), attempts, fn)
+}
+
+// attempt runs fn in a transaction on d up to attempts times, while it
+// fails with a deadlock or lock timeout. Inside a transaction, fn runs once,
+// as a savepoint.
+func (d *DB) attempt(ctx context.Context, attempts int, fn func(ctx context.Context) error) error {
+	if d.tx != nil {
 		attempts = 1
 	}
-	var (
-		result T
-		err    error
-	)
+	var err error
 	for range max(attempts, 1) {
-		var zero T
-		result = zero
-		err = conn.transaction(ctx, func(tx *DB) error {
-			var err error
-			result, err = fn(tx.Context(ctx))
+		err = d.transaction(ctx, func(tx *DB) error { return fn(tx.Context(ctx)) })
+		if failure := FailureOf(err); failure != Deadlock && failure != LockTimeout || ctx.Err() != nil {
 			return err
-		})
-		if failure := FailureOf(err); failure != Deadlock && failure != LockTimeout {
-			break
-		}
-		if ctx.Err() != nil {
-			break
 		}
 	}
+
+	return err
+}
+
+// attemptValue runs fn as [DB.attempt] does, and returns the value of the
+// attempt that commits.
+func attemptValue[T any](ctx context.Context, conn *DB, attempts int, fn func(ctx context.Context) (T, error)) (T, error) {
+	var result T
+	err := conn.attempt(ctx, attempts, func(ctx context.Context) error {
+		var err error
+		result, err = fn(ctx)
+		return err
+	})
 	if err != nil {
 		var zero T
 		return zero, err
@@ -261,12 +240,15 @@ type transaction struct {
 	outside *DB
 	// statements holds the statements that PrepareContext prepares.
 	statements *statements
+	// guarding is set once guard's savepoint is open.
+	guarding *bool
 }
 
 // child returns the transaction or savepoint t, begun from d.
 func (d *DB) child(t transaction) *DB {
 	t.level = newLevel()
 	t.ended = new(atomic.Bool)
+	t.guarding = new(bool)
 	t.statements = new(statements)
 	t.outside = d
 	if d.tx != nil && d.tx.outside != nil {
@@ -354,7 +336,11 @@ func (d *DB) Rollback(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		_, err = d.execHeld(rollbackCtx, release, "rollback to savepoint "+d.savepoint())
+		_, err = d.execHeld(rollbackCtx, func() {}, "rollback to savepoint "+d.savepoint())
+		if err == nil {
+			_, err = d.execHeld(rollbackCtx, func() {}, "release savepoint "+d.savepoint())
+		}
+		release()
 		d.end()
 		return err
 	}
@@ -403,7 +389,12 @@ func (d *DB) guard(ctx context.Context) {
 	if !d.guarded() {
 		return
 	}
-	if _, err := d.tx.ExecContext(ctx, "savepoint laravel_statement"); err != nil {
+	if !*d.tx.guarding {
+		_, err := d.tx.ExecContext(ctx, "savepoint laravel_statement")
+		*d.tx.guarding = err == nil
+		return
+	}
+	if _, err := d.tx.ExecContext(ctx, "release savepoint laravel_statement; savepoint laravel_statement"); err != nil {
 		_, _ = d.tx.ExecContext(ctx, "rollback to savepoint laravel_statement")
 	}
 }

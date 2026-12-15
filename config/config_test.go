@@ -35,6 +35,7 @@ func TestDefault(t *testing.T) {
 			MaxFileUploads:  20,
 			MaxInputVars:    1000,
 			MaxConnections:  8192,
+			BodyTimeout:     60 * time.Second,
 		},
 		Session: config.Session{
 			Driver:   "cookie",
@@ -148,6 +149,7 @@ func TestFromEnv(t *testing.T) {
 		"SERVER_MAX_FILE_UPLOADS":      "3",
 		"SERVER_MAX_INPUT_VARS":        "50",
 		"SERVER_MAX_CONNECTIONS":       "2048",
+		"SERVER_BODY_TIMEOUT":          "45",
 		"SESSION_DRIVER":               "File",
 		"SESSION_CONNECTION":           "sessions",
 		"SESSION_TABLE":                "web_sessions",
@@ -161,6 +163,7 @@ func TestFromEnv(t *testing.T) {
 		"SESSION_SAME_SITE":            "Strict",
 		"DATABASE_URL":                 "postgres://orders@db.internal/orders",
 		"DB_MAX_CONNECTIONS":           "25",
+		"DB_STICKY":                    "false",
 		"DB_TIME_PRECISION":            "3",
 		"CACHE_STORE":                  "Database",
 		"DB_CACHE_CONNECTION":          "cache",
@@ -277,6 +280,7 @@ func TestFromEnv(t *testing.T) {
 			MaxFileUploads:  3,
 			MaxInputVars:    50,
 			MaxConnections:  2048,
+			BodyTimeout:     45 * time.Second,
 		},
 		Session: config.Session{
 			Driver:        "file",
@@ -292,7 +296,7 @@ func TestFromEnv(t *testing.T) {
 			Secure:        config.SecureNever,
 			SameSite:      http.SameSiteStrictMode,
 		},
-		Database: config.Database{URL: "postgres://orders@db.internal/orders", MaxConnections: 25, TimePrecision: time.Millisecond},
+		Database: config.Database{URL: "postgres://orders@db.internal/orders", MaxConnections: 25, Sticky: config.NeverSticky, TimePrecision: time.Millisecond},
 		Cache: config.Cache{
 			Store: "database", Connection: "cache", Prefix: "caf_orders_eu_cache_", Table: "app_cache", LockConnection: "locks", LockTable: "app_cache_locks",
 			RedisConnection: "values", RedisLockConnection: "locks", FailoverStores: []string{"redis", "database"},
@@ -440,7 +444,7 @@ func TestReverbReadsTheServerAndOneApplication(t *testing.T) {
 	}
 
 	// Without an ID there's no application, and an invalid setting keeps its
-	// default...
+	// default.
 	env = config.NewEnv(map[string]string{"REVERB_APP_KEY": "key"})
 	if apps := config.FromEnv(env).Reverb.Apps; apps != nil {
 		t.Errorf("Apps = %v, want none without REVERB_APP_ID", apps)

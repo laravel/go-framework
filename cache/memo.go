@@ -25,11 +25,6 @@ type memoized interface {
 	CacheMemos() *Memos
 }
 
-// memosOf returns the memos of the unit of work that ctx carries.
-func memosOf(ctx context.Context) *Memos {
-	return scope.Get[memoized](ctx, "cache.Memo").CacheMemos()
-}
-
 func (m *Memos) get(c *Cache, key string) ([]byte, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -84,9 +79,10 @@ func (c *Cache) read(ctx context.Context, key string, check func(key string, raw
 // remembers from the memo, and remembers the others. A [ManyStore] reads
 // several keys in one round trip.
 func (c *Cache) readMany(ctx context.Context, keys []string, check func(key string, raw []byte) error) ([][]byte, error) {
+	c = c.Resolve(ctx)
 	var memos *Memos
 	if c.memo {
-		memos = memosOf(ctx)
+		memos = scope.Get[memoized](ctx, "cache.Memo").CacheMemos()
 	}
 
 	raws := make([][]byte, len(keys))

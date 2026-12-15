@@ -47,6 +47,7 @@ import (
 	"go.laravel.com/head"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/inertiadevtools"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/socialdrivers"
 	"go.laravel.com/internal/telemetry"
@@ -189,7 +190,7 @@ type Options struct {
 	// [cache.Store]. When nil, Laravel uses the store named by CACHE_STORE.
 	Cache cache.Store
 	// CacheStores registers additional named cache stores, such as a Memcached
-	// store. CACHE_STORE, CACHE_FAILOVER_STORES, and [cache.Named] can select
+	// store. CACHE_STORE, CACHE_FAILOVER_STORES, and [cache.Use] can select
 	// them, and a store using a built-in name such as redis replaces the
 	// built-in store.
 	CacheStores map[string]cache.Store
@@ -392,6 +393,7 @@ type App struct {
 	db           *db.DB
 	connections  map[string]*db.DB
 	events       *event.Dispatcher
+	listeners    []listedListener
 	redis        *redis.Connections
 	cache        *cache.Cache
 	namedCache   func(name string) (*cache.Cache, error)
@@ -459,7 +461,7 @@ func New(options Options) (*App, error) {
 			conn = db.Unavailable(dbErr)
 		}
 	}
-	connections, connectionsErr := openConnections(cfg, logger, options.Drivers, options.QueryListener)
+	connections, connectionsErr := openConnections(cfg, conn, logger, options.Drivers, options.QueryListener)
 
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
 	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
@@ -494,10 +496,15 @@ func New(options Options) (*App, error) {
 		MaxWait:     cfg.Search.MaxWait,
 		Embedder:    options.SearchEmbedder,
 	})
-	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener()}, bind(listeners)...))
+	events := event.New(bind(listeners), event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener())
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
+	baseConn := conn
 	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	for name, other := range connections {
+		if other == baseConn {
+			connections[name] = conn
+			continue
+		}
 		connections[name] = other.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	}
 	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
@@ -579,7 +586,9 @@ func New(options Options) (*App, error) {
 	if err != nil {
 		_ = conn.Close()
 		for _, other := range connections {
-			_ = other.Close()
+			if other != conn {
+				_ = other.Close()
+			}
 		}
 		_ = redisConnections.Close()
 		if logs != nil {
@@ -591,6 +600,10 @@ func New(options Options) (*App, error) {
 	stop := make(chan struct{})
 	assets := vite.New(cmp.Or(public, "public"))
 	assets.Cache = !cfg.App.Debug
+
+	if cfg.App.Env == config.Local && cfg.Inertia.DevTools {
+		m.Global.Append(&inertiadevtools.Recorder{Hosts: cfg.Inertia.DevToolsHosts})
+	}
 
 	*app = App{
 		kernel: &web.Kernel{
@@ -613,6 +626,7 @@ func New(options Options) (*App, error) {
 		db:           conn,
 		connections:  connections,
 		events:       events,
+		listeners:    listListeners(listeners),
 		redis:        redisConnections,
 		cache:        appCache,
 		namedCache:   namedCache,
@@ -649,13 +663,14 @@ func New(options Options) (*App, error) {
 		ticks: ticks,
 	}
 	app.urls = &urls.Generator{
-		Root:         cfg.App.URL,
-		Key:          cfg.App.Key,
-		PreviousKeys: cfg.App.PreviousKeys,
-		Ignore:       cfg.App.SignedURLIgnore,
-		Lookup:       router.Lookup,
-		RouteKey:     model.RouteKey,
-		Now:          app.clock.Now,
+		Root:           cfg.App.URL,
+		Key:            cfg.App.Key,
+		PreviousKeys:   cfg.App.PreviousKeys,
+		Ignore:         cfg.App.SignedURLIgnore,
+		Lookup:         router.Lookup,
+		RouteParameter: model.RouteParameter,
+		RouteKey:       model.RouteKey,
+		Now:            app.clock.Now,
 	}
 	if err := app.startTracing(cfg, logger, options.TracerProvider); err != nil {
 		_ = app.Close()
@@ -722,7 +737,9 @@ func (a *App) Context(ctx context.Context) context.Context {
 func (a *App) Close() error {
 	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), a.redis.Close()}
 	for _, conn := range a.connections {
-		errs = append(errs, conn.Close())
+		if conn != a.db {
+			errs = append(errs, conn.Close())
+		}
 	}
 	if a.logs != nil {
 		errs = append(errs, a.logs.Close())
@@ -843,17 +860,21 @@ func openDatabase(cfg *config.Config, name string, connection config.Connection,
 		TimePrecision:  connection.TimePrecision,
 		MaxLifetime:    connection.MaxLifetime,
 		Init:           connection.Init,
+		Password:       connection.Password,
 		Name:           name,
 		Logger:         logger,
 		Listener:       listener,
 	}, drivers...)
 }
 
-// openConnections opens the named connections in config.Database.Connections.
-func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
+func openConnections(cfg *config.Config, defaultConn *db.DB, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
 	connections := map[string]*db.DB{}
 	var errs []error
 	for name, connection := range cfg.Database.Connections {
+		if cfg.Database.Default != "" && name == cfg.Database.Default && defaultConn != nil {
+			connections[name] = defaultConn
+			continue
+		}
 		if connection.URL == "" {
 			connections[name] = db.Unavailable(fmt.Errorf("laravel: the database connection %s has no URL: set it in config.Database.Connections", name))
 			continue
@@ -947,9 +968,7 @@ func useDefaultConnection(database *config.Database) error {
 	if !ok {
 		return fmt.Errorf("laravel: DB_CONNECTION is set to %q, which isn't a connection in config.Database.Connections", database.Default)
 	}
-	database.URL, database.WriteURL, database.ReadHosts, database.Sticky = connection.URL, connection.WriteURL, connection.ReadHosts, connection.Sticky
-	database.MaxConnections = connection.MaxConnections
-	database.TimePrecision, database.MaxLifetime = connection.TimePrecision, connection.MaxLifetime
+	database.Connection = connection
 
 	return nil
 }
@@ -971,7 +990,7 @@ type Middleware struct {
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
 	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
-	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust every proxy. On
+	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
 	// Laravel Cloud, Proxies defaults to "*".
 	Proxies []string
 }
@@ -1002,7 +1021,6 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 			middleware.SecurityHeaders{},
 			middleware.TrustHosts{},
 			middleware.HandleCORS{},
-			middleware.PreventRequestsDuringMaintenance{},
 			middleware.SpoofMethods{},
 			middleware.TrimStrings{},
 			middleware.ConvertEmptyStrings{},

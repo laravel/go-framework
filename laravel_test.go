@@ -83,7 +83,7 @@ func TestWebRoutesKeepASessionAndAPIRoutesDoNot(t *testing.T) {
 func TestWebRoutesRejectCrossSiteWritesAndAPIRoutesDoNot(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: routes()}).WithHeader("Sec-Fetch-Site", "cross-site")
 
-	client.Post("/name", url.Values{"name": {"Taylor"}}).AssertStatus(419)
+	client.Post("/name", url.Values{"name": {"Taylor"}}).AssertForbidden()
 	client.Post("/api/name", nil).AssertOK().AssertSee("stored")
 }
 
@@ -101,6 +101,22 @@ func TestUnmatchedAPIPathsAnswerWithJSON(t *testing.T) {
 	client.Get("/api/missing").AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
 	client.Get("/missing").AssertNotFound().AssertHeader("Content-Type", "text/html; charset=utf-8")
 	client.Get("/apiary").AssertNotFound().AssertHeader("Content-Type", "text/html; charset=utf-8")
+}
+
+func TestOnlyGetAndHeadRequestsReachFallbacks(t *testing.T) {
+	r := routes()
+	register := r.Web
+	r.Web = func(route *routing.Router, cfg *config.Config) {
+		register(route, cfg)
+		route.Fallback(text("web fallback"))
+	}
+	client := laraveltest.New(t, laravel.Options{Routes: r}).WithHeader("Sec-Fetch-Site", "cross-site")
+
+	client.Get("/missing").AssertOK().AssertSee("web fallback")
+	client.Head("/missing").AssertOK()
+	client.Post("/missing", url.Values{}).AssertNotFound().AssertHeader("Content-Type", "text/html; charset=utf-8").AssertHeaderMissing("Set-Cookie")
+	client.Post("/api/missing", nil).AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
+	client.Delete("/api").AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
 }
 
 func TestAPIRoutesMayHaveAPrefixOfTheirOwn(t *testing.T) {

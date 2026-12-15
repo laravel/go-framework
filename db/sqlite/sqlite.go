@@ -46,6 +46,9 @@ func (driver) Schemes() []string {
 // transactions don't deadlock upgrading their locks. Times are written in
 // UTC, since SQLite compares them as text.
 func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
+	if cfg.Password != nil {
+		return nil, 0, errors.New("db: SQLite connections don't log in with a password, so Config.Password isn't supported")
+	}
 	rest := strings.TrimPrefix(cfg.URL[len("sqlite:"):], "//")
 	path, query, _ := strings.Cut(rest, "?")
 
@@ -78,10 +81,12 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	cfg.Apply(pool)
 	if memory {
 		// Each connection to :memory: is a database of its own, so the pool
-		// keeps one connection open for as long as it lives.
+		// keeps one connection open for as long as it lives, whatever the
+		// config's pool settings.
 		pool.SetMaxOpenConns(1)
 		pool.SetMaxIdleConns(1)
 		pool.SetConnMaxIdleTime(0)
+		pool.SetConnMaxLifetime(0)
 	}
 
 	return pool, db.SQLite, nil
@@ -91,8 +96,8 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 func (driver) Code(error) string { return "" }
 
 func (driver) Failure(err error) db.Failure {
-	var sqliteErr *sqlite.Error
-	if !errors.As(err, &sqliteErr) {
+	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
+	if !ok {
 		return db.OtherFailure
 	}
 

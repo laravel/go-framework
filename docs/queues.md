@@ -179,7 +179,7 @@ Any queue name ending in `.fifo` is treated as an SQS FIFO queue, which processe
 
 ```go
 func Ship(r *web.Request) *web.Response {
-	order, err := model.FromRoute[models.Order](r, "order")
+	order, err := model.FromRoute[models.Order](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -800,7 +800,7 @@ Job chaining lets you specify a sequence of jobs that run one after another. For
 
 ```go
 func Publish(r *web.Request) *web.Response {
-	podcast, err := model.FromRoute[models.Podcast](r, "podcast")
+	podcast, err := model.FromRoute[models.Podcast](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -1302,6 +1302,8 @@ To delete all pending jobs from a queue (like emails queued by mistake), run `qu
 laravel queue:clear database --queue=emails
 ```
 
+Because clearing can't be undone, `queue:clear` asks for confirmation in production. Pass `--force` to skip the prompt.
+
 > [!NOTE]
 > When using [Laravel Cloud managed queues](#laravel-cloud), permanently failed jobs are tracked in the Laravel Cloud dashboard rather than your database's `failed_jobs` table. You can inspect error details and payloads, retry individual or bulk failed jobs, and delete failed records directly from the dashboard without running commands against your server.
 
@@ -1310,7 +1312,7 @@ laravel queue:clear database --queue=emails
 
 Workers dispatch [events](events.md) as they process jobs, so you may record how long jobs take or report failed jobs to a service of your own. Both `queue.JobProcessed` and `queue.JobFailed` have a `Job` field of type `queue.JobInfo` describing the job: its `ID`, `Name`, `Connection`, `Queue`, and `Attempt` number, starting at 1.
 
-`JobProcessed` fires after every attempt with `Duration` and `Outcome`, which is one of `queue.Succeeded`, `queue.Released`, `queue.Deleted`, `queue.Debounced`, `queue.MissingModels`, `queue.Retrying`, or `queue.Failed`. A job the worker deleted because [a model's row was deleted](#models-in-jobs) reports `queue.MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
+`JobProcessed` fires after every attempt with `Duration` and `Outcome`, which is one of `queue.Succeeded`, `queue.Released`, `queue.Deleted`, `queue.Debounced`, `queue.MissingModels`, `queue.Retrying`, or `queue.Failed`. For `queue.Retrying` and `queue.Failed` outcomes, and for `queue.Released` when a rate limit releases the job, `Err` is non-nil with that error. Otherwise, `Err` is `nil`. A job the worker deleted because [a model's row was deleted](#models-in-jobs) reports `queue.MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
 
 ```go
 // listeners/warn_about_slow_jobs.go
@@ -1543,8 +1545,8 @@ Add a connection that uses your driver in your options' `Register` function in `
 Register: func(app *laravel.Registrar) error {
 	app.QueueConnection("cloudflare", queue.Connection{
 		Driver: cloudflare.New(
-			app.Env().String("CLOUDFLARE_ACCOUNT_ID", ""),
-			app.Env().String("CLOUDFLARE_API_TOKEN", ""),
+			app.Env().String("CLOUDFLARE_ACCOUNT_ID"),
+			app.Env().String("CLOUDFLARE_API_TOKEN"),
 		),
 		Queue: "emails-queue-id",
 	})
@@ -1718,6 +1720,19 @@ queued.AssertBatched(func(batch queue.Batched) bool {
 ```
 
 Inside the match function, you may also inspect the batch's `Then`, `Catch`, and `Finally` callbacks and `AllowFailures`. Call `queued.AssertBatchCount(n)` to check how many batches were dispatched, or `queued.AssertNothingBatched()` to verify no batches were.
+
+When you want to assert on the jobs inside a batch without indexing into `batch.Jobs` or unwrapping chains by hand, use `AssertBatchedJob` or `AssertBatchedJobTimes`. These assertions search every dispatched batch and flatten any chains inside a batch:
+
+```go
+queued.AssertBatchedJob[jobs.ImportCsv]()
+queued.AssertBatchedJobTimes[jobs.ImportCsv](3)
+
+queued.AssertBatchedJob(func(job jobs.ImportCsv) bool {
+	return job.From == 1 && job.To == 100
+})
+```
+
+You may also call `BatchedJobs[T]()` to retrieve every batched job of a type in dispatch order.
 
 Because the fake doesn't run batch callbacks, you may test a callback by calling its method directly with `client.Context()`, building a `*queue.Batch` when the method takes one:
 

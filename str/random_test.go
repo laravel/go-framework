@@ -2,6 +2,7 @@ package str_test
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestUUIDs(t *testing.T) {
 	if !v7.MatchString(id) {
 		t.Fatalf("UUID7() = %q, want a version 7 UUID", id)
 	}
-	if ms := hexMilliseconds(t, strings.ReplaceAll(id, "-", "")[:12]); ms < before || ms > time.Now().UnixMilli() {
+	if ms, _ := strconv.ParseInt(strings.ReplaceAll(id, "-", "")[:12], 16, 64); ms < before || ms > time.Now().UnixMilli() {
 		t.Errorf("UUID7 %q holds %d ms, want the time it was made, %d", id, ms, before)
 	}
 	time.Sleep(2 * time.Millisecond)
@@ -71,12 +72,12 @@ func TestULID(t *testing.T) {
 	before := time.Now().UnixMilli()
 	id := str.ULID()
 
-	if !regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`).MatchString(id) {
-		t.Fatalf("ULID() = %q, want 26 characters of Crockford's base 32", id)
+	if !regexp.MustCompile(`^[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(id) {
+		t.Fatalf("ULID() = %q, want 26 lowercase characters of Crockford's base 32", id)
 	}
 	var ms int64
 	for _, c := range id[:10] {
-		ms = ms<<5 | int64(strings.IndexRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", c))
+		ms = ms<<5 | int64(strings.IndexRune("0123456789abcdefghjkmnpqrstvwxyz", c))
 	}
 	if ms < before || ms > time.Now().UnixMilli() {
 		t.Errorf("ULID %q holds %d ms, want the time it was made, %d", id, ms, before)
@@ -85,14 +86,4 @@ func TestULID(t *testing.T) {
 	if later := str.ULID(); later <= id {
 		t.Errorf("a later ULID %q sorts before %q", later, id)
 	}
-}
-
-func hexMilliseconds(t *testing.T, h string) int64 {
-	t.Helper()
-	var ms int64
-	for _, c := range h {
-		ms = ms<<4 | int64(strings.IndexRune("0123456789abcdef", c))
-	}
-
-	return ms
 }

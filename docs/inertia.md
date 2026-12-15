@@ -28,6 +28,7 @@
 - [History encryption](#history-encryption)
 - [Asset versioning](#asset-versioning)
 - [Server-side rendering](#server-side-rendering)
+- [Inspecting requests with DevTools](#inspecting-requests-with-devtools)
 - [Testing pages](#testing-pages)
     - [Scoping assertions](#scoping-assertions)
     - [Testing partial reloads](#testing-partial-reloads)
@@ -35,7 +36,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Building a single-page application usually means maintaining two separate applications: a JSON API on the server and a frontend client that manages routing and data fetching. [Inertia](https://inertiajs.com) lets you skip the API. You define routes and handlers as you would for server-rendered [views](views.md), and each handler renders a React, Vue, or Svelte page component with the props it needs.
+Building a single-page application usually means maintaining two separate applications: a JSON API on the server and a frontend client that manages routing and data fetching. [Inertia](https://laravel.com/inertia) lets you skip the API. You define routes and handlers as you would for server-rendered [views](views.md), and each handler renders a React, Vue, or Svelte page component with the props it needs.
 
 For example, a handler in `handlers/posts/posts.go` loads a post and passes it to the `Posts/Show` component:
 
@@ -51,7 +52,7 @@ import (
 )
 
 func Show(r *web.Request) *web.Response {
-	post, err := model.FromRoute[models.Post](r, "post")
+	post, err := model.FromRoute[models.Post](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -82,7 +83,7 @@ export default function Show({ post }: { post: Post }) {
 Inertia support is built into Laravel, in the `inertia` package. [New applications](installation.md) come set up with React, TypeScript, Tailwind, and [Vite](vite.md), and add the Inertia middleware for you, so you can start [rendering pages](#rendering-pages) right away.
 
 > [!NOTE]
-> This guide covers how Inertia integrates with Laravel and its most common features. For complete details on client-side features such as persistent layouts, manual visits, scroll management, and Vue or Svelte adapters, check out the [Inertia documentation](https://inertiajs.com/docs/v3).
+> This guide covers how Inertia integrates with Laravel and its most common features. For complete details on client-side features such as persistent layouts, manual visits, scroll management, and Vue or Svelte adapters, check out the [Inertia documentation](https://laravel.com/inertia/docs).
 
 <a name="the-inertia-middleware"></a>
 ## The Inertia middleware
@@ -203,7 +204,7 @@ import (
 )
 
 func Show(r *web.Request) *web.Response {
-	user, err := model.FromRoute[models.User](r, "user")
+	user, err := model.FromRoute[models.User](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -233,18 +234,18 @@ type ShowUserPage struct {
 func (ShowUserPage) Component() string { return "Users/Show" }
 
 func Show(r *web.Request) *web.Response {
-	user, err := model.FromRoute[models.User](r, "user")
+	user, err := model.FromRoute[models.User](r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
 	posts := model.Query[models.Post]().
 		WhereEq("user_id", user.ID).
-		Latest("created_at")
+		Latest()
 
 	activity := model.Query[models.Activity]().
 		WhereEq("user_id", user.ID).
-		Latest("created_at")
+		Latest()
 
 	return inertia.RenderPage(ShowUserPage{
 		User:     user,
@@ -310,12 +311,12 @@ import (
 )
 
 func Show(r *web.Request) *web.Response {
-	user, err := model.FromRoute[models.User](r, "user")
+	user, err := model.FromRoute[models.User](r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	posts := model.Query[models.Post]().WhereEq("user_id", user.ID).Latest("created_at")
+	posts := model.Query[models.Post]().WhereEq("user_id", user.ID).Latest()
 
 	return inertia.Render("Users/Show", inertia.Props{
 		"user":  user,
@@ -364,7 +365,7 @@ Sometimes a section further down the page (like comments or related items) doesn
 
 ```go
 func Show(r *web.Request) *web.Response {
-	post, err := model.FromRoute[models.Post](r, "post")
+	post, err := model.FromRoute[models.Post](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -469,7 +470,7 @@ Sometimes a prop belongs only on a group of routes, like the active team on rout
 
 ```go
 func ShareTeam(r *web.Request, next web.Next) *web.Response {
-	team, err := model.FromRoute[models.Team](r, "team")
+	team, err := model.FromRoute[models.Team](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -654,14 +655,14 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return web.RedirectRoute("posts.show", "post", post.ID)
+	return web.RedirectRoute("posts.show", &post)
 }
 ```
 
 If validation fails, Laravel redirects back and populates `errors` on the page, so `<Form>` and `useForm` display each field's error right away while keeping the user's input intact.
 
 > [!NOTE]
-> To learn more about file uploads, resetting fields, dirty state, and other client-side form options, check out the [Inertia forms documentation](https://inertiajs.com/docs/v3/the-basics/forms).
+> To learn more about file uploads, resetting fields, dirty state, and other client-side form options, check out the [Inertia forms documentation](https://laravel.com/inertia/docs/forms).
 
 <a name="validation-errors"></a>
 ### Validation errors
@@ -936,25 +937,34 @@ func (e *CardDeclined) Respond(r *web.Request) *web.Response {
 <a name="expired-pages"></a>
 ### Expired pages
 
-A request that fails [CSRF protection](csrf.md#how-laravel-protects-your-application) receives a `419 Page Expired` response. Modern browsers on HTTPS pass origin verification, but on plain HTTP or older browsers, a user whose session expired while a form was open gets a `419`. Because CSRF protection runs before `inertia.Middleware`, Laravel renders the built-in `419` page and Inertia's client displays it in a modal over the form.
+A request that fails [CSRF protection](csrf.md#how-laravel-protects-your-application) receives a `403` `middleware.ErrCSRFTokenMismatch` error. Modern browsers on HTTPS pass origin verification, but on plain HTTP or older browsers, a user whose session expired while a form was open hits a token mismatch. Because CSRF protection runs before `inertia.Middleware`, Laravel renders the built-in `403` page and Inertia's client displays it in a modal over the form.
 
-For a smoother experience, redirect the user back to their form with a notice. Write a function like `finishError` below, and set it as the [`Respond` function](errors.md#adjusting-every-error-response) of the `Errors` option in `bootstrap/app.go` (`Errors: web.Errors{Respond: finishError}`):
+For a smoother experience, redirect the user back to their form with a notice. Write a function like `renderError` below, and set it as the [`Render` function](errors.md#rendering-errors) of the `Errors` option in `bootstrap/app.go` (`Errors: web.Errors{Render: renderError}`):
 
 ```go
-func finishError(r *web.Request, res *web.Response, err error) *web.Response {
-	if res.Status == 419 && r.Header.Get("X-Inertia") != "" {
+import (
+	"errors"
+	"net/http"
+
+	"go.laravel.com/middleware"
+	"go.laravel.com/web"
+)
+
+func renderError(r *web.Request, err error) *web.Response {
+	if errors.Is(err, middleware.ErrCSRFTokenMismatch) && r.Header.Get("X-Inertia") != "" {
 		return web.Back().
 			WithStatus(http.StatusSeeOther).
 			With("status", "The page expired. Please try again.")
 	}
 
-	return res
+	return nil
 }
 ```
 
-Keep both the `X-Inertia` header check and the `303` status code:
+Keep all three parts of this function:
 
-- Checking `X-Inertia` limits the redirect to Inertia visits, so JSON clients still receive a `419` JSON response and cross-site form submissions still receive an error page.
+- Matching `middleware.ErrCSRFTokenMismatch` with `errors.Is` targets CSRF token failures only, so other `403` responses, such as authorization denials, still render as usual.
+- Checking `X-Inertia` limits the redirect to Inertia visits, so JSON clients still receive a `403` JSON response and cross-site form submissions still receive an error page.
 - Returning `303` instructs the browser to follow the redirect with a `GET` request. Because `inertia.Middleware` hasn't run yet, Laravel hasn't converted `302` to `303` for `PUT`, `PATCH`, or `DELETE` requests, and a `302` would repeat the original request method.
 
 The redirect uses `With` to store the notice as [session flash data](session.md#flash-data). To display the notice, read `status` from the session in your `share` function. The destination page receives the notice as `props.status`, not in its `flash` field:
@@ -966,6 +976,19 @@ func share(r *web.Request) (inertia.Props, error) {
 		"status": r.Session().Get("status"),
 	}, nil
 }
+```
+
+If you'd rather handle expired forms on the frontend without redirecting away from unsaved input, listen for Inertia's `httpException` event in `resources/js/app.tsx` and check the `X-CSRF-Error` header that Laravel sends on token mismatches:
+
+```tsx
+import { router } from "@inertiajs/react";
+
+router.on("httpException", (event) => {
+	if (event.detail.response.headers["x-csrf-error"] === "token-mismatch") {
+		event.preventDefault();
+		// Show a notice or dialog prompting the user to refresh...
+	}
+});
 ```
 
 <a name="history-encryption"></a>
@@ -1034,16 +1057,28 @@ If the SSR server is unreachable or a page fails to render, Laravel logs the fai
 > [!NOTE]
 > If you deploy to [Laravel Cloud](https://laravel.com/cloud), Cloud can build and run your Inertia SSR server for you with no extra server management.
 
+<a name="inspecting-requests-with-devtools"></a>
+## Inspecting requests with DevTools
+
+Use the [Inertia DevTools extension](https://laravel.com/inertia/docs/devtools) to inspect the props, status, and matched route for a visit. To start recording, set `INERTIA_DEVTOOLS_ENABLED=true` in `.env` and restart the application. Open the app on `localhost` or `127.0.0.1`, then select the **Inertia** tab in your browser's developer tools.
+
+Laravel records only when `APP_ENV=local` and the browser connects over loopback. It keeps recent entries in memory and does not record request bodies or credential headers. For client-side details such as visit grouping, run the Vite development server.
+
+If you reach your local application through another host, such as a tunnel or a remote development environment, list that host in `INERTIA_DEVTOOLS_HOSTS`, separated by commas. A name such as `*.example.com` matches every subdomain of `example.com`. Laravel then records requests to those hosts from any address when `APP_ENV=local`:
+
+```ini
+INERTIA_DEVTOOLS_HOSTS=*.ngrok.app
+```
+
 <a name="testing-pages"></a>
 ## Testing pages
 
-In your [HTTP tests](testing.md), call `AssertInertia` on a test response to assert against the rendered page component, and `AssertProp` to assert against its props:
+In your [HTTP tests](testing.md), call `AssertInertia` to check the rendered page component and `AssertProp` to check its props. For example, this test visits the `users.show` [named route](testing.md#named-routes) and checks that the page includes the user's name but omits their password:
 
 ```go
 package feature_test
 
 import (
-	"fmt"
 	"testing"
 
 	"app/database/factories"
@@ -1056,7 +1091,7 @@ func TestTheUserPageShowsTheUser(t *testing.T) {
 
 	user := client.Create(factories.User, func(u *models.User) { u.Name = "Taylor" })
 
-	client.Get(fmt.Sprintf("/users/%d", user.ID)).
+	client.GetRoute("users.show", &user).
 		AssertOK().
 		AssertInertia("Users/Show").
 		AssertProp("user.name", "Taylor").
@@ -1066,10 +1101,19 @@ func TestTheUserPageShowsTheUser(t *testing.T) {
 
 Prop paths support "dot" notation (`user.name` or `users.0.name`). `AssertProp` compares the prop with the JSON your expected value encodes to, so you may pass a struct, a map, or a slice. `AssertInertia` also verifies that a matching page file exists in `resources/js/pages`, so a misspelled component name fails the test.
 
+To check how many items a list or object contains without comparing every value, use `AssertPropCount`. For example, after creating three posts, you may check that all three appear on the index page:
+
+```go
+client.Get("/posts").
+	AssertInertia("Posts/Index").
+	AssertPropCount("posts", 3)
+```
+
 | Assertion | Asserts |
 | --- | --- |
 | `AssertInertia(component)` | The page's component. |
 | `AssertProp(path, want)`, `AssertPropMissing(path)` | A prop's value, or that the page doesn't have the prop. |
+| `AssertPropCount(path, n)` | The number of items in a list or object. |
 | `AssertDeferred(props...)` | That the page loads each prop after it renders. |
 | `AssertFlash(path, want)` | The page's [flash data](#flash-data). |
 | `AssertInertiaMatches(check)` | The props, with the [fluent JSON assertions](testing.md#fluent-json-assertions), as [Scoping assertions](#scoping-assertions) shows below. |

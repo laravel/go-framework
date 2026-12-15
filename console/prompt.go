@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/term"
 
+	"go.laravel.com/config"
 	"go.laravel.com/internal/terminal"
 )
 
@@ -25,13 +26,13 @@ type Option func(*prompt)
 // Default sets the answer used when the user submits an empty response or when
 // the command runs non-interactively (such as with -n). Pass a value matching
 // the prompt's answer type: string for [Console.Ask] and [Console.Choice], or
-// type T for [Select].
+// type T for [Console.Select].
 func Default(answer any) Option {
 	return func(p *prompt) { p.answer, p.hasAnswer = answer, true }
 }
 
 // Defaults sets the initial selections for [Console.MultiChoice] and
-// [MultiSelect] when the user submits without changes or when running
+// [Console.MultiSelect] when the user submits without changes or when running
 // non-interactively. Calling Defaults() with no arguments selects nothing.
 func Defaults(choices ...any) Option {
 	return func(p *prompt) {
@@ -41,7 +42,7 @@ func Defaults(choices ...any) Option {
 }
 
 // Required rejects an empty text answer or a [Console.MultiChoice] /
-// [MultiSelect] submission with no items selected.
+// [Console.MultiSelect] submission with no items selected.
 func Required() Option {
 	return func(p *prompt) { p.required = true }
 }
@@ -60,8 +61,9 @@ func Hint(text string) Option {
 }
 
 // Searchable enables type-to-filter searching on interactive terminal menus
-// for [Console.Choice], [Console.MultiChoice], [Select], and [MultiSelect]. On
-// non-terminal input, users still answer by label or option number.
+// for [Console.Choice], [Console.MultiChoice], [Console.Select], and
+// [Console.MultiSelect]. On non-terminal input, users still answer by label or
+// option number.
 func Searchable() Option {
 	return func(p *prompt) { p.searchable = true }
 }
@@ -183,7 +185,7 @@ func (c *Console) Secret(ctx context.Context, question string, options ...Option
 // Confirm asks a yes-or-no question and returns the boolean result. An empty
 // submission or non-interactive execution returns fallback.
 func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (bool, error) {
-	if file, ok := c.Input.(*os.File); ok && c.marks {
+	if file, ok := c.keyboard(); ok {
 		return c.confirm(ctx, file, question, fallback)
 	}
 	p := newPrompt(question, nil)
@@ -205,6 +207,29 @@ func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (
 	answer, err := c.ask(ctx, p)
 
 	return answer == "yes", err
+}
+
+// ConfirmToProceed asks for confirmation before a destructive command runs in
+// production. When force is true or the application is not running in
+// production, it returns true without prompting. In production without force,
+// it warns that the application is in production, asks for confirmation with a
+// default of false, prints "Command cancelled." if the user declines, and
+// returns whether the command should proceed.
+func (c *Console) ConfirmToProceed(ctx context.Context, force bool) (bool, error) {
+	if force || config.From(ctx).App.Env != config.Production {
+		return true, nil
+	}
+
+	c.Warn("The application is in production.")
+	confirmed, err := c.Confirm(ctx, "Are you sure you want to run this command?", false)
+	if err != nil {
+		return false, err
+	}
+	if !confirmed {
+		c.Info("Command cancelled.")
+	}
+
+	return confirmed, nil
 }
 
 // confirm asks a yes-or-no question in raw mode on a terminal, matching the
@@ -259,7 +284,7 @@ func (c *Console) confirm(ctx context.Context, file *os.File, question string, f
 // Choice prompts the user to pick one string from choices. On an interactive
 // terminal, choices appear as an arrow-key menu; otherwise the user enters a
 // choice name or its 1-based number. To separate display labels from returned
-// values or show per-choice hints, use [Select].
+// values or show per-choice hints, use [Console.Select].
 func (c *Console) Choice(ctx context.Context, question string, choices []string, options ...Option) (string, error) {
 	return c.Select(ctx, question, stringItems(choices), options...)
 }
@@ -278,9 +303,10 @@ func (c *Console) MultiChoice(ctx context.Context, question string, choices []st
 	return c.MultiSelect(ctx, question, stringItems(choices), options...)
 }
 
-// Item describes one option in a [Select] or [MultiSelect] menu. Value is
-// returned when the item is chosen, Label is displayed (defaulting to
-// fmt.Sprint(Value) when empty), and Hint is shown dimmed beside Label.
+// Item describes one option in a [Console.Select] or [Console.MultiSelect]
+// menu. Value is returned when the item is chosen, Label is displayed
+// (defaulting to fmt.Sprint(Value) when empty), and Hint is shown dimmed
+// beside Label.
 type Item[T comparable] struct {
 	Value T
 	Label string
@@ -327,11 +353,11 @@ func (c *Console) Select[T comparable](ctx context.Context, question string, ite
 		return zero, err
 	} else if ok {
 		if at = menu.index(answer); at < 0 {
-			return zero, fmt.Errorf("console: the default %v of the prompt %q isn't one of its choices", answer, question)
+			return zero, notAChoice(question, answer)
 		}
 	}
 
-	if file, ok := c.Input.(*os.File); ok && c.marks {
+	if file, ok := c.keyboard(); ok {
 		indexes, err := c.menu(ctx, file, p, menu.lines, false, max(at, 0), nil, menu.accept)
 		if err != nil {
 			return zero, err
@@ -398,7 +424,7 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 		}
 		i := menu.index(choice)
 		if i < 0 {
-			return nil, fmt.Errorf("console: the default %v of the prompt %q isn't one of its choices", choice, question)
+			return nil, notAChoice(question, choice)
 		}
 		picked[i] = true
 	}
@@ -417,7 +443,7 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 		return result
 	}
 
-	if file, ok := c.Input.(*os.File); ok && c.marks {
+	if file, ok := c.keyboard(); ok {
 		indexes, err := c.menu(ctx, file, p, menu.lines, true, 0, picked, menu.accept)
 		if err != nil {
 			return nil, err
@@ -587,6 +613,12 @@ func mistyped[T any](question string, value any) error {
 	return fmt.Errorf("console: the default %v of the prompt %q is a %T, but its answers are %v", value, question, value, reflect.TypeFor[T]())
 }
 
+// notAChoice is the error of a menu's default that isn't one of its
+// choices.
+func notAChoice(question string, value any) error {
+	return fmt.Errorf("console: the default %v of the prompt %q isn't one of its choices", value, question)
+}
+
 // unanswered is the error of a prompt that needs an answer when there's no
 // input, and without the default it names, such as "a default".
 func unanswered(question, fallback string) error {
@@ -632,6 +664,14 @@ func (p *prompt) check(answer string) (string, error) {
 	return answer, nil
 }
 
+// keyboard returns Input when prompts read it key by key: a terminal that
+// shows the prompts' markers.
+func (c *Console) keyboard() (*os.File, bool) {
+	file, ok := c.Input.(*os.File)
+
+	return file, ok && c.marks
+}
+
 // ask asks until the answer is one the prompt accepts.
 func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 	switch input := c.Input.(type) {
@@ -654,7 +694,7 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 		return value, nil
 	}
 
-	if file, ok := c.Input.(*os.File); ok && c.marks && !p.secret {
+	if file, ok := c.keyboard(); ok && !p.secret {
 		return c.edit(ctx, file, p)
 	}
 

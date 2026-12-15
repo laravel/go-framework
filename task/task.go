@@ -65,27 +65,12 @@ import (
 // writes to its own variables, and Run returns only after every function has
 // returned, so the caller can read those results safely once Run completes.
 func Run(ctx context.Context, fns ...func(ctx context.Context) error) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	var (
-		wg    sync.WaitGroup
-		once  sync.Once
-		first error
-	)
+	g := NewGroup(ctx)
 	for _, fn := range fns {
-		wg.Go(func() {
-			if _, err := result(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) }); err != nil {
-				once.Do(func() {
-					first = err
-					cancel(err)
-				})
-			}
-		})
+		g.Go(fn)
 	}
-	wg.Wait()
 
-	return first
+	return g.Wait()
 }
 
 // Both executes fnA and fnB concurrently and returns both values once both
@@ -156,8 +141,15 @@ func NewGroup(ctx context.Context) *Group {
 // group's context, which is canceled when any function in g returns an error
 // or panics.
 func (g *Group) Go(fn func(ctx context.Context) error) {
+	g.start(func(ctx context.Context) error {
+		_, err := result(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) })
+		return err
+	})
+}
+
+func (g *Group) start(work func(context.Context) error) {
 	g.wg.Go(func() {
-		if _, err := result(g.ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) }); err != nil {
+		if err := work(g.ctx); err != nil {
 			g.once.Do(func() {
 				g.first = err
 				g.cancel(err)
@@ -192,39 +184,24 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 		panic(fmt.Sprintf("task.Map: the limit is %d, but it must be at least 1, such as 5", limit))
 	}
 	results := make([]R, len(items))
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	var (
-		wg    sync.WaitGroup
-		next  atomic.Int64
-		once  sync.Once
-		first error
-	)
-	fail := func(err error) {
-		once.Do(func() {
-			first = err
-			cancel(err)
-		})
-	}
+	g := NewGroup(ctx)
+	var next atomic.Int64
 	for range min(limit, len(items)) {
-		wg.Go(func() {
+		g.start(func(ctx context.Context) error {
 			for i := int(next.Add(1) - 1); i < len(items); i = int(next.Add(1) - 1) {
 				if ctx.Err() != nil {
-					fail(cause.Of(ctx))
-					return
+					return cause.Of(ctx)
 				}
 				var err error
 				if results[i], err = result(ctx, func(ctx context.Context) (R, error) { return fn(ctx, items[i]) }); err != nil {
-					fail(err)
-					return
+					return err
 				}
 			}
+			return nil
 		})
 	}
-	wg.Wait()
-	if first != nil {
-		return nil, first
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	return results, nil
@@ -235,7 +212,7 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 // concurrent work that produces no result slice:
 //
 //	err := task.Each(r, emails, 5, func(ctx context.Context, email string) error {
-//		return mail.Send(ctx, email, welcome)
+//		return mail.To(mail.Addr(email)).Send(ctx, welcome)
 //	})
 //
 // Each panics if limit is less than 1.

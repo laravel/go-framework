@@ -13,6 +13,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/numeric"
 )
 
 // declare reads the search tags of the model type t into its index, whose
@@ -29,6 +30,7 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 	for _, f := range db.Fields(t) {
 		if slices.Equal(f.Index, keyField.Index) {
 			ix.Key = Field{Column: f.Column, Kind: kindOf(keyField.Type), path: f.Index, goType: keyField.Type}
+			break
 		}
 	}
 
@@ -125,6 +127,7 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 var (
 	textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
 	timeType      = reflect.TypeFor[time.Time]()
+	decimalType   = reflect.TypeFor[numeric.Decimal]()
 )
 
 // underlying returns t without its pointers.
@@ -166,6 +169,8 @@ func kindOf(t reflect.Type) Kind {
 	switch {
 	case t == timeType:
 		return Int
+	case t == decimalType:
+		return Float
 	case marshalsText(t):
 		return String
 	}

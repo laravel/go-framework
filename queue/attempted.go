@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -13,7 +14,9 @@ type Attempted struct {
 	Outcome Outcome
 	// Delay is the release delay when Outcome is [Released].
 	Delay time.Duration
-	// Err is the error returned by the job when Outcome is [Failed].
+	// Err is the error the attempt ended with, if any. It is non-nil when
+	// Outcome is [Failed], and when Outcome is [Released] because a rate limit
+	// released the job.
 	Err error
 	// Retryable reports whether a worker would retry this failure if the job's
 	// options allow another attempt.
@@ -48,7 +51,7 @@ func (q *Queue) Attempt(ctx context.Context, job any, number int, batch BatchID)
 	if a != nil {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		out.Chained = q.linkValues(append(append([]link(nil), a.prepended...), a.appended...))
+		out.Chained = q.linkValues(slices.Concat(a.prepended, a.appended))
 		out.AddedToBatch = q.linkValues(a.added)
 		out.CancelledBatch = a.cancel
 	}

@@ -235,11 +235,11 @@ s.Command("emails:send").EveryMinute().WithoutOverlapping()
 
 `WithoutOverlapping` holds a lock in your [cache](cache.md) while the task runs. Each `schedule:run` is its own process, so the lock needs a store that every process shares, like the [`database` store](cache.md#the-database-store) with its lock table. The `memory` store keeps the lock inside one process, where the next minute's `schedule:run` can't see it. If you use a lock with the `memory` store, `schedule:list` warns you.
 
-If your default cache store isn't one that every process shares, you may keep the scheduler's locks in another store with `UseCache`. Pass it a store from [`cache.Named`](cache.md#using-several-stores), and every task's locks go there:
+If your default cache store isn't one that every process shares, you may keep the scheduler's locks in another store with `UseCache`. Pass it a store from [`cache.Use`](cache.md#using-several-stores), and every task's locks go there:
 
 ```go
 func Schedule(ctx context.Context, s *schedule.Schedule) {
-	s.UseCache(cache.Named(ctx, "database"))
+	s.UseCache(cache.Use("database"))
 
 	s.Command("emails:send").EveryMinute().WithoutOverlapping()
 }

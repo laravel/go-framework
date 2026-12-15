@@ -30,6 +30,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,13 +140,10 @@ func New(cfg Config) (*Workflows, error) {
 		store:  cfg.Store,
 		byName: map[string]*definition{},
 		byType: map[reflect.Type]*definition{},
-		logger: cfg.Logger,
+		logger: cmp.Or(cfg.Logger, slog.Default()),
 	}
 	if w.store == nil {
 		w.store = NewMemoryStore()
-	}
-	if w.logger == nil {
-		w.logger = slog.Default()
 	}
 
 	var errs []error
@@ -165,11 +163,8 @@ func New(cfg Config) (*Workflows, error) {
 	return w, errors.Join(errs...)
 }
 
-// From returns the [Workflows] registry from the application scope in ctx. Use
-// it for operations not covered by package-level helpers, such as querying the
-// backing [Store] directly:
-//
-//	runs, err := workflow.From(ctx).Store().List(ctx, workflow.Filter{Status: workflow.Failed})
+// From returns the [Workflows] registry from the application scope in ctx.
+// Use [Runs] to list runs without accessing the backing [Store] directly.
 //
 // From panics if ctx does not carry an application scope or if the application
 // has no workflows service registered.
@@ -276,7 +271,6 @@ func defaultName(typ reflect.Type) string {
 	return typ.PkgPath() + "." + typ.Name()
 }
 
-// definitionOf returns the definition of a workflow value's type.
 func (w *Workflows) definitionOf(workflow any) (*definition, error) {
 	d, ok := w.byType[reflect.TypeOf(workflow)]
 	if !ok {

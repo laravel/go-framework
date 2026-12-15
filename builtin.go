@@ -31,9 +31,8 @@ func (a *App) commands(program string) []Command {
 		&listCommand{all},
 		&serveCommand{app: a},
 		&reverbStartCommand{app: a},
-		&downCommand{app: a},
-		&upCommand{app: a},
 		&routeListCommand{app: a},
+		&eventListCommand{app: a},
 		&keyGenerateCommand{app: a},
 		&cacheClearCommand{app: a},
 		&cachePruneCommand{app: a},
@@ -166,69 +165,6 @@ func (r *routeListCommand) Flags(flags *flag.FlagSet) {
 // Run lists the routes. -v shows each route's middleware, and -vv the full
 // names of handlers and middleware.
 func (r *routeListCommand) Run(_ context.Context, c *console.Console) error {
-	return r.app.listRoutes(c, r.filter, r.asJSON, r.withMiddleware || c.Verbosity >= console.Verbose, c.Verbosity >= console.VeryVerbose)
-}
-
-type keyGenerateCommand struct {
-	app *App
-
-	show, force bool
-}
-
-func (*keyGenerateCommand) Name() string        { return "key:generate" }
-func (*keyGenerateCommand) Description() string { return "Generate an application key" }
-
-func (k *keyGenerateCommand) Flags(flags *flag.FlagSet) {
-	flags.BoolVar(&k.show, "show", false, "Print the key without changing .env")
-	flags.BoolVar(&k.force, "force", false, "Replace an existing key, making previously encrypted data unreadable")
-}
-
-func (k *keyGenerateCommand) Run(_ context.Context, c *console.Console) error {
-	return k.app.generateKey(c, k.show, k.force)
-}
-
-type cacheClearCommand struct{ app *App }
-
-func (*cacheClearCommand) Name() string        { return "cache:clear" }
-func (*cacheClearCommand) Description() string { return "Clear the application cache" }
-
-func (*cacheClearCommand) Arguments() []Argument {
-	return []Argument{{Name: "STORE", Description: "The cache store to clear; omit it to clear the CACHE_STORE store"}}
-}
-
-func (cmd *cacheClearCommand) Run(ctx context.Context, c *console.Console) error {
-	return cmd.app.clearCache(ctx, c)
-}
-
-type cachePruneCommand struct{ app *App }
-
-func (*cachePruneCommand) Name() string        { return "cache:prune" }
-func (*cachePruneCommand) Description() string { return "Prune expired cache entries" }
-
-func (*cachePruneCommand) Arguments() []Argument {
-	return []Argument{{Name: "STORE", Description: "The cache store to prune; omit it to prune the CACHE_STORE store"}}
-}
-
-func (cmd *cachePruneCommand) Run(ctx context.Context, c *console.Console) error {
-	return cmd.app.pruneCache(ctx, c)
-}
-
-// routeFilter is what route:list's options keep. Empty fields keep every
-// route.
-type routeFilter struct {
-	path, method, name, handler string
-}
-
-func (f routeFilter) keeps(route web.Route) bool {
-	answers := len(route.Methods) == 0 || slices.ContainsFunc(route.Methods, func(method string) bool {
-		return strings.EqualFold(method, f.method)
-	})
-
-	return strings.Contains(route.URI, f.path) && strings.Contains(route.Name, f.name) &&
-		strings.Contains(route.Handler, f.handler) && (f.method == "" || answers)
-}
-
-func (a *App) listRoutes(c *console.Console, filter routeFilter, asJSON, withMiddleware, fullNames bool) error {
 	type row struct {
 		Domain     string   `json:"domain"`
 		Methods    []string `json:"methods"`
@@ -239,27 +175,20 @@ func (a *App) listRoutes(c *console.Console, filter routeFilter, asJSON, withMid
 	}
 
 	// The health check answers before routing, so it comes first.
-	routes := a.Routes()
-	if health := a.kernel.Health; health != "" {
+	routes := r.app.Routes()
+	if health := r.app.kernel.Health; health != "" {
 		routes = slices.Insert(routes, 0, web.Route{URI: health, Methods: []string{http.MethodGet, http.MethodHead}, Handler: "health check"})
 	}
 
 	rows := []row{}
 	for _, route := range routes {
-		if filter.keeps(route) {
+		if r.filter.keeps(route) {
 			rows = append(rows, row{route.Domain, route.Methods, route.URI, route.Name, route.Handler, route.Middleware})
 		}
 	}
 
-	if asJSON {
-		encoded, err := json.Marshal(rows)
-		if err != nil {
-			return err
-		}
-
-		c.Line(string(encoded))
-
-		return nil
+	if r.asJSON {
+		return printJSON(c, rows)
 	}
 
 	if len(rows) == 0 {
@@ -277,7 +206,7 @@ func (a *App) listRoutes(c *console.Console, filter routeFilter, asJSON, withMid
 		middleware = append(middleware, row.Middleware...)
 	}
 	label := handlerLabel
-	if fullNames {
+	if c.Verbosity >= console.VeryVerbose {
 		label = func(name string, _ []string) string { return name }
 	}
 
@@ -309,7 +238,7 @@ func (a *App) listRoutes(c *console.Console, filter routeFilter, asJSON, withMid
 		cells = append(cells, append(cell, label(row.Handler, handlers)))
 
 		// Each middleware gets a line of its own under the handler.
-		if withMiddleware {
+		if r.withMiddleware || c.Verbosity >= console.Verbose {
 			for _, name := range row.Middleware {
 				line := make([]string, len(headers))
 				line[len(line)-1] = "⇂ " + label(name, middleware)
@@ -320,6 +249,21 @@ func (a *App) listRoutes(c *console.Console, filter routeFilter, asJSON, withMid
 	table(c, headers, cells)
 
 	return nil
+}
+
+// routeFilter is what route:list's options keep. Empty fields keep every
+// route.
+type routeFilter struct {
+	path, method, name, handler string
+}
+
+func (f routeFilter) keeps(route web.Route) bool {
+	answers := len(route.Methods) == 0 || slices.ContainsFunc(route.Methods, func(method string) bool {
+		return strings.EqualFold(method, f.method)
+	})
+
+	return strings.Contains(route.URI, f.path) && strings.Contains(route.Name, f.name) &&
+		strings.Contains(route.Handler, f.handler) && (f.method == "" || answers)
 }
 
 // closure matches the name Go gives a function literal, such as
@@ -346,13 +290,15 @@ func handlerLabel(handler string, handlers []string) string {
 	// A generic type's arguments, such as [app/models.User], name their
 	// own packages, so they show by their last elements.
 	last := func(name string, elements int) string {
-		name, args, _ := strings.Cut(name, "[")
+		bare := strings.TrimLeft(name, "*")
+		stars := name[:len(name)-len(bare)]
+		name, args, _ := strings.Cut(bare, "[")
 		parts := strings.Split(name, "/")
 		if args != "" {
 			args = "[" + typePackages.ReplaceAllString(args, "")
 		}
 
-		return strings.Join(parts[max(len(parts)-elements, 0):], "/") + args
+		return stars + strings.Join(parts[max(len(parts)-elements, 0):], "/") + args
 	}
 	base, _, _ := strings.Cut(handler, "[")
 	for elements := 1; elements <= strings.Count(base, "/")+1; elements++ {
@@ -365,27 +311,130 @@ func handlerLabel(handler string, handlers []string) string {
 	return handler
 }
 
+type eventListCommand struct {
+	app *App
+
+	event  string
+	asJSON bool
+}
+
+func (*eventListCommand) Name() string { return "event:list" }
+func (*eventListCommand) Description() string {
+	return "List the application's events and their listeners"
+}
+
+func (e *eventListCommand) Flags(flags *flag.FlagSet) {
+	flags.StringVar(&e.event, "event", "", "Only include events whose name contains this `text`")
+	flags.BoolVar(&e.asJSON, "json", false, "Print the listeners as JSON")
+}
+
+// Run lists the application's events and their listeners. -vv shows the full
+// paths of event types and listeners.
+func (e *eventListCommand) Run(_ context.Context, c *console.Console) error {
+	type row struct {
+		Event      string `json:"event"`
+		Listener   string `json:"listener"`
+		AtDispatch bool   `json:"at_dispatch"`
+		Queued     bool   `json:"queued"`
+	}
+
+	rows := []row{}
+	for _, l := range e.app.listeners {
+		if strings.Contains(l.event, e.event) {
+			rows = append(rows, row{
+				Event:      l.event,
+				Listener:   l.listener,
+				AtDispatch: l.atDispatch,
+				Queued:     l.queued,
+			})
+		}
+	}
+
+	if e.asJSON {
+		return printJSON(c, rows)
+	}
+
+	if len(rows) == 0 {
+		c.Info("No listeners found.")
+
+		return nil
+	}
+
+	events := make([]string, len(rows))
+	listeners := make([]string, len(rows))
+	for i, row := range rows {
+		events[i] = row.Event
+		listeners[i] = row.Listener
+	}
+	short := c.Verbosity < console.VeryVerbose
+
+	var cells [][]string
+	var previous string
+	for _, row := range rows {
+		event := ""
+		if row.Event != previous {
+			event = row.Event
+			if short {
+				event = handlerLabel(row.Event, events)
+			}
+			previous = row.Event
+		}
+
+		listener := row.Listener
+		if short {
+			listener = handlerLabel(row.Listener, listeners)
+		}
+		switch {
+		case row.AtDispatch && row.Queued:
+			listener += " (at dispatch, queued)"
+		case row.AtDispatch:
+			listener += " (at dispatch)"
+		case row.Queued:
+			listener += " (queued)"
+		}
+
+		cells = append(cells, []string{event, listener})
+	}
+	table(c, []string{"Event", "Listener"}, cells)
+
+	return nil
+}
+
+type keyGenerateCommand struct {
+	app *App
+
+	show, force bool
+}
+
+func (*keyGenerateCommand) Name() string        { return "key:generate" }
+func (*keyGenerateCommand) Description() string { return "Generate an application key" }
+
+func (k *keyGenerateCommand) Flags(flags *flag.FlagSet) {
+	flags.BoolVar(&k.show, "show", false, "Print the key without changing .env")
+	flags.BoolVar(&k.force, "force", false, "Replace an existing key, making previously encrypted data unreadable")
+}
+
 // keyLine matches the line of a .env file that sets APP_KEY.
 var keyLine = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?APP_KEY[ \t]*=.*$`)
 
-func (a *App) generateKey(c *console.Console, show, force bool) error {
-	app := a.Config().App
+func (k *keyGenerateCommand) Run(_ context.Context, c *console.Console) error {
+	app := k.app.Config().App
 	key := crypt.GenerateKey(app.Cipher)
 
-	if show {
+	if k.show {
 		c.Line(key)
 
 		return nil
 	}
 
-	if app.Key != "" && !force {
+	if app.Key != "" && !k.force {
 		return errors.New("an application key is already set; pass `--force` to replace it, which signs out every visitor and makes existing encrypted data unreadable unless the old key is in `APP_PREVIOUS_KEYS`")
 	}
 
-	path := filepath.Join(a.root, ".env")
+	path := filepath.Join(k.app.root, ".env")
 	contents, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		contents, err = os.ReadFile(filepath.Join(a.root, ".env.example"))
+		contents, err = os.ReadFile(filepath.Join(k.app.root, ".env.example"))
 		if errors.Is(err, fs.ErrNotExist) {
 			contents, err = nil, nil
 		}
@@ -414,8 +463,17 @@ func (a *App) generateKey(c *console.Console, show, force bool) error {
 	return nil
 }
 
-func (a *App) clearCache(ctx context.Context, c *console.Console) error {
-	store, name, err := a.commandCache(c.Args)
+type cacheClearCommand struct{ app *App }
+
+func (*cacheClearCommand) Name() string        { return "cache:clear" }
+func (*cacheClearCommand) Description() string { return "Clear the application cache" }
+
+func (*cacheClearCommand) Arguments() []Argument {
+	return []Argument{{Name: "STORE", Description: "The cache store to clear; omit it to clear the CACHE_STORE store"}}
+}
+
+func (cmd *cacheClearCommand) Run(ctx context.Context, c *console.Console) error {
+	store, name, err := cmd.app.commandCache(c.Args)
 	if err != nil {
 		return err
 	}
@@ -431,8 +489,17 @@ func (a *App) clearCache(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-func (a *App) pruneCache(ctx context.Context, c *console.Console) error {
-	store, name, err := a.commandCache(c.Args)
+type cachePruneCommand struct{ app *App }
+
+func (*cachePruneCommand) Name() string        { return "cache:prune" }
+func (*cachePruneCommand) Description() string { return "Prune expired cache entries" }
+
+func (*cachePruneCommand) Arguments() []Argument {
+	return []Argument{{Name: "STORE", Description: "The cache store to prune; omit it to prune the CACHE_STORE store"}}
+}
+
+func (cmd *cachePruneCommand) Run(ctx context.Context, c *console.Console) error {
+	store, name, err := cmd.app.commandCache(c.Args)
 	if err != nil {
 		return err
 	}
@@ -467,4 +534,14 @@ func (a *App) commandCache(args []string) (*cache.Cache, string, error) {
 func table(c *console.Console, headers []string, rows [][]string) {
 	out := c.Stdout()
 	c.Line(strings.TrimSuffix(terminal.Table(headers, rows, terminal.Detect(out), terminal.Columns(out)), "\n"))
+}
+
+func printJSON(c *console.Console, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	c.Line(string(encoded))
+
+	return nil
 }

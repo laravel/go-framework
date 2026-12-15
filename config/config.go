@@ -130,7 +130,9 @@ type App struct {
 	// Relative paths such as public and storage resolve against it.
 	BasePath string
 	// Cloud reports whether the application runs on Laravel Cloud, read from
-	// LARAVEL_CLOUD. When true, the application trusts Laravel Cloud's proxies.
+	// LARAVEL_CLOUD. When true, the application trusts Laravel Cloud's proxies
+	// and, unless [go.laravel.com/middleware.TrustHosts] lists hosts, every host
+	// that Laravel Cloud routes to it.
 	Cloud bool
 }
 
@@ -185,6 +187,10 @@ type Server struct {
 	// MaxConnections limits how many concurrent TCP connections the server
 	// accepts, read from SERVER_MAX_CONNECTIONS. Zero disables the limit.
 	MaxConnections int
+	// BodyTimeout is how long a request body may go without sending more
+	// bytes before reading it fails, read from SERVER_BODY_TIMEOUT in seconds.
+	// Zero disables the limit.
+	BodyTimeout time.Duration
 }
 
 // Session holds the session configuration. Cookies the application sets copy
@@ -247,7 +253,7 @@ const (
 	SecureNever
 )
 
-// Inertia holds server-side rendering settings for Inertia responses.
+// Inertia holds server-side rendering and DevTools settings for Inertia responses.
 type Inertia struct {
 	// SSR enables server-side rendering for Inertia pages, read from
 	// INERTIA_SSR.
@@ -255,6 +261,14 @@ type Inertia struct {
 	// SSRURL is the address of the Inertia SSR server without a trailing slash,
 	// read from INERTIA_SSR_URL.
 	SSRURL string
+	// DevTools enables recording on loopback requests in the local environment,
+	// read from INERTIA_DEVTOOLS_ENABLED.
+	DevTools bool
+	// DevToolsHosts lists hosts besides loopback that DevTools also records
+	// from any address in the local environment, such as a tunnel's or a
+	// remote development environment's, read from INERTIA_DEVTOOLS_HOSTS.
+	// "*.example.com" matches every subdomain of example.com.
+	DevToolsHosts []string
 }
 
 // From returns the [Config] for the application attached to ctx, such as a
@@ -324,8 +338,10 @@ func FromEnv(env *Env) *Config {
 		},
 		Log: logFromEnv(env),
 		Inertia: Inertia{
-			SSR:    env.Bool("INERTIA_SSR", false),
-			SSRURL: strings.TrimRight(env.String("INERTIA_SSR_URL", "http://127.0.0.1:13714"), "/"),
+			SSR:           env.Bool("INERTIA_SSR", false),
+			SSRURL:        strings.TrimRight(env.String("INERTIA_SSR_URL", "http://127.0.0.1:13714"), "/"),
+			DevTools:      env.Bool("INERTIA_DEVTOOLS_ENABLED", false),
+			DevToolsHosts: env.List("INERTIA_DEVTOOLS_HOSTS"),
 		},
 		Features: featuresFromEnv(env),
 
@@ -356,8 +372,8 @@ func serverFromEnv(env *Env, cloud bool) Server {
 		host = "::"
 		// PORT is Cloud's to set, not the application's, so an invalid one
 		// keeps the default instead of stopping the application.
-		if cloud, err := parsePort(env.String("PORT", "")); err == nil {
-			port = cloud
+		if cloudPort, err := parsePort(env.String("PORT", "")); err == nil {
+			port = cloudPort
 		}
 	}
 
@@ -368,6 +384,7 @@ func serverFromEnv(env *Env, cloud bool) Server {
 		MaxFileUploads:  env.Value("SERVER_MAX_FILE_UPLOADS", 20, parseCount),
 		MaxInputVars:    env.Value("SERVER_MAX_INPUT_VARS", 1000, parseCount),
 		MaxConnections:  env.Value("SERVER_MAX_CONNECTIONS", 8192, parseCount),
+		BodyTimeout:     time.Duration(env.Value("SERVER_BODY_TIMEOUT", 60, parseCount)) * time.Second,
 	}
 }
 

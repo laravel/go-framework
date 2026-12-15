@@ -44,6 +44,10 @@ type JobProcessed struct {
 	Outcome Outcome
 	// Duration is the total elapsed time to process and settle the job.
 	Duration time.Duration
+	// Err is the error the attempt ended with, if any. It is non-nil when
+	// Outcome is [Retrying] or [Failed], and when Outcome is [Released]
+	// because a rate limit released the job.
+	Err error
 }
 
 // JobFailed is emitted after a job fails permanently on a worker.
@@ -139,7 +143,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	if res.kind == ranFailed {
 		processed.Err = res.err
 	}
-	w.q.emit(ctx, JobProcessed{Job: info(p, pl), Outcome: outcome, Duration: processed.Duration})
+	w.q.emit(ctx, JobProcessed{Job: info(p, pl), Outcome: outcome, Duration: processed.Duration, Err: res.err})
 
 	return processed, nil
 }
@@ -300,10 +304,10 @@ func (q *Queue) warnRetry(ctx context.Context, err error, attrs ...any) {
 }
 
 // reportFailure reports err as the failure of the job named job, or of an
-// unreadable job when job is "", to the
-// application that ctx carries, which logs it and passes it to its
-// Errors.Report hook, or logs it with attrs when ctx carries none. Its
-// location is where the job panicked, or else where its Handle is declared.
+// unreadable job when job is "", to the application that ctx carries, which
+// logs it and passes it to its Errors.Report hook, or logs it with attrs
+// when ctx carries none. Its location is where the job panicked, or else
+// where its Handle is declared.
 func (q *Queue) reportFailure(ctx context.Context, job string, err error, attrs ...any) {
 	var at string
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
@@ -367,7 +371,7 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 // limited to its timeout, with its [Attempt], as Config.Unit makes it.
 func (q *Queue) runContext(ctx context.Context, p *payload, pl place, options Options) (context.Context, *Attempt, context.CancelFunc) {
 	timeout := options.timeout()
-	ctx, cancel := context.WithTimeoutCause(ctx, timeout, &TimeoutError{Timeout: timeout})
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, &TimeoutError{Job: p.Job, Timeout: timeout})
 	a := &Attempt{id: p.ID, name: p.Job, connection: pl.connection, queue: pl.queue, number: pl.number, batch: p.Batch, q: q}
 	ctx = context.WithValue(ctx, attemptKey{}, a)
 	if unit := q.shared.cfg.Unit; unit != nil {
@@ -485,7 +489,8 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 	a.mu.Lock()
 	rest := p.Chain
 	rest.Group = p.Group
-	rest.Jobs = slices.Concat(a.prepended, p.Chain.Jobs, a.appended)
+	prepended, appended := a.prepended, a.appended
+	rest.Jobs = slices.Concat(prepended, p.Chain.Jobs, appended)
 	added, cancel := a.added, a.cancel
 	a.mu.Unlock()
 	if p.Batch == "" {
@@ -510,16 +515,13 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 		addedMembers = append(addedMembers, chain{Jobs: []link{l}, Connection: p.Chain.Connection, Queue: p.Chain.Queue, Group: p.Group})
 		joined = append(joined, l.memberID())
 	}
-	original := p.Chain.memberIDs()
-	for _, l := range rest.Jobs {
+	for _, l := range slices.Concat(prepended, appended) {
 		if l.Batch != nil {
 			return errors.New("queue: a chain in a batch can't hold another batch")
 		}
-		if !slices.Contains(original, l.memberID()) {
-			joined = append(joined, l.memberID())
-		}
+		joined = append(joined, l.memberID())
 	}
-	if err := q.recordMember(ctx, p, memberSucceeded, original, joined, nil); err != nil {
+	if err := q.recordMember(ctx, p, memberSucceeded, p.Chain.memberIDs(), joined, nil); err != nil {
 		return err
 	}
 	for _, m := range append(addedMembers, rest) {

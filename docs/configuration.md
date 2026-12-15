@@ -82,7 +82,7 @@ Each part of the framework has a section of `config.Config`, and each of its fie
 | `Database.URL` | `DATABASE_URL` | none | The [database](database.md#configuration) to connect to. |
 | `Database.WriteURL` | `DB_WRITE_URL` | `DATABASE_URL` | The database that writes and transactions use when the connection has [read replicas](database.md#read-and-write-connections). |
 | `Database.ReadHosts` | `DB_READ_HOSTS` | none | The [read replicas](database.md#read-and-write-connections), as hosts or full URLs separated by commas. |
-| `Database.Sticky` | `DB_STICKY` | `false` | Whether reads after a write use the primary [for the rest of the request](database.md#read-and-write-connections). |
+| `Database.Sticky` | `DB_STICKY` | `config.StickyAfterWrites` | Whether reads after a write use the primary [for the rest of the request](database.md#read-and-write-connections). Setting `DB_STICKY` to `false` sets it to `config.NeverSticky`. |
 | `Session.Driver` | `SESSION_DRIVER` | `cookie` | Where [session](session.md#configuration) data is kept. |
 | `Session.Lifetime` | `SESSION_LIFETIME` | `120` minutes | How long an idle session lasts. |
 | `Cache.Store` | `CACHE_STORE` | `memory` | Where the [cache](cache.md#configuration) keeps its values. |
@@ -123,7 +123,7 @@ func Options() laravel.Options {
 
 func configure(cfg *config.Config, env *config.Env) {
 	cfg.Database.Connections = map[string]config.Connection{
-		"reporting": {URL: env.String("REPORTING_DATABASE_URL", "")},
+		"reporting": {URL: env.String("REPORTING_DATABASE_URL")},
 	}
 }
 ```
@@ -135,16 +135,28 @@ Laravel runs `configure` in your tests too, on the [test configuration](#configu
 <a name="reading-environment-variables"></a>
 ### Reading environment variables
 
-The `configure` function reads variables through its `env` argument. The `String`, `Int`, and `Bool` methods return the fallback you give them when the variable isn't set, or when it's empty (`REPORTING_DATABASE_URL=`). `List` splits a comma-separated value into a slice of strings:
+The `configure` function reads variables through its `env` argument. If a variable is missing or empty (`SESSION_DOMAIN=`), `String` returns `""`, `Int` returns `0`, and `Bool` returns `false`:
 
 ```go
+domain := env.String("SESSION_DOMAIN")
+retries := env.Int("IMPORT_RETRIES")
+debug := env.Bool("APP_DEBUG")
+```
+
+You may pass a different default as the second argument:
+
+```go
+name := env.String("APP_NAME", "Laravel")
 lifetime := env.Int("SESSION_LIFETIME", 120)
-domain := env.String("SESSION_DOMAIN", "")
+secure := env.Bool("SESSION_SECURE_COOKIE", true)
+```
+
+Use `Require` for a variable your application can't start without. If it's missing, Laravel reports it alongside any other invalid variables at startup. To read a comma-separated value as a slice of strings, use `List`:
+
+```go
 key := env.Require("STRIPE_KEY")
 roles := env.List("ADMIN_ROLES") // ADMIN_ROLES=admin,editor gives ["admin", "editor"]
 ```
-
-Use `Require` for a variable your application can't start without; if it isn't set, Laravel reports it alongside any other invalid variables at startup.
 
 For a setting with a type of its own, such as a length of time, `env.Value` takes a function that parses the variable's text:
 
@@ -227,7 +239,7 @@ type Stripe struct {
 func New(env *config.Env, app *laravel.App) Services {
 	return Services{
 		Stripe: Stripe{
-			Key:     env.String("STRIPE_KEY", ""),
+			Key:     env.String("STRIPE_KEY"),
 			Timeout: time.Duration(env.Int("STRIPE_TIMEOUT", 10)) * time.Second,
 		},
 	}
@@ -278,7 +290,7 @@ key := services.From(ctx).Stripe.Key
 ```
 
 > [!NOTE]
-> Give a secret such as `STRIPE_KEY` an empty fallback, and have the code that uses it return an error naming the variable when it's empty. Don't make `services.New` fail when a secret is missing: Laravel builds your services for every command, so on a fresh clone with no `.env` file yet, `key:generate` would fail before it could create one.
+> Read a secret such as `STRIPE_KEY` with `env.String("STRIPE_KEY")` and return an error naming the variable when the code that needs it finds it empty. Laravel builds your services for every command, so failing in `services.New` would prevent `key:generate` from running on a fresh clone with no `.env` file yet.
 
 <a name="debug-mode"></a>
 ## Debug mode

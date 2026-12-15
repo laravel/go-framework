@@ -199,10 +199,13 @@ func (rs *resolver) prop(ctx context.Context, prop Prop, path string, parentReso
 	}
 	// A Func may return a Prop, which then takes part like one.
 	if inner, ok := value.(*Prop); ok {
-		if err := inner.checkLive(path); err != nil {
-			return nil, false, err
+		if inner != nil {
+			if err := inner.checkLive(path); err != nil {
+				return nil, false, err
+			}
+			return rs.prop(ctx, *inner, path, parentResolved)
 		}
-		return rs.prop(ctx, *inner, path, parentResolved)
+		value = nil
 	}
 	if prop.scroll {
 		page, ok := value.(interface {
@@ -220,11 +223,12 @@ func (rs *resolver) prop(ctx context.Context, prop Prop, path string, parentReso
 	return value, true, nil
 }
 
-// asProp returns value as a Prop. A plain value loads with the page and has
-// no other behaviors.
 func asProp(value any) Prop {
 	if prop, ok := value.(*Prop); ok {
-		return *prop
+		if prop != nil {
+			return *prop
+		}
+		value = nil
 	}
 
 	return Prop{value: value, load: loadEager}
@@ -363,7 +367,6 @@ func (rs *resolver) collectLive(prop Prop, path string, parentResolved bool) {
 	rs.meta.LiveProps[path] = liveProp{Listeners: prop.live, Throttle: prop.throttle}
 }
 
-// checkLive fails for a live prop the client couldn't follow.
 func (p Prop) checkLive(path string) error {
 	switch {
 	case len(p.liveErrs) > 0:
@@ -394,7 +397,6 @@ func (p *reload) asksFor(path string) bool {
 	return (p.only == nil || within(path, p.only)) && !within(path, p.except)
 }
 
-// within reports whether path is one of the paths or inside one.
 func within(path string, paths []string) bool {
 	return slices.ContainsFunc(paths, func(parent string) bool {
 		return path == parent || strings.HasPrefix(path, parent+".")
@@ -405,14 +407,12 @@ func within(path string, paths []string) bool {
 // nested prop.
 func unpack(props Props) map[string]any {
 	result := make(map[string]any, len(props))
-	for _, key := range slices.Sorted(maps.Keys(props)) {
-		if !strings.Contains(key, ".") {
-			result[key] = props[key]
-		}
-	}
+	// Each parent sorts before its dotted keys.
 	for _, key := range slices.Sorted(maps.Keys(props)) {
 		if strings.Contains(key, ".") {
 			set(result, strings.Split(key, "."), props[key])
+		} else {
+			result[key] = props[key]
 		}
 	}
 

@@ -875,6 +875,15 @@ func TestForwardedHeadersCountOnlyFromTrustedProxies(t *testing.T) {
 	trusting.Proxies = proxies
 	forwarded(webtest.New(t, trusting)).AssertSee(`198.51.100.7 https://shop.example.com "203.0.113.9, 198.51.100.7, 10.0.0.2"`)
 
+	// "*" trusts only the calling proxy, so the visitor can't pick its
+	// address by sending X-Forwarded-For itself.
+	anyProxy, _ := kernel(describe)
+	anyProxy.Proxies, _ = web.ParseProxies("*")
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "10.0.0.5:4000"
+	request.Header.Set("X-Forwarded-For", "198.51.100.9, 203.0.113.7, 10.0.0.5")
+	webtest.New(t, anyProxy).Do(request).AssertSee(`203.0.113.7 `)
+
 	if _, err := web.ParseProxies("10.0.0.0/8", "not-an-address"); err == nil {
 		t.Error("ParseProxies accepted not-an-address")
 	}
@@ -924,7 +933,7 @@ func TestBindReadsOnlyTheBodyAndNestsFormFields(t *testing.T) {
 	c.Post("/?page=2", url.Values{"user[name]": {"Taylor"}, "tags[]": {"go", "php"}}).
 		AssertJSON(map[string]any{"page": 0, "name": "", "user": map[string]any{"name": "Taylor", "age": 0}, "tags": []string{"go", "php"}})
 
-	// A field without a name has nowhere to go, as in PHP.
+	// A field without a name has nowhere to go.
 	c.PostBody("/?=query&page=2", "application/x-www-form-urlencoded", []byte("=body&name=Taylor")).
 		AssertOK().
 		AssertJSON(map[string]any{"page": 0, "name": "Taylor"})
@@ -1079,6 +1088,146 @@ func TestTransformCleansQueryAndBodySeparately(t *testing.T) {
 
 	client(t, handler).PostJSON("/?q=+shoes+", map[string]any{"names": []string{" a ", "b "}, "password": " secret "}).
 		AssertJSON(map[string]any{"q": "shoes", "names": []string{"a", "b"}, "password": " secret "})
+}
+
+func TestAStandardHandlerKeepsTheImplicitContentLength(t *testing.T) {
+	router := routing.New()
+	router.Handle("/hello", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "hello world\n")
+	}))
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := kernel(handler)
+	server := httptest.NewServer(k)
+	defer server.Close()
+
+	// The route runs within its default timeout, so its streamed response
+	// must still let net/http count a short body, for GET and for HEAD.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		request, err := http.NewRequest(method, server.URL+"/hello", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got := res.Header.Get("Content-Length"); got != "12" || len(res.TransferEncoding) > 0 {
+			t.Errorf("%s: Content-Length %q and Transfer-Encoding %v, want 12 and none", method, got, res.TransferEncoding)
+		}
+	}
+}
+
+func TestATransformAddedWithinATimeoutKeepsTheEarlierTransforms(t *testing.T) {
+	type params struct {
+		Email string `json:"email"`
+	}
+	lowercase := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		r.Transform(func(key string, value any) any {
+			if text, ok := value.(string); ok && key == "email" {
+				return strings.ToLower(text)
+			}
+
+			return value
+		})
+
+		return next(r)
+	})
+	route := web.Handler(func(r *web.Request) *web.Response {
+		return web.Text("ok")
+	}).Through(lowercase).Within(time.Second, errors.New("too slow"))
+	readsTheQueryAfterwards := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		res := next(r)
+		query, err := r.Query[params]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return res.WithHeader("X-Email", query.Email)
+	})
+
+	client(t, route.Through(middleware.TrimStrings{}, readsTheQueryAfterwards)).
+		Get("/?email=+Taylor@Laravel.com+").
+		AssertOK().
+		AssertHeader("X-Email", "taylor@laravel.com")
+
+	// Zero transforms before Within, one added inside, one added afterwards.
+	addsSuffixAfterwards := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		res := next(r)
+		r.Transform(func(key string, value any) any {
+			if text, ok := value.(string); ok && key == "email" {
+				return text + "!"
+			}
+
+			return value
+		})
+		query, err := r.Query[params]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return res.WithHeader("X-Email", query.Email)
+	})
+	client(t, route.Through(addsSuffixAfterwards)).
+		Get("/?email=Taylor@Laravel.com").
+		AssertOK().
+		AssertHeader("X-Email", "taylor@laravel.com!")
+
+	// A timed-out handler adding a transform (both within the inline slots
+	// and past the overflow threshold) cannot race with or leak into the
+	// outer request's transforms.
+	for _, beforeCount := range []int{1, 3} {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		slow := web.Handler(func(r *web.Request) *web.Response {
+			defer close(done)
+			close(started)
+			<-release
+			r.Transform(func(key string, value any) any {
+				if text, ok := value.(string); ok && key == "email" {
+					return "leaked:" + text
+				}
+
+				return value
+			})
+
+			return web.Text("late")
+		}).Within(10*time.Millisecond, errors.New("too slow"))
+
+		var before []web.Middleware
+		for range beforeCount {
+			before = append(before, middleware.TrimStrings{})
+		}
+		outer := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+			res := next(r)
+			<-started
+			close(release)
+			r.Transform(func(key string, value any) any {
+				if text, ok := value.(string); ok && key == "email" {
+					return strings.ToLower(text)
+				}
+
+				return value
+			})
+			query, err := r.Query[params]()
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return res.WithHeader("X-Email", query.Email)
+		})
+
+		client(t, slow.Through(append(before, outer)...)).
+			Get("/?email=+Taylor@Laravel.com+").
+			AssertStatus(http.StatusServiceUnavailable).
+			AssertHeader("X-Email", "taylor@laravel.com")
+		<-done
+	}
 }
 
 func TestTheQueryStringIsCleanedAndIgnoresTheBody(t *testing.T) {
@@ -1455,6 +1604,80 @@ func TestJSONAndQueryInputLimits(t *testing.T) {
 		AssertStatus(http.StatusBadRequest)
 }
 
+func TestJSONIntoRejectsTinyContainerAmplification(t *testing.T) {
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		var dst any
+		if err := r.JSONInto(&dst); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("ok")
+	})
+	c := client(t, handler).WithHeader("Accept", "application/json")
+
+	// With text/plain, ParseInput skips JSON parsing so JSONInto enforces its own limits.
+	tinyObjects := []byte("[" + strings.Repeat(`{"":0},`, 50_000) + `{"":0}]`)
+	c.PostBody("/", "text/plain", tinyObjects).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	emptyObjects := []byte("[" + strings.Repeat(`{},`, 50_000) + `{}]`)
+	c.PostBody("/", "text/plain", emptyObjects).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+}
+
+func TestFormAndMultipartContainerHeaderAndEmptyPartLimits(t *testing.T) {
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		if err := r.ParseInput(); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("ok")
+	}).Through(middleware.TrimStrings{})
+	c := client(t, handler).WithHeader("Accept", "application/json")
+
+	// Hundreds of deeply nested form fields exceed the nested container cap.
+	var sb strings.Builder
+	nest := strings.Repeat("[0]", 63)
+	for i := range 200 {
+		if i > 0 {
+			sb.WriteByte('&')
+		}
+		sb.WriteString("k")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString(nest)
+		sb.WriteString("=1")
+	}
+	c.PostBody("/", "application/x-www-form-urlencoded", []byte(sb.String())).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	// Multipart rejects a part with headers over 16 KiB.
+	bigHeader := "--b\r\nContent-Disposition: form-data; name=\"" + strings.Repeat("a", 17<<10) + "\"\r\n\r\n1\r\n--b--\r\n"
+	c.PostBody("/", "multipart/form-data; boundary=b", []byte(bigHeader)).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	// Multipart counts text field names against Limits.Body.
+	var bigNames bytes.Buffer
+	pad := strings.Repeat("x", 10<<10)
+	for i := range 220 {
+		fmt.Fprintf(&bigNames, "--b\r\nContent-Disposition: form-data; name=\"f%03d_%s\"\r\n\r\n1\r\n", i, pad)
+	}
+	bigNames.WriteString("--b--\r\n")
+	c.PostBody("/", "multipart/form-data; boundary=b", bigNames.Bytes()).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	// Multipart rejects floods of empty file-input parts while allowing ordinary empty file inputs.
+	var emptyParts bytes.Buffer
+	for range 100 {
+		emptyParts.WriteString("--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n\r\n\r\n")
+	}
+	emptyParts.WriteString("--b--\r\n")
+	c.PostBody("/", "multipart/form-data; boundary=b", emptyParts.Bytes()).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	fewEmpty := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n\r\n\r\n--b--\r\n"
+	c.PostBody("/", "multipart/form-data; boundary=b", []byte(fewEmpty)).AssertOK()
+}
+
 func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
 	var kept string
@@ -1525,6 +1748,22 @@ func TestContentNegotiation(t *testing.T) {
 
 	// A script that accepts anything gets JSON.
 	c.WithHeader("X-Requested-With", "XMLHttpRequest").WithHeader("Accept", "*/*").Get("/").AssertSee("expects=true wants=false")
+}
+
+func TestPrefetchRequests(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response { return web.Text(strconv.FormatBool(r.IsPrefetch())) })
+
+	for header, want := range map[string]string{
+		"Purpose: prefetch":               "true",
+		"Sec-Purpose: prefetch":           "true",
+		"Sec-Purpose: prefetch;prerender": "true",
+		"Sec-Purpose: prefetchable":       "false",
+	} {
+		name, value, _ := strings.Cut(header, ": ")
+		if got := c.WithHeader(name, value).Get("/").Body; got != want {
+			t.Errorf("%s gives %s, want %s", header, got, want)
+		}
+	}
 }
 
 func TestResponses(t *testing.T) {
@@ -1645,7 +1884,8 @@ func TestAJSONStreamThatFailsIsReportedAndCutShort(t *testing.T) {
 }
 
 func TestStreamsSendTheirBodyAsItIsMade(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
+	var reported []string
+	k, _ := kernel(func(r *web.Request) *web.Response {
 		switch r.URL.Path {
 		case "/json":
 			return web.StreamJSON(func(yield func(map[string]int, error) bool) {
@@ -1660,7 +1900,8 @@ func TestStreamsSendTheirBodyAsItIsMade(t *testing.T) {
 		case "/events":
 			return web.Events(func(yield func(web.Event) bool) {
 				_ = yield(web.Event{Data: "one\ntwo"}) &&
-					yield(web.Event{Name: "bad\nname", Data: "skipped"}) &&
+					yield(web.Event{Name: "bad\nname", ID: "bad\nid", Data: "skipped"}) &&
+					yield(web.Event{Name: "task", ID: "bad\nid", Data: "skipped"}) &&
 					yield(web.Event{Name: "task", Data: map[string]int{"id": 1}, ID: "7"})
 			})
 		case "/ended":
@@ -1673,6 +1914,8 @@ func TestStreamsSendTheirBodyAsItIsMade(t *testing.T) {
 			return err
 		})
 	})
+	k.Errors.Report = func(_ context.Context, err error) { reported = append(reported, err.Error()) }
+	c := webtest.New(t, k)
 
 	c.Get("/").AssertOK().AssertHeader("X-Accel-Buffering", "no").AssertSee("step one\nstep two\n")
 	c.Get("/json").AssertHeader("Content-Type", "application/json").AssertJSON([]map[string]int{{"id": 0}, {"id": 1}, {"id": 2}})
@@ -1684,6 +1927,13 @@ func TestStreamsSendTheirBodyAsItIsMade(t *testing.T) {
 		"event: update\ndata: </stream>\n\n"
 	if diff := cmp.Diff(want, events.Body); diff != "" {
 		t.Errorf("events differ (-want +got):\n%s", diff)
+	}
+	wantReported := []string{
+		`web: an event's name can't contain line breaks: "bad\nname"`,
+		`web: an event's ID can't contain line breaks: "bad\nid"`,
+	}
+	if diff := cmp.Diff(wantReported, reported); diff != "" {
+		t.Errorf("reported event errors differ (-want +got):\n%s", diff)
 	}
 
 	if ended := c.Get("/ended"); ended.Body != "event: done\ndata: bye\n\n" {

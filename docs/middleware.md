@@ -108,6 +108,22 @@ func (Timing) Handle(r *web.Request, next web.Next) *web.Response {
 
 `next` always returns a response, even when the handler fails. By then, Laravel has already turned the handler's error into an error page, so your middleware sees a status like `404` or `500` in `res.Status`, and the headers it adds reach error pages too.
 
+When a middleware needs to replace a response's body without dropping its status code or headers such as `Retry-After` and `Set-Cookie`, call `WithBody`. It strips stale headers about the old body (such as `Content-Length`, `Content-Type`, and `ETag`) and applies the new body's headers instead:
+
+```go
+func wrapNotFound(r *web.Request, next web.Next) *web.Response {
+	res := next(r)
+	if res.Status != http.StatusNotFound {
+		return res
+	}
+
+	return res.WithBody(web.JSON(map[string]any{"error": "Not found"})).
+		WithHeader("Content-Type", "application/problem+json")
+}
+```
+
+To inspect or reformat responses produced by Laravel's error handler inside middleware, call `res.Cause()`. To learn more about customizing error responses, check out the [error handling guide](errors.md#formatting-json-error-responses).
+
 To do something after the response has been sent (for example, removing a temporary file), register a function with `r.OnFinish`. To learn more, check out the context guide's section on [running work after the response](context.md#running-work-after-the-response).
 
 <a name="registering-middleware"></a>
@@ -359,12 +375,12 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-If you don't know your load balancer's address (for example, behind a cloud load balancer whose address changes), you may trust every proxy with `"*"`. The visitor's IP address is then the first one in `X-Forwarded-For`.
+If you don't know your load balancer's address (for example, behind a cloud load balancer whose address changes), you may trust whichever proxy calls your application with `"*"`. The visitor's IP address is then the last one in `X-Forwarded-For` that isn't that proxy's own. Laravel ignores the addresses before it, since the visitor may have sent them.
 
-On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts every proxy there.
+On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts the proxy that calls your application there, as `"*"` does.
 
 > [!WARNING]
-> Trust `"*"` only when your load balancer replaces any `X-Forwarded-For` header the visitor sent. Otherwise, the first address is whatever the visitor claims, and the visitor may choose the address that [rate limits](rate-limiting.md) count.
+> If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the CDN's address. List the networks of every proxy instead, so Laravel skips them all and finds the visitor.
 
 <a name="trusting-hosts"></a>
 ### Trusting hosts

@@ -44,8 +44,9 @@ jobs:
       # Hub no longer has MinIO's own image, so this is pgsty's build of it.
       - run: docker run -d -p 9000:9000 -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=password pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
       # The schema dump tests run each database's command-line client, and
-      # pg_dump must be at least as new as the PostgreSQL 18 server.
-      - run: sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && sudo apt-get install -y postgresql-client-18 sqlite3 mysql-client
+      # pg_dump must be at least as new as the PostgreSQL 18 server. The runner
+      # already has MySQL, and upgrading mysql-server fails to start it.
+      - run: sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && sudo apt-get install -y --no-upgrade postgresql-client-18 sqlite3 mysql-client
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:

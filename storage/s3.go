@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -24,20 +25,26 @@ import (
 // that ends sooner is one plain upload.
 const partSize = 8 << 20
 
-// s3Client disables automatic gzip negotiation so S3 objects stored with
-// Content-Encoding: gzip keep their stored bytes and Content-Length.
-var s3Client = newS3Client()
+var defaultS3Client = newS3Client(0)
 
-func newS3Client() *http.Client {
+// Disable automatic gzip negotiation so S3 objects stored with
+// Content-Encoding: gzip keep their stored bytes and Content-Length.
+func newS3Client(connectTimeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
 	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
+	if connectTimeout > 0 {
+		dialer := &net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}
+		transport.DialContext = dialer.DialContext
+	}
 
 	return &http.Client{Transport: transport}
 }
 
 // s3 keeps files in an S3-compatible bucket, through its REST API.
 type s3 struct {
+	client      *http.Client
+	timeout     time.Duration
 	bucket      string
 	endpoint    string
 	endpointURL *url.URL
@@ -48,7 +55,6 @@ type s3 struct {
 	// public URLs.
 	private     bool
 	credentials aws.Provider
-	client      *http.Client
 }
 
 // newS3 returns the disk that cfg describes. A disk without a bucket, such
@@ -77,7 +83,14 @@ func newS3(cfg config.S3Disk) (driver, error) {
 		return nil, fmt.Errorf("the bucket %s can't be part of a host name: set AWS_USE_PATH_STYLE_ENDPOINT", cfg.Bucket)
 	}
 
+	client := defaultS3Client
+	if cfg.ConnectTimeout > 0 {
+		client = newS3Client(cfg.ConnectTimeout)
+	}
+
 	return &s3{
+		client:      client,
+		timeout:     cfg.Timeout,
 		bucket:      cfg.Bucket,
 		endpoint:    strings.TrimRight(cfg.Endpoint, "/"),
 		endpointURL: endpointURL,
@@ -85,7 +98,6 @@ func newS3(cfg config.S3Disk) (driver, error) {
 		region:      aws.Region(cfg.Region, cfg.Endpoint),
 		public:      strings.TrimRight(cfg.URL, "/"),
 		credentials: aws.CredentialsFor(cfg.Credentials),
-		client:      s3Client,
 	}, nil
 }
 
@@ -154,7 +166,6 @@ func (s *s3) signer(region string) aws.Signer {
 	return aws.Signer{Credentials: s.credentials, Region: region, Service: "s3"}
 }
 
-// object returns the URL of key in the bucket.
 func (s *s3) object(region, key string, query url.Values) *url.URL {
 	link := s.base(region)
 	link.Path += "/" + key
@@ -182,7 +193,7 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
 
-	res, err := s.client.Do(req)
+	res, err := s.request(req)
 	if err != nil {
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
@@ -193,6 +204,44 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	}
 
 	return res, nil
+}
+
+// http.Client.Timeout would interrupt a download while the caller reads it.
+// Stop the timer at the headers for object reads, but keep it for XML responses.
+func (s *s3) request(req *http.Request) (*http.Response, error) {
+	if s.timeout <= 0 {
+		return s.client.Do(req)
+	}
+
+	ctx, cancel := context.WithCancelCause(req.Context())
+	timer := time.AfterFunc(s.timeout, func() { cancel(context.DeadlineExceeded) })
+	res, err := s.client.Do(req.WithContext(ctx))
+	if err != nil {
+		timer.Stop()
+		cancel(nil)
+		return nil, err
+	}
+	download := req.Method == http.MethodGet && req.URL.RawQuery == "" && res.StatusCode < 300
+	if download && !timer.Stop() {
+		cancel(context.DeadlineExceeded)
+		res.Body.Close()
+		return nil, context.Cause(ctx)
+	}
+	res.Body = &s3Body{ReadCloser: res.Body, timer: timer, cancel: cancel}
+
+	return res, nil
+}
+
+type s3Body struct {
+	io.ReadCloser
+	timer  *time.Timer
+	cancel context.CancelCauseFunc
+}
+
+func (b *s3Body) Close() error {
+	b.timer.Stop()
+	defer b.cancel(nil)
+	return b.ReadCloser.Close()
 }
 
 // send sends a request like do, for an answer whose body says nothing, and
@@ -596,15 +645,15 @@ func (s *s3) deleteDirectory(ctx context.Context, key string) error {
 
 // presign returns a URL that sends method to key until lifetime has passed.
 // S3 accepts lifetimes of a second to a week.
-func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Duration) (SignedRequest, error) {
+func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Duration, query url.Values, header http.Header) (SignedRequest, error) {
 	if lifetime < time.Second || lifetime > 7*24*time.Hour {
 		return SignedRequest{}, fmt.Errorf("storage: S3 signs URLs for a second to a week, not %s", lifetime)
 	}
 	region := s.region()
-	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, nil), lifetime)
+	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, query), header, lifetime)
 	if err != nil {
 		return SignedRequest{}, fmt.Errorf("storage: S3: %w", err)
 	}
 
-	return SignedRequest{URL: link, Method: method, Header: http.Header{}}, nil
+	return SignedRequest{URL: link, Method: method, Header: header}, nil
 }

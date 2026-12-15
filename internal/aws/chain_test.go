@@ -33,7 +33,6 @@ func testEnvironment(t *testing.T, vars map[string]string) environment {
 	}
 }
 
-// writeFile writes contents to name in dir and returns its path.
 func writeFile(t *testing.T, dir, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -370,5 +369,37 @@ func TestChainRefreshesAnExpiredSSOLogin(t *testing.T) {
 	writeFile(t, env.home, ".aws/sso/cache/"+hex.EncodeToString(sum[:])+".json", `{"accessToken":"old-access-token","expiresAt":"2026-01-01T00:00:00Z","refreshToken":"revoked","clientId":"client","clientSecret":"client-secret"}`)
 	if _, err := retrieve(t, env); err == nil || !strings.Contains(err.Error(), "has expired, and refreshing it answered 400") || !strings.Contains(err.Error(), "run aws sso login --profile dev") {
 		t.Errorf("with a revoked refresh token, Retrieve = %v", err)
+	}
+}
+
+func TestPlatformChainSkipsEnvironmentAndProfiles(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, metadataAnswer)
+	}))
+	defer server.Close()
+
+	env := testEnvironment(t, map[string]string{
+		"AWS_ACCESS_KEY_ID":                  "AKIDENV",
+		"AWS_SECRET_ACCESS_KEY":              "env-secret",
+		"AWS_PROFILE":                        "app",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI": server.URL + "/creds",
+	})
+	writeFile(t, env.home, ".aws/credentials", "[default]\naws_access_key_id = AKIDDEFAULT\naws_secret_access_key = default-secret\n\n[app]\naws_access_key_id = AKIDAPP\naws_secret_access_key = app-secret\n")
+
+	if got, err := retrieve(t, env); err != nil || got.AccessKeyID != "AKIDENV" {
+		t.Fatalf("default chain Retrieve = %+v, %v; want env credentials", got, err)
+	}
+	if got, err := (chain{env: env, platform: true}).Retrieve(t.Context()); err != nil || got != metadataCredentialsWant {
+		t.Errorf("platform chain Retrieve = %+v, %v; want %+v", got, err, metadataCredentialsWant)
+	}
+
+	withoutPlatform := testEnvironment(t, map[string]string{
+		"AWS_ACCESS_KEY_ID":     "AKIDENV",
+		"AWS_SECRET_ACCESS_KEY": "env-secret",
+		"AWS_PROFILE":           "app",
+	})
+	writeFile(t, withoutPlatform.home, ".aws/credentials", "[default]\naws_access_key_id = AKIDDEFAULT\naws_secret_access_key = default-secret\n\n[app]\naws_access_key_id = AKIDAPP\naws_secret_access_key = app-secret\n")
+	if got, err := (chain{env: withoutPlatform, platform: true}).Retrieve(t.Context()); !errors.Is(err, ErrNoCredentials) {
+		t.Errorf("platform chain without role Retrieve = %+v, %v; want ErrNoCredentials", got, err)
 	}
 }

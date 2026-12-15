@@ -20,6 +20,11 @@ func TestStrings(t *testing.T) {
 		{"Headline from snake case", str.Headline("first_name"), "First Name"},
 		{"Snake keeps capitals in a row together", str.Snake("UserID"), "user_id"},
 		{"Snake splits an acronym from the next word", str.Snake("HTTPServer"), "http_server"},
+		{"Snake keeps a plural acronym together", str.Snake("UserIDs"), "user_ids"},
+		{"Snake keeps a plural acronym before the next word", str.Snake("APIsEnabled"), "apis_enabled"},
+		{"Snake still splits an acronym from a word starting with s", str.Snake("URLSafe"), "url_safe"},
+		{"Kebab keeps a plural acronym together", str.Kebab("PhotoURLs"), "photo-urls"},
+		{"Headline keeps a plural acronym together", str.Headline("UserIDs"), "User Ids"},
 		{"Snake from words", str.Snake("create posts-table"), "create_posts_table"},
 		{"Kebab", str.Kebab("BlogPost"), "blog-post"},
 		{"Studly", str.Studly("blog_post"), "BlogPost"},
@@ -71,6 +76,8 @@ func TestStrings(t *testing.T) {
 		{"WordWrap", str.WordWrap("The quick brown fox", 10), "The quick\nbrown fox"},
 		{"WordWrap keeps a long word whole", str.WordWrap("A very long woooooooooooord.", 8), "A very\nlong\nwoooooooooooord."},
 		{"WordWrap keeps line breaks", str.WordWrap("Hello\nthe world", 5), "Hello\nthe\nworld"},
+		{"WordWrap keeps a leading space", str.WordWrap(" indented line", 8), " indented\nline"},
+		{"WordWrap breaks a repeated space once", str.WordWrap("two  spaces", 3), "two\n spaces"},
 
 		{"PadStart", str.PadStart("42", 5, '0'), "00042"},
 		{"PadEnd", str.PadEnd("Alien", 10, '-'), "Alien-----"},
@@ -172,6 +179,29 @@ func TestPlurals(t *testing.T) {
 		}
 	}
 
+	for singular, plural := range map[string]string{
+		"UserID":     "UserIDs",
+		"PhotoURL":   "PhotoURLs",
+		"user_ID":    "user_IDs",
+		"UserAPI":    "UserAPIs",
+		"UserCPU":    "UserCPUs",
+		"UserBUS":    "UserBUSES",
+		"user_CHILD": "user_CHILDREN",
+	} {
+		if got := str.Plural(singular); got != plural {
+			t.Errorf("Plural(%q) = %q, want %q", singular, got, plural)
+		}
+		if got := str.Singular(plural); got != singular {
+			t.Errorf("Singular(%q) = %q, want %q", plural, got, singular)
+		}
+	}
+
+	for _, word := range []string{"UserIDS", "UserSMS", "UserNEWS"} {
+		if got := str.Plural(word); got != word {
+			t.Errorf("Plural(%q) = %q, want it unchanged", word, got)
+		}
+	}
+
 	// Non-acronyms ending in "Is" keep normal word inflection.
 	if got := str.Plural("Is"); got != "Are" {
 		t.Errorf("Plural(%q) = %q, want %q", "Is", got, "Are")
@@ -265,6 +295,11 @@ func TestResembles(t *testing.T) {
 		{"Foo", "foo", false},
 		{"blah/baz", "blah/baz/foo", false},
 		{"ä*", "ä/", true},
+		{"a*a", "a", false},
+		{"a**b", "ab", true},
+		{"a*b*c", "ac", false},
+		{"*.sku", "0.sku", true},
+		{"*.sku", "0.note", false},
 	}
 	for _, test := range tests {
 		if got := str.Resembles(test.s, test.pattern); got != test.want {

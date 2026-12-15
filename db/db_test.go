@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -189,7 +190,103 @@ func TestRowsScanIntoStructsBySnakeCaseColumns(t *testing.T) {
 		if len(embedded) != 3 || embedded[1].ID != posts[1].ID || embedded[1].Title != "Popular" || embedded[1].Counts == nil || embedded[1].Votes != 99 {
 			t.Errorf("scanned %+v, want the embedded structs' columns", embedded)
 		}
+
+		type Shadowed struct {
+			post
+			Title string
+		}
+		shadowed, err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get[Shadowed](t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(shadowed) != 3 || shadowed[1].ID != posts[1].ID || shadowed[1].Title != "Popular" {
+			t.Errorf("scanned %+v, want the title in the field that shadows the embedded one", shadowed)
+		}
+
+		type ShadowedFirst struct {
+			Title string
+			post
+		}
+		first, err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get[ShadowedFirst](t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(first) != 3 || first[1].Title != "Popular" {
+			t.Errorf("scanned %+v, want the title in the field that shadows the embedded one", first)
+		}
 	})
+}
+
+func TestFieldsShadowEmbeddedColumnsByEmbeddingDepth(t *testing.T) {
+	type Money struct {
+		Amount int64
+	}
+	type Base struct {
+		PriceAmount int64
+	}
+	type EmbedAfterBase struct {
+		Base
+		Price Money `db:",embed"`
+	}
+	type EmbedBeforeBase struct {
+		Price Money `db:",embed"`
+		Base
+	}
+	type EmbeddedMoney struct {
+		Price Money `db:",embed"`
+	}
+	type DirectOverEmbeddedMoney struct {
+		EmbeddedMoney
+		PriceAmount int64
+	}
+	type Deep struct {
+		Title string
+	}
+	type Mid struct {
+		Deep
+	}
+	type Shallow struct {
+		Title string
+	}
+	type ShallowerEmbedWins struct {
+		Mid
+		Shallow
+	}
+
+	cases := []struct {
+		name string
+		typ  reflect.Type
+		want []db.Field
+	}{
+		{
+			name: "direct db:,embed shadows anonymous embedded field declared first",
+			typ:  reflect.TypeFor[EmbedAfterBase](),
+			want: []db.Field{{Column: "price_amount", Index: []int{1, 0}}},
+		},
+		{
+			name: "direct db:,embed declared first beats anonymous embedded field",
+			typ:  reflect.TypeFor[EmbedBeforeBase](),
+			want: []db.Field{{Column: "price_amount", Index: []int{0, 0}}},
+		},
+		{
+			name: "direct field shadows db:,embed inside anonymous embedded struct",
+			typ:  reflect.TypeFor[DirectOverEmbeddedMoney](),
+			want: []db.Field{{Column: "price_amount", Index: []int{1}}},
+		},
+		{
+			name: "shallower anonymous embed shadows deeper anonymous embed",
+			typ:  reflect.TypeFor[ShallowerEmbedWins](),
+			want: []db.Field{{Column: "title", Index: []int{1, 0}}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if diff := cmp.Diff(tc.want, db.Fields(tc.typ)); diff != "" {
+				t.Errorf("db.Fields(%s) mismatch (-want +got):\n%s", tc.typ.Name(), diff)
+			}
+		})
+	}
 }
 
 func TestAFieldWithoutAColumnFailsAQueryThatReadsEveryColumn(t *testing.T) {
@@ -306,22 +403,24 @@ func TestTheBuilderFiltersOrdersAndAggregates(t *testing.T) {
 		}
 
 		counts := map[string]*db.Query{
-			"published":      posts.Where("published_at", "<>", nil),
-			"drafts":         posts.Where("published_at", "=", nil),
-			"in":             posts.WhereIn("title", []string{"Hello", "Draft"}),
-			"empty in":       posts.WhereIn("title", []string{}),
-			"empty not in":   posts.WhereNotIn("title", []string{}),
-			"between":        posts.WhereBetween("votes", 12, 99),
-			"raw between":    posts.WhereBetween("votes", db.Raw("? + 2", 10), db.Raw("?", 99)),
-			"raw in":         posts.WhereIn("votes", []any{db.Raw("? * 4", 3), 500}),
-			"subquery":       posts.WhereIn("user_id", db.Table("dbtest_users").On(conn).Select("id").Where("name", "=", "Taylor")),
-			"offset only":    posts.OrderBy("id").Offset(1),
-			"limit, offset":  posts.OrderBy("id").Limit(2).Offset(2),
-			"limit zero":     posts.Limit(0),
-			"limit negative": posts.Limit(-1),
-			"limit, grouped": posts.Select("user_id").GroupBy("user_id"),
+			"published":        posts.Where("published_at", "<>", nil),
+			"drafts":           posts.Where("published_at", "=", nil),
+			"drafts, typed":    posts.Where("published_at", "=", (*time.Time)(nil)),
+			"published, typed": posts.Where("published_at", "<>", (*string)(nil)),
+			"in":               posts.WhereIn("title", []string{"Hello", "Draft"}),
+			"empty in":         posts.WhereIn("title", []string{}),
+			"empty not in":     posts.WhereNotIn("title", []string{}),
+			"between":          posts.WhereBetween("votes", 12, 99),
+			"raw between":      posts.WhereBetween("votes", db.Raw("? + 2", 10), db.Raw("?", 99)),
+			"raw in":           posts.WhereIn("votes", []any{db.Raw("? * 4", 3), 500}),
+			"subquery":         posts.WhereIn("user_id", db.Table("dbtest_users").On(conn).Select("id").Where("name", "=", "Taylor")),
+			"offset only":      posts.OrderBy("id").Offset(1),
+			"limit, offset":    posts.OrderBy("id").Limit(2).Offset(2),
+			"limit zero":       posts.Limit(0),
+			"limit negative":   posts.Limit(-1),
+			"limit, grouped":   posts.Select("user_id").GroupBy("user_id"),
 		}
-		want := map[string]int{"published": 2, "drafts": 1, "in": 2, "empty in": 0, "empty not in": 3, "between": 2, "raw between": 2, "raw in": 2, "subquery": 3, "offset only": 2, "limit, offset": 1, "limit zero": 0, "limit negative": 0, "limit, grouped": 1}
+		want := map[string]int{"published": 2, "drafts": 1, "drafts, typed": 1, "published, typed": 2, "in": 2, "empty in": 0, "empty not in": 3, "between": 2, "raw between": 2, "raw in": 2, "subquery": 3, "offset only": 2, "limit, offset": 1, "limit zero": 0, "limit negative": 0, "limit, grouped": 1}
 		for name, q := range counts {
 			count, err := q.Count(ctx)
 			if err != nil {
@@ -533,7 +632,7 @@ func TestChunkingByIDSurvivesDeletingTheRowsItReads(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 		users := db.Table("dbtest_users").On(conn)
-		for _, name := range []string{"a", "b", "c", "d", "e"} {
+		for _, name := range []string{"d", "b", "e", "a", "c"} {
 			if err := users.Insert(ctx, db.Values{"name": name, "email": name + "@example.com"}); err != nil {
 				t.Fatal(err)
 			}
@@ -543,7 +642,7 @@ func TestChunkingByIDSurvivesDeletingTheRowsItReads(t *testing.T) {
 		for page, err := range users.Where("email", "like", "%@example.com").ChunkByID[struct {
 			ID   int64
 			Name string
-		}](ctx, 2, "id") {
+		}](ctx, 2, "email") {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -744,6 +843,31 @@ func TestAggregatesOfJoinedRowsReadTheNamedTablesColumn(t *testing.T) {
 		}
 		if sum, err := joined.Distinct().Sum[int64](ctx, "dbtest_posts.votes"); err != nil || sum != 123 {
 			t.Errorf("the distinct joined rows' votes = %d (%v), want 123", sum, err)
+		}
+	})
+}
+
+func TestCountPaginateAndPluckLeaveTheQueryAsItWas(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		both := joinedAuthors(t, conn).Select("dbtest_posts.id", "dbtest_users.id")
+		want, _, err := both.ToSQL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := both.Distinct().Count(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := both.Distinct().OrderBy("dbtest_posts.id").Paginate[Post](ctx, pagination.Page{Size: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := both.UnionAll(both).Pluck[int64](ctx, "dbtest_users.id"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, _, err := both.ToSQL(ctx); err != nil || got != want {
+			t.Errorf("after Count, Paginate and Pluck, the query is %s (%v), want %s", got, err, want)
 		}
 	})
 }
@@ -1017,6 +1141,223 @@ func TestStatementSavepointsCommitsAfterAHandledFailedStatement(t *testing.T) {
 	}
 }
 
+func TestSavepointsDoNotNest(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	for _, savepoints := range []bool{true, false} {
+		t.Run(fmt.Sprintf("StatementSavepoints %v", savepoints), func(t *testing.T) {
+			conn, err := db.Open(db.Config{URL: url, StatementSavepoints: savepoints}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			ctx := conn.Context(t.Context())
+			if err := conn.Schema().DropIfExists(ctx, "dbtest_unnested"); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Schema().Create(ctx, "dbtest_unnested", func(table *db.Blueprint) {
+				table.Integer("id").Primary()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_unnested") })
+
+			err = db.Transaction(ctx, func(ctx context.Context) error {
+				// RefreshDatabase hands the application a copy of its transaction.
+				app := db.From(ctx).AsCommitted().Context(ctx)
+				for i := range 200 {
+					if _, err := db.Table("dbtest_unnested").Count([]context.Context{ctx, app}[i%2]); err != nil {
+						return err
+					}
+				}
+				declined := errors.New("declined")
+				for range 100 {
+					err := db.Transaction(ctx, func(ctx context.Context) error {
+						if err := db.Table("dbtest_unnested").Insert(ctx, db.Values{"id": 2}); err != nil {
+							return err
+						}
+						return declined
+					})
+					if !errors.Is(err, declined) {
+						return fmt.Errorf("the declined nested transaction returned %v", err)
+					}
+				}
+				if err := db.Table("dbtest_unnested").Insert(ctx, db.Values{"id": 1}); err != nil {
+					return err
+				}
+				ids, err := db.SelectOne[int](ctx, "select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'transactionid'")
+				if err != nil {
+					return err
+				}
+				if ids != 1 {
+					t.Errorf("the transaction holds %d transaction ID locks after 200 reads, 100 rolled-back nested transactions, and a write, want only its own", ids)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStatementSavepointsKeepNestedTransactions(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	conn, err := db.Open(db.Config{URL: url, StatementSavepoints: true}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx := conn.Context(t.Context())
+	if err := conn.Schema().DropIfExists(ctx, "dbtest_nested"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Schema().Create(ctx, "dbtest_nested", func(table *db.Blueprint) {
+		table.Integer("id").Primary()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_nested") })
+
+	insert := func(ctx context.Context, id int) error {
+		return db.Table("dbtest_nested").Insert(ctx, db.Values{"id": id})
+	}
+	declined := errors.New("declined")
+	nested := func(ctx context.Context) error {
+		if err := insert(ctx, 1); err != nil {
+			return err
+		}
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			if err := insert(ctx, 2); err != nil {
+				return err
+			}
+			if err := insert(ctx, 3); err != nil {
+				return err
+			}
+			return declined
+		})
+		if !errors.Is(err, declined) {
+			return fmt.Errorf("the declined nested transaction returned %v", err)
+		}
+		if err := insert(ctx, 4); err != nil {
+			return err
+		}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if err := insert(ctx, 5); err != nil {
+				return err
+			}
+			return insert(ctx, 6)
+		})
+		if err != nil {
+			return fmt.Errorf("the nested transaction returned %v", err)
+		}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if err := insert(ctx, 7); err != nil {
+				return err
+			}
+			if err := insert(ctx, 7); !db.IsUniqueViolation(err) {
+				return fmt.Errorf("inserting 7 again returned %v, want UniqueViolation", err)
+			}
+			return nil
+		})
+		if err == nil {
+			return errors.New("the nested transaction committed after a failed statement")
+		}
+		return insert(ctx, 8)
+	}
+	want := []int{1, 4, 5, 6, 8}
+
+	for name, begin := range map[string]func(*db.DB) *db.DB{
+		"transaction":           func(tx *db.DB) *db.DB { return tx },
+		"committed transaction": (*db.DB).AsCommitted,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := db.Table("dbtest_nested").Delete(ctx); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app := begin(tx)
+			if err := insert(tx.Context(ctx), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := nested(app.Context(ctx)); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal(err)
+			}
+			if err := insert(tx.Context(ctx), 9); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			ids, err := db.Select[int](ctx, "select id from dbtest_nested order by id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := append(append([]int{0}, want...), 9); !slices.Equal(ids, want) {
+				t.Errorf("committed ids %v, want %v", ids, want)
+			}
+		})
+	}
+}
+
+func TestSelectStarKeepsWorkingOnPostgresAfterAColumnIsAdded(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	// One connection, so each query reuses the statement it prepared before
+	// the migration, as a connection that a rolling deploy left open does.
+	conn, err := db.Open(db.Config{URL: createDatabase(t, url), MaxConnections: 1}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+	for _, statement := range []string{
+		"create table songs (id bigint primary key, title varchar(255) not null)",
+		"insert into songs values (1, 'One'), (2, 'Two')",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	type song struct {
+		ID    int64
+		Title string
+	}
+	queries := func(phase string) {
+		t.Helper()
+		if songs, err := db.Table("songs").Where("id", ">", 0).OrderBy("id").Get[song](ctx); err != nil || len(songs) != 2 || songs[1].Title != "Two" {
+			t.Fatalf("%s Get = (%+v, %v), want One and Two", phase, songs, err)
+		}
+		if songs, err := conn.Select[song](ctx, "select * from songs where id > ? order by id", 1); err != nil || len(songs) != 1 {
+			t.Fatalf("%s Select = (%+v, %v), want Two", phase, songs, err)
+		}
+		if _, err := conn.Exec(ctx, "update songs set title = title where id = ? returning *", 1); err != nil {
+			t.Fatalf("%s Exec returning * = %v", phase, err)
+		}
+	}
+	queries("before")
+	if _, err := conn.Exec(ctx, "alter table songs add column genre varchar(255) null"); err != nil {
+		t.Fatal(err)
+	}
+	queries("after")
+}
+
 func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1028,11 +1369,20 @@ func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 		var committed, released, rolledBack context.Context
 		err := db.Transaction(ctx, func(ctx context.Context) error {
 			committed = ctx
+			if !db.InTransaction(ctx) || !db.From(ctx).InTransaction() {
+				t.Errorf("InTransaction = (%t, %t) inside transaction, want (true, true)", db.InTransaction(ctx), db.From(ctx).InTransaction())
+			}
 			if err := db.Transaction(ctx, func(ctx context.Context) error {
 				released = ctx
+				if !db.InTransaction(ctx) || !db.From(ctx).InTransaction() {
+					t.Errorf("InTransaction = (%t, %t) inside savepoint, want (true, true)", db.InTransaction(ctx), db.From(ctx).InTransaction())
+				}
 				return nil
 			}); err != nil {
 				return err
+			}
+			if db.InTransaction(released) || db.From(released).InTransaction() {
+				t.Errorf("InTransaction = (%t, %t) on a released savepoint, want (false, false)", db.InTransaction(released), db.From(released).InTransaction())
 			}
 			if err := count(released); !errors.Is(err, db.ErrTransactionEnded) {
 				t.Errorf("a query on a released savepoint returned %v, want ErrTransactionEnded", err)
@@ -1048,6 +1398,9 @@ func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 		})
 
 		for name, leaked := range map[string]context.Context{"committed": committed, "rolled back": rolledBack} {
+			if db.InTransaction(leaked) || db.From(leaked).InTransaction() {
+				t.Errorf("InTransaction = (%t, %t) on a %s transaction, want (false, false)", db.InTransaction(leaked), db.From(leaked).InTransaction(), name)
+			}
 			if err := count(leaked); !errors.Is(err, db.ErrTransactionEnded) {
 				t.Errorf("a query on a %s transaction returned %v, want ErrTransactionEnded", name, err)
 			}
@@ -1242,6 +1595,25 @@ func TestSQLiteResolvesRelativePathsAgainstTheBasePath(t *testing.T) {
 	}
 }
 
+func TestSQLiteInMemoryDatabaseOutlivesMaxLifetime(t *testing.T) {
+	// The bubble's fake clock steps past MaxLifetime without waiting.
+	synctest.Test(t, func(t *testing.T) {
+		conn, err := db.Open(db.Config{URL: "sqlite::memory:", IdleTimeout: time.Minute, MaxLifetime: time.Minute}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+
+		if _, err := conn.Exec(t.Context(), "create table notes (body text)"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Minute)
+		if _, err := conn.Exec(t.Context(), "insert into notes (body) values ('kept')"); err != nil {
+			t.Errorf("the database didn't outlive MaxLifetime: %v", err)
+		}
+	})
+}
+
 func TestTimesInAnyLocationRoundTrip(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		chicago, err := time.LoadLocation("America/Chicago")
@@ -1434,9 +1806,18 @@ func TestAfterCommitOnACommittedCopyRunsWhenItsSavepointsAreReleased(t *testing.
 		}
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		committed := tx.AsCommitted()
+		if !committed.InTransaction() {
+			t.Errorf("committed.InTransaction() = false, want true")
+		}
+		if db.InTransaction(committed.Context(ctx)) {
+			t.Errorf("db.InTransaction(committed.Context(ctx)) = true, want false")
+		}
 
 		ran := 0
-		count := func(context.Context) error {
+		count := func(ctx context.Context) error {
+			if db.InTransaction(ctx) {
+				t.Errorf("db.InTransaction = true inside AfterCommit callback, want false")
+			}
 			ran++
 			return nil
 		}
@@ -1444,6 +1825,12 @@ func TestAfterCommitOnACommittedCopyRunsWhenItsSavepointsAreReleased(t *testing.
 			t.Errorf("AfterCommit on the copy ran %d times (%v), want once at once", ran, err)
 		}
 		err = db.Transaction(committed.Context(ctx), func(ctx context.Context) error {
+			if !db.InTransaction(ctx) {
+				t.Errorf("db.InTransaction = false inside savepoint of committed copy, want true")
+			}
+			if db.InTransaction(db.Outside(ctx)) {
+				t.Errorf("db.InTransaction(db.Outside(ctx)) = true inside savepoint of committed copy, want false")
+			}
 			if err := db.AfterCommit(ctx, count); err != nil {
 				return err
 			}
@@ -1950,8 +2337,6 @@ func TestWorkThatWouldWaitForItselfInATransactionFails(t *testing.T) {
 	})
 }
 
-// TestQueryContextReadsNullColumns reads a NULL column through
-// database/sql's QueryContext, outside a transaction and in one.
 func TestQueryContextReadsNullColumns(t *testing.T) {
 	read := func(ctx context.Context) ([]sql.NullString, error) {
 		rows, err := db.From(ctx).QueryContext(ctx, "select body from dbtest_posts order by id")
@@ -1989,9 +2374,6 @@ func TestQueryContextReadsNullColumns(t *testing.T) {
 	})
 }
 
-// TestPreparedStatementsInATransactionReachTheListener runs a statement that
-// PrepareContext prepared in a transaction, on a connection with a logger and
-// a listener, which see each of its queries and statements.
 func TestPreparedStatementsInATransactionReachTheListener(t *testing.T) {
 	var mu sync.Mutex
 	var executed []db.ExecutedQuery
@@ -2057,8 +2439,6 @@ func TestPreparedStatementsInATransactionReachTheListener(t *testing.T) {
 	}
 }
 
-// TestCanceledQueryContextReportsTheCancellation cancels a query's context
-// while its rows are being read, which ends them with the cancellation.
 func TestCanceledQueryContextReportsTheCancellation(t *testing.T) {
 	var mu sync.Mutex
 	var executed []string
@@ -2100,8 +2480,6 @@ func TestCanceledQueryContextReportsTheCancellation(t *testing.T) {
 	}
 }
 
-// TestQueryContextReportsAFailedResultSet runs two MySQL statements whose
-// second fails, so moving to its result set reports the failure.
 func TestQueryContextReportsAFailedResultSet(t *testing.T) {
 	mysqlURL := os.Getenv("LARAVEL_TEST_MYSQL_URL")
 	if mysqlURL == "" {
@@ -2130,10 +2508,6 @@ func TestQueryContextReportsAFailedResultSet(t *testing.T) {
 	}
 }
 
-// TestPreparedStatementsReachTheListener runs statements that PrepareContext
-// prepared outside a transaction, as sqlc's prepared queries do, on a
-// connection with a logger and a listener, which see each query and
-// statement that succeeds, and none that fails or is canceled.
 func TestPreparedStatementsReachTheListener(t *testing.T) {
 	for _, u := range databaseURLs(t) {
 		t.Run(u.name, func(t *testing.T) {
@@ -2390,6 +2764,42 @@ func TestUnpreparedRunsMultipleStatements(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"first", "second"}, messages); diff != "" {
 			t.Errorf("messages after Unprepared differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestScanReusedSliceZerosUnselectedFields(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		_ = conn.Schema().DropIfExists(ctx, "dbtest_reused_items")
+		t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_reused_items") })
+
+		if _, err := conn.Exec(ctx, "create table dbtest_reused_items (id integer primary key, title varchar(255), secret varchar(255))"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "insert into dbtest_reused_items (id, title, secret) values (1, 'first', 'classified')"); err != nil {
+			t.Fatal(err)
+		}
+
+		type item struct {
+			ID     int64
+			Title  string
+			Secret string
+		}
+
+		var rows []item
+		if err := conn.SelectInto(ctx, &rows, "select id, title, secret from dbtest_reused_items"); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Secret != "classified" {
+			t.Fatalf("first scan = %+v, want Secret=classified", rows)
+		}
+
+		if err := conn.SelectInto(ctx, &rows, "select id, title from dbtest_reused_items"); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Secret != "" {
+			t.Fatalf("second scan reused stale field: %+v, want Secret empty", rows)
 		}
 	})
 }

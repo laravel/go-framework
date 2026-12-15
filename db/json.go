@@ -1,7 +1,6 @@
 package db
 
 import (
-	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -181,7 +180,9 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 				return d.jsonText(path), same, nil
 			}
 		}
-		return d.jsonb(path), func(value any) any {
+		// -> reads a JSON null as the jsonb value null, which compares like
+		// any other value, so nullif reads it as NULL, as ->> does.
+		return "nullif(" + d.Quote(path.column) + "::jsonb" + arrows(path.steps, false) + ", 'null'::jsonb)", func(value any) any {
 			encoded, _ := json.Marshal(value)
 			return string(encoded)
 		}, nil
@@ -359,19 +360,26 @@ func (q *Query) WhereJSONLength(column, operator string, length int) *Query {
 
 	return q.add("and", func(conn *DB) (Expr, error) {
 		d := conn.dialect
-		function := map[Dialect]string{Postgres: "jsonb_array_length", SQLite: "json_array_length"}[d]
-		return Expr{SQL: cmp.Or(function, "json_length") + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
+		function := "json_length"
+		switch d {
+		case Postgres:
+			function = "jsonb_array_length"
+		case SQLite:
+			function = "json_array_length"
+		}
+		return Expr{SQL: function + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
 	})
 }
 
 // jsonAssignment returns the SQL that sets the keys of one JSON column, as
-// in column = json_set(column, path, value), and the values it binds.
+// in column = json_set(coalesce(column, '{}'), path, value), and the values it
+// binds.
 func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []any, error) {
 	var args []any
 	var sb strings.Builder
 	switch d {
 	case Postgres:
-		sb.WriteString(strings.Repeat("jsonb_set(", len(writes)) + d.Quote(column) + "::jsonb")
+		sb.WriteString(strings.Repeat("jsonb_set(", len(writes)) + "coalesce(" + d.Quote(column) + "::jsonb, '{}'::jsonb)")
 		for _, w := range writes {
 			sb.WriteString(", '{")
 			for i, step := range w.steps {
@@ -393,13 +401,13 @@ func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []an
 			args = append(args, more...)
 		}
 	default:
-		sb.WriteString("json_set(" + d.Quote(column))
+		empty, placeholder := "json_object()", "json_extract(?, '$')"
+		if d == SQLite {
+			empty, placeholder = "'{}'", "json(?)"
+		}
+		sb.WriteString("json_set(coalesce(" + d.Quote(column) + ", " + empty + ")")
 		for _, w := range writes {
 			sb.WriteString(", " + pathLiteral(w.steps) + ", ")
-			placeholder := "json(?)"
-			if d != SQLite {
-				placeholder = "json_extract(?, '$')"
-			}
 			value, more, err := jsonValue(w.value, placeholder, "", "")
 			if err != nil {
 				return "", nil, err

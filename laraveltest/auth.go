@@ -19,7 +19,7 @@ import (
 // [Client.Context] also carries user for direct calls in tests:
 //
 //	err := billing.ChargeCart(client.ActingAs(&user).Context())
-func (c *Client) ActingAs[U any](user *U) *Client {
+func (c *Client) ActingAs[U auth.Authenticatable](user *U) *Client {
 	return c.WithContext(func(ctx context.Context) context.Context {
 		return auth.WithUser(ctx, user)
 	})
@@ -64,6 +64,12 @@ func (c *Client) WithToken(token string) *Client {
 	return c.with(c.Client.WithToken(token))
 }
 
+// WithPrecognition returns a copy of c that sends live validation requests.
+// The returned client shares cookies with c.
+func (c *Client) WithPrecognition() *Client {
+	return c.with(c.Client.WithPrecognition())
+}
+
 // From returns a copy of c whose requests set the Referer header to page,
 // matching [webtest.Client.From]. The returned client shares cookies with c.
 func (c *Client) From(page string) *Client {
@@ -102,7 +108,6 @@ func (c *Client) WithContext(change func(ctx context.Context) context.Context) *
 	return &clone
 }
 
-// with returns a copy of c that sends its requests with client.
 func (c *Client) with(client *webtest.Client) *Client {
 	clone := *c
 	clone.Client = client

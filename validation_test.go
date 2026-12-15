@@ -85,7 +85,7 @@ func signUpRoutes() laravel.Routes {
 }
 
 func TestAnInvalidFormGoesBackWithItsErrorsAndInput(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{Routes: signUpRoutes()}).WithHeader("Referer", "http://localhost/sign-up")
+	client := laraveltest.New(t, laravel.Options{Routes: signUpRoutes()}).WithoutRedirects().From("/sign-up")
 
 	client.Post("/sign-up", url.Values{"name": {"Taylor"}, "email": {"taylor@"}, "password": {"short"}}).
 		AssertRedirect("/sign-up").
@@ -312,6 +312,38 @@ func TestNestedStructsAreValidatedWithTheirOwnRules(t *testing.T) {
 		})
 
 	client.PostJSON("/api/bind", map[string]any{}).AssertNoContent()
+}
+
+type restock struct {
+	Lines []restockLine `json:"lines"`
+}
+
+type restockLine struct {
+	Quantity numeric.Decimal `json:"quantity"`
+}
+
+func (l *restockLine) Rules() validation.Rules {
+	return validation.For(l, rule.Field(&l.Quantity, rule.Func(func(_ context.Context, f validation.Field) error {
+		if _, ok := f.Value.(numeric.Decimal); !ok {
+			return f.Fail("the quantity was not bound")
+		}
+		return nil
+	})))
+}
+
+func TestANestedSliceItemsRuleReadsItsBoundValue(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+		route.Post("/restock", func(r *web.Request) *web.Response {
+			if _, err := r.Validate[restock](); err != nil {
+				return web.Fail(err)
+			}
+			return web.NoContent()
+		})
+	}}})
+
+	// Each item has as many fields as the slice has items, so a slice index
+	// read against the item's keys instead of the slice's misses the item.
+	client.PostJSON("/api/restock", map[string]any{"lines": []any{map[string]any{"quantity": "2.5"}}}).AssertNoContent()
 }
 
 // updateAddresses has no rules of its own: they all live on the address.
@@ -646,6 +678,49 @@ func (f *lookupEmailForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Email, rule.Required, rule.Email, rule.Exists("users", "email")),
 	)
+}
+
+func TestFailedListSkipsItemLookups(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite::memory:"
+	ctx := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}}).Context()
+	if _, err := db.Exec(ctx, "CREATE TABLE tags (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	lookups := 0
+	exists := rule.Exists("tags", "id").WhereGroup(func(q *db.Query) *db.Query {
+		lookups++
+		return q.Where("id", ">", 0)
+	})
+	var form struct {
+		Order struct {
+			Tags []int `json:"tags"`
+		} `json:"order"`
+	}
+	items := rule.Each(rule.Min(1), rule.Message(exists, "Unknown tag."))
+	for _, rules := range []validation.Rules{
+		validation.For(&form, rule.Field(&form.Order.Tags, rule.Max(2), items)),
+		validation.For(&form, rule.Field(&form.Order.Tags, items, rule.Max(2))),
+	} {
+		v := validation.Validator{Rules: rules}
+		form.Order.Tags = []int{1, 2, 0}
+		input := validation.Input{Target: &form}
+		invalid, err := v.Validate(ctx, input)
+		if err != nil || lookups != 0 || len(invalid) != 2 || len(invalid.Messages("order.tags")) != 1 || len(invalid.Messages("order.tags.2")) != 1 {
+			t.Fatalf("oversized: %v, %v, %d lookups", invalid, err, lookups)
+		}
+		input.Filter = func(path string) bool { return path != "order.tags" }
+		invalid, err = v.Validate(ctx, input)
+		if err != nil || lookups != 0 || len(invalid) != 1 || len(invalid.Messages("order.tags.2")) != 1 {
+			t.Fatalf("items only: %v, %v, %d lookups", invalid, err, lookups)
+		}
+		form.Order.Tags = []int{1, 2}
+		invalid, err = v.Validate(ctx, input)
+		if err != nil || lookups != 2 || len(invalid) != 2 || invalid.Messages("order.tags.1")[0] != "Unknown tag." {
+			t.Fatalf("within limit: %v, %v, %d lookups", invalid, err, lookups)
+		}
+		lookups = 0
+	}
 }
 
 func TestTransformPreservesOldInputAndQueriesDatabaseWithTransformedValues(t *testing.T) {

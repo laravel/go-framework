@@ -10,29 +10,29 @@ import (
 
 // RightJoin adds a RIGHT JOIN to table, as described by [db.Query.RightJoin].
 func (b *Builder[T]) RightJoin(table, first, operator, second string) *Builder[T] {
-	return b.with(b.query.RightJoin(table, b.schema.column(first), operator, b.schema.column(second)))
+	return b.withNonInline(b.query.RightJoin(table, b.schema.column(first), operator, b.schema.column(second)))
 }
 
 // CrossJoin adds a CROSS JOIN with table.
 func (b *Builder[T]) CrossJoin(table string) *Builder[T] {
-	return b.with(b.query.CrossJoin(table))
+	return b.withNonInline(b.query.CrossJoin(table))
 }
 
 // JoinOn adds an INNER JOIN to table using the join conditions built by on, as
 // described by [db.Query.JoinOn]. Column names inside on are not checked
 // against T.
 func (b *Builder[T]) JoinOn(table string, on func(q *db.Query) *db.Query) *Builder[T] {
-	return b.with(b.query.JoinOn(table, on))
+	return b.withNonInline(b.query.JoinOn(table, on))
 }
 
 // LeftJoinOn adds a LEFT JOIN to table using the join conditions built by on.
 func (b *Builder[T]) LeftJoinOn(table string, on func(q *db.Query) *db.Query) *Builder[T] {
-	return b.with(b.query.LeftJoinOn(table, on))
+	return b.withNonInline(b.query.LeftJoinOn(table, on))
 }
 
 // RightJoinOn adds a RIGHT JOIN to table using the join conditions built by on.
 func (b *Builder[T]) RightJoinOn(table string, on func(q *db.Query) *db.Query) *Builder[T] {
-	return b.with(b.query.RightJoinOn(table, on))
+	return b.withNonInline(b.query.RightJoinOn(table, on))
 }
 
 // WhereExists keeps models for which sub returns at least one row, as
@@ -128,6 +128,20 @@ func (b *Builder[T]) WhereNotDistinctFrom(column string, value any) *Builder[T] 
 	return b.with(b.query.WhereNotDistinctFrom(b.schema.column(column), value))
 }
 
+// WhereContains matches a literal substring ignoring case, as [db.Query.WhereContains] does.
+func (b *Builder[T]) WhereContains(column, text string) *Builder[T] {
+	return b.with(b.query.WhereContains(b.schema.column(column), text))
+}
+
+// WhereContainsIf adds [Builder.WhereContains] only when condition is true.
+func (b *Builder[T]) WhereContainsIf(condition bool, column, text string) *Builder[T] {
+	if !condition {
+		return b
+	}
+
+	return b.WhereContains(column, text)
+}
+
 // WhereLike keeps models whose column matches the SQL LIKE pattern, as
 // described by [db.Query.WhereLike].
 func (b *Builder[T]) WhereLike(column, pattern string, caseSensitive bool) *Builder[T] {
@@ -154,12 +168,12 @@ func (b *Builder[T]) OrWhereNotLike(column, pattern string, caseSensitive bool) 
 // Having adds a HAVING condition on grouped rows, as described by
 // [db.Query.Having].
 func (b *Builder[T]) Having(column, operator string, value any) *Builder[T] {
-	return b.with(b.query.Having(column, operator, value))
+	return b.withNonInline(b.query.Having(column, operator, value))
 }
 
 // OrHaving adds a HAVING condition on grouped rows joined with OR.
 func (b *Builder[T]) OrHaving(column, operator string, value any) *Builder[T] {
-	return b.with(b.query.OrHaving(column, operator, value))
+	return b.withNonInline(b.query.OrHaving(column, operator, value))
 }
 
 // InOrderOf sorts models by column matching the order of values, placing rows

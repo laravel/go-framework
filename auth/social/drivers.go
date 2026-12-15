@@ -11,12 +11,8 @@ import (
 	"go.laravel.com/internal/socialdrivers"
 )
 
-// A driver returns how provider logs users in, or a notConfigured error. It
-// is one of Laravel's, or the flow method of an [OAuth2] provider the
-// application adds.
-type driver func(ctx context.Context, provider Provider) (*flow, error)
+type driver func(ctx context.Context, provider Provider, client *config.OAuthClient) (*flow, error)
 
-// A flow is how one provider logs users in.
 type flow struct {
 	client       config.OAuthClient
 	authorizeURL string
@@ -80,13 +76,16 @@ type OAuth2 struct {
 	User func(ctx context.Context, token Token) (*Profile, error)
 }
 
-func (o OAuth2) flow(ctx context.Context, provider Provider) (*flow, error) {
-	if o.ClientID == "" {
+func (o OAuth2) flow(ctx context.Context, provider Provider, client *config.OAuthClient) (*flow, error) {
+	if client == nil {
+		client = &config.OAuthClient{ClientID: o.ClientID, ClientSecret: o.ClientSecret, RedirectURI: o.RedirectURI}
+	}
+	if client.ClientID == "" {
 		return nil, &notConfigured{fmt.Sprintf("set the ClientID of the %s social provider to log in with it", provider)}
 	}
 
 	return &flow{
-		client:       config.OAuthClient{ClientID: o.ClientID, ClientSecret: o.ClientSecret, RedirectURI: o.RedirectURI},
+		client:       *client,
 		authorizeURL: o.AuthorizeURL,
 		tokenURL:     o.TokenURL,
 		scopes:       o.Scopes,
@@ -130,20 +129,20 @@ func UserInfo(url string) func(ctx context.Context, token Token) (*Profile, erro
 			verified = claim == "true"
 		}
 
+		email := text(claims, "email")
+
 		return &Profile{
 			ID:            text(claims, "sub"),
 			Name:          text(claims, "name"),
 			Nickname:      text(claims, "preferred_username"),
-			Email:         text(claims, "email"),
-			EmailVerified: verified && text(claims, "email") != "",
+			Email:         email,
+			EmailVerified: verified && email != "",
 			Avatar:        text(claims, "picture"),
 			Raw:           claims,
 		}, nil
 	}
 }
 
-// driverOf returns the driver of provider: one the application or a package
-// added, or else Laravel's.
 func driverOf(ctx context.Context, provider Provider) (driver, bool) {
 	if app, ok := scope.Find[interface{ Services() []any }](ctx); ok {
 		for _, service := range app.Services() {

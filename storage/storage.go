@@ -21,6 +21,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -40,7 +41,9 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/aws"
+	"go.laravel.com/internal/disposition"
 	"go.laravel.com/urls"
+	"golang.org/x/net/http/httpguts"
 )
 
 // ErrTooLarge is returned by [Disk.Get], [Disk.GetWithLimit], and [Disk.JSON]
@@ -329,10 +332,10 @@ func (d *Disk) JSON[T any](ctx context.Context, path string) (T, error) {
 	return value, err
 }
 
-// Metadata returns the size, content type, and last-modified time of the file
-// at path. It returns an error matching [fs.ErrNotExist] if the file does not
+// Stat returns the size, content type, and last-modified time of the file at
+// path. It returns an error matching [fs.ErrNotExist] if the file does not
 // exist.
-func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
+func (d *Disk) Stat(ctx context.Context, path string) (Metadata, error) {
 	d = d.in(ctx)
 	path, err := clean("stat", path, false)
 	if err != nil {
@@ -344,7 +347,7 @@ func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
 
 // Exists reports whether a file exists at path.
 func (d *Disk) Exists(ctx context.Context, path string) (bool, error) {
-	_, err := d.Metadata(ctx, path)
+	_, err := d.Stat(ctx, path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -361,14 +364,14 @@ func (d *Disk) Missing(ctx context.Context, path string) (bool, error) {
 
 // Size returns the size in bytes of the file at path.
 func (d *Disk) Size(ctx context.Context, path string) (int64, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.Size, err
 }
 
 // LastModified returns the last modification time of the file at path.
 func (d *Disk) LastModified(ctx context.Context, path string) (time.Time, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.LastModified, err
 }
@@ -377,7 +380,7 @@ func (d *Disk) LastModified(ctx context.Context, path string) (time.Time, error)
 // extension or storage service metadata rather than file contents. It returns
 // an empty string if neither provides a content type.
 func (d *Disk) MimeType(ctx context.Context, path string) (string, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.ContentType, err
 }
@@ -503,22 +506,62 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 	return "", fmt.Errorf("storage: the %s disk has no public URLs: %w", d.label(), errors.ErrUnsupported)
 }
 
+// URLOption sets a response header covered by a [TemporaryURL] signature.
+type URLOption func(*urlOptions)
+
+type urlOptions struct {
+	filename string
+	query    url.Values
+}
+
+// DownloadAs prompts the browser to download the file under name. Pass an
+// empty name to use the file's own name.
+func DownloadAs(name string) URLOption {
+	return func(o *urlOptions) {
+		o.query.Set("response-content-disposition", disposition.Format("attachment", cmp.Or(name, o.filename)))
+	}
+}
+
+// InlineAs asks the browser to display the file inline and suggests name
+// when the user saves it. An empty name uses the file's own name.
+func InlineAs(name string) URLOption {
+	return func(o *urlOptions) {
+		o.query.Set("response-content-disposition", disposition.Format("inline", cmp.Or(name, o.filename)))
+	}
+}
+
+// ContentType overrides the Content-Type returned by a [TemporaryURL].
+func ContentType(value string) URLOption {
+	return func(o *urlOptions) { o.query.Set("response-content-type", value) }
+}
+
 // TemporaryURL returns a time-limited URL that allows downloading path until
 // lifetime elapses. On a local disk, the application signs the URL with its key
 // and serves the file from the disk's configured mount. On S3, the URL is
 // presigned and sends the browser directly to the bucket. Local disks without a
 // mount return an error matching [errors.ErrUnsupported].
-func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Duration) (string, error) {
+//
+// Use [DownloadAs] or [InlineAs] to specify how the browser opens the file:
+//
+//	link, err := disk.TemporaryURL(ctx, "reports/1", time.Minute, storage.DownloadAs("Report.pdf"), storage.ContentType("application/pdf"))
+func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Duration, options ...URLOption) (string, error) {
 	d = d.in(ctx)
 	path, err := clean("url", path, false)
 	if err != nil {
 		return "", err
 	}
+	o := urlOptions{filename: filepath.Base(path), query: url.Values{}}
+	for _, option := range options {
+		option(&o)
+	}
+	if o.query.Has("response-content-type") && !validContentType(o.query.Get("response-content-type")) {
+		return "", errors.New("storage: invalid Content-Type for a temporary URL")
+	}
 	store, err := storeOf(ctx, d.driver, path)
 	if err != nil {
 		return "", err
 	}
-	request, err := d.sign(ctx, store, path, lifetime, false)
+	request, err := d.sign(ctx, store, path, lifetime, http.MethodGet, o.query, http.Header{})
 
 	return request.URL, err
 }
@@ -528,13 +571,56 @@ func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Dura
 // uploads such as videos. Pass the returned URL, method, and headers to the
 // client unchanged. A read-through disk always targets its primary disk.
 func (d *Disk) TemporaryUploadURL(ctx context.Context, path string, lifetime time.Duration) (SignedRequest, error) {
+	return d.signUpload(ctx, path, lifetime, http.Header{})
+}
+
+// TemporaryUploadURLWithType works like [Disk.TemporaryUploadURL] but requires
+// the client to send the given Content-Type header. It doesn't inspect the file.
+func (d *Disk) TemporaryUploadURLWithType(ctx context.Context, path string, lifetime time.Duration, contentType string) (SignedRequest, error) {
+	if !validContentType(contentType) {
+		return SignedRequest{}, errors.New("storage: invalid Content-Type for a temporary upload URL")
+	}
+
+	return d.signUpload(ctx, path, lifetime, http.Header{"Content-Type": {contentType}})
+}
+
+func validContentType(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value && httpguts.ValidHeaderFieldValue(value)
+}
+
+func (d *Disk) signUpload(ctx context.Context, path string, lifetime time.Duration, header http.Header) (SignedRequest, error) {
 	d = d.in(ctx)
 	path, err := clean("url", path, false)
 	if err != nil {
 		return SignedRequest{}, err
 	}
 
-	return d.sign(ctx, writeStore(d.driver), path, lifetime, true)
+	return d.sign(ctx, writeStore(d.driver), path, lifetime, http.MethodPut, url.Values{}, header)
+}
+
+// Path returns the local filesystem path for path on d, for passing to tools
+// that require a real file on disk, such as an image library or command-line
+// program. Pass "" for the disk's root directory.
+//
+// On a read-through disk, Path returns the primary disk's path, even for a
+// file that so far exists only on the fallback. Neither the file nor its
+// parent directories have to exist yet. Disks that aren't local, such as S3 or
+// Laravel Cloud buckets, return an error matching [errors.ErrUnsupported].
+func (d *Disk) Path(ctx context.Context, path string) (string, error) {
+	d = d.in(ctx)
+	cleaned, err := clean("path", path, true)
+	if err != nil {
+		return "", err
+	}
+
+	switch store := writeStore(d.driver).(type) {
+	case *local:
+		return filepath.Join(store.root, filepath.FromSlash(cleaned)), nil
+	case unavailable:
+		return "", store.err
+	default:
+		return "", fmt.Errorf("storage: the %s disk isn't a local disk, so it has no filesystem path: %w", d.label(), errors.ErrUnsupported)
+	}
 }
 
 // SignedRequest describes a presigned HTTP request that a client can send
@@ -548,22 +634,25 @@ type SignedRequest struct {
 	Header http.Header
 }
 
-func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime time.Duration, upload bool) (SignedRequest, error) {
-	method, operation := http.MethodGet, "download"
-	if upload {
-		method, operation = http.MethodPut, "upload"
-	}
-
+func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime time.Duration, method string, query url.Values, header http.Header) (SignedRequest, error) {
 	switch store := store.(type) {
 	case *local:
 		if !d.serves(store) {
 			return SignedRequest{}, fmt.Errorf("storage: the %s disk has no mount, so it can't have temporary URLs: %w", d.label(), errors.ErrUnsupported)
 		}
-		link, err := d.urls.TemporarySignedURL(store.mount+"/"+escapePath(path), lifetime, url.Values{"operation": {operation}})
+		if method == http.MethodPut {
+			query.Set("operation", "upload")
+			if contentType := header.Get("Content-Type"); contentType != "" {
+				query.Set("upload-content-type", contentType)
+			}
+		} else {
+			query.Set("operation", "download")
+		}
+		link, err := d.urls.TemporarySignedURL(store.mount+"/"+escapePath(path), lifetime, query)
 
-		return SignedRequest{URL: link, Method: method, Header: http.Header{}}, err
+		return SignedRequest{URL: link, Method: method, Header: header}, err
 	case *s3:
-		return store.presign(ctx, method, path, lifetime)
+		return store.presign(ctx, method, path, lifetime, query, header)
 	case unavailable:
 		return SignedRequest{}, store.err
 	}

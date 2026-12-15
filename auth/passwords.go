@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.laravel.com/cache"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/mail"
 	"go.laravel.com/urls"
@@ -13,11 +14,9 @@ import (
 )
 
 const (
-	// resetLifetime is how long a password reset token works.
 	resetLifetime = time.Hour
-	// resendWindow is how long a user waits before asking for another link.
-	resendWindow = time.Minute
-	invalidReset = "This password reset token is invalid."
+	resendWindow  = time.Minute
+	invalidReset  = "This password reset token is invalid."
 )
 
 // resetEntry is what the cache keeps of a user's reset token: a signature of
@@ -46,7 +45,7 @@ type resetEntry struct {
 // Tokens are stored in the application's cache, so multiple servers sharing a
 // cache validate each other's links. To customize the email, use
 // [SendResetLinkWith].
-func SendResetLink[U any, P interface {
+func SendResetLink[U Authenticatable, P interface {
 	*U
 	mail.Recipient
 }](r *web.Request, email string) error {
@@ -66,13 +65,13 @@ func SendResetLink[U any, P interface {
 // It skips unknown accounts and enforces the same one-minute resend cooldown
 // as [SendResetLink]. If send returns an error, the token is removed from the
 // cache.
-func SendResetLinkWith[U any](r *web.Request, email string, send func(ctx context.Context, user *U, link string) error) error {
+func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send func(ctx context.Context, user *U, link string) error) error {
 	ctx := r.Context()
 	a, err := accountsOf[U](r)
 	if err != nil {
 		return err
 	}
-	user, err := a.users.FindForLogin(ctx, email)
+	user, err := a.users.FindByEmail(ctx, email)
 	if err != nil || user == nil {
 		return err
 	}
@@ -102,6 +101,7 @@ func SendResetLinkWith[U any](r *web.Request, email string, send func(ctx contex
 
 		return err
 	}
+	hooks.DispatchReported(ctx, PasswordResetLinkSent[U]{User: *user})
 
 	return nil
 }
@@ -124,7 +124,7 @@ func (m ResetPasswordEmail) Build() mail.Message {
 // reset link and returns the user, or nil if the token is invalid or expired.
 // It does not consume the token, so your reset page can warn users about an
 // expired link before they fill out the form.
-func ValidateResetToken[U any](r *web.Request, email, token string) (*U, error) {
+func ValidateResetToken[U Authenticatable](r *web.Request, email, token string) (*U, error) {
 	a, err := accountsOf[U](r)
 	if err != nil {
 		return nil, err
@@ -140,7 +140,7 @@ func ValidateResetToken[U any](r *web.Request, email, token string) (*U, error) 
 // the email field. Resetting a password signs the user out of all devices and
 // does not sign them into the current session. Pass the returned user to
 // [Login] if you want to sign them in automatically.
-func ResetPassword[U any](r *web.Request, email, token, password string) (*U, error) {
+func ResetPassword[U Authenticatable](r *web.Request, email, token, password string) (*U, error) {
 	ctx := r.Context()
 	a, err := accountsOf[U](r)
 	if err != nil {
@@ -171,7 +171,7 @@ func ResetPassword[U any](r *web.Request, email, token, password string) (*U, er
 	if err := a.users.UpdatePassword(ctx, user, hashed); err != nil {
 		return nil, err
 	}
-	fresh, err := a.users.Find(ctx, fieldsOf(user).id())
+	fresh, err := a.users.Find(ctx, (*user).AuthIdentifier())
 	if err != nil {
 		return nil, err
 	}
@@ -179,16 +179,15 @@ func ResetPassword[U any](r *web.Request, email, token, password string) (*U, er
 		return nil, invalidResetError()
 	}
 	if r.HasSession() {
-		r.Session().DestroyOtherSessions(fieldsOf(fresh).id())
+		r.Session().DestroyOtherSessions((*fresh).AuthIdentifier())
 	}
+	hooks.DispatchReported(ctx, PasswordReset[U]{User: *fresh})
 
 	return fresh, nil
 }
 
-// validReset returns the user the email and token belong to, with the
-// cache's entry for the token, or nil.
 func (a accounts[U]) validReset(ctx context.Context, email, token string) (*U, resetEntry, error) {
-	user, err := a.users.FindForLogin(ctx, email)
+	user, err := a.users.FindByEmail(ctx, email)
 	if err != nil || user == nil {
 		return nil, resetEntry{}, err
 	}
@@ -204,8 +203,8 @@ func (a accounts[U]) validReset(ctx context.Context, email, token string) (*U, r
 	return user, entry, nil
 }
 
-func resetKey[U any](user *U) string {
-	return "password_reset:web:" + fieldsOf(user).id()
+func resetKey[U Authenticatable](user *U) string {
+	return "password_reset:web:" + (*user).AuthIdentifier()
 }
 
 func invalidResetError() error {

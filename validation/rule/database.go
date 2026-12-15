@@ -63,7 +63,7 @@ func (u UniqueRule) Ignore(id any) UniqueRule {
 // IgnoreCase makes the uniqueness check compare text without regard to case,
 // using lower(column) = lower(value) across PostgreSQL, MySQL, and SQLite:
 //
-//	rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email").IgnoreCase())
+//	rule.Field(&f.Username, rule.Required, rule.Unique("users", "username").IgnoreCase())
 func (u UniqueRule) IgnoreCase() UniqueRule {
 	u.ignoreCase = true
 
@@ -200,6 +200,9 @@ func (l lookup) whereGroup(filter func(q *db.Query) *db.Query) lookup {
 // value exists, or doesn't, as failIfFound says. A list, an object, or an
 // upload has no value to compare with a column, so it always fails.
 func (l lookup) check(ctx context.Context, f validation.Field, rule string, failIfFound bool) error {
+	if f.ParentFailed() {
+		return nil
+	}
 	value, ok := dbrule.QueryValue(f)
 	if !ok {
 		return &validation.Failure{Rule: rule, Message: l.message}

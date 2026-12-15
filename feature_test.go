@@ -3,6 +3,7 @@ package laravel_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -396,7 +397,6 @@ func TestApplicationWideFeaturesHaveOneValue(t *testing.T) {
 	}
 }
 
-// countingStore counts reads.
 type countingStore struct {
 	feature.Store
 	reads atomic.Int64
@@ -720,6 +720,12 @@ type authFlagUser struct {
 	Admin         bool
 }
 
+func (a authFlagUser) AuthIdentifier() string { return fmt.Sprint(a.ID) }
+
+func (a authFlagUser) AuthPassword() string { return a.Password }
+
+func (a authFlagUser) AuthRememberToken() string { return a.RememberToken }
+
 func (u *authFlagUser) AuthID() string       { return strconv.FormatInt(u.ID, 10) }
 func (u *authFlagUser) FeatureScope() string { return feature.KeyOf("User", u.ID) }
 
@@ -727,6 +733,9 @@ type authFlagUsers map[string]*authFlagUser
 
 func (u authFlagUsers) Find(_ context.Context, id string) (*authFlagUser, error) { return u[id], nil }
 func (u authFlagUsers) FindForLogin(_ context.Context, _ string) (*authFlagUser, error) {
+	return nil, nil
+}
+func (u authFlagUsers) FindByEmail(_ context.Context, _ string) (*authFlagUser, error) {
 	return nil, nil
 }
 func (u authFlagUsers) UpdatePassword(_ context.Context, _ *authFlagUser, _ string) error { return nil }

@@ -14,10 +14,9 @@
 // You can build queries with [Table] or write SQL directly with ? placeholders
 // on every dialect:
 //
-//	var users []User
-//	err := db.Table("users").Where("votes", ">", 100).OrderBy("name").Get(ctx, &users)
+//	users, err := db.Table("users").Where("votes", ">", 100).OrderBy("name").Get[User](ctx)
 //
-//	err = db.Select(ctx, &users, "select * from users where active = ?", true)
+//	users, err = db.Select[User](ctx, "select * from users where active = ?", true)
 //
 // A ? inside quotes is treated as literal text, so 'why?' stays unchanged.
 // Write ?? for a literal question mark outside quotes, such as PostgreSQL's
@@ -46,6 +45,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"go.laravel.com/config"
 	"go.laravel.com/crypt"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/telemetry"
@@ -189,10 +189,11 @@ type Config struct {
 	// its credentials, database, and options. When empty, every query runs on
 	// the writer.
 	ReadHosts []string
-	// Sticky routes subsequent reads in the same request or command to the
-	// writer after a write occurs, so callers read their own writes while
-	// replicas catch up.
-	Sticky bool
+	// Sticky controls where subsequent reads in the same request or command
+	// go after a write. The zero value, [config.StickyAfterWrites], sends them
+	// to the writer so callers read their own writes while replicas catch up.
+	// [config.NeverSticky] keeps them on the replicas.
+	Sticky config.Sticky
 	// StatementSavepoints wraps each statement inside a PostgreSQL transaction
 	// with a savepoint so a failed statement leaves the transaction usable,
 	// matching MySQL and SQLite at the cost of an extra round trip per
@@ -204,6 +205,31 @@ type Config struct {
 	// (including read replicas), such as "set search_path to app, public" or
 	// SQLite PRAGMAs. If any statement fails, opening the connection fails.
 	Init []string
+	// Password returns the password for each new physical connection instead
+	// of the URL's password. It runs with the caller's context whenever a pool
+	// opens a new connection (including read replicas, schema dumps, and
+	// missing-database creation), and not when an idle connection is reused.
+	// SQLite connections refuse a Password callback.
+	Password func(ctx context.Context, req config.PasswordRequest) (string, error)
+}
+
+// ErrPassword wraps errors returned by a [Config.Password] callback.
+var ErrPassword = errors.New("db: password provider failed")
+
+// ResolvePassword calls [Config.Password] for req and wraps any returned error
+// with [ErrPassword]. Drivers call ResolvePassword inside their before-connect
+// hooks.
+func (cfg Config) ResolvePassword(ctx context.Context, req config.PasswordRequest) (string, error) {
+	return resolvePassword(ctx, cfg.Password, req)
+}
+
+func resolvePassword(ctx context.Context, provider func(context.Context, config.PasswordRequest) (string, error), req config.PasswordRequest) (string, error) {
+	password, err := provider(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrPassword, err)
+	}
+
+	return password, nil
 }
 
 // WrapConnector wraps connector so every new connection opened by the pool
@@ -295,6 +321,7 @@ type database struct {
 	// path, for the command-line clients that dump and load a schema.
 	url, basePath string
 	init          []string
+	password      func(ctx context.Context, req config.PasswordRequest) (string, error)
 	// precision is how finely the connection keeps times, and digits is
 	// how many fractional digits of seconds that is.
 	precision           time.Duration
@@ -335,47 +362,49 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 		return nil, err
 	}
 
-	var schemes []string
-	for _, driver := range drivers {
-		if slices.Contains(driver.Schemes(), scheme) {
-			pool, dialect, err := openWriter(cfg, driver)
-			if err != nil {
-				return nil, err
-			}
-			readers, err := openReaders(cfg, driver)
-			if err != nil {
-				_ = pool.Close()
-				return nil, err
-			}
-
-			d := &DB{database: &database{
-				pool:                pool,
-				readers:             readers,
-				sticky:              cfg.Sticky,
-				dialect:             dialect,
-				driver:              driver,
-				logger:              cfg.Logger,
-				listener:            cfg.Listener,
-				name:                cfg.Name,
-				url:                 cmp.Or(cfg.WriteURL, cfg.URL),
-				basePath:            cfg.BasePath,
-				init:                slices.Clone(cfg.Init),
-				precision:           cmp.Or(cfg.TimePrecision, time.Microsecond),
-				digits:              digits,
-				statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
-			}}
-			d.preparing = sql.OpenDB(preparer{d})
-
-			return d, nil
+	i := slices.IndexFunc(drivers, func(driver Driver) bool { return slices.Contains(driver.Schemes(), scheme) })
+	if i < 0 {
+		if len(drivers) == 0 {
+			return nil, fmt.Errorf("db: the database URL's scheme is %s, but the application has no database drivers: add one, such as postgres.Driver, to Options.Drivers", scheme)
 		}
-		schemes = append(schemes, driver.Schemes()...)
+		var schemes []string
+		for _, driver := range drivers {
+			schemes = append(schemes, driver.Schemes()...)
+		}
+		return nil, fmt.Errorf("db: the database URL's scheme is %s, but the application's drivers open %s: add the driver for %s to Options.Drivers", scheme, strings.Join(schemes, ", "), scheme)
 	}
 
-	if len(drivers) == 0 {
-		return nil, fmt.Errorf("db: the database URL's scheme is %s, but the application has no database drivers: add one, such as postgres.Driver, to Options.Drivers", scheme)
+	driver := drivers[i]
+	pool, dialect, err := openWriter(cfg, driver)
+	if err != nil {
+		return nil, err
+	}
+	readers, err := openReaders(cfg, driver)
+	if err != nil {
+		_ = pool.Close()
+		return nil, err
 	}
 
-	return nil, fmt.Errorf("db: the database URL's scheme is %s, but the application's drivers open %s: add the driver for %s to Options.Drivers", scheme, strings.Join(schemes, ", "), scheme)
+	d := &DB{database: &database{
+		pool:                pool,
+		readers:             readers,
+		sticky:              len(readers) > 0 && cfg.Sticky == config.StickyAfterWrites,
+		dialect:             dialect,
+		driver:              driver,
+		logger:              cfg.Logger,
+		listener:            cfg.Listener,
+		name:                cfg.Name,
+		url:                 cmp.Or(cfg.WriteURL, cfg.URL),
+		basePath:            cfg.BasePath,
+		init:                slices.Clone(cfg.Init),
+		password:            cfg.Password,
+		precision:           cmp.Or(cfg.TimePrecision, time.Microsecond),
+		digits:              digits,
+		statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
+	}}
+	d.preparing = sql.OpenDB(preparer{d})
+
+	return d, nil
 }
 
 // redact hides a URL's password.
@@ -455,7 +484,7 @@ func (d *DB) Pool() *sql.DB {
 // InTransaction reports whether d represents an active transaction or
 // savepoint.
 func (d *DB) InTransaction() bool {
-	return d.tx != nil
+	return d.tx != nil && !d.tx.ended.Load()
 }
 
 // Exec runs a SQL statement with ? placeholders, expanding any [Expr] arguments
@@ -492,18 +521,14 @@ func (d *DB) Unprepared(ctx context.Context, query string) (sql.Result, error) {
 			URL:            multiURL,
 			MaxConnections: 1,
 			Init:           d.init,
+			Password:       d.password,
 		})
 		if err != nil {
 			return nil, err
 		}
 		defer func() { _ = pool.Close() }()
 
-		start := time.Now()
-		d.wrote(ctx)
-		result, err := pool.ExecContext(ctx, query)
-		d.recordWrite(ctx, query, err)
-
-		return result, d.finish(ctx, query, start, err)
+		return d.execOn(ctx, pool, query)
 	}
 
 	return d.ExecContext(ctx, query)
@@ -535,11 +560,7 @@ func (d *DB) Select[T any](ctx context.Context, query string, args ...any) ([]T,
 // which must be a pointer to a slice of structs or scalar values. SelectInto
 // panics if dst is not a pointer to a slice.
 func (d *DB) SelectInto(ctx context.Context, dst any, query string, args ...any) error {
-	query, args, err := expand(query, args)
-	if err != nil {
-		return err
-	}
-	rows, err := d.rows(ctx, statementHold, d.rebind(query), args...)
+	rows, err := d.query(ctx, statementHold, query, args)
 	if err != nil {
 		return err
 	}
@@ -563,11 +584,7 @@ func (d *DB) SelectOne[T any](ctx context.Context, query string, args ...any) (T
 // dst, which must be a pointer to a struct or scalar value. If no row matches,
 // SelectOneInto returns a [*NotFoundError], which maps to HTTP 404.
 func (d *DB) SelectOneInto(ctx context.Context, dst any, query string, args ...any) error {
-	query, args, err := expand(query, args)
-	if err != nil {
-		return err
-	}
-	rows, err := d.rows(ctx, statementHold, d.rebind(query), args...)
+	rows, err := d.query(ctx, statementHold, query, args)
 	if err != nil {
 		return err
 	}
@@ -586,11 +603,7 @@ func (d *DB) SelectOneInto(ctx context.Context, dst any, query string, args ...a
 // SelectSets returns an error if the query produces fewer result sets than
 // len(dsts), and ignores any extra result sets beyond len(dsts).
 func (d *DB) SelectSets(ctx context.Context, dsts []any, query string, args ...any) error {
-	query, args, err := expand(query, args)
-	if err != nil {
-		return err
-	}
-	rows, err := d.rows(ctx, statementHold, d.rebind(query), args...)
+	rows, err := d.query(ctx, statementHold, query, args)
 	if err != nil {
 		return err
 	}
@@ -611,9 +624,16 @@ func (d *DB) SelectSets(ctx context.Context, dsts []any, query string, args ...a
 	return nil
 }
 
-// The four methods below are database/sql's own. They pass the query to the
-// driver as written, without rewriting ? placeholders, so a *DB serves
-// libraries that take these methods, such as code that sqlc generates.
+// query runs a query with ? placeholders, holding a transaction's level as
+// kind until the rows close.
+func (d *DB) query(ctx context.Context, kind holdKind, query string, args []any) (*rows, error) {
+	query, args, err := expand(query, args)
+	if err != nil {
+		return nil, err
+	}
+
+	return d.rows(ctx, kind, d.rebind(query), args...)
+}
 
 // ExecContext runs query as written without rewriting ? placeholders, matching
 // the [database/sql] interface for libraries such as sqlc.
@@ -626,11 +646,7 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 		return nil, err
 	}
 	if d.tx == nil {
-		start := time.Now()
-		d.wrote(ctx)
-		result, err := d.pool.ExecContext(ctx, query, args...)
-		d.recordWrite(ctx, query, err)
-		return result, d.finish(ctx, query, start, err)
+		return d.execOn(ctx, d.pool, query, args...)
 	}
 
 	release, err := d.hold(ctx, statementHold)
@@ -639,6 +655,16 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 	}
 
 	return d.execHeld(ctx, release, query, args...)
+}
+
+// execOn runs a statement on pool, outside any transaction.
+func (d *DB) execOn(ctx context.Context, pool *sql.DB, query string, args ...any) (sql.Result, error) {
+	start := time.Now()
+	d.wrote(ctx)
+	result, err := pool.ExecContext(ctx, query, args...)
+	d.recordWrite(ctx, query, err)
+
+	return result, d.finish(ctx, query, start, err)
 }
 
 // execHeld runs a statement on the transaction, whose level the caller
@@ -734,7 +760,17 @@ type rows struct {
 	sql      string
 	start    time.Time
 	release  func()
+	hasRows  bool
 	finished bool
+}
+
+func (r *rows) Next() bool {
+	if r.Rows.Next() {
+		r.hasRows = true
+		return true
+	}
+
+	return false
 }
 
 func (r *rows) Err() error {
@@ -754,7 +790,11 @@ func (r *rows) closeWith(failed error) error {
 	}
 	if !r.finished {
 		r.finished = true
-		_ = r.db.finish(r.ctx, r.sql, r.start, cmp.Or(rowErr, err))
+		ctx := r.ctx
+		if !r.hasRows && querylog.IsQuietWhenEmpty(ctx) {
+			ctx = querylog.Quiet(ctx)
+		}
+		_ = r.db.finish(ctx, r.sql, r.start, cmp.Or(rowErr, err))
 	}
 
 	return err
@@ -822,7 +862,12 @@ func (d *DB) wrap(query string, err error) error {
 		return nil
 	}
 
-	return &QueryError{SQL: query, Err: err, Failure: d.driver.Failure(err), Code: d.driver.Code(err)}
+	failure := d.driver.Failure(err)
+	if failure == OtherFailure && errors.Is(err, ErrPassword) {
+		failure = ConnectionFailure
+	}
+
+	return &QueryError{SQL: query, Err: err, Failure: failure, Code: d.driver.Code(err)}
 }
 
 // QueryError wraps an error returned by the database driver along with the SQL

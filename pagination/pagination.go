@@ -28,6 +28,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/internal/modelstate"
 )
 
 // Page describes which page of results to load, how many items belong on a
@@ -118,19 +120,30 @@ func newLinks(page Page, name string) links {
 // url returns the URL of the page whose parameter's value is value, with
 // the other parameters in their order.
 func (l links) url(value string) string {
+	path, fragment, hasFragment := strings.Cut(l.path, "#")
 	separator := "?"
-	if strings.Contains(l.path, "?") {
+	if strings.Contains(path, "?") {
 		separator = "&"
 	}
 	var query strings.Builder
 	for _, key := range l.keys {
 		for _, v := range l.query[key] {
-			query.WriteString(url.QueryEscape(key) + "=" + url.QueryEscape(v) + "&")
+			query.WriteString(url.QueryEscape(key))
+			query.WriteByte('=')
+			query.WriteString(url.QueryEscape(v))
+			query.WriteByte('&')
 		}
 	}
-	query.WriteString(url.QueryEscape(l.name) + "=" + url.QueryEscape(value))
+	query.WriteString(url.QueryEscape(l.name))
+	query.WriteByte('=')
+	query.WriteString(url.QueryEscape(value))
 
-	return l.path + separator + query.String()
+	link := path + separator + query.String()
+	if hasFragment {
+		link += "#" + fragment
+	}
+
+	return link
 }
 
 // with returns l with values added to its query, each key replacing the
@@ -506,7 +519,7 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		Total        int     `json:"total"`
 	}{
 		CurrentPage:  p.CurrentPage(),
-		Data:         nonNil(p.items),
+		Data:         p.items,
 		FirstPageURL: p.URL(1),
 		From:         from,
 		LastPage:     p.LastPage(),
@@ -518,17 +531,7 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		PrevPageURL:  p.pages.previousURL(),
 		To:           to,
 		Total:        p.total,
-	})
-}
-
-// nonNil returns items, or an empty slice for nil, so data encodes as []
-// with encoding/json too.
-func nonNil[T any](items []T) []T {
-	if items == nil {
-		return []T{}
-	}
-
-	return items
+	}, modelstate.JSON)
 }
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.
@@ -659,7 +662,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 	}{
 		CurrentPage:    p.CurrentPage(),
 		CurrentPageURL: p.URL(p.CurrentPage()),
-		Data:           nonNil(p.items),
+		Data:           p.items,
 		FirstPageURL:   p.URL(1),
 		From:           from,
 		NextPageURL:    p.pages.nextURL(p.hasMore),
@@ -667,7 +670,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 		PerPage:        p.PerPage(),
 		PrevPageURL:    p.pages.previousURL(),
 		To:             to,
-	})
+	}, modelstate.JSON)
 }
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.

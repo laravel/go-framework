@@ -190,7 +190,7 @@ import (
 )
 
 func Pay(r *web.Request) *web.Response {
-	invoice, err := model.FromRoute[models.Invoice](r, "invoice")
+	invoice, err := model.FromRoute[models.Invoice](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -355,7 +355,7 @@ func (m Message) Validate() error {
 var Channel = notification.NewChannel("discord", Notifiable.DiscordWebhookURL, send)
 
 func send(ctx context.Context, webhookURL string, message Message) error {
-	_, err := httpclient.JSON(message).EnsureSuccessful().Post(ctx, webhookURL)
+	_, err := httpclient.RedactURL().JSON(message).EnsureSuccessful().Post(ctx, webhookURL)
 
 	return err
 }

@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -39,9 +38,8 @@ type Fake struct {
 	only   []reflect.Type
 	except []reflect.Type
 
-	mu      sync.Mutex
-	pushed  []queue.Pushed
-	batches []queue.Batched
+	pushed  fake.List[queue.Pushed]
+	batches fake.List[queue.Batched]
 }
 
 // Option configures which job types a [Fake] records.
@@ -91,16 +89,12 @@ func (r *Fake) Records(job any) bool {
 
 // Record stores a dispatched job in the fake.
 func (r *Fake) Record(job queue.Pushed) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.pushed = append(r.pushed, job)
+	r.pushed.Add(job)
 }
 
 // RecordBatch stores a dispatched batch in the fake.
 func (r *Fake) RecordBatch(batch queue.Batched) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.batches = append(r.batches, batch)
+	r.batches.Add(batch)
 }
 
 // Job holds a dispatched job of type T recorded by a [Fake], along with its
@@ -126,7 +120,7 @@ type Job[T any] struct {
 // dispatched.
 func (r *Fake) Pushed[T any]() []Job[T] {
 	var jobs []Job[T]
-	for _, pushed := range r.recorded() {
+	for _, pushed := range r.pushed.All() {
 		if job, ok := pushed.Job.(T); ok {
 			jobs = append(jobs, Job[T]{Job: job, ID: pushed.ID, Connection: pushed.Connection, Queue: pushed.Queue, Delay: pushed.Delay, Chain: pushed.Chain, Batch: pushed.Batch})
 		}
@@ -176,7 +170,7 @@ func (r *Fake) AssertNotPushed[T any](match ...func(Job[T]) bool) {
 func (r *Fake) AssertNothingPushed() {
 	r.t.Helper()
 
-	if len(r.recorded()) > 0 {
+	if len(r.pushed.All()) > 0 {
 		r.t.Errorf("queuetest: expected no jobs to be dispatched. Dispatched: %s", r.names())
 	}
 }
@@ -220,10 +214,7 @@ func (r *Fake) AssertPushedWithoutChain[T any]() {
 // Batches returns a copy of every recorded batch, in the order they were
 // dispatched.
 func (r *Fake) Batches() []queue.Batched {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return slices.Clone(r.batches)
+	return r.batches.All()
 }
 
 // AssertBatched fails the test unless at least one recorded batch satisfies
@@ -255,32 +246,103 @@ func (r *Fake) AssertNothingBatched() {
 	}
 }
 
-func (r *Fake) recorded() []queue.Pushed {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// BatchedJobs returns all recorded batched jobs of type T across every
+// dispatched batch in dispatch order, including jobs inside chains within a
+// batch.
+func (r *Fake) BatchedJobs[T any]() []T {
+	var jobs []T
+	for _, job := range r.allBatchedJobs() {
+		if typed, ok := job.(T); ok {
+			jobs = append(jobs, typed)
+		}
+	}
 
-	return slices.Clone(r.pushed)
+	return jobs
+}
+
+// AssertBatchedJob fails the test unless a job of type T was batched, including
+// jobs inside chains within a batch. When match functions are provided, at
+// least one batched job of type T must satisfy every match function.
+func (r *Fake) AssertBatchedJob[T any](match ...func(T) bool) {
+	r.t.Helper()
+
+	batched := r.BatchedJobs[T]()
+	switch {
+	case len(matching(batched, match)) > 0:
+	case len(match) > 0 && len(batched) > 0:
+		r.t.Errorf("queuetest: expected a %s that matches, but none of the %d batched matches", name[T](), len(batched))
+	default:
+		r.t.Errorf("queuetest: expected a %s to be batched, but it wasn't. Batched: %s", name[T](), r.batchedNames())
+	}
+}
+
+// AssertBatchedJobTimes fails the test unless jobs of type T were batched the
+// exact number of times given by times, including jobs inside chains within a
+// batch.
+func (r *Fake) AssertBatchedJobTimes[T any](times int) {
+	r.t.Helper()
+
+	if batched := len(r.BatchedJobs[T]()); batched != times {
+		r.t.Errorf("queuetest: expected %s to be batched %d times, but it was batched %d", name[T](), times, batched)
+	}
+}
+
+func (r *Fake) allBatchedJobs() []any {
+	var jobs []any
+	for _, batch := range r.Batches() {
+		flattenBatchedJobs(batch.Jobs, &jobs)
+	}
+
+	return jobs
+}
+
+func flattenBatchedJobs(items []any, out *[]any) {
+	for _, item := range items {
+		if chain, ok := item.([]any); ok {
+			flattenBatchedJobs(chain, out)
+			continue
+		}
+		*out = append(*out, item)
+	}
 }
 
 func (r *Fake) names() string {
-	pushed := r.recorded()
+	pushed := r.pushed.All()
 	if len(pushed) == 0 {
 		return "nothing"
 	}
 	names := make([]string, len(pushed))
 	for i, job := range pushed {
-		names[i] = fmt.Sprintf("%T", job.Job)
-		if named, ok := job.Job.(interface{ JobName() string }); ok {
-			names[i] = named.JobName()
-		}
+		names[i] = jobName(job.Job)
 	}
 
 	return fmt.Sprint(names)
 }
 
-func matching[T any](jobs []Job[T], match []func(Job[T]) bool) []Job[T] {
-	return slices.DeleteFunc(jobs, func(job Job[T]) bool {
-		return slices.ContainsFunc(match, func(m func(Job[T]) bool) bool { return !m(job) })
+func (r *Fake) batchedNames() string {
+	jobs := r.allBatchedJobs()
+	if len(jobs) == 0 {
+		return "nothing"
+	}
+	names := make([]string, len(jobs))
+	for i, job := range jobs {
+		names[i] = jobName(job)
+	}
+
+	return fmt.Sprint(names)
+}
+
+func jobName(job any) string {
+	if named, ok := job.(interface{ JobName() string }); ok {
+		return named.JobName()
+	}
+
+	return fmt.Sprintf("%T", job)
+}
+
+func matching[T any](items []T, match []func(T) bool) []T {
+	return slices.DeleteFunc(items, func(item T) bool {
+		return slices.ContainsFunc(match, func(m func(T) bool) bool { return !m(item) })
 	})
 }
 

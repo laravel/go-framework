@@ -118,12 +118,10 @@ func (b *Blueprint) Comment(comment string) {
 	}
 }
 
-// Column types.
-
 func (b *Blueprint) column(kind columnKind, name string) *Column {
 	c := &Column{blueprint: b, kind: kind, name: name}
 	switch kind {
-	case timeColumn, timeTZColumn, dateTimeColumn, timestampColumn:
+	case timeColumn, timeTZColumn, dateTimeColumn, timestampColumn, timestampTZColumn:
 		c.precision = b.timePrecision
 	}
 	b.add(&schemaCommand{kind: addColumn, column: c})
@@ -275,6 +273,11 @@ func (b *Blueprint) DateTime(name string) *Column { return b.column(dateTimeColu
 // zone conversions. Laravel stores and reads all timestamps in UTC.
 func (b *Blueprint) Timestamp(name string) *Column { return b.column(timestampColumn, name) }
 
+// TimestampTZ adds a timestamp column with a time zone, which is `timestamp
+// with time zone` on PostgreSQL, such as for a table that another application
+// also uses. On other dialects, it is the same as [Blueprint.Timestamp].
+func (b *Blueprint) TimestampTZ(name string) *Column { return b.column(timestampTZColumn, name) }
+
 // Year adds a four-digit year column.
 func (b *Blueprint) Year(name string) *Column { return b.column(yearColumn, name) }
 
@@ -418,17 +421,28 @@ func (b *Blueprint) Timestamps() {
 	b.Timestamp("updated_at").Nullable()
 }
 
+// TimestampsTZ adds nullable created_at and updated_at columns, as
+// [Blueprint.Timestamps] does, with the type of [Blueprint.TimestampTZ].
+func (b *Blueprint) TimestampsTZ() {
+	b.TimestampTZ("created_at").Nullable()
+	b.TimestampTZ("updated_at").Nullable()
+}
+
 // SoftDeletes adds a nullable deleted_at timestamp.
 func (b *Blueprint) SoftDeletes() {
 	b.Timestamp("deleted_at").Nullable()
+}
+
+// SoftDeletesTZ adds a nullable deleted_at column, as [Blueprint.SoftDeletes]
+// does, with the type of [Blueprint.TimestampTZ].
+func (b *Blueprint) SoftDeletesTZ() {
+	b.TimestampTZ("deleted_at").Nullable()
 }
 
 // RememberToken adds a nullable remember_token of 100 characters.
 func (b *Blueprint) RememberToken() {
 	b.String("remember_token").Length(100).Nullable()
 }
-
-// Indexes.
 
 // Primary defines the table's primary key across columns.
 func (b *Blueprint) Primary(columns ...string) *Index {
@@ -520,8 +534,6 @@ func (b *Blueprint) Foreign(columns ...string) *ForeignKey {
 	return fk
 }
 
-// Changes to existing columns, indexes, and foreign keys.
-
 // RenameColumn renames a column.
 func (b *Blueprint) RenameColumn(from, to string) {
 	b.add(&schemaCommand{kind: renameColumn, name: from, to: to})
@@ -582,30 +594,34 @@ func (b *Blueprint) DropPrimary() {
 
 // DropUnique drops a unique index by its name, such as users_email_unique.
 func (b *Blueprint) DropUnique(name string) {
-	b.add(&schemaCommand{kind: dropIndex, name: name, index: &Index{kind: uniqueIndex}})
+	b.dropIndex(uniqueIndex, name)
 }
 
 // DropIndex drops an index by its name, such as posts_user_id_index.
 func (b *Blueprint) DropIndex(name string) {
-	b.add(&schemaCommand{kind: dropIndex, name: name, index: &Index{kind: plainIndex}})
+	b.dropIndex(plainIndex, name)
 }
 
 // DropFullText drops a full-text index by its name, such as
 // posts_title_body_fulltext.
 func (b *Blueprint) DropFullText(name string) {
-	b.add(&schemaCommand{kind: dropIndex, name: name, index: &Index{kind: fullTextIndex}})
+	b.dropIndex(fullTextIndex, name)
 }
 
 // DropSpatialIndex drops a spatial index by its name, such as
 // places_location_spatialindex.
 func (b *Blueprint) DropSpatialIndex(name string) {
-	b.add(&schemaCommand{kind: dropIndex, name: name, index: &Index{kind: spatialIndex}})
+	b.dropIndex(spatialIndex, name)
 }
 
 // DropVectorIndex drops a vector index by its name, such as
 // documents_embedding_vectorindex.
 func (b *Blueprint) DropVectorIndex(name string) {
-	b.add(&schemaCommand{kind: dropIndex, name: name, index: &Index{kind: vectorIndex}})
+	b.dropIndex(vectorIndex, name)
+}
+
+func (b *Blueprint) dropIndex(kind indexKind, name string) {
+	b.add(&schemaCommand{kind: dropIndex, name: name, index: &Index{kind: kind}})
 }
 
 // DropCheck drops a check constraint by its name.
@@ -730,6 +746,7 @@ const (
 	timeTZColumn
 	dateTimeColumn
 	timestampColumn
+	timestampTZColumn
 	yearColumn
 	binaryColumn
 	uuidColumn

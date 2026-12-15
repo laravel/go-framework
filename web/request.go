@@ -48,6 +48,8 @@ type state struct {
 	id           string
 	ip           string
 	secure       bool
+	host         string
+	root         string
 	limits       *Limits
 	plainCookies []string
 	captured     *Captured
@@ -60,11 +62,12 @@ type state struct {
 // pipeline holds the per-request state that handlers and middleware may
 // mutate while serving a request.
 type pipeline struct {
-	route   Route
-	input   input
-	cookies []*http.Cookie
-	session *session.Session
-	view    *renderedView
+	route        Route
+	input        input
+	cookies      []*http.Cookie
+	session      *session.Session
+	view         *renderedView
+	precognitive bool
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string
@@ -139,7 +142,9 @@ const NoLimit = -1
 // [NoLimit] (or any negative value) to disable a limit.
 type Limits struct {
 	// Body is the maximum size in bytes for non-multipart request bodies and
-	// for total text fields in multipart requests.
+	// for total text fields in multipart requests. For JSON bodies, Body also
+	// caps the cumulative byte length of all keys and array indexes (each
+	// counted with its enclosing keys) at ten times Body (20 MiB by default).
 	Body int64
 	// Uploads is the maximum total size in bytes for multipart request bodies,
 	// including uploaded files.
@@ -156,7 +161,9 @@ type Limits struct {
 // calling a [Handler] directly in unit tests. Requests served through an
 // application are wrapped by its [Kernel] automatically.
 func NewRequest(r *http.Request) *Request {
-	return (&Kernel{}).request(r)
+	req, _ := (&Kernel{}).request(r, nil)
+
+	return req
 }
 
 // WithContext returns a shallow copy of r whose underlying [*http.Request]
@@ -316,7 +323,7 @@ func hostname(host string) string {
 // hyphens, which url.Parse accepts as they are.
 func plainHost(host string) bool {
 	for i := range len(host) {
-		if c := host[i]; !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-') {
+		if c := host[i]; !isAlphanumeric(c) && c != '.' && c != '-' {
 			return false
 		}
 	}
@@ -326,6 +333,10 @@ func plainHost(host string) bool {
 
 // Root returns the request's scheme and host, such as "https://example.com".
 func (r *Request) Root() string {
+	if r.Host == r.state.host && r.state.root != "" {
+		return r.state.root
+	}
+
 	return scheme(r.IsSecure()) + "://" + r.Host
 }
 
@@ -412,18 +423,20 @@ func (r *Request) IsAJAX() bool {
 }
 
 // IsPrefetch reports whether the request is a browser prefetch (via X-Moz,
-// Purpose, or Sec-Purpose headers).
+// Purpose, or Sec-Purpose headers). Chrome sends a prerender as
+// Sec-Purpose: prefetch;prerender.
 func (r *Request) IsPrefetch() bool {
+	purpose, _, _ := strings.Cut(r.Header.Get("Sec-Purpose"), ";")
+
 	return strings.EqualFold(r.Header.Get("X-Moz"), "prefetch") ||
 		strings.EqualFold(r.Header.Get("Purpose"), "prefetch") ||
-		strings.EqualFold(r.Header.Get("Sec-Purpose"), "prefetch")
+		strings.EqualFold(strings.TrimSpace(purpose), "prefetch")
 }
 
-// ExpectsJSON reports whether the client expects a JSON response: the matched
-// route forces JSON, [Request.WantsJSON] is true, or the request is an AJAX
-// request that accepts any content type.
+// ExpectsJSON reports whether the route forces JSON, the request is precognitive,
+// [Request.WantsJSON] is true, or an AJAX request accepts any content type.
 func (r *Request) ExpectsJSON() bool {
-	return r.state.route.JSON || r.WantsJSON() || r.IsAJAX() && r.acceptsAnything()
+	return r.state.route.JSON || r.IsPrecognitive() || r.WantsJSON() || r.IsAJAX() && r.acceptsAnything()
 }
 
 // WantsJSON reports whether JSON is the highest-priority media type in the

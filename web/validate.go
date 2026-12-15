@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/querycheck"
@@ -59,6 +60,9 @@ import (
 // redirect back with flashed errors and old input, while JSON requests receive
 // a 422 Unprocessable Entity response.
 //
+// On a precognitive request, even a successful check returns a non-nil error.
+// Return [Fail] with that error to send the success response without saving.
+//
 // Values that do not fit their target field type fail the corresponding type
 // rule and skip remaining rules on that field: string, integer (or min for
 // negative values in unsigned types), numeric for floats, boolean, array for
@@ -89,13 +93,24 @@ func (r *Request) Validate[T any]() (T, error) {
 }
 
 // ValidateInto binds and validates request body input into the struct pointed
-// to by dst. Use ValidateInto when the form struct carries pre-populated
-// fields, such as a loaded model used by Authorize or Rules.
+// to by dst. When fields are passed, they validate dst in place of a Rules
+// method, so a handler can validate an inline struct or pass handler-loaded
+// state directly into rules:
+//
+//	var form struct {
+//		Name string `json:"name"`
+//	}
+//	err := r.ValidateInto(&form,
+//		rule.Field(&form.Name, rule.Required, rule.Max(255)),
+//	)
+//
+// Without fields, ValidateInto runs dst's Rules method, which is useful when a
+// form struct carries pre-populated fields for Authorize or Rules.
 //
 // ValidateInto panics if dst is not a non-nil pointer to a struct or if a rule
 // names a field that the struct does not declare.
-func (r *Request) ValidateInto(dst any) error {
-	return r.ValidateInInto("", dst)
+func (r *Request) ValidateInto(dst any, fields ...validation.FieldRules) error {
+	return r.ValidateIntoBag("", dst, fields...)
 }
 
 // ValidateIn works like [Request.Validate] and stores validation errors under
@@ -105,46 +120,55 @@ func (r *Request) ValidateInto(dst any) error {
 // bag.
 func (r *Request) ValidateIn[T any](bag string) (T, error) {
 	var form T
-	err := r.ValidateInInto(bag, &form)
+	err := r.ValidateIntoBag(bag, &form)
 
 	return form, err
 }
 
-// ValidateInInto works like [Request.ValidateInto] and stores validation
+// ValidateIntoBag works like [Request.ValidateInto] and stores validation
 // errors under the named error bag.
-func (r *Request) ValidateInInto(bag string, dst any) error {
-	target := reflect.ValueOf(dst)
-	if target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Struct {
-		panic(fmt.Sprintf("web: Validate needs a non-nil pointer to a struct, not %T", dst))
-	}
-	dot.CheckSometimes(target.Elem().Type())
-	checkBindSchema(target.Elem().Type())
-
+func (r *Request) ValidateIntoBag(bag string, dst any, fields ...validation.FieldRules) error {
+	elem := structTarget("Validate", dst)
 	r.state.bag = bag
-	if err := r.authorize(dst); err != nil {
+	if err := r.authorize(elem); err != nil {
 		return err
 	}
 
-	return r.check(dst, true)
+	return r.check(elem, dst, true, fields)
 }
 
-var authorizeType = reflect.TypeFor[interface{ Authorize(r *Request) error }]()
+func structTarget(op string, dst any) reflect.Value {
+	target := reflect.ValueOf(dst)
+	if target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Struct {
+		panic(fmt.Sprintf("web: %s needs a non-nil pointer to a struct, not %T", op, dst))
+	}
+	elem := target.Elem()
+	dot.CheckSometimes(elem.Type())
+	checkBindSchema(elem.Type())
 
-// authorize validates Authorize method placement/signatures across dst's struct
-// schema and runs Authorize on the root form and any anonymous embedded
-// structs or interfaces. Nested non-embedded structs defining Authorize panic
-// so authorization checks are never silently skipped.
-func (r *Request) authorize(dst any) error {
-	rv := reflect.ValueOf(dst)
-	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
-		if form, ok := dst.(interface{ Authorize(r *Request) error }); ok {
-			return form.Authorize(r)
-		}
+	return elem
+}
+
+var (
+	authorizeType        = reflect.TypeFor[interface{ Authorize(r *Request) error }]()
+	authorizeSchemaCache sync.Map // reflect.Type -> bool (whether the type or an embed has Authorize)
+)
+
+// authorize checks where elem's struct schema declares Authorize methods and
+// runs them on the root form and its anonymous embedded structs and
+// interfaces. A nested struct that isn't embedded panics when it defines
+// Authorize, so an authorization check is never silently skipped.
+func (r *Request) authorize(elem reflect.Value) error {
+	t := elem.Type()
+	hasAuth, ok := authorizeSchemaCache.Load(t)
+	if !ok {
+		checkAuthorizeSchema(t, true, map[authSeenKey]bool{})
+		hasAuth = embeddedHasAuthorize(t, map[reflect.Type]bool{})
+		authorizeSchemaCache.Store(t, hasAuth)
+	}
+	if !hasAuth.(bool) {
 		return nil
 	}
-
-	elem := rv.Elem()
-	checkAuthorizeSchema(elem.Type(), true, map[authSeenKey]bool{})
 
 	return r.authorizeStruct(elem, map[uintptr]bool{})
 }
@@ -157,7 +181,7 @@ type authSeenKey struct {
 func (r *Request) authorizeStruct(elem reflect.Value, seen map[uintptr]bool) error {
 	t := elem.Type()
 	if definesOwnMethod(t, "Authorize") {
-		if err := structPtr(elem).(interface{ Authorize(r *Request) error }).Authorize(r); err != nil {
+		if err := elem.Addr().Interface().(interface{ Authorize(r *Request) error }).Authorize(r); err != nil {
 			return err
 		}
 	}
@@ -264,10 +288,7 @@ func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[authSeen
 			if !f.Anonymous {
 				continue
 			}
-			et := f.Type
-			if et.Kind() == reflect.Pointer {
-				et = et.Elem()
-			}
+			et := indirect(f.Type)
 			if !f.IsExported() {
 				switch {
 				case et.Kind() == reflect.Struct && structOrEmbedHasAuthorize(et, map[reflect.Type]bool{}):
@@ -314,12 +335,8 @@ func isExportedEmbed(f reflect.StructField) bool {
 	if tag != "" && tag != "-" {
 		return false
 	}
-	et := f.Type
-	if et.Kind() == reflect.Pointer {
-		et = et.Elem()
-	}
 
-	return et.Kind() == reflect.Struct
+	return indirect(f.Type).Kind() == reflect.Struct
 }
 
 func structOrEmbedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool {
@@ -335,10 +352,7 @@ func structOrEmbedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool 
 		if !f.Anonymous {
 			continue
 		}
-		et := f.Type
-		if et.Kind() == reflect.Pointer {
-			et = et.Elem()
-		}
+		et := indirect(f.Type)
 		if et.Kind() == reflect.Interface {
 			if _, ok := et.MethodByName("Authorize"); ok {
 				return true
@@ -357,16 +371,6 @@ func structOrEmbedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool 
 	}
 
 	return false
-}
-
-func structPtr(v reflect.Value) any {
-	if v.CanAddr() {
-		return v.Addr().Interface()
-	}
-	cp := reflect.New(v.Type())
-	cp.Elem().Set(v)
-
-	return cp.Interface()
 }
 
 func definesOwnMethod(t reflect.Type, name string) bool {
@@ -406,14 +410,7 @@ func embeddedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool {
 			}
 			continue
 		}
-		if !isExportedEmbed(f) {
-			continue
-		}
-		et := f.Type
-		if et.Kind() == reflect.Pointer {
-			et = et.Elem()
-		}
-		if embeddedHasAuthorize(et, seen) {
+		if isExportedEmbed(f) && embeddedHasAuthorize(indirect(f.Type), seen) {
 			return true
 		}
 	}
@@ -461,18 +458,13 @@ func (r *Request) Query[T any]() (T, error) {
 //		return web.Fail(err)
 //	}
 //
-// If dst implements Authorize(r *web.Request) error, QueryInto calls it first.
+// When fields are passed, they validate dst in place of a Rules method. If dst
+// implements Authorize(r *web.Request) error, QueryInto calls it first.
 // QueryInto panics if dst is not a non-nil pointer to a struct or if a rule
 // names a field that the struct does not declare.
-func (r *Request) QueryInto(dst any) error {
-	target := reflect.ValueOf(dst)
-	if target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Struct {
-		panic(fmt.Sprintf("web: Query needs a non-nil pointer to a struct, not %T", dst))
-	}
-	dot.CheckSometimes(target.Elem().Type())
-	checkBindSchema(target.Elem().Type())
-
-	if err := r.authorize(dst); err != nil {
+func (r *Request) QueryInto(dst any, fields ...validation.FieldRules) error {
+	elem := structTarget("Query", dst)
+	if err := r.authorize(elem); err != nil {
 		return err
 	}
 
@@ -481,14 +473,13 @@ func (r *Request) QueryInto(dst any) error {
 		return err
 	}
 
-	elem := target.Elem()
-	fields := dot.Fields(elem.Type())
-	defaults := snapshotFields(elem, fields)
+	fieldsList := dot.Fields(elem.Type())
+	defaults := snapshotFields(elem, fieldsList)
 
-	b := binder{failed: map[jsontext.Pointer]validation.Failure{}, preserveDefaults: true}
-	b.decode(elem, query, "")
+	b := binder{failed: &bindFailures{}, preserveDefaults: true}
+	b.decode(elem, query)
 
-	failed, tracker, err := r.validateQuery(dst, query, b.failed)
+	failed, tracker, err := r.validateQuery(dst, query, b.failed.entries, fields)
 	if err != nil {
 		return err
 	}
@@ -501,49 +492,39 @@ func (r *Request) QueryInto(dst any) error {
 	// fixed point. Re-running rules on the restored dst ensures rule.When and
 	// cross-field checks (such as LTE, AfterOrEqual, and Different) evaluate
 	// against the final values, including defaults held by omitted fields.
-	firstSeen := map[string][]validation.FieldError{}
-	bindingFailed := failingTopPointers(b.failed, fields)
-
+	bindingFailed := failingTopPointers(b.failed.entries, fieldsList)
 	stripped := maps.Clone(query)
-	dropped := map[string]bool{}
-	current := failed
-	currentTracker := tracker
+	dropped := map[string]validation.Errors{}
 
 	for {
 		newlyDropped := false
-		var candidates []string
-		for name := range failingTopFields(current, fields) {
-			if _, present := stripped[name]; present {
-				candidates = append(candidates, name)
-			}
-		}
-		slices.Sort(candidates)
-		for _, name := range selectQueryDrops(candidates, bindingFailed, currentTracker.Deps, currentTracker.Implicit, fields) {
-			recordFirstErrorsFor(firstSeen, current, fields, name)
+		drop := func(name string, errs validation.Errors) {
+			dropped[name] = errs
 			delete(stripped, name)
 			delete(bindingFailed, name)
-			dropped[name] = true
 			newlyDropped = true
+		}
+
+		byName := map[string]validation.Errors{}
+		for _, fe := range failed {
+			name := topFieldName(fe.Field, fieldsList)
+			if _, present := stripped[name]; present && name != "" {
+				byName[name] = append(byName[name], fe)
+			}
+		}
+		candidates := slices.Sorted(maps.Keys(byName))
+		for _, name := range selectQueryDrops(candidates, bindingFailed, tracker.Deps, tracker.Implicit, fieldsList) {
+			drop(name, byName[name])
 		}
 
 		// When a rule on an omitted default-bearing field fails against a
 		// submitted sibling field via Field.Other, drop that submitted sibling.
-		if !newlyDropped && len(currentTracker.Conflicts) > 0 {
-			for _, fe := range current {
-				others, isDefault := currentTracker.Conflicts[fe.Field]
-				if !isDefault {
-					continue
-				}
-				for _, otherPath := range others {
-					top := topFieldName(otherPath, fields)
+		if !newlyDropped && len(tracker.Conflicts) > 0 {
+			for _, fe := range failed {
+				for _, otherPath := range tracker.Conflicts[fe.Field] {
+					top := topFieldName(otherPath, fieldsList)
 					if _, present := stripped[top]; present {
-						if _, recorded := firstSeen[top]; !recorded {
-							firstSeen[top] = []validation.FieldError{fe}
-						}
-						delete(stripped, top)
-						delete(bindingFailed, top)
-						dropped[top] = true
-						newlyDropped = true
+						drop(top, validation.Errors{fe})
 					}
 				}
 			}
@@ -553,25 +534,13 @@ func (r *Request) QueryInto(dst any) error {
 		// culprit (such as a conditional rule.When triggered by another
 		// submitted parameter), drop remaining submitted parameters so dst
 		// never returns an invalid combination.
-		if !newlyDropped && len(currentTracker.Conflicts) > 0 && len(stripped) > 0 {
-			var trigger validation.FieldError
-			hasDefaultErr := false
-			for _, fe := range current {
-				if _, isDefault := currentTracker.Conflicts[fe.Field]; isDefault {
-					trigger = fe
-					hasDefaultErr = true
-					break
-				}
-			}
-			if hasDefaultErr {
-				for name := range stripped {
-					if _, recorded := firstSeen[name]; !recorded {
-						firstSeen[name] = []validation.FieldError{trigger}
+		if !newlyDropped && len(tracker.Conflicts) > 0 && len(stripped) > 0 {
+			for _, fe := range failed {
+				if _, isDefault := tracker.Conflicts[fe.Field]; isDefault {
+					for name := range stripped {
+						drop(name, validation.Errors{fe})
 					}
-					delete(stripped, name)
-					delete(bindingFailed, name)
-					dropped[name] = true
-					newlyDropped = true
+					break
 				}
 			}
 		}
@@ -580,27 +549,27 @@ func (r *Request) QueryInto(dst any) error {
 			break
 		}
 
-		restoreFields(elem, fields, defaults, dropped)
-		current, currentTracker, err = r.validateQuery(dst, stripped, nil)
+		restoreFields(elem, fieldsList, defaults, dropped)
+		failed, tracker, err = r.validateQuery(dst, stripped, nil, fields)
 		if err != nil {
 			return err
 		}
-		if len(current) == 0 {
+		if len(failed) == 0 {
 			return nil
 		}
 	}
 
 	var strict validation.Errors
 	seenTop := map[string]bool{}
-	for _, fe := range current {
-		top := topFieldName(fe.Field, fields)
+	for _, fe := range failed {
+		top := topFieldName(fe.Field, fieldsList)
 		if seenTop[top] {
 			continue
 		}
 		seenTop[top] = true
-		chosen := firstSeen[top]
+		chosen := dropped[top]
 		if len(chosen) == 0 {
-			chosen = []validation.FieldError{fe}
+			chosen = validation.Errors{fe}
 		}
 		for _, item := range chosen {
 			for _, msg := range item.Messages {
@@ -616,7 +585,7 @@ func (r *Request) QueryInto(dst any) error {
 	return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
 }
 
-func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, *querycheck.Tracker, error) {
+func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsontext.Pointer]validation.Failure, fields []validation.FieldRules) (validation.Errors, *querycheck.Tracker, error) {
 	ctx, tracker := querycheck.With(r.Context())
 	failed, err := validation.Validator{}.Validate(ctx, validation.Input{
 		Data:               data,
@@ -624,20 +593,10 @@ func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsonte
 		Invalid:            invalid,
 		DefaultsFromTarget: true,
 		RuleResolver:       requestRuleResolver{r},
+		Fields:             fields,
 	})
 
 	return failed, tracker, err
-}
-
-func recordFirstErrorsFor(firstSeen map[string][]validation.FieldError, failed validation.Errors, fields []dot.Field, target string) {
-	if _, exists := firstSeen[target]; exists {
-		return
-	}
-	for _, fe := range failed {
-		if topFieldName(fe.Field, fields) == target {
-			firstSeen[target] = append(firstSeen[target], fe)
-		}
-	}
 }
 
 func failingTopPointers(invalid map[jsontext.Pointer]validation.Failure, fields []dot.Field) map[string]bool {
@@ -662,17 +621,24 @@ func selectQueryDrops(
 	if len(candidates) <= 1 {
 		return candidates
 	}
+	narrow := func(keep func(string) bool) []string {
+		var subset []string
+		for _, name := range candidates {
+			if keep(name) {
+				subset = append(subset, name)
+			}
+		}
+		if len(subset) > 0 && len(subset) < len(candidates) {
+			return subset
+		}
+
+		return nil
+	}
 
 	// Drop fields that failed binding first so cross-field checks against them
 	// re-evaluate against their restored defaults before dropping valid siblings.
-	var bindFails []string
-	for _, name := range candidates {
-		if bindingFailed[name] {
-			bindFails = append(bindFails, name)
-		}
-	}
-	if len(bindFails) > 0 && len(bindFails) < len(candidates) {
-		return bindFails
+	if subset := narrow(func(name string) bool { return bindingFailed[name] }); subset != nil {
+		return subset
 	}
 
 	// Drop independent failing fields before fields whose failure depended on
@@ -695,14 +661,8 @@ func selectQueryDrops(
 			}
 		}
 	}
-	var independent []string
-	for _, name := range candidates {
-		if !depTargets[name] {
-			independent = append(independent, name)
-		}
-	}
-	if len(independent) > 0 && len(independent) < len(candidates) {
-		return independent
+	if subset := narrow(func(name string) bool { return !depTargets[name] }); subset != nil {
+		return subset
 	}
 
 	// Drop optional failing fields before required ones so conditional rules
@@ -711,25 +671,19 @@ func selectQueryDrops(
 	for path := range implicit {
 		requiredTop[topFieldName(path, fields)] = true
 	}
-	var optional []string
-	for _, name := range candidates {
-		if !requiredTop[name] {
-			optional = append(optional, name)
-		}
-	}
-	if len(optional) > 0 && len(optional) < len(candidates) {
-		return optional
+	if subset := narrow(func(name string) bool { return !requiredTop[name] }); subset != nil {
+		return subset
 	}
 
 	return candidates
 }
 
-func restoreFields(elem reflect.Value, fields []dot.Field, defaults map[string]reflect.Value, dropped map[string]bool) {
+func restoreFields(elem reflect.Value, fields []dot.Field, defaults map[string]reflect.Value, dropped map[string]validation.Errors) {
 	for _, named := range fields {
-		if !dropped[named.Name] {
+		if _, ok := dropped[named.Name]; !ok {
 			continue
 		}
-		if field, ok := fieldAt(elem, named.Index, false); ok {
+		if field, ok := fieldAt(elem, named.Index, false, nil); ok {
 			if saved, had := defaults[named.Name]; had {
 				field.Set(saved)
 			} else {
@@ -742,7 +696,7 @@ func restoreFields(elem reflect.Value, fields []dot.Field, defaults map[string]r
 func snapshotFields(target reflect.Value, fields []dot.Field) map[string]reflect.Value {
 	saved := make(map[string]reflect.Value, len(fields))
 	for _, named := range fields {
-		if field, ok := fieldAt(target, named.Index, false); ok {
+		if field, ok := fieldAt(target, named.Index, false, nil); ok {
 			copyVal := reflect.New(field.Type()).Elem()
 			copyVal.Set(field)
 			saved[named.Name] = copyVal
@@ -750,17 +704,6 @@ func snapshotFields(target reflect.Value, fields []dot.Field) map[string]reflect
 	}
 
 	return saved
-}
-
-func failingTopFields(failed validation.Errors, fields []dot.Field) map[string]bool {
-	names := make(map[string]bool, len(failed))
-	for path := range failed.All() {
-		if top := topFieldName(path, fields); top != "" {
-			names[top] = true
-		}
-	}
-
-	return names
 }
 
 func topFieldName(path string, fields []dot.Field) string {
@@ -823,51 +766,61 @@ func InvalidErrors(fields validation.Errors) *Response {
 	return Fail(&InputError{Fields: fields})
 }
 
-// check binds body input into dst and, when validate is true, runs dst's
-// rules, and reports every problem as one InputError. Without validate, it
-// checks only that the input fits dst.
-func (r *Request) check(dst any, validate bool) error {
+// check binds body input into elem (the target of dst) and, when validate is
+// true, runs dst's rules (or explicit fields), reporting every problem as one
+// InputError. Without validate, it checks only that the input fits elem.
+func (r *Request) check(elem reflect.Value, dst any, validate bool, fields []validation.FieldRules) error {
 	if err := r.ParseInput(); err != nil {
 		return err
 	}
 
-	target := reflect.ValueOf(dst)
-	if target.Kind() != reflect.Pointer || target.IsNil() {
-		panic(fmt.Sprintf("web: Bind and Validate need a non-nil pointer, not %T", dst))
-	}
-	if validate && target.Elem().Kind() != reflect.Struct {
-		panic(fmt.Sprintf("web: Validate needs a non-nil pointer to a struct, not %T", dst))
-	}
-	dot.CheckSometimes(target.Elem().Type())
-	checkBindSchema(target.Elem().Type())
-
 	in := r.state.input
-	data, mixed := shaped(in.data, in.files)
-	b := binder{files: in.files, mixed: mixed, failed: map[jsontext.Pointer]validation.Failure{}, numberText: in.numberText}
-	b.decode(target.Elem(), data, "")
+	// ParseInput leaves nil for requests without a body to avoid allocating
+	// on GET routes, while validation treats a nil Data map as direct struct
+	// validation without request input.
+	raw := in.data
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	data, mixed := shaped(raw, in.files)
+	b := binder{files: in.files, mixed: mixed, failed: &bindFailures{}, numberText: in.numberText}
+	b.decode(elem, data)
 
-	files := make(map[jsontext.Pointer][]validation.File, len(in.files))
-	for path, uploads := range in.files {
-		for _, upload := range uploads {
-			files[path] = append(files[path], uploadFile{upload})
+	var files map[jsontext.Pointer][]validation.File
+	if len(in.files) > 0 {
+		files = make(map[jsontext.Pointer][]validation.File, len(in.files))
+		for path, uploads := range in.files {
+			for _, upload := range uploads {
+				files[path] = append(files[path], uploadFile{upload})
+			}
 		}
 	}
 
 	input := validation.Input{
-		Data:         in.data,
+		Data:         raw,
 		Files:        files,
 		Target:       dst,
-		Invalid:      b.failed,
+		Invalid:      b.failed.entries,
 		NumberText:   in.numberText,
 		RuleResolver: requestRuleResolver{r},
+		Fields:       fields,
 	}
 	var failed validation.Errors
 	if !validate {
 		failed = input.Mismatches()
 	} else {
 		var err error
+		if r.IsPrecognitive() {
+			input.Filter, err = r.validationFilter()
+			if err != nil {
+				return err
+			}
+		}
 		if failed, err = (validation.Validator{}).Validate(r.Context(), input); err != nil {
 			return err
+		}
+		if len(failed) == 0 && r.IsPrecognitive() {
+			return errPrecognitionPassed
 		}
 	}
 	if len(failed) == 0 {

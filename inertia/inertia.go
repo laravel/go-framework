@@ -27,6 +27,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/head"
+	"go.laravel.com/internal/inertiadevtools"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/session"
 	"go.laravel.com/vite"
@@ -120,6 +121,7 @@ func mustFrom(r *web.Request, caller string) *state {
 // Handle attaches Inertia state and shared props to r, runs next, and adapts
 // the resulting response to the Inertia protocol.
 func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
+	inertiadevtools.Mark(r)
 	visit := r.Header.Get(headerInertia) != ""
 	version := m.version(r)
 	if visit && r.Method == http.MethodGet && r.Header.Get(headerVersion) != version {
@@ -221,7 +223,6 @@ func versionChanged(r *web.Request, version string) *web.Response {
 		WithHeader(headerVersion, version)
 }
 
-// errorPage renders an error response as the error page component.
 func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 	cause := res.Cause()
 	switch {
@@ -255,8 +256,6 @@ func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 // client reads with its serverHead option.
 const headProp = "head"
 
-// isHeadProp reports whether key would replace or merge into the reserved
-// head prop.
 func isHeadProp(key string) bool {
 	return key == headProp || strings.HasPrefix(key, headProp+".")
 }
@@ -298,7 +297,6 @@ func validationErrors(r *web.Request, all bool) Func {
 			return errors, nil
 		}
 
-		bags := map[string]map[string]any{}
 		for name, fields := range r.Session().ErrorBags() {
 			bag := map[string]any{}
 			for field, messages := range fields.All() {
@@ -310,19 +308,13 @@ func validationErrors(r *web.Request, all bool) Func {
 					bag[field] = messages[0]
 				}
 			}
-			bags[name] = bag
-		}
-
-		def, ok := bags[session.DefaultBag]
-		switch requested := r.Header.Get(headerErrorBag); {
-		case ok && requested != "":
-			errors[requested] = def
-		case ok:
-			maps.Copy(errors, def)
-		default:
-			for name, bag := range bags {
-				errors[name] = bag
+			if name == session.DefaultBag {
+				if requested := r.Header.Get(headerErrorBag); requested != "" {
+					return map[string]any{requested: bag}, nil
+				}
+				return bag, nil
 			}
+			errors[name] = bag
 		}
 
 		return errors, nil
