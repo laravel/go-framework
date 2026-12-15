@@ -73,6 +73,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 * Laravel skips `Exists` and `Unique` checks inside a list or object that fails validation. List limits still apply when Precognition selects only the items.
 * `web.Back` and validation redirects ignore unsafe and cross-origin `Referer` headers. [#577](https://github.com/laravel/go-framework/pull/577)
 * Text validation rules read transformed strings. Rules for nested slice items now receive the bound Go value instead of the raw input. [#608](https://github.com/laravel/go-framework/pull/608), [#530](https://github.com/laravel/go-framework/pull/530)
+* `WithRequiredWhere`, `HasWhere`, and `DoesntHaveWhere` apply limits and offsets to each parent’s related rows when checking for a match.
 * `model.Fresh` and `model.Refresh` read from the write connection to avoid stale replicas. Locking queries also use the writer for eager loads and aggregates. [8f10614](https://github.com/laravel/go-framework/commit/8f10614b84ef9f8df6a310d8e7284e7c0009e593)
 * Scoped many-to-many writes (`model.Detach`, `model.DetachFrom`, and `model.UpdateJoinRow`) read matching keys from the write connection to avoid stale replicas.
 * Model writes convert numbers and strings for pointer fields and treat typed nil pointers as nil. [#568](https://github.com/laravel/go-framework/pull/568)
