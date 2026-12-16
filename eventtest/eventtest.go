@@ -119,7 +119,7 @@ func (f *Fake) AssertDispatched[E any](match ...func(E) bool) {
 		return
 	}
 	if len(match) > 0 && len(dispatched) > 0 {
-		f.t.Errorf("eventtest: expected a %s that matches, but none of the %d dispatched matches", name[E](), len(dispatched))
+		f.t.Errorf("eventtest: expected a %s that matches, but none of the %d dispatched matches. Dispatched:\n%s", name[E](), len(dispatched), values(dispatched))
 		return
 	}
 	f.t.Errorf("eventtest: expected a %s to be dispatched, but it wasn't. Dispatched: %s", name[E](), f.names())
@@ -168,8 +168,15 @@ func (f *Fake) names() string {
 	return fmt.Sprint(names)
 }
 
+// values lists events with their fields, to show why none of them matched.
+func values[E any](events []E) string {
+	return fake.Describe(len(events), func(i int) string {
+		return fake.Value(events[i])
+	})
+}
+
 func matching[E any](events []E, match []func(E) bool) []E {
-	return slices.DeleteFunc(events, func(e E) bool {
+	return slices.DeleteFunc(slices.Clone(events), func(e E) bool {
 		return slices.ContainsFunc(match, func(m func(E) bool) bool { return !m(e) })
 	})
 }

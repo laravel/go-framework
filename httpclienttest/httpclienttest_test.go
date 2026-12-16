@@ -434,3 +434,24 @@ func TestASecondFakeFailsTheTestRatherThanReplacingTheFirst(t *testing.T) {
 	}
 	github.AssertSentCount(1)
 }
+
+func TestFailedAssertionsShowWhatEachRequestSent(t *testing.T) {
+	failing := &recorder{TB: t}
+	client := app(failing)
+	fake := httpclienttest.New(client)
+	httpclient.JSON(map[string]any{"name": "Taylor"}).Post(client.Context(), "https://example.com/users")
+	httpclient.Form(url.Values{"name": {"Sara"}}).Post(client.Context(), "https://example.com/users")
+	httpclient.Attach("report", httpclient.AttachData([]byte("%PDF"), "q3.pdf")).Post(client.Context(), "https://example.com/reports")
+
+	fake.AssertSent(func(*httpclienttest.Request) bool { return false })
+
+	want := []string{
+		"httpclienttest: expected a matching request to be sent, but none was. Sent:\n" +
+			"  POST https://example.com/users {\"name\":\"Taylor\"}\n" +
+			"  POST https://example.com/users name=Sara\n" +
+			"  POST https://example.com/reports file report=\"q3.pdf\"",
+	}
+	if diff := cmp.Diff(want, failing.failures); diff != "" {
+		t.Errorf("failures (-want +got):\n%s", diff)
+	}
+}

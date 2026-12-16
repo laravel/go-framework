@@ -52,7 +52,7 @@ func TestFailedAssertionsNameTheEvents(t *testing.T) {
 
 	want := []string{
 		"eventtest: expected a eventtest_test.orderShipped to be dispatched, but it wasn't. Dispatched: [eventtest_test.orderPlaced eventtest_test.orderPlaced]",
-		"eventtest: expected a eventtest_test.orderPlaced that matches, but none of the 2 dispatched matches",
+		"eventtest: expected a eventtest_test.orderPlaced that matches, but none of the 2 dispatched matches. Dispatched:\n  eventtest_test.orderPlaced {\"Total\":2500}\n  eventtest_test.orderPlaced {\"Total\":100}",
 		"eventtest: expected eventtest_test.orderPlaced to be dispatched 1 times, but it was dispatched 2",
 		"eventtest: expected no eventtest_test.orderPlaced to be dispatched, but 2 were",
 		"eventtest: expected no events to be dispatched. Dispatched: [eventtest_test.orderPlaced eventtest_test.orderPlaced]",
