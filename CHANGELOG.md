@@ -22,6 +22,7 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Added
 
+* [Reverb middleware](docs/websockets.md#middleware) runs before WebSocket upgrades, publishing API requests, and health checks on `reverb:start`. Register it with `m.Reverb.Append(...)` in `bootstrap/app.go`.
 * [`db.ObserveTransaction` and `DB.Observe`](docs/database.md#observing-a-transaction) return a `*db.TransactionObserver` for checking (`Outcome`), selecting on (`Done`), or waiting for (`Wait`) whether a transaction ended in `db.TransactionCommitted`, `db.TransactionRolledBack`, or `db.TransactionUnknown` after its connection returns to the pool.
 * [`c.Search`](docs/console.md#searching) prompts users to search for and pick an option whose results load dynamically as they type, with `console.Placeholder`, `console.Hint`, `console.Validate`, and `laraveltest.AnswerSearch` for testing.
 * [`laravel.OnFinish` and `laravel.OnFinishFor`](docs/context.md#finish-callbacks) let handlers, commands, queued jobs, scheduled tasks, ticks, background tasks, and packages run cleanup or flush buffered changes when a unit of work finishes.

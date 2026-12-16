@@ -387,6 +387,7 @@ type Routes struct {
 type App struct {
 	kernel *web.Kernel
 	router *routing.Router
+	reverb web.Stack
 	// root is the directory that holds the .env file.
 	root string
 
@@ -621,6 +622,7 @@ func New(options Options) (*App, error) {
 			Scope:      app.requestContext,
 		},
 		router: router,
+		reverb: slices.Clone(m.Reverb),
 		root:   root,
 
 		db:           conn,
@@ -973,7 +975,7 @@ func useDefaultConnection(database *config.Database) error {
 	return nil
 }
 
-// Middleware holds the application's global, web, and API middleware stacks
+// Middleware holds the application's global, web, API, and Reverb middleware stacks
 // along with trusted proxy rules. [Options.Middleware] receives Laravel's
 // default stacks so you can append, prepend, replace, or remove entries:
 //
@@ -989,27 +991,30 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
+	// Reverb runs on every request to reverb:start, including WebSocket
+	// upgrades, the publishing API, and /up. It starts empty.
+	Reverb web.Stack
 	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
 	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
 	// Laravel Cloud, Proxies defaults to "*".
 	Proxies []string
 }
 
-// Replace substitutes replacement for every middleware of the same type across
-// [Middleware.Global], [Middleware.Web], and [Middleware.API], preserving its
-// position in each stack.
+// Replace substitutes replacement for every middleware of the same type,
+// preserving its position in each stack.
 func (m *Middleware) Replace(replacement web.Middleware) {
 	m.Global.Replace(replacement)
 	m.Web.Replace(replacement)
 	m.API.Replace(replacement)
+	m.Reverb.Replace(replacement)
 }
 
-// Remove deletes every middleware matching the type of any argument from
-// [Middleware.Global], [Middleware.Web], and [Middleware.API].
+// Remove deletes middleware matching the type of any argument from every stack.
 func (m *Middleware) Remove(middleware ...web.Middleware) {
 	m.Global.Remove(middleware...)
 	m.Web.Remove(middleware...)
 	m.API.Remove(middleware...)
+	m.Reverb.Remove(middleware...)
 }
 
 // newMiddleware returns Laravel's default middleware as the packages, then
