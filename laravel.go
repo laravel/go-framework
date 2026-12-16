@@ -33,6 +33,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -908,7 +909,7 @@ func Migrations(options Options) ([]db.Migration, error) {
 // prepare returns the application's configuration, the environment that
 // its packages and services read, and what its packages registered. The
 // error lists the environment's invalid variables, which keep their
-// defaults, and every package that failed to register.
+// defaults, every package that failed to register, and invalid settings.
 func prepare(options Options, root string) (*config.Config, *config.Env, *Registrar, error) {
 	// The environment is read only when something reads it: Laravel for a
 	// configuration of its own, and the options that receive it.
@@ -931,12 +932,27 @@ func prepare(options Options, root string) (*config.Config, *config.Env, *Regist
 	}
 	defaultErr := useDefaultConnection(&own.Database)
 	packages, packagesErr := register(options.Packages, options.Register, env, &own)
+	passwordsErr := checkPasswords(own.Auth.Passwords)
 	var envErr error
 	if env != nil {
 		envErr = env.Err()
 	}
 
-	return &own, env, packages, errors.Join(envErr, packagesErr, defaultErr)
+	return &own, env, packages, errors.Join(envErr, packagesErr, defaultErr, passwordsErr)
+}
+
+// checkPasswords returns an error when password reset links couldn't work as
+// configured. The cache forgets a link when it expires, so a throttle can't
+// outlast it.
+func checkPasswords(passwords config.Passwords) error {
+	switch {
+	case passwords.Expire < time.Minute:
+		return fmt.Errorf("laravel: Auth.Passwords.Expire is %s, but password reset links must last at least one minute", passwords.Expire)
+	case passwords.Throttle > passwords.Expire:
+		return fmt.Errorf("laravel: Auth.Passwords.Throttle is %s, longer than the %s in Auth.Passwords.Expire: shorten the throttle, or let password reset links last longer", passwords.Throttle, passwords.Expire)
+	}
+
+	return nil
 }
 
 // socialDrivers returns the social login providers that packages and then
