@@ -254,9 +254,9 @@ func (d driver) CommitRejected(err error) bool {
 }
 
 func (driver) Failure(err error) db.Failure {
-	var code string
+	var code, message string
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
-		code = pgErr.Code
+		code, message = pgErr.Code, pgErr.Message
 	}
 	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
 		if code == "3D000" {
@@ -278,12 +278,10 @@ func (driver) Failure(err error) db.Failure {
 		return db.InvalidValue
 	case "23514":
 		return db.CheckViolation
-	// An administrator or a crash ended the session, the server is
-	// starting or stopping, or a demoted primary refuses writes.
-	case "57P01", "57P02", "57P03", "25006", "08000", "08003", "08006":
+	case "57P01", "57P02", "57P03", "57P05", "25006", "25P03":
 		return db.LostConnection
 	}
-	if code == "" && lostConnection(err) {
+	if dbpool.LostConnection(code, message) || (code == "" && lostConnection(err)) {
 		return db.LostConnection
 	}
 

@@ -235,9 +235,11 @@ func (driver) Failure(err error) db.Failure {
 		return db.InvalidValue
 	case 3819, 4025: // MySQL's and MariaDB's check constraint violations
 		return db.CheckViolation
-	// The server went away or lost the connection, is shutting down, or
-	// is a replica now and refuses writes under --read-only.
-	case 2006, 2013, 1053, 1290, 1836, 1927:
+	case 2006, 2013, 1053, 1836, 1927, 4031:
+		return db.LostConnection
+	}
+	// Error 1290 also covers unrelated options such as --secure-file-priv.
+	if dbpool.LostConnection(string(mysqlErr.SQLState[:]), mysqlErr.Message) {
 		return db.LostConnection
 	}
 

@@ -704,7 +704,7 @@ To classify other common database errors across PostgreSQL, MySQL, MariaDB, and 
 | `db.CheckViolation` | [Check constraint](schema.md#check-constraints) violation |
 | `db.Deadlock`, `db.LockTimeout` | A transaction the database cancelled, or a statement that gave up waiting for a lock |
 | `db.ConnectionFailure`, `db.MissingDatabase` | A connection that couldn't open, or a database that doesn't exist |
-| `db.LostConnection` | Dropped connection, server restart, or failed-over primary that now refuses writes |
+| `db.LostConnection` | Dropped connection, server restart, unavailable database branch or shard, or failed-over primary that now refuses writes |
 | `db.InvalidValue` | A value that a column's type can't hold |
 
 If Laravel loses the connection while running a query, it reconnects and tries the query once more. This applies to both reads and writes. Laravel skips the retry inside transactions and once the driver starts returning rows.

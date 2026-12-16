@@ -8,8 +8,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 )
+
+func TestLostConnectionClassification(t *testing.T) {
+	for _, code := range []string{"25P03", "57P05", "08007"} {
+		if got := postgres.Driver.Failure(&pgconn.PgError{Code: code}); got != db.LostConnection {
+			t.Errorf("Failure(%s) = %v, want LostConnection", code, got)
+		}
+	}
+	if got := postgres.Driver.Failure(errors.New("no primary available for branch")); got != db.OtherFailure {
+		t.Errorf("non-server error: got %v, want OtherFailure", got)
+	}
+}
 
 func TestCommitRejectedClassification(t *testing.T) {
 	classifier, ok := postgres.Driver.(interface{ CommitRejected(error) bool })

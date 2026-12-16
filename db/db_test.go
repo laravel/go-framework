@@ -1361,6 +1361,14 @@ func TestLostConnectionRetriesOnceOutsideTransactions(t *testing.T) {
 	if got, err := db.SelectOne[int64](ctx, "select last_value from attempts"); err != nil || got != 7 {
 		t.Fatalf("after transaction: got %d, %v", got, err)
 	}
+	if _, err := db.Exec(ctx, `do $$ begin
+		if nextval('attempts') = 8 then raise exception 'proxy: no primary available for branch main'; end if;
+	end $$`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.SelectOne[int64](ctx, "select last_value from attempts"); err != nil || got != 9 {
+		t.Fatalf("after failover: got %d, %v", got, err)
+	}
 }
 
 func TestMySQLRetriesPreparedStatementsOnANewConnection(t *testing.T) {
@@ -1375,7 +1383,9 @@ func TestMySQLRetriesPreparedStatementsOnANewConnection(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	ctx := conn.Context(t.Context())
 	if _, err := conn.Exec(ctx, `create procedure read_id() begin
-		if @demoted then signal sqlstate 'HY000' set mysql_errno = 1290; end if;
+		if @demoted then
+			signal sqlstate 'HY000' set mysql_errno = 1105, message_text = 'target: shop.-80.primary: no healthy tablet available';
+		end if;
 		select connection_id(); end`); err != nil {
 		t.Fatal(err)
 	}

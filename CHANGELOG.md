@@ -6,6 +6,8 @@
 
 Laravel now retries reads and writes once on a new connection if the database connection drops. Laravel skips the retry inside transactions and once the driver starts returning rows. If the database committed a write before the connection dropped, the retry can apply it twice.
 
+Laravel also recognizes failover messages from PlanetScale and Vitess when the server returns a generic error code. MySQL errors about `--secure-file-priv` no longer trigger a retry.
+
 ## [v0.4.0](https://github.com/laravel/go-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs
