@@ -116,6 +116,19 @@ func (m ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U) error {
 	return model.Update(ctx, user, db.Values{"email_verified_at": scope.Now(ctx)})
 }
 
+// FindUser returns the user with id from the application's [Users] for U,
+// which laravel.Options.Users registers, or from [ModelUsers] when it
+// registers none, as [Session] does. It returns nil, nil when no user
+// matches, including one that the application's Users omits, such as a
+// suspended user. Packages that identify users by other means than a
+// password, such as passkeys, call it so they find users the same way
+// logins do:
+//
+//	user, err := auth.FindUser[models.User](ctx, id)
+func FindUser[U Authenticatable](ctx context.Context, id string) (*U, error) {
+	return usersOf[U](ctx, "email").Find(ctx, id)
+}
+
 // Found adapts a model query result to the [Users] contract, returning nil, nil
 // when err matches [sql.ErrNoRows], nil, err for any other error, or user, nil
 // on success.

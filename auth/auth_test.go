@@ -961,6 +961,31 @@ func TestEveryRouteFindsUsersWithTheApplicationsUsers(t *testing.T) {
 	}
 }
 
+func TestFindUserFindsUsersWithTheApplicationsUsers(t *testing.T) {
+	app := options()
+	app.Users = []laravel.UserProvider{laravel.Users[User](activeUsers{})}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	suspended := createUser(t, client, "Suspended", "suspended@laravel.com", "secret")
+
+	if user, err := auth.FindUser[User](client.Context(), taylor.AuthIdentifier()); err != nil || user == nil || user.ID != taylor.ID {
+		t.Errorf("FindUser returned %+v, %v, want Taylor", user, err)
+	}
+	if user, err := auth.FindUser[User](client.Context(), suspended.AuthIdentifier()); err != nil || user != nil {
+		t.Errorf("FindUser returned %+v, %v for a user the application's Users leave out, want nil, nil", user, err)
+	}
+
+	// Without Users, FindUser queries the user type's table.
+	plain := laraveltest.New(t, options(), laraveltest.RefreshDatabase)
+	suspended = createUser(t, plain, "Suspended", "suspended@laravel.com", "secret")
+	if user, err := auth.FindUser[User](plain.Context(), suspended.AuthIdentifier()); err != nil || user == nil || user.ID != suspended.ID {
+		t.Errorf("FindUser without Users returned %+v, %v, want the suspended user", user, err)
+	}
+	if user, err := auth.FindUser[User](plain.Context(), "999"); err != nil || user != nil {
+		t.Errorf("FindUser returned %+v, %v for a missing ID, want nil, nil", user, err)
+	}
+}
+
 type Admin struct {
 	ID    int64
 	Email string

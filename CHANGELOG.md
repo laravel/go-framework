@@ -10,6 +10,12 @@ Laravel now retries reads and writes once on a new connection if the database co
 
 Laravel also recognizes failover messages from PlanetScale and Vitess when the server returns a generic error code. MySQL errors about `--secure-file-priv` no longer trigger a retry.
 
+### Passkeys
+
+The new `auth/passkeys` package lets users [register passkeys](docs/passkeys.md), log in with them, and confirm they're present before a sensitive action, with WebAuthn. Like social login, `passkeys.Login` returns the user and your handler logs them in with `auth.Login`. Native apps and other clients without a session use the same functions from API routes. The `passkeystest` package provides a software authenticator for tests.
+
+`auth.FindUser` finds a user by ID through the `Users` your application registers, as logins do.
+
 ## [v0.4.0](https://github.com/laravel/go-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs
