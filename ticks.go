@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
@@ -207,7 +208,12 @@ func (a *App) startTick(tick Tick, host Host) <-chan struct{} {
 	ctx := withHost(values.WithEntry(a.Context(context.Background()), slog.String("tick", tick.Name)), host)
 	a.background.start(ctx, func(ctx context.Context) {
 		defer close(finished)
-		runSpan(ctx, telemetry.Tracer(ctx), tick.Name, tick.Run, Report, endedByShutdown)
+		runSpan(ctx, telemetry.Tracer(ctx), tick.Name, func(ctx context.Context) error {
+			ctx, finish := scope.WithFinish(ctx)
+			defer finish.Close(ctx)
+
+			return tick.Run(ctx)
+		}, Report, endedByShutdown)
 	})
 
 	return finished

@@ -13,12 +13,14 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // readBody reads the body by its content type. A body of any other type,
@@ -59,6 +61,11 @@ func (r *Request) buffer() ([]byte, error) {
 // peeked, allowing global middleware (such as [go.laravel.com/middleware.SpoofMethods])
 // to inspect the start of a body before routing applies route-specific limits.
 //
+// PeekBody waits for the bytes at most
+// [go.laravel.com/config.Server.BodyTimeout] in all (60 seconds by default), so
+// a client sending its body a byte at a time can't hold the request before
+// routing.
+//
 // If r.Body is nil, [http.NoBody], or n is not positive, PeekBody leaves
 // r.Body untouched and returns nil, nil.
 func (r *Request) PeekBody(n int) ([]byte, error) {
@@ -81,8 +88,10 @@ func (r *Request) PeekBody(n int) ([]byte, error) {
 // apply to the body's values first, keyed by dot path: a list's items are
 // 0, 1, and so on, and a single value is item 0. It
 // returns a 400 [*Error] if the body is empty, unreadable, or malformed JSON,
-// and a 413 [*Error] if the body exceeds its [Limits] or its JSON keys add up
-// to more than ten times [Limits.Body].
+// a 408 [*Error] if the body stops arriving for
+// [go.laravel.com/config.Server.BodyTimeout], and a 413 [*Error] if the body
+// exceeds its [Limits] or its JSON keys add up to more than ten times
+// [Limits.Body].
 func (r *Request) JSON[T any]() (T, error) {
 	var dst T
 	err := r.JSONInto(&dst)
@@ -119,7 +128,6 @@ func bodyError(err error) error {
 	if _, ok := errors.AsType[*Error](err); ok {
 		return err
 	}
-
 	return &Error{Status: http.StatusBadRequest, Message: "The request body could not be read.", Err: err}
 }
 
@@ -149,8 +157,13 @@ func (r *Request) readJSON() (map[string]any, error) {
 
 // jsonKeyBytesMultiplier scales a route's Limits.Body to the cumulative byte
 // length of all JSON keys and array indexes (each counted with its parent
-// prefix): 20 MiB at the default 2 MiB body limit.
-const jsonKeyBytesMultiplier = 10
+// prefix) plus per-container overhead: 20 MiB at the default 2 MiB body limit.
+const (
+	jsonKeyBytesMultiplier = 10
+	minJSONKeyBytes        = 4 << 10
+	jsonObjectOverhead     = 512
+	jsonArrayOverhead      = 128
+)
 
 func maxJSONKeyBytes(bodyLimit int64) int64 {
 	if bodyLimit < 0 {
@@ -160,13 +173,14 @@ func maxJSONKeyBytes(bodyLimit int64) int64 {
 		return math.MaxInt64
 	}
 
-	return bodyLimit * jsonKeyBytesMultiplier
+	return max(bodyLimit*jsonKeyBytesMultiplier, minJSONKeyBytes)
 }
 
 // checkJSONLimits scans raw before json.Unmarshal allocates, rejecting JSON
 // nested deeper than maxInputNesting levels, payloads with more than maxFields
 // object members and array elements (when maxFields >= 0), and payloads whose
-// cumulative key bytes exceed maxKeyBytes (when maxKeyBytes >= 0).
+// cumulative key bytes and container overhead exceed maxKeyBytes (when
+// maxKeyBytes >= 0).
 func checkJSONLimits(raw []byte, maxFields int, maxKeyBytes int64) error {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw))
 	fields := 0
@@ -179,11 +193,7 @@ func checkJSONLimits(raw []byte, maxFields int, maxKeyBytes int64) error {
 
 	for {
 		depth := dec.StackDepth()
-		var parentKind jsontext.Kind
-		var parentLen int64
-		if depth > 0 {
-			parentKind, parentLen = dec.StackIndex(depth)
-		}
+		parentKind, parentLen := dec.StackIndex(depth)
 
 		tok, err := dec.ReadToken()
 		if err != nil {
@@ -227,7 +237,18 @@ func checkJSONLimits(raw []byte, maxFields int, maxKeyBytes int64) error {
 
 		if maxKeyBytes >= 0 {
 			switch kind {
-			case '{', '[':
+			case '{':
+				keyBytes += jsonObjectOverhead
+				if keyBytes > maxKeyBytes {
+					return postTooLarge(fmt.Sprintf("the JSON body's containers exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
+				}
+				prefixes = append(prefixes, nextPrefix)
+				nextPrefix = 0
+			case '[':
+				keyBytes += jsonArrayOverhead
+				if keyBytes > maxKeyBytes {
+					return postTooLarge(fmt.Sprintf("the JSON body's containers exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
+				}
 				prefixes = append(prefixes, nextPrefix)
 				nextPrefix = 0
 			case '}', ']':
@@ -306,12 +327,7 @@ func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, erro
 	var copied, prevEnd int64
 
 	for {
-		depth := dec.StackDepth()
-		var parentKind jsontext.Kind
-		var parentLen int64
-		if depth > 0 {
-			parentKind, parentLen = dec.StackIndex(depth)
-		}
+		parentKind, parentLen := dec.StackIndex(dec.StackDepth())
 
 		tok, err := dec.ReadToken()
 		if err == io.EOF {
@@ -340,23 +356,17 @@ func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, erro
 			continue
 		}
 
-		if depth > 0 {
-			if parentKind == '{' && parentLen%2 == 0 {
-				path = path[:parents[len(parents)-1]]
-				if len(parents) > 1 {
-					path = append(path, '.')
-				}
+		if parentKind == '[' || parentKind == '{' && parentLen%2 == 0 {
+			path = path[:parents[len(parents)-1]]
+			if len(parents) > 1 {
+				path = append(path, '.')
+			}
+			if parentKind == '{' {
 				path = append(path, tok.String()...)
 				prevEnd = end
 				continue
 			}
-			if parentKind == '[' {
-				path = path[:parents[len(parents)-1]]
-				if len(parents) > 1 {
-					path = append(path, '.')
-				}
-				path = strconv.AppendInt(path, parentLen, 10)
-			}
+			path = strconv.AppendInt(path, parentLen, 10)
 		}
 
 		if kind == '{' || kind == '[' {
@@ -373,19 +383,19 @@ func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, erro
 			continue
 		}
 
-		key := "0"
-		if len(parents) > 0 {
-			key = string(path)
+		keyPath := path
+		if len(parents) == 0 {
+			keyPath = []byte("0")
 		}
 
-		changed := applyJSONTransforms(key, value, transforms)
+		changed := transformValue(value, keyPath, "", transforms, false, nil)
 		if changed == value {
 			continue
 		}
 
 		encoded, err := json.Marshal(changed)
 		if err != nil {
-			return nil, fmt.Errorf("web: encode transformed JSON value at %q: %w", key, err)
+			return nil, fmt.Errorf("web: encode transformed JSON value at %q: %w", string(keyPath), err)
 		}
 		if out == nil {
 			out = make([]byte, 0, len(raw))
@@ -429,21 +439,6 @@ func jsonScalar(tok jsontext.Token, rawToken []byte) (any, bool) {
 	return nil, false
 }
 
-func applyJSONTransforms(key string, value any, transforms []func(string, any) any) any {
-	current := value
-	for i, transform := range transforms {
-		current = transform(key, current)
-		if i+1 < len(transforms) {
-			switch current.(type) {
-			case map[string]any, []any:
-				return transformValue(current, key, "", transforms[i+1:], false, nil)
-			}
-		}
-	}
-
-	return current
-}
-
 func (r *Request) readForm() (map[string]any, error) {
 	raw, err := r.buffer()
 	if err != nil {
@@ -458,8 +453,19 @@ func (r *Request) readForm() (map[string]any, error) {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "The request body is not a valid form.", Err: err}
 	}
 
-	return nest(values), nil
+	return nest(values, *r.state.limits)
 }
+
+const (
+	// maxMultipartPartHeaderBytes caps the total header bytes accepted on one
+	// multipart part so oversized Content-Disposition or custom headers cannot
+	// bypass Limits.Body.
+	maxMultipartPartHeaderBytes = 16 << 10
+	// multipartEmptyPartHeadroom is how many empty file-input parts a multipart
+	// form may include beyond Limits.Files so unused browser file inputs do not
+	// fail ordinary forms while floods of empty parts are rejected.
+	multipartEmptyPartHeadroom = 64
+)
 
 func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	if boundary == "" {
@@ -470,7 +476,7 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	reader := multipart.NewReader(r.Body, boundary)
 	values := url.Values{}
 	files := map[jsontext.Pointer][]*Upload{}
-	fields, uploads := 0, 0
+	fields, uploads, emptyFiles := 0, 0, 0
 	var text int64
 
 	for {
@@ -482,27 +488,45 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 			return nil, bodyError(err)
 		}
 
-		if part.FileName() == "" {
+		if partHeaderBytes(part.Header) > maxMultipartPartHeaderBytes {
+			return nil, postTooLarge(fmt.Sprintf("a multipart part's headers are larger than their %s limit", size(maxMultipartPartHeaderBytes)))
+		}
+
+		formName := part.FormName()
+		fileName := part.FileName()
+
+		if fileName == "" {
 			if isFileInput(part) {
 				// A browser sends a file input left empty as a file
-				// without a name, which is no file.
+				// without a name, which is no file. Still cap how many
+				// empty file inputs one request may contain.
+				emptyFiles++
+				if limits.Files >= 0 && emptyFiles > limits.Files+multipartEmptyPartHeadroom {
+					return nil, postTooLarge("the form has too many empty file parts (Limits.Files)")
+				}
 				continue
 			}
 			if fields++; limits.Fields >= 0 && fields > limits.Fields {
 				return nil, tooManyFields(limits.Fields)
 			}
+			if err := chargeTextBytes(int64(len(formName)), limits.Body, &text); err != nil {
+				return nil, err
+			}
 			value, err := readField(part, limits.Body, &text)
 			if err != nil {
 				return nil, err
 			}
-			values.Add(part.FormName(), value)
+			values.Add(formName, value)
 			continue
 		}
 
 		if uploads++; limits.Files >= 0 && uploads > limits.Files {
 			return nil, postTooLarge(fmt.Sprintf("the form uploads more than %s (Limits.Files)", count(limits.Files, "file")))
 		}
-		path := segments(part.FormName())
+		if err := chargeTextBytes(int64(len(formName)+len(fileName)), limits.Body, &text); err != nil {
+			return nil, err
+		}
+		path := segments(formName)
 		if len(path) == 0 {
 			continue
 		}
@@ -519,7 +543,26 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 
 	r.state.input.files = listed(files)
 
-	return nest(values), nil
+	return nest(values, limits)
+}
+
+func partHeaderBytes(header textproto.MIMEHeader) int64 {
+	var total int64
+	for name, vals := range header {
+		for _, v := range vals {
+			total += int64(len(name)) + int64(len(v))
+		}
+	}
+
+	return total
+}
+
+func chargeTextBytes(n, limit int64, read *int64) error {
+	if *read += n; limit >= 0 && *read > limit {
+		return postTooLarge(fmt.Sprintf("the form's text fields are larger than their %s limit (Limits.Body)", size(limit)))
+	}
+
+	return nil
 }
 
 // readField reads a text field. Text fields are held in memory, so together
@@ -533,8 +576,8 @@ func readField(part io.Reader, limit int64, read *int64) (string, error) {
 	if err != nil {
 		return "", bodyError(err)
 	}
-	if *read += int64(len(value)); limit >= 0 && *read > limit {
-		return "", postTooLarge(fmt.Sprintf("the form's text fields are larger than their %s limit (Limits.Body)", size(limit)))
+	if err := chargeTextBytes(int64(len(value)), limit, read); err != nil {
+		return "", err
 	}
 
 	return string(value), nil
@@ -600,7 +643,7 @@ func (r *Request) saveUpload(part *multipart.Part) (*Upload, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.OnFinish(func() { os.Remove(temp.Name()) })
+	r.AfterResponse(func() { os.Remove(temp.Name()) })
 
 	size, err := io.Copy(temp, part)
 	if closeErr := temp.Close(); err == nil {
@@ -671,6 +714,14 @@ func (b *limitedBody) peek(n int) ([]byte, error) {
 	}
 
 	if want := n - len(b.peeked); want > 0 && b.peekErr == nil {
+		if conn, ok := b.body.(*connBody); ok && conn.timeout > 0 {
+			until := time.Now().Add(conn.timeout)
+			old := conn.waitUntil(until)
+			if !old.IsZero() && old.Before(until) {
+				conn.waitUntil(old)
+			}
+			defer conn.waitUntil(old)
+		}
 		more, err := io.ReadAll(io.LimitReader(b.body, int64(want)))
 		b.peeked = append(b.peeked, more...)
 		b.peekErr = err

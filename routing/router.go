@@ -74,16 +74,17 @@ type table struct {
 
 // scope is what a router adds to the routes registered through it.
 type scope struct {
-	prefix     string
-	names      string
-	domain     string
-	middleware []web.Middleware
-	without    []web.Middleware
-	json       bool
-	heads      []head.Head
-	limits     web.Limits
-	timeout    time.Duration
-	wheres     map[string]Constraint
+	prefix       string
+	names        string
+	domain       string
+	middleware   []web.Middleware
+	without      []web.Middleware
+	json         bool
+	precognitive bool
+	heads        []head.Head
+	limits       web.Limits
+	timeout      time.Duration
+	wheres       map[string]Constraint
 }
 
 // New returns an empty [Router].
@@ -290,6 +291,15 @@ func (rt *Router) Middleware(middleware ...web.Middleware) *Router {
 	return scoped
 }
 
+// Precognitive enables live validation on every route registered through the
+// returned router. Each handler must follow the contract of [Route.Precognitive].
+func (rt *Router) Precognitive() *Router {
+	scoped := rt.derive()
+	scoped.scope.precognitive = true
+
+	return scoped
+}
+
 // Without returns a derived [Router] whose routes exclude middleware matching
 // the concrete types in middleware, whether attached on a router, route, or
 // middleware group. Matching compares types only, so middleware.Throttle{}
@@ -387,6 +397,15 @@ func (route *Route) Middleware(middleware ...web.Middleware) *Route {
 	return route
 }
 
+// Precognitive enables live validation for this route. The handler runs, so
+// validate before making changes and return web.Fail(err) for every non-nil
+// validation error, including the signal that a live check passed.
+func (route *Route) Precognitive() *Route {
+	route.precognitive = true
+
+	return route
+}
+
 // Without excludes middleware of the given concrete types from running on this
 // route. See [Router.Without] for matching rules.
 func (route *Route) Without(middleware ...web.Middleware) *Route {
@@ -430,6 +449,9 @@ func (route *Route) answered() []string {
 // stack returns the middleware the route runs, without those it excludes.
 func (route *Route) stack() web.Stack {
 	stack := web.Stack(slices.Clone(route.middleware))
+	if route.precognitive {
+		stack.Prepend(web.HandlePrecognitiveRequests{})
+	}
 	stack.Remove(route.without...)
 
 	return stack

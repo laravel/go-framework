@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/queryarg"
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 )
@@ -86,6 +87,15 @@ func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
 	return b.where(column, Equal, value)
 }
 
+// WhereEqIf adds [Builder.WhereEq] only when condition is true.
+func (b *Builder[T]) WhereEqIf(condition bool, column string, value any) *Builder[T] {
+	if !condition {
+		return b
+	}
+
+	return b.WhereEq(column, value)
+}
+
 // WhereNe keeps the models whose column doesn't equal value.
 func (b *Builder[T]) WhereNe(column string, value any) *Builder[T] {
 	return b.where(column, NotEqual, value)
@@ -122,13 +132,7 @@ func (b *Builder[T]) WhereNotIn(column string, values any) *Builder[T] {
 }
 
 // When applies fn to the builder if condition is true, and returns b unchanged
-// otherwise. Use it for conditional filters based on user input:
-//
-//	posts, err := search.Query[models.Post](q).
-//		When(category != "", func(b *search.Builder[models.Post]) *search.Builder[models.Post] {
-//			return b.WhereEq("category", category)
-//		}).
-//		Get(r)
+// otherwise. For a single equality filter, use [Builder.WhereEqIf].
 func (b *Builder[T]) When(condition bool, fn func(*Builder[T]) *Builder[T]) *Builder[T] {
 	if !condition {
 		return b
@@ -155,14 +159,14 @@ func (b *Builder[T]) OrderByDesc(column string) *Builder[T] {
 	return b.order(column, true)
 }
 
-// Latest sorts the models by column in descending order, newest first.
-func (b *Builder[T]) Latest(column string) *Builder[T] {
-	return b.order(column, true)
+// Latest sorts models newest first by created_at or by one specified column.
+func (b *Builder[T]) Latest(column ...string) *Builder[T] {
+	return b.order(queryarg.Timestamp("search.Latest", column), true)
 }
 
-// Oldest sorts the models by column in ascending order, oldest first.
-func (b *Builder[T]) Oldest(column string) *Builder[T] {
-	return b.order(column, false)
+// Oldest sorts models oldest first by created_at or by one specified column.
+func (b *Builder[T]) Oldest(column ...string) *Builder[T] {
+	return b.order(queryarg.Timestamp("search.Oldest", column), false)
 }
 
 // Limit keeps at most n models, which is positive, in [Builder.Get] and
@@ -489,7 +493,7 @@ func indexedQuery[T any]() *model.Builder[T] {
 // prefix, and a full-text search of the fulltext fields together, which
 // SQLite matches with like instead. The terms' %, _, and \ match as typed.
 func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
-	escaped := likeEscaper.Replace(terms)
+	escaped := queryarg.Literal(terms)
 	var likes []Field
 	var fullText []string
 	for _, f := range ix.Fields {
@@ -507,7 +511,7 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 			if f.Match == Prefix {
 				pattern = escaped + "%"
 			}
-			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), pattern, likeEscape)
+			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), pattern, queryarg.Escape)
 		}
 
 		return q
@@ -536,13 +540,6 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 		return q
 	})
 }
-
-// likeEscape is the escape character of the like patterns that matching
-// builds, on every database.
-const likeEscape = `\`
-
-// likeEscaper escapes the characters a like pattern gives a meaning to.
-var likeEscaper = strings.NewReplacer(likeEscape, likeEscape+likeEscape, "%", likeEscape+"%", "_", likeEscape+"_")
 
 // like returns a condition that column matches a pattern, ignoring case,
 // with the pattern and the escape character as its arguments.

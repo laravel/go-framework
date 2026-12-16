@@ -10,6 +10,11 @@ import (
 	"go.laravel.com/db"
 )
 
+// DispatchReported dispatches a framework event whose listeners may observe
+// an operation but cannot fail it. Package event reports listener errors and
+// panics, including those of listeners that run after commit.
+var DispatchReported func(ctx context.Context, event any)
+
 // OnlyEvents returns a copy of listener, an event.Listener, that receives
 // only the events whose type accepts reports true for, among the events its
 // type receives, so a listener for any receives the events of types known
@@ -31,3 +36,19 @@ var ModelScope func(t reflect.Type, name string) (func(q *db.Query) *db.Query, e
 // of t, such as SearchIndexed, so the method's eager loads apply. It returns
 // a []t. Package model sets it.
 var ModelRows func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error)
+
+// FactoryMethod identifies the relationships a factory can create.
+type FactoryMethod string
+
+const (
+	For        FactoryMethod = "For"
+	Has        FactoryMethod = "Has"
+	HasOne     FactoryMethod = "HasOne"
+	HasWith    FactoryMethod = "HasWith"
+	AttachTo   FactoryMethod = "AttachTo"
+	AttachWith FactoryMethod = "AttachWith"
+)
+
+// FactoryRelation returns the relationship name a factory needs to load
+// after creating its models. Package model sets it.
+var FactoryRelation func(owner, related reflect.Type, method FactoryMethod, name []string) string

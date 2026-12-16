@@ -9,26 +9,35 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
 	"go.laravel.com/hash"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/rate"
 	"go.laravel.com/session"
+	"go.laravel.com/str"
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
 )
 
 const (
-	// rememberCookie holds a remembered user's ID, remember token, and
-	// password fingerprint.
+	// rememberCookie holds a remembered user's ID, remember token, password
+	// fingerprint, and expiry.
 	rememberCookie = "remember_web"
+	// defaultRememberLifetime is how long a remember cookie lasts when
+	// [Session.RememberFor] is not set: 400 days, the longest browsers allow.
+	defaultRememberLifetime = 400 * 24 * time.Hour
 	// fingerprintKey is the session key of the logged-in user's password
 	// fingerprint, next to [session.UserIDKey].
 	fingerprintKey = "_auth.web.fingerprint"
@@ -48,8 +57,9 @@ const (
 //
 // The session stores both the user's ID and a signed fingerprint of their
 // password hash, so changing a password invalidates all other sessions. When a
-// user logs in with remember enabled, Session also issues a 400-day encrypted
-// cookie that restores their session after it expires.
+// user logs in with remember enabled, Session also issues an encrypted cookie
+// that lasts 400 days by default (or [Session.RememberFor]) and restores their
+// session after it expires.
 //
 // Session loads the authenticated user before the handler runs so subsequent
 // reads with [User] or r.User cannot fail. Any database error during loading
@@ -59,6 +69,12 @@ type Session[U Authenticatable] struct {
 	// validation errors and as the default [ModelUsers] lookup column. An empty
 	// string defaults to "email".
 	Username string
+
+	// RememberFor is how long the remember cookie lasts when a user logs in
+	// with remember enabled. A non-positive duration defaults to 400 days, the
+	// longest lifetime browsers allow; positive durations shorter than one
+	// second round up to one second.
+	RememberFor time.Duration
 }
 
 // Handle loads the session user or remember cookie, attaches the auth guard to
@@ -72,31 +88,53 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	g := &guard[U]{accounts: accounts, username: username, session: r.Session()}
+	rememberFor := m.RememberFor
+	switch {
+	case rememberFor <= 0:
+		rememberFor = defaultRememberLifetime
+	case rememberFor < time.Second:
+		rememberFor = time.Second
+	}
+	g := &guard[U]{accounts: accounts, username: username, rememberFor: rememberFor, session: r.Session()}
 	if sent, err := r.Cookie(rememberCookie); err == nil {
 		var parsed remembered
 		if json.Unmarshal([]byte(sent.Value), &parsed) == nil {
 			g.sent = &parsed
 		}
 	}
-	user, acting := actingAs[U](r.Context())
-	if !acting {
-		// The user loads before the handler runs, so a failed query fails
-		// the request here and reading the user later can't fail.
-		if user, err = g.load(r.Context()); err != nil {
-			return web.Fail(err)
-		}
+	ctx := authguard.With(r.Context(), g)
+	ctx = context.WithValue(ctx, sessionKey{}, g)
+	if user, acting := actingAs[U](r.Context()); acting {
+		g.acting = true
+		g.set(user)
+	} else if err := g.load(ctx); err != nil {
+		return web.Fail(err)
 	}
-	g.acting = acting
-	g.set(user)
 
-	res := next(r.WithContext(authguard.With(r.Context(), g)))
+	res := next(r.WithContext(ctx))
 
 	if c := g.queuedCookie(); c != nil {
 		res.WithCookie(c)
 	}
 
 	return res
+}
+
+type sessionKey struct{}
+
+func sessionGuard[U Authenticatable](ctx context.Context) (*guard[U], error) {
+	raw := ctx.Value(sessionKey{})
+	if raw == nil {
+		return nil, fmt.Errorf("auth: Via[%s].OrSession() needs a session guard: move the route to the web group, add auth.Session[%[1]s]{} after StartSession, or remove .OrSession() on stateless routes", typeName[U]())
+	}
+	g, ok := raw.(*guard[U])
+	if !ok {
+		other := raw.(current).userType()
+
+		return nil, fmt.Errorf("auth: Via[%s].OrSession() needs auth.Session[%[1]s]{}, but this route's session guard logs in %s", typeName[U](), other)
+	}
+
+	return g, nil
 }
 
 // Attempt verifies login (such as an email address) and password, logs the
@@ -119,7 +157,34 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // returns an error on routes without [Session], and panics if r has no
 // authentication guard.
 func Attempt(r *web.Request, login, password string, remember bool) error {
-	return currentOf(r.Context()).attempt(r.Context(), login, password, remember)
+	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, nil)
+}
+
+// AttemptThrottled signs the user in like [Attempt], limiting attempts per
+// login and IP address. The limit ignores case, accents, and surrounding
+// whitespace in login. The user provider still receives the original login.
+//
+//	err := auth.AttemptThrottled(
+//		r,
+//		form.Email,
+//		form.Password,
+//		form.Remember,
+//		rate.PerMinute(5),
+//	)
+//	if err != nil {
+//		return web.Fail(err)
+//	}
+//
+// An exhausted limit returns a [*web.InputError] on [Session.Username] before
+// checking the password. A successful login clears the limit. Cache errors
+// are returned to the caller, including errors clearing the limit after login.
+func AttemptThrottled(r *web.Request, login, password string, remember bool, limit rate.Limit) error {
+	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, &loginThrottle{r.IP(), limit})
+}
+
+type loginThrottle struct {
+	ip    string
+	limit rate.Limit
 }
 
 // Validate verifies login and password and returns the matching user without
@@ -129,11 +194,19 @@ func Attempt(r *web.Request, login, password string, remember bool) error {
 // session and stateless routes using the application's configured [Users]
 // provider.
 func Validate[U Authenticatable](r *web.Request, login, password string) (*U, error) {
+	var a accounts[U]
 	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
-		return g.accounts.validate(r.Context(), login, password)
+		a = g.accounts
+	} else {
+		a = accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}
 	}
 
-	return accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}.validate(r.Context(), login, password)
+	user, valid, err := a.validate(r.Context(), login, password)
+	if !valid {
+		return nil, err
+	}
+
+	return user, nil
 }
 
 // Login authenticates an existing user into the session without checking a
@@ -148,10 +221,21 @@ func Login[U Authenticatable](r *web.Request, user *U, remember bool) error {
 // Logout signs the current user out, rotates their remember token to
 // invalidate remember cookies on all devices, clears the remember cookie on
 // the response, and invalidates the session (regenerating its ID and CSRF
-// token). It returns an error on routes without [Session], and panics if r has
-// no authentication guard.
+// token). To keep the user logged in on their other devices, use
+// [LogoutCurrentDevice]. It returns an error on routes without [Session], and
+// panics if r has no authentication guard.
 func Logout(r *web.Request) error {
 	return currentOf(r.Context()).logout(r.Context())
+}
+
+// LogoutCurrentDevice signs the current user out of the current device only.
+// Like [Logout], it clears the remember cookie on the response and invalidates
+// the session (regenerating its ID and CSRF token), but it keeps the user's
+// remember token so their remember cookies on other devices keep working. It
+// returns an error on routes without [Session], and panics if r has no
+// authentication guard.
+func LogoutCurrentDevice(r *web.Request) error {
+	return currentOf(r.Context()).logoutCurrentDevice(r.Context())
 }
 
 // CheckPassword reports whether password matches the authenticated user's
@@ -217,49 +301,58 @@ func newAccounts[U Authenticatable](r *web.Request, username string) (accounts[U
 	return accounts[U]{users: usersOf[U](r, username), signer: encrypter.Keys(), hasher: hash.From(r)}, nil
 }
 
-// validate returns the user whose login and password match, or nil. A user
-// whose hash has another driver or cost than the application's gets a new
-// one.
-func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, error) {
+// validate returns the user whose login and password match, or keeps the
+// matching account for LoginFailed even when the password is wrong (only a
+// valid result with true may be used to log in). A user whose hash has
+// another driver or cost than the application's gets a new one.
+func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, bool, error) {
 	user, err := a.users.FindForLogin(ctx, login)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	hashed := ""
 	if user != nil {
 		hashed = (*user).AuthPassword()
 	}
 	if !a.hasher.CheckLogin(password, hashed) {
-		return nil, nil
+		return user, false, nil
 	}
 
 	if a.hasher.NeedsRehash(hashed) && len(password) <= a.hasher.MaxBytes() {
 		rehashed, err := a.hasher.Make(password)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := a.users.UpdatePassword(ctx, user, rehashed); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
-		return a.users.Find(ctx, (*user).AuthIdentifier())
+		user, err = a.users.Find(ctx, (*user).AuthIdentifier())
+		if err != nil || user == nil {
+			return nil, false, err
+		}
 	}
 
-	return user, nil
+	hooks.DispatchReported(ctx, CredentialsValidated[U]{User: *user})
+
+	return user, true, nil
 }
 
-// remembered is the remember cookie's value.
+// remembered is the remember cookie's value. The browser decides how long it
+// keeps the cookie, so the payload carries its expiry.
 type remembered struct {
 	ID          string `json:"id"`
 	Token       string `json:"token"`
 	Fingerprint string `json:"fingerprint"`
+	Expires     int64  `json:"expires"`
 }
 
 // guard is one request's authentication for users of type U.
 type guard[U Authenticatable] struct {
 	// accounts is the zero value on a guard that auth.Via or WithUser made.
 	accounts[U]
-	username string
+	username    string
+	rememberFor time.Duration
 	// session is nil when a request guard authenticated the user on a
 	// route without a session.
 	session *session.Session
@@ -269,8 +362,9 @@ type guard[U Authenticatable] struct {
 	// session or a request guard.
 	acting bool
 
-	mu   sync.Mutex
-	user *U
+	mu         sync.Mutex
+	user       *U
+	remembered bool
 	// token is the remember token this request's cookie holds, or "".
 	token string
 	// queued is the remember cookie this request sets or forgets, or nil.
@@ -291,44 +385,59 @@ func (g *guard[U]) currentUser() *U {
 
 // load finds the user whose ID the session holds, or else the one the
 // remember cookie names.
-func (g *guard[U]) load(ctx context.Context) (*U, error) {
+func (g *guard[U]) load(ctx context.Context) error {
 	if id, ok := g.session.Value[string](session.UserIDKey); ok {
 		fingerprint, _ := g.session.Value[string](fingerprintKey)
 		user, err := g.users.Find(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if user != nil && g.fingerprintMatches(user, fingerprint) {
-			return user, nil
+			g.set(user)
+			hooks.DispatchReported(ctx, UserAuthenticated[U]{User: *user})
+
+			return nil
 		}
 
 		// The user is gone, or their password changed since this session
 		// logged in.
 		g.session.Invalidate()
 		g.forgetRememberCookie()
+		if user != nil {
+			hooks.DispatchReported(ctx, CurrentDeviceLoggedOut[U]{User: *user})
+		}
 
-		return nil, nil
+		return nil
 	}
 
 	if g.sent == nil {
-		return nil, nil
+		return nil
+	}
+	if g.sent.Expires <= scope.Now(ctx).Unix() {
+		g.forgetRememberCookie()
+
+		return nil
 	}
 	user, err := g.users.Find(ctx, g.sent.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if user == nil || !g.rememberedBy(user, g.sent) {
 		g.forgetRememberCookie()
 
-		return nil, nil
+		return nil
 	}
 
 	g.startSession(user)
 	g.mu.Lock()
+	g.user = user
 	g.token = g.sent.Token
+	g.remembered = true
 	g.mu.Unlock()
 
-	return user, nil
+	hooks.DispatchReported(ctx, LoggedIn[U]{User: *user, Remember: true})
+
+	return nil
 }
 
 func (g *guard[U]) rememberedBy(user *U, sent *remembered) bool {
@@ -355,6 +464,13 @@ func (g *guard[U]) userType() string {
 	return typeName[U]()
 }
 
+func (g *guard[U]) viaRemember() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.remembered
+}
+
 func (g *guard[U]) userID() string {
 	g.mu.Lock()
 	user := g.user
@@ -367,19 +483,44 @@ func (g *guard[U]) userID() string {
 	return (*user).AuthIdentifier()
 }
 
-func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool) error {
+func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool, throttle *loginThrottle) error {
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
 	}
-	user, err := g.accounts.validate(ctx, login, password)
+	var key string
+	if throttle != nil {
+		key = "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + throttle.ip
+		if _, err := rate.Attempt(ctx, key, throttle.limit); err != nil {
+			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+				hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})
+
+				return tooMany.On(g.username, "Too many login attempts. Please try again in :seconds seconds.")
+			}
+			return err
+		}
+	}
+
+	hooks.DispatchReported(ctx, AttemptingLogin{Login: login, Remember: remember})
+	user, valid, err := g.accounts.validate(ctx, login, password)
 	if err != nil {
 		return err
 	}
-	if user == nil {
+	if !valid {
+		if user != nil {
+			user = new(*user)
+		}
+		hooks.DispatchReported(ctx, LoginFailed[U]{User: user, Login: login})
+
 		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{failed}}}}
 	}
+	if err := g.login(ctx, user, remember); err != nil {
+		return err
+	}
+	if throttle != nil {
+		return rate.Clear(ctx, key)
+	}
 
-	return g.login(ctx, user, remember)
+	return nil
 }
 
 func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
@@ -395,12 +536,18 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 				return err
 			}
 		}
-		g.queueRememberCookie(user, token)
+		g.queueRememberCookie(ctx, user, token)
 	}
 
 	g.startSession(user)
 	copied := *user
-	g.set(&copied)
+	g.mu.Lock()
+	g.user = &copied
+	g.remembered = false
+	g.mu.Unlock()
+
+	hooks.DispatchReported(ctx, LoggedIn[U]{User: copied, Remember: remember})
+	hooks.DispatchReported(ctx, UserAuthenticated[U]{User: copied})
 
 	return nil
 }
@@ -411,19 +558,41 @@ func (g *guard[U]) logout(ctx context.Context) error {
 	}
 	// A new remember token logs out the user's remember cookies on every
 	// device.
-	if user := g.currentUser(); user != nil {
+	user := g.currentUser()
+	if user != nil {
 		if err := g.users.UpdateRememberToken(ctx, user, newToken()); err != nil {
 			return err
 		}
 	}
+	g.clearSession()
+	if user != nil {
+		hooks.DispatchReported(ctx, LoggedOut[U]{User: *user})
+	}
+
+	return nil
+}
+
+func (g *guard[U]) logoutCurrentDevice(ctx context.Context) error {
+	if err := g.requireSession("LogoutCurrentDevice"); err != nil {
+		return err
+	}
+	user := g.currentUser()
+	g.clearSession()
+	if user != nil {
+		hooks.DispatchReported(ctx, CurrentDeviceLoggedOut[U]{User: *user})
+	}
+
+	return nil
+}
+
+func (g *guard[U]) clearSession() {
 	g.forgetRememberCookie()
 	g.session.Invalidate()
 
 	g.mu.Lock()
 	g.user, g.token = nil, ""
+	g.remembered = false
 	g.mu.Unlock()
-
-	return nil
 }
 
 func (g *guard[U]) checkPassword(password string) bool {
@@ -459,10 +628,11 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	// The new fingerprint keeps this session logged in and ends the others.
 	g.startSession(fresh)
 	g.session.DestroyOtherSessions((*fresh).AuthIdentifier())
-	if token := g.rememberToken(fresh); token != "" {
-		g.queueRememberCookie(fresh, token)
+	if token := g.rememberToken(ctx, fresh); token != "" {
+		g.queueRememberCookie(ctx, fresh, token)
 	}
 	g.set(fresh)
+	hooks.DispatchReported(ctx, OtherDevicesLoggedOut[U]{User: *fresh})
 
 	return nil
 }
@@ -491,7 +661,7 @@ func (g *guard[U]) startSession(user *U) {
 
 // rememberToken returns the remember token this request's cookie holds for
 // the user, or "".
-func (g *guard[U]) rememberToken(user *U) string {
+func (g *guard[U]) rememberToken(ctx context.Context, user *U) string {
 	g.mu.Lock()
 	token := g.token
 	g.mu.Unlock()
@@ -499,21 +669,29 @@ func (g *guard[U]) rememberToken(user *U) string {
 		return token
 	}
 
-	if g.sent != nil && g.sent.ID == (*user).AuthIdentifier() && g.sent.Token == (*user).AuthRememberToken() {
+	if g.sent != nil &&
+		g.sent.Expires > scope.Now(ctx).Unix() &&
+		g.sent.ID == (*user).AuthIdentifier() &&
+		g.sent.Token == (*user).AuthRememberToken() {
 		return g.sent.Token
 	}
 
 	return ""
 }
 
-func (g *guard[U]) queueRememberCookie(user *U, token string) {
-	value, _ := json.Marshal(remembered{ID: (*user).AuthIdentifier(), Token: token, Fingerprint: g.fingerprint(user)})
+func (g *guard[U]) queueRememberCookie(ctx context.Context, user *U, token string) {
+	value, _ := json.Marshal(remembered{
+		ID:          (*user).AuthIdentifier(),
+		Token:       token,
+		Fingerprint: g.fingerprint(user),
+		Expires:     scope.Now(ctx).Add(g.rememberFor).Unix(),
+	})
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	g.token = token
-	g.queued = cookie.Forever(rememberCookie, string(value))
+	g.queued = cookie.New(rememberCookie, string(value), g.rememberFor)
 }
 
 func (g *guard[U]) forgetRememberCookie() {
@@ -537,7 +715,7 @@ func (g *guard[U]) requireSession(operation string) error {
 		return nil
 	}
 
-	return fmt.Errorf("auth: %s needs a session, but this request's user came from a request guard or auth.WithUser: use it on routes that run auth.Session", operation)
+	return fmt.Errorf("auth: %s needs a session, but this request uses a request guard or auth.WithUser instead of auth.Session", operation)
 }
 
 // fingerprint signs the user's password hash, so a session or remember

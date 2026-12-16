@@ -1119,3 +1119,56 @@ func TestTheRateLimitWindowStartsWithItsFirstMessage(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	equalJSON(t, ping()["data"], `{"code":4301,"message":"Rate limit exceeded"}`)
 }
+
+func TestPublicChannelsDiscardChannelDataAndUnauthorizedRejectsBeforeParsing(t *testing.T) {
+	settings := config.ReverbApp{
+		ID:                       "app",
+		Key:                      "key",
+		Secret:                   "secret",
+		MaxMessageSize:           10_000,
+		MaxChannelsPerConnection: 1000,
+	}
+	a := newApp(settings, Log{})
+	s := &session{
+		app:      a,
+		id:       "1.1",
+		out:      newOutbox(nil, nil),
+		channels: map[string]membership{},
+	}
+
+	// Public channel subscription with channel_data discards it completely.
+	pubRaw := `{"event":"pusher:subscribe","data":{"channel":"orders","channel_data":"{\"user_id\":\"attacker\",\"user_info\":\"big\"}"}}`
+	m, err := parse([]byte(pubRaw))
+	if err != 0 {
+		t.Fatalf("parse public subscribe = %v", err)
+	}
+	if err := s.subscribe(&m); err != 0 {
+		t.Fatalf("subscribe public = %v", err)
+	}
+	mem := s.channels["orders"]
+	if mem.userID != nil {
+		t.Errorf("public membership retained userID = %s, want nil", mem.userID)
+	}
+	if len(mem.channel.subscribers) != 1 || mem.channel.subscribers[0].member.id != nil || mem.channel.subscribers[0].member.info != nil {
+		t.Errorf("public subscriber retained member = %+v, want empty", mem.channel.subscribers[0].member)
+	}
+
+	// Unauthorized presence channel with malformed channel_data fails authorization first.
+	badAuth := `{"event":"pusher:subscribe","data":{"channel":"presence-room","auth":"key:bad","channel_data":"not-json"}}`
+	m, err = parse([]byte(badAuth))
+	if err != 0 {
+		t.Fatalf("parse unauthorized presence = %v", err)
+	}
+	if err := s.subscribe(&m); err != errUnauthorized {
+		t.Errorf("unauthorized presence subscribe = %v, want %v", err, errUnauthorized)
+	}
+
+	// Non-scalar user_id in parsed channel_data is ignored.
+	parsed, ok := parseMember(`{"user_id":{"nested":"object"},"user_info":{"name":"Alice"}}`)
+	if !ok {
+		t.Fatal("parseMember failed on valid JSON object")
+	}
+	if parsed.id != nil || parsed.key != "" {
+		t.Errorf("non-scalar user_id should be ignored, got id=%s key=%q", parsed.id, parsed.key)
+	}
+}

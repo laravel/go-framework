@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -450,5 +451,123 @@ func TestCloudEventsReconnectsOnceAfterPeerDisconnect(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for retried second event")
+	}
+}
+
+func TestMultiHopDelayDoesNotDeliverEarly(t *testing.T) {
+	if got, want := availableAt(time.Date(2026, 12, 7, 12, 0, 0, 805_000_000, time.UTC), 15*time.Minute+59*time.Second+995*time.Millisecond), time.Date(2026, 12, 7, 12, 16, 1, 0, time.UTC).Unix(); got != want {
+		t.Errorf("availableAt sub-second = %d, want %d", got, want)
+	}
+	if got, want := availableAt(time.Date(2026, 12, 7, 12, 0, 0, 200_000_000, time.UTC), 15*time.Minute+59*time.Second+800*time.Millisecond), time.Date(2026, 12, 7, 12, 16, 0, 0, time.UTC).Unix(); got != want {
+		t.Errorf("availableAt exact second = %d, want %d", got, want)
+	}
+
+	target := time.Date(2026, 12, 7, 12, 16, 1, 0, time.UTC).Unix()
+	for _, tc := range []struct {
+		now       time.Time
+		available int64
+		want      time.Duration
+		wantSecs  int64
+	}{
+		{time.Date(2026, 12, 7, 12, 15, 2, 150_000_000, time.UTC), target, 58*time.Second + 850*time.Millisecond, 59},
+		{time.Date(2026, 12, 7, 12, 16, 0, 900_000_000, time.UTC), target, 100 * time.Millisecond, 1},
+		{time.Date(2026, 12, 7, 12, 16, 1, 0, time.UTC), target, 0, 0},
+		{time.Date(2026, 12, 7, 12, 16, 0, 0, time.UTC), 0, 0, 0},
+	} {
+		got := remainingWait(tc.now, tc.available)
+		if got != tc.want || seconds(got) != tc.wantSecs {
+			t.Errorf("remainingWait(%s, %d) = %v (%ds), want %v (%ds)", tc.now.Format(time.RFC3339Nano), tc.available, got, seconds(got), tc.want, tc.wantSecs)
+		}
+	}
+
+	d := New(config.SQS{}, Options{Logger: slog.New(slog.DiscardHandler)})
+	for _, tc := range []struct {
+		delay    time.Duration
+		wantSecs int64
+	}{
+		{25 * time.Minute, 900},
+		{58_850 * time.Millisecond, 59},
+	} {
+		m, err := d.message(t.Context(), "https://sqs.test/1/emails", envelope{Payload: new(`{}`), AvailableAt: target}, tc.delay, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.delaySeconds != tc.wantSecs {
+			t.Errorf("delaySeconds(%s) = %d, want %d", tc.delay, m.delaySeconds, tc.wantSecs)
+		}
+		var got envelope
+		if err := json.Unmarshal([]byte(m.body), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.AvailableAt != target {
+			t.Errorf("envelope AvailableAt = %d, want preserved %d", got.AvailableAt, target)
+		}
+	}
+}
+
+func TestCloudDriverSignsWithPlatformRoleInsteadOfAppAWSKeys(t *testing.T) {
+	ecs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"AccessKeyId":"ASIACLOUDPLATFORM","SecretAccessKey":"platform-secret","Token":"platform-token","Expiration":"2099-01-01T00:00:00Z"}`)
+	}))
+	defer ecs.Close()
+
+	type signedRequest struct {
+		auth  string
+		token string
+	}
+	requests := make(chan signedRequest, 4)
+	sqsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- signedRequest{
+			auth:  r.Header.Get("Authorization"),
+			token: r.Header.Get("X-Amz-Security-Token"),
+		}
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		fmt.Fprint(w, `{"MessageId":"msg-1"}`)
+	}))
+	defer sqsServer.Close()
+
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAAPPKEY")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "app-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_PROFILE", "nonexistent-app-profile")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", ecs.URL+"/creds")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	opts := Options{Logger: slog.New(slog.DiscardHandler)}
+	events := config.Cloud{Events: "unix://" + filepath.Join(t.TempDir(), "cloud-events.sock")}
+	baseSQS := config.SQS{
+		Region:   "us-east-1",
+		Prefix:   "https://sqs.us-east-1.amazonaws.com/123456789012",
+		Endpoint: sqsServer.URL,
+	}
+
+	cloud := NewCloud(baseSQS, events, opts)
+	if err := cloud.Push(t.Context(), "default", []byte(`{"job":"ping"}`), 0); err != nil {
+		t.Fatalf("cloud Push: %v", err)
+	}
+	gotCloud := <-requests
+	if !strings.Contains(gotCloud.auth, "Credential=ASIACLOUDPLATFORM/") || gotCloud.token != "platform-token" {
+		t.Errorf("cloud queue signed with auth=%q token=%q, want platform role credentials", gotCloud.auth, gotCloud.token)
+	}
+
+	staticSQS := baseSQS
+	staticSQS.Credentials = config.AWSCredentials{AccessKeyID: "AKIAEXPLICIT", SecretAccessKey: "explicit-secret"}
+	staticCloud := NewCloud(staticSQS, events, opts)
+	if err := staticCloud.Push(t.Context(), "default", []byte(`{"job":"ping"}`), 0); err != nil {
+		t.Fatalf("static cloud Push: %v", err)
+	}
+	gotStatic := <-requests
+	if !strings.Contains(gotStatic.auth, "Credential=AKIAEXPLICIT/") || gotStatic.token != "" {
+		t.Errorf("cloud queue with explicit keys signed with auth=%q token=%q, want AKIAEXPLICIT", gotStatic.auth, gotStatic.token)
+	}
+
+	regular := New(baseSQS, opts)
+	if err := regular.Push(t.Context(), "default", []byte(`{"job":"ping"}`), 0); err != nil {
+		t.Fatalf("regular sqs Push: %v", err)
+	}
+	gotRegular := <-requests
+	if !strings.Contains(gotRegular.auth, "Credential=AKIAAPPKEY/") || gotRegular.token != "" {
+		t.Errorf("regular sqs queue signed with auth=%q token=%q, want ambient AWS_ACCESS_KEY_ID", gotRegular.auth, gotRegular.token)
 	}
 }

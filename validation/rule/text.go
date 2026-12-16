@@ -1,7 +1,6 @@
 package rule
 
 import (
-	"encoding"
 	"math"
 	"math/big"
 	"reflect"
@@ -325,11 +324,14 @@ func stringValue(value any) (string, bool) {
 
 // textOf returns a field's text: a string, or a number as submitted.
 func textOf(f validation.Field) (string, bool) {
+	if text, ok := stringValue(f.Value); ok {
+		return text, true
+	}
 	if f.Value == nil {
 		return "", false
 	}
 	switch v := f.Value.(type) {
-	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal, big.Int:
+	case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal, big.Int:
 		return f.NumberText(), true
 	case *big.Int:
 		if v != nil {
@@ -337,18 +339,14 @@ func textOf(f validation.Field) (string, bool) {
 		}
 		return "", false
 	}
-	rv := reflect.ValueOf(f.Value)
-	if rv.Kind() == reflect.String || rv.CanInt() || rv.CanUint() || rv.CanFloat() {
+	if rv := reflect.ValueOf(f.Value); rv.CanInt() || rv.CanUint() || rv.CanFloat() {
 		return f.NumberText(), true
 	}
 
 	return "", false
 }
 
-var (
-	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
-	plainStringType   = reflect.TypeFor[string]()
-)
+var plainStringType = reflect.TypeFor[string]()
 
 type scalarTarget struct {
 	text     string
@@ -363,7 +361,7 @@ func scalarTargets[T Scalar](values []T) []scalarTarget {
 	out := make([]scalarTarget, len(values))
 	for i, value := range values {
 		v := reflect.ValueOf(value)
-		if marshaler, ok := textMarshalerOf(v); ok {
+		if marshaler, ok := scalar.TextMarshaler(v); ok {
 			if text, err := marshaler.MarshalText(); err == nil {
 				out[i] = scalarTarget{text: string(text)}
 			} else {
@@ -435,7 +433,7 @@ func matchesBoundScalar(bound any, f validation.Field, target scalarTarget, allo
 	}
 
 	rv := reflect.ValueOf(bound)
-	if tm, ok := textMarshalerOf(rv); ok {
+	if tm, ok := scalar.TextMarshaler(rv); ok {
 		text, err := tm.MarshalText()
 		return err == nil && string(text) == target.text, true
 	}
@@ -453,7 +451,7 @@ func matchesBoundScalar(bound any, f validation.Field, target scalarTarget, allo
 	case rv.Kind() == reflect.String:
 		return rv.String() == target.text, true
 	case rv.CanInt(), rv.CanUint(), rv.CanFloat():
-		return target.matchesNumber(boundRat(rv), canonicalNumberString(rv)), true
+		return target.matchesNumber(boundRat(rv), scalar.NumberString(rv)), true
 	}
 
 	return false, false
@@ -559,18 +557,10 @@ func equalBoundValues(a, b any) bool {
 }
 
 func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
-	for av.IsValid() && av.Kind() == reflect.Interface {
-		if av.IsNil() {
-			av = reflect.Value{}
-			break
-		}
+	for av.Kind() == reflect.Interface {
 		av = av.Elem()
 	}
-	for bv.IsValid() && bv.Kind() == reflect.Interface {
-		if bv.IsNil() {
-			bv = reflect.Value{}
-			break
-		}
+	for bv.Kind() == reflect.Interface {
 		bv = bv.Elem()
 	}
 	if !av.IsValid() || !bv.IsValid() {
@@ -673,23 +663,16 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 		if bv.Kind() != reflect.String {
 			return false
 		}
-		_, aMarshaler := textMarshalerOf(av)
-		_, bMarshaler := textMarshalerOf(bv)
+		_, aMarshaler := scalar.TextMarshaler(av)
+		_, bMarshaler := scalar.TextMarshaler(bv)
 		if !aMarshaler && !bMarshaler {
 			return av.String() == bv.String()
 		}
-	case reflect.Slice:
-		if bv.Kind() != reflect.Slice || av.IsNil() != bv.IsNil() || av.Len() != bv.Len() {
+	case reflect.Slice, reflect.Array:
+		if av.Kind() != bv.Kind() || av.Len() != bv.Len() {
 			return false
 		}
-		for i := range av.Len() {
-			if !equalBoundReflect(av.Index(i), bv.Index(i), seen) {
-				return false
-			}
-		}
-		return true
-	case reflect.Array:
-		if bv.Kind() != reflect.Array || av.Len() != bv.Len() {
+		if av.Kind() == reflect.Slice && av.IsNil() != bv.IsNil() {
 			return false
 		}
 		for i := range av.Len() {
@@ -755,7 +738,7 @@ func unexportedOnly(v reflect.Value) any {
 }
 
 func marshalText(rv reflect.Value) (string, bool) {
-	tm, ok := textMarshalerOf(rv)
+	tm, ok := scalar.TextMarshaler(rv)
 	if !ok {
 		return "", false
 	}
@@ -765,27 +748,6 @@ func marshalText(rv reflect.Value) (string, bool) {
 	}
 
 	return string(text), true
-}
-
-func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
-	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
-		return nil, false
-	}
-	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
-		return tm, true
-	}
-	if rv.CanAddr() && rv.Addr().CanInterface() {
-		if tm, ok := rv.Addr().Interface().(encoding.TextMarshaler); ok {
-			return tm, true
-		}
-	}
-	if reflect.PointerTo(rv.Type()).Implements(textMarshalerType) {
-		cp := reflect.New(rv.Type())
-		cp.Elem().Set(rv)
-		return cp.Interface().(encoding.TextMarshaler), true
-	}
-
-	return nil, false
 }
 
 func numericRat(v any) (*big.Rat, bool) {
@@ -804,7 +766,7 @@ func numericRat(v any) (*big.Rat, bool) {
 	if !rv.IsValid() {
 		return nil, false
 	}
-	if _, ok := textMarshalerOf(rv); ok {
+	if _, ok := scalar.TextMarshaler(rv); ok {
 		return nil, false
 	}
 	rat := boundRat(rv)
@@ -825,19 +787,6 @@ func boundRat(rv reflect.Value) *big.Rat {
 	}
 
 	return nil
-}
-
-func canonicalNumberString(rv reflect.Value) string {
-	switch {
-	case rv.CanInt():
-		return strconv.FormatInt(rv.Int(), 10)
-	case rv.CanUint():
-		return strconv.FormatUint(rv.Uint(), 10)
-	case rv.CanFloat():
-		return strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
-	}
-
-	return ""
 }
 
 func chosen(values []scalarTarget, f validation.Field) bool {

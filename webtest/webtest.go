@@ -141,6 +141,11 @@ func (c *Client) WithToken(token string) *Client {
 	return c.WithHeader("Authorization", "Bearer "+token)
 }
 
+// WithPrecognition returns a copy of c that sends live validation requests.
+func (c *Client) WithPrecognition() *Client {
+	return c.WithHeader("Precognition", "true").WithHeader("Accept", "application/json")
+}
+
 // From returns a copy of c that sets the Referer header to page (a path or
 // full URL) on every request. Pair it with [Response.AssertRedirectBack] to
 // test redirects back to the referring page. The returned client shares its

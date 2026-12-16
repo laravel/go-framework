@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -824,4 +825,44 @@ func TestRefreshDatabaseUsesTheConnectionThatDefaultNames(t *testing.T) {
 	if want := "laraveltest: DB_CONNECTION is `sqlit`, which isn't a connection in config.Database.Connections; its connections are `sqlite`"; !strings.Contains(strings.Join(failing.failures, "\n"), want) {
 		t.Errorf("an unknown connection failed with %q, want %q", failing.failures, want)
 	}
+}
+
+func TestRefreshDatabaseReusesTheNamedDefaultConnection(t *testing.T) {
+	options := flights("")
+	options.Config.Database.Default = "primary"
+	options.Configure = func(cfg *config.Config, _ *config.Env) {
+		cfg.Database.Connections = map[string]config.Connection{
+			"primary": {URL: "sqlite::memory:"},
+		}
+	}
+
+	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	ctx := client.Context()
+
+	if db.InTransaction(ctx) || db.InTransaction(db.Connection(ctx, "primary")) {
+		t.Fatal("db.InTransaction reported true outside a transaction under RefreshDatabase")
+	}
+
+	if err := db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": "JFK", "status": "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	client.OnConnection("primary").AssertDatabaseHas("laraveltest_flights", db.Values{"name": "JFK"})
+
+	rollback := errors.New("abort")
+	err := db.Transaction(ctx, func(txCtx context.Context) error {
+		if !db.InTransaction(txCtx) || !db.InTransaction(db.Connection(txCtx, "primary")) {
+			t.Fatal("db.InTransaction reported false inside a transaction under RefreshDatabase")
+		}
+		if db.InTransaction(db.Outside(txCtx)) {
+			t.Fatal("db.InTransaction(db.Outside(txCtx)) reported true under RefreshDatabase")
+		}
+		if err := db.Table("laraveltest_flights").Insert(db.Connection(txCtx, "primary"), db.Values{"name": "LAX", "status": "ok"}); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("nested Transaction returned %v, want rollback error", err)
+	}
+	client.OnConnection("primary").AssertDatabaseMissing("laraveltest_flights", db.Values{"name": "LAX"})
 }

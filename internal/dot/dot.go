@@ -3,6 +3,8 @@
 package dot
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -144,5 +146,97 @@ func cloneValue(value any) any {
 		return clone
 	default:
 		return value
+	}
+}
+
+// CloneBounded copies data deeply while keeping keys, strings, and container
+// units within maxBytes and maxUnits. Entries that exceed the remaining budget
+// are omitted rather than blowing up session storage.
+func CloneBounded(data map[string]any, maxBytes, maxUnits int) map[string]any {
+	b := cloneBudget{bytes: maxBytes, units: maxUnits}
+	if !b.takeUnit() {
+		return map[string]any{}
+	}
+
+	return b.cloneMap(data)
+}
+
+type cloneBudget struct {
+	bytes int
+	units int
+}
+
+func (b *cloneBudget) takeUnit() bool {
+	if b.units <= 0 {
+		return false
+	}
+	b.units--
+
+	return true
+}
+
+func (b *cloneBudget) takeBytes(n int) bool {
+	if n > b.bytes {
+		return false
+	}
+	b.bytes -= n
+
+	return true
+}
+
+func (b *cloneBudget) cloneMap(data map[string]any) map[string]any {
+	out := make(map[string]any, min(len(data), b.units+1))
+	for _, key := range slices.Sorted(maps.Keys(data)) {
+		if b.units <= 0 {
+			break
+		}
+		if len(key) > b.bytes {
+			continue
+		}
+		saved := *b
+		b.bytes -= len(key)
+		cloned, ok := b.cloneValue(data[key])
+		if !ok {
+			*b = saved
+			continue
+		}
+		out[key] = cloned
+	}
+
+	return out
+}
+
+func (b *cloneBudget) cloneValue(value any) (any, bool) {
+	if !b.takeUnit() {
+		return nil, false
+	}
+	switch value := value.(type) {
+	case map[string]any:
+		return b.cloneMap(value), true
+	case []any:
+		out := make([]any, 0, min(len(value), b.units+1))
+		for _, item := range value {
+			if b.units <= 0 {
+				break
+			}
+			saved := *b
+			cloned, ok := b.cloneValue(item)
+			if !ok {
+				*b = saved
+				break
+			}
+			out = append(out, cloned)
+		}
+		return out, true
+	case string:
+		if !b.takeBytes(len(value)) {
+			return nil, false
+		}
+		return value, true
+	default:
+		if !b.takeBytes(16) {
+			return nil, false
+		}
+		return value, true
 	}
 }

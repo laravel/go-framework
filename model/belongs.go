@@ -11,33 +11,34 @@ import (
 // WhereBelongsTo filters models whose belongs_to or morph_to relationship
 // points to parent, which must be a non-nil pointer to a model:
 //
-//	posts, err := model.Query[Post]().WhereBelongsTo("user", &user).Get(ctx)
-//	comments, err := model.Query[Comment]().WhereBelongsTo("commentable", &post).Get(ctx)
+//	posts, err := model.Query[Post]().WhereBelongsTo(&user).Get(ctx)
+//	comments, err := model.Query[Comment]().WhereBelongsTo(&post, "commentable").Get(ctx)
 //
 // For a morph_to relationship, WhereBelongsTo constrains both the morph type
 // and key columns so another model type with the same ID cannot match.
-// WhereBelongsTo panics if relation is not belongs_to or morph_to, or if
-// parent does not match the relationship type.
-func (b *Builder[T]) WhereBelongsTo(relation string, parent any) *Builder[T] {
-	return b.with(b.query.WhereGroup(b.schema.belongsTo(relation, parent, "WhereBelongsTo")))
+// Pass the name last if more than one relationship accepts parent.
+// WhereBelongsTo panics unless it can identify one compatible relationship.
+func (b *Builder[T]) WhereBelongsTo(parent any, name ...string) *Builder[T] {
+	return b.with(b.query.WhereGroup(b.schema.belongsTo(parent, name, "WhereBelongsTo")))
 }
 
 // OrWhereBelongsTo adds a [Builder.WhereBelongsTo] condition joined to
 // preceding conditions with OR.
-func (b *Builder[T]) OrWhereBelongsTo(relation string, parent any) *Builder[T] {
-	return b.with(b.query.OrWhereGroup(b.schema.belongsTo(relation, parent, "OrWhereBelongsTo")))
+func (b *Builder[T]) OrWhereBelongsTo(parent any, name ...string) *Builder[T] {
+	return b.with(b.query.OrWhereGroup(b.schema.belongsTo(parent, name, "OrWhereBelongsTo")))
 }
 
 // belongsTo returns the conditions that s's relationship refers to parent:
 // that its foreign key holds parent's key, and for a morph_to
 // relationship, that its type column holds parent's morph name.
-func (s *schema) belongsTo(relation string, parent any, method string) func(*db.Query) *db.Query {
-	r := s.relation(relation)
+func (s *schema) belongsTo(parent any, name []string, method string) func(*db.Query) *db.Query {
 	v := reflect.ValueOf(parent)
 	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
-		panic(fmt.Sprintf("model: %s takes a pointer to the model that %s's %s refers to, not %T", method, s.name, relation, parent))
+		panic(fmt.Sprintf("model: %s takes a non-nil pointer to a parent model, but was given %T", method, parent))
 	}
 	t := v.Elem().Type()
+	r := s.parentRelation(t, name, method)
+	relation := r.name
 
 	switch r.kind {
 	case belongsTo:

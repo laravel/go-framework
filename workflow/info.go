@@ -7,6 +7,18 @@ import (
 	"time"
 )
 
+// RunSummary describes a run as returned by [Runs] and workflow:list --json.
+// Use [Find] with its ID to read the steps, output, or error.
+type RunSummary struct {
+	ID         RunID             `json:"id"`
+	Workflow   string            `json:"workflow"`
+	Status     Status            `json:"status"`
+	Attributes map[string]string `json:"attributes"`
+	WakeAt     time.Time         `json:"wake_at,omitzero"`
+	CreatedAt  time.Time         `json:"created_at"`
+	FinishedAt time.Time         `json:"finished_at,omitzero"`
+}
+
 // RunInfo summarizes a workflow run's status, steps, attributes, and output or
 // error as returned by [Find] and [WaitingFor]. It encodes directly to JSON so
 // HTTP handlers can return it for status or progress views.

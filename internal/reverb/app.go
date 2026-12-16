@@ -321,13 +321,23 @@ func (s *session) subscribe(m *message) pusherError {
 		return 0
 	}
 
+	// Only authorized channels may supply channel_data; public subscriptions
+	// discard it so unauthenticated clients cannot retain arbitrary payloads.
+	var mem member
+	if kind != kindPublic && m.hasChannelData {
+		var ok bool
+		if mem, ok = parseMember(m.channelData); !ok {
+			return errInvalidMessage
+		}
+	}
+
 	// Encode what the other members receive before taking the channel's
 	// lock.
 	var joined frame
 	if kind == kindPresence {
 		joined = memberAdded(name, cmp.Or(m.channelData, "{}"))
 	}
-	sub := &subscriber{socket: s.id, out: s.out, member: m.member}
+	sub := &subscriber{socket: s.id, out: s.out, member: mem}
 	ch := s.app.enter(name, func(ch *channel) {
 		joins := ch.subscribe(sub)
 		s.out.send(subscriptionSucceeded(name, ch.subscriptionData()))
@@ -342,7 +352,7 @@ func (s *session) subscribe(m *message) pusherError {
 	if len(s.channels) == 0 {
 		s.app.subscribed.Add(1)
 	}
-	s.channels[name] = membership{channel: ch, userID: m.member.id}
+	s.channels[name] = membership{channel: ch, userID: mem.id}
 	s.app.log.record(Activity{kind: subscribed, socket: s.id, channel: name})
 
 	return 0

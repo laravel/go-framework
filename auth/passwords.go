@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.laravel.com/cache"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/mail"
 	"go.laravel.com/urls"
@@ -70,7 +71,7 @@ func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send fun
 	if err != nil {
 		return err
 	}
-	user, err := a.users.FindForLogin(ctx, email)
+	user, err := a.users.FindByEmail(ctx, email)
 	if err != nil || user == nil {
 		return err
 	}
@@ -100,6 +101,7 @@ func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send fun
 
 		return err
 	}
+	hooks.DispatchReported(ctx, PasswordResetLinkSent[U]{User: *user})
 
 	return nil
 }
@@ -179,12 +181,13 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 	if r.HasSession() {
 		r.Session().DestroyOtherSessions((*fresh).AuthIdentifier())
 	}
+	hooks.DispatchReported(ctx, PasswordReset[U]{User: *fresh})
 
 	return fresh, nil
 }
 
 func (a accounts[U]) validReset(ctx context.Context, email, token string) (*U, resetEntry, error) {
-	user, err := a.users.FindForLogin(ctx, email)
+	user, err := a.users.FindByEmail(ctx, email)
 	if err != nil || user == nil {
 		return nil, resetEntry{}, err
 	}

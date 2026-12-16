@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/queryarg"
 )
 
 // Builder constructs and executes queries that return models of type T. Like
@@ -39,6 +40,9 @@ type Builder[T any] struct {
 	// by, having, union, or row locks) that prevent folding aggregate subqueries
 	// into its SELECT list.
 	nonInline bool
+	// locked reports whether the query locks rows, so its reads and eager loads
+	// run on the write connection.
+	locked bool
 }
 
 // Query starts a new [Builder] for model type T:
@@ -73,13 +77,17 @@ func (b *Builder[T]) On(conn *db.DB) *Builder[T] {
 }
 
 // context returns the context the builder's queries run with: ctx, on the
-// connection from On when it has one.
+// connection from On when it has one, and on the writer when the query locks
+// rows so eager loads and aggregates read from the writer too.
 func (b *Builder[T]) context(ctx context.Context) context.Context {
-	if b.conn == nil {
-		return ctx
+	if b.conn != nil {
+		ctx = b.conn.Context(ctx)
+	}
+	if b.locked {
+		return db.Writer(ctx)
 	}
 
-	return b.conn.Context(ctx)
+	return ctx
 }
 
 func (b *Builder[T]) with(q *db.Query) *Builder[T] {
@@ -92,6 +100,13 @@ func (b *Builder[T]) with(q *db.Query) *Builder[T] {
 func (b *Builder[T]) withNonInline(q *db.Query) *Builder[T] {
 	c := b.with(q)
 	c.nonInline = true
+
+	return c
+}
+
+func (b *Builder[T]) withLock(q *db.Query) *Builder[T] {
+	c := b.withNonInline(q)
+	c.locked = true
 
 	return c
 }
@@ -120,6 +135,15 @@ func (b *Builder[T]) OrWhere(column, operator string, value any) *Builder[T] {
 // WhereEq adds an AND equality condition (column = value), as in [Builder.Where].
 func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
 	return b.Where(column, "=", value)
+}
+
+// WhereEqIf adds [Builder.WhereEq] only when condition is true.
+func (b *Builder[T]) WhereEqIf(condition bool, column string, value any) *Builder[T] {
+	if !condition {
+		return b
+	}
+
+	return b.WhereEq(column, value)
 }
 
 // WhereNe adds an AND inequality condition (column != value), as in [Builder.Where].
@@ -435,14 +459,14 @@ func (b *Builder[T]) OrderByRaw(sql string, args ...any) *Builder[T] {
 	return b.with(b.query.OrderByRaw(sql, args...))
 }
 
-// Latest sorts models by column in descending order (newest first).
-func (b *Builder[T]) Latest(column string) *Builder[T] {
-	return b.OrderByDesc(column)
+// Latest sorts models newest first by created_at or by one specified column.
+func (b *Builder[T]) Latest(column ...string) *Builder[T] {
+	return b.OrderByDesc(queryarg.Timestamp("model.Latest", column))
 }
 
-// Oldest sorts models by column in ascending order (oldest first).
-func (b *Builder[T]) Oldest(column string) *Builder[T] {
-	return b.OrderBy(column)
+// Oldest sorts models oldest first by created_at or by one specified column.
+func (b *Builder[T]) Oldest(column ...string) *Builder[T] {
+	return b.OrderBy(queryarg.Timestamp("model.Oldest", column))
 }
 
 // Limit restricts the query to at most n models.
@@ -450,7 +474,12 @@ func (b *Builder[T]) Limit(n int) *Builder[T] {
 	return b.with(b.query.Limit(n))
 }
 
-// Offset skips the first n matching models.
+// WithoutLimit removes the model limit and keeps the offset.
+func (b *Builder[T]) WithoutLimit() *Builder[T] {
+	return b.with(b.query.WithoutLimit())
+}
+
+// Offset skips the first n matching models. Offset(0) clears the offset.
 func (b *Builder[T]) Offset(n int) *Builder[T] {
 	return b.with(b.query.Offset(n))
 }
@@ -467,25 +496,25 @@ func (b *Builder[T]) LimitPer(column string) *Builder[T] {
 // LockForUpdate acquires an exclusive row lock (FOR UPDATE) on selected rows
 // until the current transaction ends, as described by [db.Query.LockForUpdate].
 func (b *Builder[T]) LockForUpdate() *Builder[T] {
-	return b.withNonInline(b.query.LockForUpdate())
+	return b.withLock(b.query.LockForUpdate())
 }
 
 // SharedLock acquires a shared row lock on selected rows until the current
 // transaction ends, preventing concurrent updates.
 func (b *Builder[T]) SharedLock() *Builder[T] {
-	return b.withNonInline(b.query.SharedLock())
+	return b.withLock(b.query.SharedLock())
 }
 
 // SkipLocked skips rows already locked by another transaction (SKIP LOCKED),
 // allowing concurrent workers to claim distinct models.
 func (b *Builder[T]) SkipLocked() *Builder[T] {
-	return b.with(b.query.SkipLocked())
+	return b.withLock(b.query.SkipLocked())
 }
 
 // NoWait causes the query to fail immediately if another transaction already
 // holds a lock on a matching row (NOWAIT).
 func (b *Builder[T]) NoWait() *Builder[T] {
-	return b.with(b.query.NoWait())
+	return b.withLock(b.query.NoWait())
 }
 
 // When applies fn to the builder if condition is true, and returns b unchanged
@@ -791,7 +820,7 @@ func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error
 	if len(values) == 0 {
 		return 0, nil
 	}
-	values, err := b.schema.encrypting(b.schema.touched(ctx, values))
+	values, err := b.schema.wrapping(b.schema.touched(ctx, values))
 	if err != nil {
 		return 0, err
 	}

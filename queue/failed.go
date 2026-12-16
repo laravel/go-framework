@@ -132,9 +132,10 @@ func (f *FailedJobs) Flush(ctx context.Context, before time.Time) (int64, error)
 }
 
 // Retry pushes job back onto its original connection and queue with a fresh
-// dispatch timestamp and removes it from [FailedJobs]. It returns an error if
-// the original connection is no longer configured or the payload cannot be
-// decoded.
+// dispatch timestamp and removes it from [FailedJobs]. For a unique job, Retry
+// acquires a fresh lock and leaves the failed job in place if another dispatch
+// currently holds the lock. It returns an error if the original connection is
+// no longer configured or the payload cannot be decoded.
 func (q *Queue) Retry(ctx context.Context, job FailedJob) error {
 	conn, ok := q.shared.cfg.Connections[job.Connection]
 	if !ok {
@@ -145,17 +146,25 @@ func (q *Queue) Retry(ctx context.Context, job FailedJob) error {
 		return err
 	}
 	p.DispatchedAt = scope.Now(ctx).Unix()
-	data, err := p.encode()
-	if err != nil {
-		return err
-	}
-	if conn.Driver == SyncDriver {
-		err = q.runOnce(ctx, routed{p: p, options: q.options(p.Job, p.Data), connection: job.Connection, queue: job.Queue})
-	} else {
-		err = conn.Driver.Push(ctx, job.Queue, data, 0)
-	}
-	if err != nil {
-		return err
+	p.DeduplicationID = ""
+	switch conn.Driver {
+	case DiscardDriver:
+	case SyncDriver:
+		ran, err := q.runOnce(ctx, routed{p: p, options: q.options(p.Job, p.Data), connection: job.Connection, queue: job.Queue})
+		if err != nil {
+			return err
+		}
+		if !ran {
+			return fmt.Errorf("queue: another dispatch of %s holds its unique lock", p.Job)
+		}
+	default:
+		pushed, err := q.pushPayload(ctx, conn.Driver, job.Queue, p, 0, p.encode)
+		if err != nil {
+			return err
+		}
+		if !pushed {
+			return fmt.Errorf("queue: another dispatch of %s holds its unique lock", p.Job)
+		}
 	}
 	if failed := q.shared.cfg.Failed; failed != nil {
 		_, err = failed.Forget(ctx, job.ID)

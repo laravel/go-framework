@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 
+	"go.laravel.com/internal/disposition"
 	"go.laravel.com/storage"
 )
 
@@ -38,7 +39,7 @@ func DiskDownload(disk *storage.Disk, path, name string) *Response {
 func diskResponse(disk *storage.Disk, file, kind, name string) *Response {
 	name = cmp.Or(name, path.Base(file))
 	res := newResponse("", nil)
-	res.Header.Set("Content-Disposition", contentDisposition(kind, name))
+	res.Header.Set("Content-Disposition", disposition.Format(kind, name))
 
 	return res.Then(func(r *Request, res *Response) error {
 		opened, err := disk.ReadStream(r.Context(), file)
@@ -48,7 +49,7 @@ func diskResponse(disk *storage.Disk, file, kind, name string) *Response {
 		if err != nil {
 			return err
 		}
-		r.OnFinish(func() { opened.Close() })
+		r.AfterResponse(func() { opened.Close() })
 
 		if res.Header.Get("Content-Type") == "" {
 			res.Header.Set("Content-Type", cmp.Or(opened.ContentType, "application/octet-stream"))

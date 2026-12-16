@@ -118,6 +118,17 @@ func (res *Response) AssertProp(path string, want any) *Response {
 	return res
 }
 
+// AssertPropCount fails the test unless the Inertia prop at dot path is an
+// array or object with exactly n items, and returns res for chaining.
+func (res *Response) AssertPropCount(path string, n int) *Response {
+	res.t.Helper()
+
+	return res.AssertInertiaMatches(func(props *JSON) {
+		res.t.Helper()
+		props.Count(path, n)
+	})
+}
+
 // AssertInertiaMatches inspects the Inertia page's props with a fluent
 // [*JSON] assertion callback (just as [Response.AssertJSONMatches] inspects a
 // JSON body), and returns res for chaining:

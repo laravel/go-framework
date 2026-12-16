@@ -57,7 +57,12 @@ func (a *App) runBackground(ctx context.Context, work func(ctx context.Context) 
 	err := db.AfterCommit(ctx, func(ctx context.Context) error {
 		a.background.start(ctx, func(ctx context.Context) {
 			// Work that the shutdown deadline cut off isn't the work's failure.
-			runSpan(ctx, telemetry.Child(ctx), "background", work, report, func(ctx context.Context, _ error) bool {
+			runSpan(ctx, telemetry.Child(ctx), "background", func(ctx context.Context) error {
+				ctx, finish := scope.WithFinish(ctx)
+				defer finish.Close(ctx)
+
+				return work(ctx)
+			}, report, func(ctx context.Context, _ error) bool {
 				return ctx.Err() != nil && errors.Is(context.Cause(ctx), web.ErrShutdown)
 			})
 		})

@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json/v2"
 	"errors"
+	"time"
 )
 
 // Filesystems holds file storage settings, mapping disk names to their
@@ -75,6 +76,12 @@ type S3Disk struct {
 	// credentials are found, the application still starts, and disk operations
 	// return an error listing the locations checked.
 	Credentials AWSCredentials
+	// ConnectTimeout limits how long opening a TCP connection may take.
+	// Zero keeps the default of 30 seconds.
+	ConnectTimeout time.Duration
+	// Timeout limits each S3 request, including sending the request body
+	// but excluding reads of a downloaded file. Zero sets no limit.
+	Timeout time.Duration
 }
 
 // AWSCredentials holds the keys used to sign requests to AWS services such as

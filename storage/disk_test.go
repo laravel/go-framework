@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -179,6 +180,72 @@ func TestInvalidPaths(t *testing.T) {
 	}
 }
 
+func TestLocalDisksGiveFilesystemPathsAndBucketsReturnUnsupported(t *testing.T) {
+	ctx := t.Context()
+	primaryRoot, fallbackRoot := t.TempDir(), t.TempDir()
+	disk := open(t, map[string]config.Disk{
+		"main":     config.LocalDisk{Root: primaryRoot},
+		"fallback": config.LocalDisk{Root: fallbackRoot},
+		"through":  config.ReadThroughDisk{Primary: "main", Fallback: "fallback"},
+		"s3":       config.S3Disk{Bucket: "reports", Region: "us-east-1"},
+		"cloud":    config.CloudDisk{Bucket: "fls-private", Endpoint: "http://127.0.0.1:1", Credentials: config.AWSCredentials{AccessKeyID: "key", SecretAccessKey: "secret"}},
+		"missing":  config.S3Disk{},
+	})
+
+	primary := disk.Disk("main")
+	must(t, primary.Put(ctx, "reports/monthly.csv", []byte("name,total")))
+
+	got, err := primary.Path(ctx, "reports/monthly.csv")
+	must(t, err)
+	want := filepath.Join(primaryRoot, "reports", "monthly.csv")
+	if got != want {
+		t.Fatalf("Path(reports/monthly.csv) = %q, want %q", got, want)
+	}
+	contents, err := os.ReadFile(got)
+	must(t, err)
+	if string(contents) != "name,total" {
+		t.Errorf("ReadFile(%q) = %q, want %q", got, contents, "name,total")
+	}
+
+	for _, rootPath := range []string{"", "."} {
+		got, err := primary.Path(ctx, rootPath)
+		must(t, err)
+		if got != primaryRoot {
+			t.Errorf("Path(%q) = %q, want %q", rootPath, got, primaryRoot)
+		}
+	}
+
+	got, err = primary.Path(ctx, "./reports//missing.csv")
+	must(t, err)
+	if want := filepath.Join(primaryRoot, "reports", "missing.csv"); got != want {
+		t.Errorf("Path(./reports//missing.csv) = %q, want %q", got, want)
+	}
+
+	// Read-through disks return the primary's path even when the file lives only on fallback.
+	must(t, disk.Disk("fallback").Put(ctx, "legacy/report.csv", []byte("old")))
+	got, err = disk.Disk("through").Path(ctx, "legacy/report.csv")
+	must(t, err)
+	if want := filepath.Join(primaryRoot, "legacy", "report.csv"); got != want {
+		t.Errorf("through.Path(legacy/report.csv) = %q, want %q", got, want)
+	}
+
+	for _, invalid := range []string{"../secrets.txt", "/etc/passwd", "reports\\monthly.csv", ".laravel-storage-123"} {
+		if _, err := primary.Path(ctx, invalid); !errors.Is(err, fs.ErrInvalid) {
+			t.Errorf("Path(%q) = %v, want fs.ErrInvalid", invalid, err)
+		}
+	}
+
+	for _, name := range []string{"s3", "cloud"} {
+		if _, err := disk.Disk(name).Path(ctx, "reports/monthly.csv"); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("%s.Path() = %v, want errors.ErrUnsupported", name, err)
+		}
+	}
+
+	if _, err := disk.Disk("missing").Path(ctx, "reports/monthly.csv"); err == nil || errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("unconfigured s3.Path() = %v, want configuration error", err)
+	}
+}
+
 func TestReadLimits(t *testing.T) {
 	eachDisk(t, func(t *testing.T, disk *storage.Disk, dir string) {
 		ctx := t.Context()
@@ -290,6 +357,34 @@ func TestDeleteDirectoryLeavesFiles(t *testing.T) {
 	})
 }
 
+func TestPathsBeneathAFileAreMissing(t *testing.T) {
+	eachDisk(t, func(t *testing.T, disk *storage.Disk, dir string) {
+		ctx := t.Context()
+		report := dir + "/report.pdf"
+		draft := report + "/draft"
+		must(t, disk.Put(ctx, report, []byte("report")))
+
+		if _, err := disk.Get(ctx, draft); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Get(report.pdf/draft) = %v, want fs.ErrNotExist", err)
+		}
+		if exists, err := disk.Exists(ctx, draft); err != nil || exists {
+			t.Errorf("Exists(report.pdf/draft) = %v, %v; want false, nil", exists, err)
+		}
+		if err := disk.Move(ctx, draft, dir+"/draft.pdf"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Move(report.pdf/draft) = %v, want fs.ErrNotExist", err)
+		}
+		must(t, disk.Delete(ctx, draft))
+		if exists, err := disk.DirectoryExists(ctx, draft); err != nil || exists {
+			t.Errorf("DirectoryExists(report.pdf/draft) = %v, %v; want false, nil", exists, err)
+		}
+		must(t, disk.DeleteDirectory(ctx, draft))
+
+		if got, err := disk.Get(ctx, report); err != nil || string(got) != "report" {
+			t.Errorf("Get(report.pdf) = %q, %v; want the file untouched", got, err)
+		}
+	})
+}
+
 func TestCopyingAndMoving(t *testing.T) {
 	eachDisk(t, func(t *testing.T, disk *storage.Disk, dir string) {
 		ctx := t.Context()
@@ -381,9 +476,28 @@ func TestS3URLs(t *testing.T) {
 		t.Errorf("GET of the temporary URL = %d %q", res.StatusCode, body)
 	}
 
-	upload, err := disk.TemporaryUploadURL(ctx, path+".new", 5*time.Minute)
+	download, err := disk.TemporaryURL(ctx, path, time.Minute,
+		storage.DownloadAs("Q1 & Q2.pdf"), storage.ContentType("application/octet-stream"))
 	must(t, err)
+	res, err = http.Get(download)
+	must(t, err)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Disposition") != `attachment; filename="Q1 & Q2.pdf"` || res.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Errorf("signed download = %d, %v", res.StatusCode, res.Header)
+	}
+
+	upload, err := disk.TemporaryUploadURLWithType(ctx, path+".new", 5*time.Minute, "text/plain")
+	must(t, err)
+	wrong, _ := http.NewRequestWithContext(ctx, upload.Method, upload.URL, strings.NewReader("wrong"))
+	wrong.Header.Set("Content-Type", "text/html")
+	res, err = http.DefaultClient.Do(wrong)
+	must(t, err)
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("PUT with wrong Content-Type = %d, want 403", res.StatusCode)
+	}
 	req, _ := http.NewRequestWithContext(ctx, upload.Method, upload.URL, strings.NewReader("uploaded"))
+	req.Header = upload.Header
 	res, err = http.DefaultClient.Do(req)
 	must(t, err)
 	res.Body.Close()
@@ -766,6 +880,64 @@ func s3At(endpoint, bucket string) config.S3Disk {
 		Endpoint:    endpoint,
 		PathStyle:   true,
 		Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"},
+	}
+}
+
+func TestS3ConnectTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+	cfg := s3At(server.URL, "acme")
+	cfg.ConnectTimeout = time.Nanosecond
+	disk := open(t, map[string]config.Disk{"main": cfg})
+
+	err := disk.Put(t.Context(), "report.txt", []byte("hello"))
+	if failure, ok := errors.AsType[net.Error](err); !ok || !failure.Timeout() {
+		t.Fatalf("Put = %v, want a connection timeout", err)
+	}
+}
+
+func TestS3RequestTimeout(t *testing.T) {
+	received := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = io.Copy(io.Discard, r.Body)
+			close(received)
+			<-r.Context().Done()
+			return
+		}
+
+		w.(http.Flusher).Flush()
+		if r.URL.Query().Has("list-type") {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+		_, _ = io.WriteString(w, "hello")
+	}))
+	defer server.Close()
+	cfg := s3At(server.URL, "acme")
+	cfg.Timeout = 100 * time.Millisecond
+	disk := open(t, map[string]config.Disk{"main": cfg})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	err := disk.Put(ctx, "report.txt", []byte("hello"))
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("Put = %v, context = %v, want the disk timeout", err, ctx.Err())
+	}
+	select {
+	case <-received:
+	default:
+		t.Fatal("the upload timed out before reaching S3")
+	}
+
+	if _, err := disk.DirectoryExists(ctx, "reports"); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("DirectoryExists = %v, context = %v, want the disk timeout reading the listing", err, ctx.Err())
+	}
+
+	// Once the download starts, the caller can take longer than Timeout to read it.
+	if got, err := disk.Get(ctx, "report.txt"); err != nil || string(got) != "hello" {
+		t.Fatalf("Get = %q, %v, want hello", got, err)
 	}
 }
 

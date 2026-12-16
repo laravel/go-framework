@@ -65,9 +65,9 @@ type ValidateCSRFToken struct {
 	AllowSameSite bool
 }
 
-// Handle verifies the request's origin or CSRF token before calling next, then
-// attaches the refreshed XSRF-TOKEN cookie to the response unless OriginOnly
-// is set. It returns a 500 error if no session is attached to r.
+// Handle verifies the request's origin or CSRF token before calling next.
+// It refreshes the XSRF-TOKEN cookie unless OriginOnly is set or the request
+// is precognitive. It returns a 500 error if no session is attached to r.
 func (m ValidateCSRFToken) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
 		return web.Fail(errors.New("middleware: ValidateCSRFToken needs a session: it must run inside the StartSession middleware"))
@@ -78,7 +78,7 @@ func (m ValidateCSRFToken) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	res := next(r)
-	if m.OriginOnly {
+	if m.OriginOnly || r.IsPrecognitive() {
 		return res
 	}
 

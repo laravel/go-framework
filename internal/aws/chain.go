@@ -41,6 +41,25 @@ func DefaultChain() Provider {
 	return newCache(chain{env: env}, env.now)
 }
 
+// PlatformChain returns a provider that finds only the credentials the
+// hosting platform gives the application, skipping AWS_ACCESS_KEY_ID,
+// AWS_SECRET_ACCESS_KEY, and shared config profiles:
+//
+//  1. A web identity token, from AWS_WEB_IDENTITY_TOKEN_FILE and
+//     AWS_ROLE_ARN, as EKS gives pods.
+//  2. The ECS container endpoint, from AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
+//     or AWS_CONTAINER_CREDENTIALS_FULL_URI.
+//  3. The EC2 instance metadata service, unless AWS_EC2_METADATA_DISABLED
+//     is true.
+//
+// It keeps the credentials it finds until five minutes before they expire,
+// and fetches new ones once for every request that needs them.
+func PlatformChain() Provider {
+	env := systemEnvironment()
+
+	return newCache(chain{env: env, platform: true}, env.now)
+}
+
 // An environment is where the chain looks for credentials.
 type environment struct {
 	getenv func(name string) string
@@ -103,12 +122,17 @@ func (f providerFunc) Retrieve(ctx context.Context) (Credentials, error) {
 }
 
 type chain struct {
-	env environment
+	env      environment
+	platform bool
 }
 
 func (c chain) Retrieve(ctx context.Context) (Credentials, error) {
+	providers := []providerFunc{c.env.fromEnvironment, c.env.fromProfile, c.env.fromWebIdentity, c.env.fromContainer, c.env.fromInstance}
+	if c.platform {
+		providers = []providerFunc{c.env.fromWebIdentity, c.env.fromContainer, c.env.fromInstance}
+	}
 	var tried []string
-	for _, provider := range []providerFunc{c.env.fromEnvironment, c.env.fromProfile, c.env.fromWebIdentity, c.env.fromContainer, c.env.fromInstance} {
+	for _, provider := range providers {
 		credentials, err := provider(ctx)
 		if skipped, ok := errors.AsType[notLoaded](err); ok {
 			tried = append(tried, skipped.reason)

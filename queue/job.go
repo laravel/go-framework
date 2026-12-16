@@ -63,6 +63,16 @@ type Options struct {
 	// the queue's cache. Zero imposes no separate error limit beyond Tries or
 	// RetryFor.
 	MaxErrors int
+	// Unique ignores duplicate dispatches while a matching job is queued or
+	// running, holding the lock until the job finishes or fails permanently. A
+	// lost or cleared job can leave the lock held indefinitely, so prefer
+	// UniqueFor to cap the wait.
+	Unique bool
+	// UniqueFor ignores duplicate dispatches until the job finishes, fails
+	// permanently, or this duration passes, including delays and retries.
+	// Setting a positive UniqueFor enables uniqueness without also setting
+	// Unique.
+	UniqueFor time.Duration
 	// DebounceFor delays each dispatch by this duration and discards it
 	// without running if a newer dispatch with the same DebounceID arrives
 	// before it runs.
@@ -86,6 +96,8 @@ type optionsJSON struct {
 	Timeout               string   `json:"timeout,omitzero"`
 	RetryFor              string   `json:"retry_for,omitzero"`
 	MaxErrors             int      `json:"max_errors,omitzero"`
+	Unique                bool     `json:"unique,omitzero"`
+	UniqueFor             string   `json:"unique_for,omitzero"`
 	DebounceFor           string   `json:"debounce_for,omitzero"`
 	MaxWait               string   `json:"max_wait,omitzero"`
 	FailWhenMissingModels bool     `json:"fail_when_missing_models,omitzero"`
@@ -106,7 +118,8 @@ func (o Options) MarshalJSON() ([]byte, error) {
 
 	return json.Marshal(optionsJSON{
 		Queue: o.Queue, Tries: o.Tries, Backoff: backoff, Timeout: duration(o.Timeout), RetryFor: duration(o.RetryFor),
-		MaxErrors: o.MaxErrors, DebounceFor: duration(o.DebounceFor), MaxWait: duration(o.MaxWait),
+		MaxErrors: o.MaxErrors, Unique: o.Unique, UniqueFor: duration(o.UniqueFor),
+		DebounceFor: duration(o.DebounceFor), MaxWait: duration(o.MaxWait),
 		FailWhenMissingModels: o.FailWhenMissingModels,
 	})
 }
@@ -128,7 +141,8 @@ func (o *Options) UnmarshalJSON(data []byte) error {
 	}
 	*o = Options{
 		Queue: in.Queue, Tries: in.Tries, Timeout: duration(in.Timeout), RetryFor: duration(in.RetryFor),
-		MaxErrors: in.MaxErrors, DebounceFor: duration(in.DebounceFor), MaxWait: duration(in.MaxWait),
+		MaxErrors: in.MaxErrors, Unique: in.Unique, UniqueFor: duration(in.UniqueFor),
+		DebounceFor: duration(in.DebounceFor), MaxWait: duration(in.MaxWait),
 		FailWhenMissingModels: in.FailWhenMissingModels,
 	}
 	for _, wait := range in.Backoff {
@@ -163,6 +177,32 @@ func (o Options) backoff(attempt int) time.Duration {
 	}
 
 	return o.Backoff[min(max(attempt-1, 0), len(o.Backoff)-1)]
+}
+
+func (o Options) uniqueTTL() (time.Duration, bool) {
+	if o.UniqueFor > 0 {
+		return o.UniqueFor, true
+	}
+	if o.Unique {
+		return unboundedUniqueTTL, true
+	}
+
+	return 0, false
+}
+
+func (o Options) validate(job reflect.Type) error {
+	var errs []error
+	if o.UniqueFor < 0 {
+		errs = append(errs, fmt.Errorf("the job %s needs a positive UniqueFor duration, not %s", job, o.UniqueFor))
+	}
+	if (o.Unique || o.UniqueFor > 0) && o.DebounceFor > 0 {
+		errs = append(errs, fmt.Errorf("the job %s can't be both unique and debounced: choose Unique or UniqueFor to keep the first dispatch, or DebounceFor to keep the latest", job))
+	}
+	if o.DebounceFor > 0 && o.MaxWait > 0 && o.MaxWait < o.DebounceFor {
+		errs = append(errs, fmt.Errorf("the job %s waits at most %s, less than it debounces for", job, o.MaxWait))
+	}
+
+	return errors.Join(errs...)
 }
 
 // Middleware wraps a job's Handle method to add cross-cutting behavior such as
@@ -215,11 +255,12 @@ var (
 	middlewareType = reflect.TypeFor[[]Middleware]()
 	errorType      = reflect.TypeFor[error]()
 	batchType      = reflect.TypeFor[*Batch]()
+	stringType     = reflect.TypeFor[string]()
 )
 
 // define reads a job's methods. A job has Handle(ctx) error, and may
-// have Failed, Middleware, DebounceID, JobOptions, and JobName. A callback
-// has one or more of Then, Catch, and Finally.
+// have Failed, Middleware, UniqueID, DebounceID, JobOptions, and JobName. A
+// callback has one or more of Then, Catch, and Finally.
 func define(job any) (*definition, error) {
 	if job == nil {
 		return nil, errors.New("a job is nil: list a value of each job type, such as jobs.ProcessPodcast{}")
@@ -269,6 +310,12 @@ func define(job any) (*definition, error) {
 			d.middleware = m.Func
 		}
 	}
+	if m, ok := typ.MethodByName("UniqueID"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
+			errs = append(errs, fmt.Errorf("the method %s.UniqueID has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
 	d.handle, _ = method("Handle", nil)
 	d.failed, _ = method("Failed", []reflect.Type{errorType})
 	d.then = callback("Then")
@@ -289,8 +336,8 @@ func define(job any) (*definition, error) {
 	case d.handle.IsValid() && (d.then.fn.IsValid() || d.catch.fn.IsValid() || d.finally.fn.IsValid()):
 		errs = append(errs, fmt.Errorf("%s is a job and a callback: give its Then, Catch, or Finally to a type of its own", typ))
 	}
-	if options.DebounceFor > 0 && options.MaxWait > 0 && options.MaxWait < options.DebounceFor {
-		errs = append(errs, fmt.Errorf("the job %s waits at most %s, less than it debounces for", typ, options.MaxWait))
+	if err := options.validate(typ); err != nil {
+		errs = append(errs, err)
 	}
 
 	return d, errors.Join(errs...)

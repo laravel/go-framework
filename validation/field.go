@@ -67,10 +67,11 @@ type Field struct {
 	// fields are present and [Sometimes] fields report their Present flag.
 	Present bool
 
-	segments   []string
-	pointer    jsontext.Pointer
-	relPattern string
-	stars      []string
+	parentFailed bool
+	segments     []string
+	pointer      jsontext.Pointer
+	relPattern   string
+	stars        []string
 	// base holds the exact concrete path segments of the struct instance whose
 	// Rules method checks the field (such as ["items", "2"]), or nil for the
 	// root form.
@@ -78,6 +79,12 @@ type Field struct {
 	typ       reflect.Type
 	transform string
 	run       *run
+}
+
+// ParentFailed reports whether an enclosing field failed validation or exceeded
+// its item limit during a partial check. Database rules skip these fields.
+func (f Field) ParentFailed() bool {
+	return f.parentFailed
 }
 
 // Kind returns the field's [Kind], inferred from the target Go struct field
@@ -242,7 +249,7 @@ func (f Field) String() string {
 	}
 
 	rv := reflect.ValueOf(f.Value)
-	if tm, ok := textMarshalerOf(rv); ok {
+	if tm, ok := scalar.TextMarshaler(rv); ok {
 		if text, err := tm.MarshalText(); err == nil {
 			return string(text)
 		}
@@ -252,21 +259,15 @@ func (f Field) String() string {
 		return rv.String()
 	case rv.Kind() == reflect.Bool:
 		return strconv.FormatBool(rv.Bool())
-	case rv.CanInt():
-		return strconv.FormatInt(rv.Int(), 10)
-	case rv.CanUint():
-		return strconv.FormatUint(rv.Uint(), 10)
-	case rv.CanFloat():
-		return strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
 	}
 
-	return ""
+	return scalar.NumberString(rv)
 }
 
 // NumberText returns the original spelling of a submitted number when
 // available, or [Field.String] otherwise.
 func (f Field) NumberText() string {
-	if f.run != nil && f.Present {
+	if f.run != nil && f.Present && f.Kind() == Number {
 		if text, ok := f.run.numbers[f.pointer]; ok {
 			return text
 		}
@@ -441,7 +442,7 @@ func (f Field) Items() []Field {
 		return Field{
 			Path:       f.Path + "." + key,
 			segments:   append(baseSegs[:len(baseSegs):len(baseSegs)], key),
-			pointer:    basePtr.AppendToken(key),
+			pointer:    appendPointerToken(basePtr, key),
 			relPattern: f.relPattern + ".*",
 			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
 			base:       f.base,
@@ -844,7 +845,7 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 			b.WriteString("/1;")
 			return true
 		}
-		if tm, ok := textMarshalerOf(rv); ok {
+		if tm, ok := scalar.TextMarshaler(rv); ok {
 			if text, err := tm.MarshalText(); err == nil {
 				writeTagged(b, 'M', string(text))
 				return true
@@ -996,27 +997,6 @@ func writeTagged(b *strings.Builder, tag byte, s string) {
 	b.WriteByte(':')
 	b.WriteString(s)
 	b.WriteByte(';')
-}
-
-func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
-	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
-		return nil, false
-	}
-	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
-		return tm, true
-	}
-	if rv.CanAddr() && rv.Addr().CanInterface() {
-		if tm, ok := rv.Addr().Interface().(encoding.TextMarshaler); ok {
-			return tm, true
-		}
-	}
-	if reflect.PointerTo(rv.Type()).Implements(textMarshalerType) {
-		cp := reflect.New(rv.Type())
-		cp.Elem().Set(rv)
-		return cp.Interface().(encoding.TextMarshaler), true
-	}
-
-	return nil, false
 }
 
 // sameness returns a key that two values share when Repeated counts them as

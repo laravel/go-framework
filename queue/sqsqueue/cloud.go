@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/aws"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/queue"
 )
@@ -33,9 +34,15 @@ type CloudDriver struct {
 
 // NewCloud returns a [*CloudDriver] for Laravel Cloud managed queues using the
 // SQS settings in sqs, the agent and event socket addresses in cloud, and
-// options.
+// options. Managed queues live in Laravel Cloud's AWS account, so when
+// sqs.Credentials omits static keys, requests are signed with the platform's
+// role credentials rather than the application's AWS_* environment variables
+// or shared profiles.
 func NewCloud(sqs config.SQS, cloud config.Cloud, options Options) *CloudDriver {
-	d := &CloudDriver{sqs: New(sqs, options), events: newEvents(cloud.Events, options)}
+	d := &CloudDriver{
+		sqs:    newDriver(sqs, options, aws.PlatformCredentialsFor(sqs.Credentials)),
+		events: newEvents(cloud.Events, options),
+	}
 	if cloud.Agent != "" {
 		d.agent = newAgent(cloud.Agent)
 	}

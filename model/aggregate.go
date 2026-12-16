@@ -42,12 +42,12 @@ func (b *Builder[T]) WithCount(relations ...string) *Builder[T] {
 	return c
 }
 
-// WithCountQuery populates each model's count field for relation like
+// WithCountWhere populates each model's count field for relation like
 // [Builder.WithCount], counting only related models that match query's
 // clauses, such as approved comments.
-func (b *Builder[T]) WithCountQuery[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+func (b *Builder[T]) WithCountWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	b.schema.aggregated(relation, "count", "")
-	checkRelated[R](b.schema, relation, "WithCountQuery")
+	checkRelated[R](b.schema, relation, "WithCountWhere")
 
 	return b.withAggregate(relation, "count", "", constrain(query))
 }

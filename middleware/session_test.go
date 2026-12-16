@@ -322,7 +322,8 @@ func TestASessionTooLargeForACookieFails(t *testing.T) {
 	client.Post("/cart", large).AssertStatus(http.StatusInternalServerError)
 
 	cfg.App.Env = config.Production
-	client.Post("/cart", large).AssertRedirect("/cart")
+	res := client.WithoutRedirects().Post("/cart", large).AssertRedirect("/cart")
+	res.AssertHeaderMissing("Set-Cookie")
 }
 
 func TestOldInputNeverKeepsPasswords(t *testing.T) {

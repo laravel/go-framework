@@ -246,6 +246,66 @@ func (r *Fake) AssertNothingBatched() {
 	}
 }
 
+// BatchedJobs returns all recorded batched jobs of type T across every
+// dispatched batch in dispatch order, including jobs inside chains within a
+// batch.
+func (r *Fake) BatchedJobs[T any]() []T {
+	var jobs []T
+	for _, job := range r.allBatchedJobs() {
+		if typed, ok := job.(T); ok {
+			jobs = append(jobs, typed)
+		}
+	}
+
+	return jobs
+}
+
+// AssertBatchedJob fails the test unless a job of type T was batched, including
+// jobs inside chains within a batch. When match functions are provided, at
+// least one batched job of type T must satisfy every match function.
+func (r *Fake) AssertBatchedJob[T any](match ...func(T) bool) {
+	r.t.Helper()
+
+	batched := r.BatchedJobs[T]()
+	switch {
+	case len(matching(batched, match)) > 0:
+	case len(match) > 0 && len(batched) > 0:
+		r.t.Errorf("queuetest: expected a %s that matches, but none of the %d batched matches", name[T](), len(batched))
+	default:
+		r.t.Errorf("queuetest: expected a %s to be batched, but it wasn't. Batched: %s", name[T](), r.batchedNames())
+	}
+}
+
+// AssertBatchedJobTimes fails the test unless jobs of type T were batched the
+// exact number of times given by times, including jobs inside chains within a
+// batch.
+func (r *Fake) AssertBatchedJobTimes[T any](times int) {
+	r.t.Helper()
+
+	if batched := len(r.BatchedJobs[T]()); batched != times {
+		r.t.Errorf("queuetest: expected %s to be batched %d times, but it was batched %d", name[T](), times, batched)
+	}
+}
+
+func (r *Fake) allBatchedJobs() []any {
+	var jobs []any
+	for _, batch := range r.Batches() {
+		flattenBatchedJobs(batch.Jobs, &jobs)
+	}
+
+	return jobs
+}
+
+func flattenBatchedJobs(items []any, out *[]any) {
+	for _, item := range items {
+		if chain, ok := item.([]any); ok {
+			flattenBatchedJobs(chain, out)
+			continue
+		}
+		*out = append(*out, item)
+	}
+}
+
 func (r *Fake) names() string {
 	pushed := r.pushed.All()
 	if len(pushed) == 0 {
@@ -253,18 +313,36 @@ func (r *Fake) names() string {
 	}
 	names := make([]string, len(pushed))
 	for i, job := range pushed {
-		names[i] = fmt.Sprintf("%T", job.Job)
-		if named, ok := job.Job.(interface{ JobName() string }); ok {
-			names[i] = named.JobName()
-		}
+		names[i] = jobName(job.Job)
 	}
 
 	return fmt.Sprint(names)
 }
 
-func matching[T any](jobs []Job[T], match []func(Job[T]) bool) []Job[T] {
-	return slices.DeleteFunc(jobs, func(job Job[T]) bool {
-		return slices.ContainsFunc(match, func(m func(Job[T]) bool) bool { return !m(job) })
+func (r *Fake) batchedNames() string {
+	jobs := r.allBatchedJobs()
+	if len(jobs) == 0 {
+		return "nothing"
+	}
+	names := make([]string, len(jobs))
+	for i, job := range jobs {
+		names[i] = jobName(job)
+	}
+
+	return fmt.Sprint(names)
+}
+
+func jobName(job any) string {
+	if named, ok := job.(interface{ JobName() string }); ok {
+		return named.JobName()
+	}
+
+	return fmt.Sprintf("%T", job)
+}
+
+func matching[T any](items []T, match []func(T) bool) []T {
+	return slices.DeleteFunc(items, func(item T) bool {
+		return slices.ContainsFunc(match, func(m func(T) bool) bool { return !m(item) })
 	})
 }
 

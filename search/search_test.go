@@ -321,14 +321,16 @@ func TestSearchesFilterSortAndLimit(t *testing.T) {
 			query *search.Builder[post]
 			want  []string
 		}{
-			"WhereEq":    {carbonara.WhereEq("published", true), []string{"Carbonara at home", "Weeknight dinners"}},
-			"WhereNe":    {carbonara.WhereNe("user_id", abigail.ID), []string{"Carbonara at home"}},
-			"WhereIn":    {carbonara.WhereIn("user_id", []int64{taylor.ID, abigail.ID}), []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}},
-			"WhereNotIn": {carbonara.WhereNotIn("id", []int64{posts[1].ID}), []string{"Draft about carbonara", "Weeknight dinners"}},
-			"WhereGe":    {carbonara.WhereGe("created_at", posts[2].CreatedAt), []string{"Draft about carbonara", "Weeknight dinners"}},
-			"WhereLt":    {carbonara.WhereLt("created_at", posts[2].CreatedAt), []string{"Carbonara at home"}},
-			"When false": {carbonara.When(false, onlyAbigails), []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}},
-			"When true":  {carbonara.When(true, onlyAbigails), []string{"Draft about carbonara", "Weeknight dinners"}},
+			"WhereEq":         {carbonara.WhereEq("published", true), []string{"Carbonara at home", "Weeknight dinners"}},
+			"WhereEqIf true":  {carbonara.WhereEqIf(true, "published", false), []string{"Draft about carbonara"}},
+			"WhereEqIf false": {carbonara.WhereEqIf(false, "published", false), []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}},
+			"WhereNe":         {carbonara.WhereNe("user_id", abigail.ID), []string{"Carbonara at home"}},
+			"WhereIn":         {carbonara.WhereIn("user_id", []int64{taylor.ID, abigail.ID}), []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}},
+			"WhereNotIn":      {carbonara.WhereNotIn("id", []int64{posts[1].ID}), []string{"Draft about carbonara", "Weeknight dinners"}},
+			"WhereGe":         {carbonara.WhereGe("created_at", posts[2].CreatedAt), []string{"Draft about carbonara", "Weeknight dinners"}},
+			"WhereLt":         {carbonara.WhereLt("created_at", posts[2].CreatedAt), []string{"Carbonara at home"}},
+			"When false":      {carbonara.When(false, onlyAbigails), []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}},
+			"When true":       {carbonara.When(true, onlyAbigails), []string{"Draft about carbonara", "Weeknight dinners"}},
 		} {
 			found, err := test.query.Get(ctx)
 			if got := mustSortedTitles(t, found, err); !slices.Equal(got, test.want) {
@@ -336,11 +338,11 @@ func TestSearchesFilterSortAndLimit(t *testing.T) {
 			}
 		}
 
-		oldest, err := carbonara.Oldest("created_at").Limit(2).Get(ctx)
+		oldest, err := carbonara.Oldest().Limit(2).Get(ctx)
 		if err != nil || len(oldest) != 2 || oldest[0].Title != "Carbonara at home" || oldest[1].Title != "Weeknight dinners" {
 			t.Errorf("the two oldest are %+v (%v), want Carbonara at home, then Weeknight dinners", oldest, err)
 		}
-		latest, err := carbonara.Latest("created_at").First(ctx)
+		latest, err := carbonara.Latest().First(ctx)
 		if err != nil || latest.Title != "Draft about carbonara" {
 			t.Errorf("the latest is %q (%v), want Draft about carbonara", latest.Title, err)
 		}
@@ -641,7 +643,7 @@ func TestTiesStayInKeyOrderAfterExplicitOrders(t *testing.T) {
 			keys = append(keys, p.ID)
 		}
 
-		got, err := search.Query[post]("tied").Oldest("created_at").Keys(ctx)
+		got, err := search.Query[post]("tied").Oldest().Keys(ctx)
 		if want := []any{keys[2], keys[1], keys[0]}; err != nil || !slices.Equal(got, want) {
 			t.Errorf("the tied posts' keys are %v (%v), want the newest key first, %v", got, err, want)
 		}

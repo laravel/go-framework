@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
 	"slices"
@@ -90,6 +91,10 @@ type Generator struct {
 	Ignore []string
 	// Lookup resolves a route name to its [NamedRoute].
 	Lookup func(name string) (NamedRoute, bool)
+	// RouteParameter returns the parameter name for a model, or an empty
+	// string for other values. When nil, routes with multiple parameters
+	// require explicit names.
+	RouteParameter func(value any) string
 	// RouteKey extracts the URL value for a parameter. For a model, it returns
 	// the route key or the column named by the route parameter (such as "slug"
 	// in {post:slug}, or "" when unspecified). Non-model values are returned
@@ -135,7 +140,9 @@ func To(ctx context.Context, path string) string {
 // [Generator]. See [Generator.Route] for parameter rules and error conditions.
 // It panics if ctx does not carry an application scope:
 //
-//	link, err := urls.Route(r, "posts.show", "post", &post)
+//	link, err := urls.Route(r, "posts.show", &post)
+//
+// You may also name the parameter: urls.Route(r, "posts.show", "post", &post).
 func Route(ctx context.Context, name string, params ...any) (string, error) {
 	return generatorOf(ctx, "urls.Route").Route(name, params...)
 }
@@ -220,32 +227,45 @@ func (g *Generator) To(path string) string {
 	return normalizeRoot(g.Root) + "/" + strings.TrimLeft(path, "/")
 }
 
-// Route builds the URL for the route registered under name. Pass parameters as
-// alternating name-value pairs or as a single [Params] map:
+// Route builds the URL for the route registered under name. Pass name-value
+// pairs or a single [Params] map. For a route with one parameter, you may
+// omit its name:
 //
 //	link, err := g.Route("posts.show", "post", post.ID)
+//	link, err = g.Route("posts.show", post.ID)
 //
-// Route returns an error if no route matches name, if params are not valid
-// name-value pairs, if a required parameter is missing or empty, if an
-// optional parameter is supplied after an omitted one, if a domain parameter
+// For multiple parameters, you may pass models in any order when
+// [Generator.RouteParameter] maps each to a distinct route parameter:
+//
+//	link, err = g.Route("comments.show", &post, &comment)
+//	link, err = g.Route("comments.show", "post", &post, "comment", &comment)
+//	link, err = g.Route("comments.show", Params{"post": &post, "comment": &comment})
+//
+// Route returns an error if no route matches name, if params are invalid,
+// if a required parameter is missing or empty, if an optional parameter
+// is supplied after an omitted one, if a domain parameter
 // is not a single host label, or if g.RouteKey fails.
 func (g *Generator) Route(name string, params ...any) (string, error) {
-	values, err := paramsOf(params)
-	if err != nil {
-		return "", fmt.Errorf("urls: route %q: %w", name, err)
-	}
-
-	return g.route(name, values)
+	return g.route(name, params, nil)
 }
 
-// paramsOf reads a route's parameters: one Params, or names and values in
-// pairs.
-func paramsOf(params []any) (Params, error) {
+func (g *Generator) paramsOf(fields map[string]string, params []any) (Params, error) {
 	if len(params) == 1 {
 		if values, ok := params[0].(Params); ok {
 			return values, nil
 		}
+		if len(fields) == 1 {
+			for name := range fields {
+				return Params{name: params[0]}, nil
+			}
+		}
 	}
+	if len(fields) > 1 && len(params) > 0 && g.RouteParameter != nil {
+		if _, named := params[0].(string); !named {
+			return g.modelParams(fields, params)
+		}
+	}
+
 	if len(params)%2 != 0 {
 		return nil, errors.New("give the parameters as names and values in pairs, or as one urls.Params")
 	}
@@ -262,6 +282,22 @@ func paramsOf(params []any) (Params, error) {
 	return values, nil
 }
 
+func (g *Generator) modelParams(fields map[string]string, params []any) (Params, error) {
+	values := make(Params, len(params))
+	for _, value := range params {
+		name := g.RouteParameter(value)
+		if _, ok := fields[name]; !ok {
+			return nil, fmt.Errorf("can't match %T to a route parameter; name the parameters explicitly", value)
+		}
+		if _, exists := values[name]; exists {
+			return nil, fmt.Errorf("multiple models match the %q parameter; name the parameters explicitly", name)
+		}
+		values[name] = value
+	}
+
+	return values, nil
+}
+
 func (g *Generator) lookup(name string) (NamedRoute, bool) {
 	if g.Lookup == nil {
 		return NamedRoute{}, false
@@ -270,14 +306,25 @@ func (g *Generator) lookup(name string) (NamedRoute, bool) {
 	return g.Lookup(name)
 }
 
-// route returns the URL to the named route with its parameters.
-func (g *Generator) route(name string, params Params) (string, error) {
+// route adds the signing parameters, if any, before resolving route keys.
+func (g *Generator) route(name string, given []any, signed Params) (string, error) {
 	route, ok := g.lookup(name)
 	if !ok {
 		return "", fmt.Errorf("urls: no route is named %q", name)
 	}
 	fields := fieldsOf(route)
-	params, err := g.keys(fields, params)
+	params, err := g.paramsOf(fields, given)
+	if err != nil {
+		return "", fmt.Errorf("urls: route %q: %w", name, err)
+	}
+	if signed != nil {
+		if err := reserved(params); err != nil {
+			return "", fmt.Errorf("urls: route %q: %w", name, err)
+		}
+		maps.Copy(signed, params)
+		params = signed
+	}
+	params, err = g.keys(fields, params)
 	if err != nil {
 		return "", fmt.Errorf("urls: route %q: %w", name, err)
 	}

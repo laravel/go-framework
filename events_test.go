@@ -59,6 +59,26 @@ func (p listeningPackage) Register(app *laravel.Registrar) error {
 
 var errListener = errors.New("the warehouse is closed")
 
+func TestHasListenersChecksRegistrationsInTheCurrentApplication(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Listeners: []laravel.Listener{
+			laravel.Listen(func(context.Context, announced) error { return nil }),
+		},
+	})
+	if !event.HasListeners[orderPlaced](event.Muted(client.Context())) {
+		t.Error("a matching interface listener should count even when events are muted")
+	}
+	if event.HasListeners[OrderShipped](client.Context()) {
+		t.Error("broadcasting alone should not count as a registered listener")
+	}
+
+	other := laraveltest.New(t, laravel.Options{})
+	eventtest.New(other)
+	if event.HasListeners[orderPlaced](other.Context()) {
+		t.Error("an event fake should not count as a registered listener")
+	}
+}
+
 func TestListenersRunWhenAnApplicationWithoutADatabaseDispatches(t *testing.T) {
 	h := &heard{}
 	options := laravel.Options{

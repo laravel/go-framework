@@ -2,6 +2,7 @@ package laravel_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -281,6 +282,41 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 		t.Errorf("the listener saw other queries (-want +got):\n%s", diff)
 	}
 
+	if db.From(ctx).Pool() != db.From(db.Connection(ctx, "main")).Pool() {
+		t.Fatal(`db.Connection(ctx, "main") opened a separate pool from the default connection`)
+	}
+
+	rollback := errors.New("abort")
+	err = db.Transaction(ctx, func(txCtx context.Context) error {
+		named := db.Connection(txCtx, "main")
+		if !db.InTransaction(named) || !db.From(named).InTransaction() {
+			t.Fatal(`db.Connection(txCtx, "main") did not join the default transaction`)
+		}
+		if db.InTransaction(db.Connection(txCtx, "audit")) || db.From(db.Connection(txCtx, "audit")).InTransaction() {
+			t.Fatal(`db.Connection(txCtx, "audit") joined the default connection's transaction`)
+		}
+		if _, err := db.Exec(named, "insert into marker (name) values (?)", "rolled-back"); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("Transaction returned %v, want rollback error", err)
+	}
+	if n, err := db.Table("marker").Count(ctx); err != nil || n != 1 {
+		t.Fatalf("marker count = (%d, %v), want (1, nil)", n, err)
+	}
+
+	err = db.Transaction(db.Connection(ctx, "audit"), func(txCtx context.Context) error {
+		if !db.InTransaction(db.Connection(txCtx, "audit")) || !db.From(db.Connection(txCtx, "audit")).InTransaction() {
+			t.Fatal(`db.Connection(txCtx, "audit") did not keep the active audit transaction`)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("audit transaction failed: %v", err)
+	}
+
 	options.Config.Database.Default = "mian"
 	if _, err := laravel.New(options); err == nil || !strings.Contains(err.Error(), `DB_CONNECTION is set to "mian"`) {
 		t.Errorf("New with an unknown DB_CONNECTION returned %v, want an error that names it", err)
@@ -524,7 +560,7 @@ func TestHandlersLoadTheModelsThatMorphsLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	like := Like{}
-	model.Associate(&like, "likeable", photo)
+	model.Associate(&like, photo, "likeable")
 	if err := model.Create(client.Context(), &like); err != nil {
 		t.Fatal(err)
 	}
@@ -532,4 +568,107 @@ func TestHandlersLoadTheModelsThatMorphsLists(t *testing.T) {
 	client.Get("/api/likes").AssertOK().AssertJSON([]any{
 		map[string]any{"id": like.ID, "likeable_type": "photo", "likeable_id": photo.ID, "likeable": map[string]any{"id": photo.ID, "caption": "Sunset"}},
 	})
+}
+
+func TestConfigDatabasePasswordWiresThroughApp(t *testing.T) {
+	defaultErr := errors.New("default provider ran")
+	namedErr := errors.New("named provider ran")
+	var gotDefault, gotNamed config.PasswordRequest
+
+	client := laraveltest.New(t, laravel.Options{
+		Config:  laraveltest.Config(),
+		Drivers: []db.Driver{postgres.Driver},
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Database.URL = "postgres://app@db.internal:5433/orders"
+			cfg.Database.Password = func(_ context.Context, req config.PasswordRequest) (string, error) {
+				gotDefault = req
+				return "", defaultErr
+			}
+			cfg.Database.Connections = map[string]config.Connection{
+				"analytics": {
+					URL: "postgres://reader@analytics.internal:5434/warehouse",
+					Password: func(_ context.Context, req config.PasswordRequest) (string, error) {
+						gotNamed = req
+						return "", namedErr
+					},
+				},
+			}
+		},
+	})
+
+	_, err := db.Exec(client.Context(), "select 1")
+	if !errors.Is(err, db.ErrPassword) || !errors.Is(err, defaultErr) {
+		t.Fatalf("default Exec error = %v, want db.ErrPassword wrapping %v", err, defaultErr)
+	}
+	wantDefault := config.PasswordRequest{Host: "db.internal", Port: 5433, Username: "app"}
+	if gotDefault != wantDefault {
+		t.Errorf("default provider received %+v, want %+v", gotDefault, wantDefault)
+	}
+
+	_, err = db.Exec(db.Connection(client.Context(), "analytics"), "select 1")
+	if !errors.Is(err, db.ErrPassword) || !errors.Is(err, namedErr) {
+		t.Fatalf("named Exec error = %v, want db.ErrPassword wrapping %v", err, namedErr)
+	}
+	wantNamed := config.PasswordRequest{Host: "analytics.internal", Port: 5434, Username: "reader"}
+	if gotNamed != wantNamed {
+		t.Errorf("named provider received %+v, want %+v", gotNamed, wantNamed)
+	}
+}
+
+func TestObserveTransactionWithBackgroundWork(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "app.sqlite")
+	app, err := laravel.New(laravel.Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	ctx := app.Context(t.Context())
+	if _, err := db.Exec(ctx, "create table outcomes (order_id integer primary key, label text not null)"); err != nil {
+		t.Fatal(err)
+	}
+
+	track := func(ctx context.Context, orderID int) {
+		observer, ok := db.ObserveTransaction(ctx)
+		if !ok {
+			t.Error("ObserveTransaction = false inside transaction")
+			return
+		}
+		laravel.Background(db.Outside(ctx), func(ctx context.Context) error {
+			outcome, err := observer.Wait(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = db.Exec(ctx, "insert into outcomes (order_id, label) values (?, ?)", orderID, outcome.String())
+			return err
+		})
+	}
+
+	if err := db.Transaction(ctx, func(ctx context.Context) error {
+		track(ctx, 1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rollbackErr := errors.New("abort")
+	if err := db.Transaction(ctx, func(ctx context.Context) error {
+		track(ctx, 2)
+		return rollbackErr
+	}); !errors.Is(err, rollbackErr) {
+		t.Fatalf("Transaction returned %v, want %v", err, rollbackErr)
+	}
+
+	if err := app.WaitBackground(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	labels, err := db.Select[string](ctx, "select label from outcomes order by order_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"committed", "rolled back"}, labels); diff != "" {
+		t.Errorf("recorded outcomes (-want +got):\n%s", diff)
+	}
 }

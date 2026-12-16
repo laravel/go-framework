@@ -203,6 +203,10 @@ func (q *Queue) dispatchChain(ctx context.Context, c chain, batch BatchID, delay
 
 	p := q.payload(ctx, *first.Job)
 	p.Chain, p.Batch, p.Group = rest, batch, c.Group
+	// A batch counts every member, so dropping a duplicate would leave it waiting forever.
+	if batch != "" {
+		p.Unique = nil
+	}
 	options := q.options(first.Job.Job, first.Job.Data)
 	connection, queue := q.routeTo(c.Connection, cmp.Or(c.Queue, options.Queue))
 

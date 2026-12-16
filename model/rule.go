@@ -267,6 +267,9 @@ func (l ruleLookup[T]) whereGroup(filter func(q *Builder[T]) *Builder[T]) ruleLo
 // value exists, or doesn't, as failIfFound says. A list, an object, or an
 // upload has no value to compare with a column, so it always fails.
 func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule string, failIfFound bool) error {
+	if f.ParentFailed() {
+		return nil
+	}
 	s := l.modelSchema()
 	col := l.column
 	if col == "" {

@@ -19,8 +19,8 @@
 //	}
 //
 // For interactive commands, ask questions with [Console.Ask],
-// [Console.Confirm], [Console.Choice], and [Console.Select], and track
-// long-running work with [Console.Progress], [Console.Spinner], and
+// [Console.Confirm], [Console.Choice], [Console.Select], and [Console.Search],
+// and track long-running work with [Console.Progress], [Console.Spinner], and
 // [Console.Spin]. Return [Exit] to terminate a command with a specific status
 // code.
 package console
@@ -32,9 +32,30 @@ import (
 	"os"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"go.laravel.com/internal/terminal"
 )
+
+// Isolation configures a command's --isolated option. Laravel calls the
+// command's Isolation method after parsing flags and positional arguments.
+// The zero value lets callers opt in to a lock shared by all runs of the
+// command, regardless of their arguments.
+//
+//	func (*ImportUsers) Isolation(args []string) console.Isolation {
+//		return console.Isolation{Always: true, ID: args[0]}
+//	}
+type Isolation struct {
+	// Always takes the lock even when the caller omits --isolated.
+	Always bool
+	// ID scopes the command's lock to a particular input, such as a team ID.
+	ID string
+	// ExpiresAfter limits how long the lock can stay held. Zero means one hour.
+	ExpiresAfter time.Duration
+	// ExitCode is the status when another run holds the lock. An explicit
+	// --isolated=CODE overrides it, including when CODE is zero.
+	ExitCode uint8
+}
 
 // Verbosity controls which output levels a [Console] writes.
 type Verbosity int
