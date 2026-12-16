@@ -47,6 +47,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
+	"go.laravel.com/internal/dbpool"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/telemetry"
 )
@@ -136,7 +137,8 @@ const (
 	CheckViolation
 	// LostConnection indicates that a connection dropped while executing a
 	// query, such as after a server restart or failover to a read-only replica.
-	// Retrying on a fresh connection may succeed.
+	// Outside a transaction, Laravel retries the query once on a new
+	// connection unless the driver has already returned rows.
 	LostConnection
 )
 
@@ -657,11 +659,24 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 	return d.execHeld(ctx, release, query, args...)
 }
 
+// run retries a lost connection before the caller sees any rows or result.
+// The server may have committed a write before the connection dropped.
+func (d *DB) run[T any](ctx context.Context, execute func(context.Context) (T, error)) (T, error) {
+	result, err := execute(ctx)
+	if err != nil && d.tx == nil && ctx.Err() == nil && d.driver.Failure(err) == LostConnection {
+		return execute(dbpool.Fresh(ctx))
+	}
+
+	return result, err
+}
+
 // execOn runs a statement on pool, outside any transaction.
 func (d *DB) execOn(ctx context.Context, pool *sql.DB, query string, args ...any) (sql.Result, error) {
 	start := time.Now()
 	d.wrote(ctx)
-	result, err := pool.ExecContext(ctx, query, args...)
+	result, err := d.run(ctx, func(ctx context.Context) (sql.Result, error) {
+		return pool.ExecContext(ctx, query, args...)
+	})
 	d.recordWrite(ctx, query, err)
 
 	return result, d.finish(ctx, query, start, err)
@@ -729,7 +744,10 @@ func (d *DB) rows(ctx context.Context, kind holdKind, query string, args ...any)
 	}
 	if d.tx == nil {
 		start := time.Now()
-		sqlRows, err := d.reader(ctx, query).QueryContext(ctx, query, args...)
+		pool := d.reader(ctx, query)
+		sqlRows, err := d.run(ctx, func(ctx context.Context) (*sql.Rows, error) {
+			return pool.QueryContext(ctx, query, args...)
+		})
 		d.recordWrite(ctx, query, err)
 		if err != nil {
 			return nil, d.finish(ctx, query, start, err)

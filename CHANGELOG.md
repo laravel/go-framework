@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.4.0...0.x)
 
+### Lost database connections
+
+Laravel now retries reads and writes once on a new connection if the database connection drops. Laravel skips the retry inside transactions and once the driver starts returning rows. If the database committed a write before the connection dropped, the retry can apply it twice.
+
 ## [v0.4.0](https://github.com/laravel/go-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs

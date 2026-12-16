@@ -707,6 +707,10 @@ To classify other common database errors across PostgreSQL, MySQL, MariaDB, and 
 | `db.LostConnection` | Dropped connection, server restart, or failed-over primary that now refuses writes |
 | `db.InvalidValue` | A value that a column's type can't hold |
 
+If Laravel loses the connection while running a query, it reconnects and tries the query once more. This applies to both reads and writes. Laravel skips the retry inside transactions and once the driver starts returning rows.
+
+If the database commits a write before the connection drops, the retry can apply it twice. For example, to prevent duplicate orders, give each order a unique reference and enforce it with a unique index.
+
 <a name="transactions"></a>
 ## Transactions
 
