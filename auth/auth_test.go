@@ -1083,6 +1083,104 @@ func TestPasswordResetLinksWorkOnce(t *testing.T) {
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"new-secret"}}).AssertRedirect("/dashboard")
 }
 
+func TestPasswordResetsFollowTheConfiguration(t *testing.T) {
+	opts := options()
+	opts.Config.Auth.Passwords = config.Passwords{Expire: 15 * time.Minute, Throttle: 5 * time.Minute}
+	client := laraveltest.New(t, opts, laraveltest.RefreshDatabase)
+	fake := mailtest.New(client)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	request := func(wantLinks int) {
+		t.Helper()
+		client.Post("/forgot-password", url.Values{"email": {"taylor@laravel.com"}})
+		if links := resetLinks(fake); len(links) != wantLinks {
+			t.Fatalf("sent %d links, want %d", len(links), wantLinks)
+		}
+	}
+	resetForm := func() url.Values {
+		t.Helper()
+		links := resetLinks(fake)
+		link, err := url.Parse(links[len(links)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := strings.TrimPrefix(link.Path, "/reset-password/")
+
+		return url.Values{"email": {"taylor@laravel.com"}, "token": {token}, "password": {"new-secret"}}
+	}
+
+	request(1)
+	if html := fake.Queued[auth.ResetPasswordEmail]()[0].Email.HTML; !strings.Contains(html, "This link expires in 15 minutes.") {
+		t.Errorf("the email doesn't say that the link lasts 15 minutes:\n%s", html)
+	}
+	client.Travel(5*time.Minute - time.Second)
+	request(1)
+	client.Travel(time.Second)
+	request(2)
+
+	client.Travel(15*time.Minute + time.Second)
+	client.Post("/reset-password", resetForm()).AssertInvalidMessage("email", "This password reset token is invalid.")
+	request(3)
+	client.Travel(15*time.Minute - time.Second)
+	client.Post("/reset-password", resetForm()).AssertOK()
+}
+
+func TestPasswordResetsWithoutAThrottle(t *testing.T) {
+	for _, throttle := range []time.Duration{0, -time.Second} {
+		t.Run(throttle.String(), func(t *testing.T) {
+			opts := options()
+			opts.Config.Auth.Passwords.Throttle = throttle
+			client := laraveltest.New(t, opts, laraveltest.RefreshDatabase)
+			fake := mailtest.New(client)
+			createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+
+			for range 2 {
+				client.Post("/forgot-password", url.Values{"email": {"taylor@laravel.com"}})
+			}
+			links := resetLinks(fake)
+			if len(links) != 2 {
+				t.Fatalf("sent %d links, want 2", len(links))
+			}
+			link, err := url.Parse(links[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			form := url.Values{"email": {"taylor@laravel.com"}, "token": {strings.TrimPrefix(link.Path, "/reset-password/")}, "password": {"new-secret"}}
+			client.Post("/reset-password", form).AssertOK()
+			client.Post("/reset-password", form).AssertInvalid("email")
+		})
+	}
+}
+
+func TestInvalidPasswordResetSettingsStopTheApplication(t *testing.T) {
+	for name, tt := range map[string]struct {
+		passwords config.Passwords
+		want      string
+	}{
+		"no expiry":                   {config.Passwords{}, "Auth.Passwords.Expire is 0s, but password reset links must last at least one minute"},
+		"expiry under a minute":       {config.Passwords{Expire: 59 * time.Second}, "Auth.Passwords.Expire is 59s"},
+		"throttle longer than expiry": {config.Passwords{Expire: 15 * time.Minute, Throttle: 16 * time.Minute}, "Auth.Passwords.Throttle is 16m0s, longer than the 15m0s in Auth.Passwords.Expire"},
+		"throttle equal to expiry":    {config.Passwords{Expire: 15 * time.Minute, Throttle: 15 * time.Minute}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := options()
+			opts.Configure = func(cfg *config.Config, _ *config.Env) { cfg.Auth.Passwords = tt.passwords }
+
+			app, err := laravel.New(opts)
+			if app != nil {
+				_ = app.Close()
+			}
+
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("New returned %v, want no error", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("New returned %v, want an error that says:\n%s", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestConcurrentResetsWithOneTokenLetOneWin(t *testing.T) {
 	client, fake := newClient(t)
 	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
