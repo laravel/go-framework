@@ -18,7 +18,7 @@ import (
 //		Post("/messages", messages.Store)
 //
 // Signed-in users are keyed by user ID across all devices and IP addresses.
-// Guests are keyed by IP address as resolved by trusted proxies. Because user
+// Guests are keyed by IPv4 address or IPv6 /64 network. Because user
 // identity comes from [auth.Session] or [auth.Via], attach Throttle after
 // [auth.Via] on routes that use a request guard.
 //
@@ -41,7 +41,7 @@ type Throttle struct {
 	// usage carries over when a client's limit changes (such as a plan
 	// upgrade).
 	Bucket string
-	// By overrides the default user or IP key with a custom rate-limit key,
+	// By overrides the default user or network key with a custom rate-limit key,
 	// such as "team:42" to share one limit across an entire team.
 	By string
 	// Global shares a single counter across all clients instead of tracking
@@ -73,7 +73,7 @@ func (m Throttle) WithBucket(name string) Throttle {
 }
 
 // WithKey returns a copy of m that counts requests under the custom key by
-// instead of the signed-in user or client IP.
+// instead of the signed-in user or client network.
 func (m Throttle) WithKey(by string) Throttle {
 	m.By = by
 
@@ -149,7 +149,7 @@ func (m Throttle) key(r *web.Request, limit rate.Limit) string {
 			key.WriteString(user)
 		} else {
 			key.WriteString("|ip:")
-			key.WriteString(r.IP())
+			key.WriteString(r.IPNetwork())
 		}
 	}
 

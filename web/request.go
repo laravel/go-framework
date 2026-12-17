@@ -6,6 +6,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -297,6 +298,18 @@ func (r *Request) IsSecure() bool {
 // request comes through a trusted proxy.
 func (r *Request) IP() string {
 	return r.state.ip
+}
+
+// IPNetwork returns the client's IPv4 address or IPv6 /64 network for rate
+// limiting. Use [Request.IP] for the exact address.
+func (r *Request) IPNetwork() string {
+	ip := r.IP()
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Is4() {
+		return ip
+	}
+
+	return netip.PrefixFrom(addr, 64).Masked().String()
 }
 
 // Hostname returns the request host without its port, such as "example.com".

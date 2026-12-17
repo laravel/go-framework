@@ -161,7 +161,7 @@ func Attempt(r *web.Request, login, password string, remember bool) error {
 }
 
 // AttemptThrottled signs the user in like [Attempt], limiting attempts per
-// login and IP address. The limit ignores case, accents, and surrounding
+// login and [web.Request.IPNetwork]. The limit ignores case, accents, and surrounding
 // whitespace in login. The user provider still receives the original login.
 //
 //	err := auth.AttemptThrottled(
@@ -179,12 +179,15 @@ func Attempt(r *web.Request, login, password string, remember bool) error {
 // checking the password. A successful login clears the limit. Cache errors
 // are returned to the caller, including errors clearing the limit after login.
 func AttemptThrottled(r *web.Request, login, password string, remember bool, limit rate.Limit) error {
-	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, &loginThrottle{r.IP(), limit})
+	throttle := &loginThrottle{ip: r.IP(), network: r.IPNetwork(), limit: limit}
+
+	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, throttle)
 }
 
 type loginThrottle struct {
-	ip    string
-	limit rate.Limit
+	ip      string
+	network string
+	limit   rate.Limit
 }
 
 // Validate verifies login and password and returns the matching user without
@@ -487,7 +490,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	}
 	var key string
 	if throttle != nil {
-		key = "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + throttle.ip
+		key = "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + throttle.network
 		if _, err := rate.Attempt(ctx, key, throttle.limit); err != nil {
 			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 				hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})

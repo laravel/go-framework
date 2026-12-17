@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.4.0...0.x)
 
+### IPv6 rate limits
+
+Laravel now [limits guest requests](docs/rate-limiting.md) by IPv6 `/64` network and login attempts by login and network. IPv4 limits still apply per address. Use `r.IPNetwork()` for the same behavior in custom limits.
+
 ### Lost database connections
 
 Laravel now pings MySQL and MariaDB connections before reuse after more than one second of idle time, matching PostgreSQL. Laravel sends no pings while the pool is idle.

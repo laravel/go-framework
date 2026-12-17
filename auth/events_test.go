@@ -58,9 +58,9 @@ func TestRejectedAndThrottledLoginEvents(t *testing.T) {
 	dispatched := eventtest.New(client)
 
 	client.Post("/login", url.Values{"email": {"unknown@example.com"}, "password": {"wrong"}}).AssertInvalid("email")
-	client.WithIP("203.0.113.7").Post("/login-or-register", url.Values{"email": {user.Email}, "password": {"wrong"}}).
+	client.WithIP("2001:db8::1").Post("/login-or-register", url.Values{"email": {user.Email}, "password": {"wrong"}}).
 		AssertInvalidIn("login", "email")
-	client.Travel(15*time.Second).WithIP("203.0.113.7").Post("/login-or-register", url.Values{"email": {"TAYLOR@laravel.com"}, "password": {"secret"}}).
+	client.Travel(15*time.Second).WithIP("2001:db8::2").Post("/login-or-register", url.Values{"email": {"TAYLOR@laravel.com"}, "password": {"secret"}}).
 		AssertInvalidIn("login", "email")
 
 	want := []any{
@@ -68,7 +68,7 @@ func TestRejectedAndThrottledLoginEvents(t *testing.T) {
 		auth.LoginFailed[User]{Login: "unknown@example.com"},
 		auth.AttemptingLogin{Login: user.Email},
 		auth.LoginFailed[User]{User: &user, Login: user.Email},
-		auth.LoginThrottled{Login: "TAYLOR@laravel.com", IP: "203.0.113.7", RetryAfter: 45 * time.Second},
+		auth.LoginThrottled{Login: "TAYLOR@laravel.com", IP: "2001:db8::2", RetryAfter: 45 * time.Second},
 	}
 	if diff := cmp.Diff(want, dispatched.Dispatched[any]()); diff != "" {
 		t.Fatalf("login events (-want +got):\n%s", diff)

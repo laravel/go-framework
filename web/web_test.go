@@ -875,6 +875,11 @@ func TestForwardedHeadersCountOnlyFromTrustedProxies(t *testing.T) {
 	trusting.Proxies = proxies
 	forwarded(webtest.New(t, trusting)).AssertSee(`198.51.100.7 https://shop.example.com "203.0.113.9, 198.51.100.7, 10.0.0.2"`)
 
+	network, _ := kernel(func(r *web.Request) *web.Response { return web.Text(r.IPNetwork()) })
+	network.Proxies = proxies
+	webtest.New(t, network).WithIP("10.0.0.5").WithHeader("X-Forwarded-For", "2001:db8:1:2:abcd::9").
+		Get("/").AssertSee("2001:db8:1:2::/64")
+
 	// "*" trusts only the calling proxy, so the visitor can't pick its
 	// address by sending X-Forwarded-For itself.
 	anyProxy, _ := kernel(describe)
