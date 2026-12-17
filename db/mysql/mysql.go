@@ -204,6 +204,25 @@ func (driver) CommitRejected(err error) bool {
 	}
 }
 
+// AbortsTransaction reports whether InnoDB rolled back the whole transaction,
+// not only the statement, when the statement failed with err: on a deadlock,
+// a full lock table, or a record that MariaDB's snapshot isolation found
+// changed. A lock wait timeout rolls back only the statement, unless the server
+// runs with innodb_rollback_on_timeout, which its error doesn't say.
+func (driver) AbortsTransaction(err error) bool {
+	mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err)
+	if !ok {
+		return false
+	}
+
+	switch mysqlErr.Number {
+	case 1020, 1206, 1213:
+		return true
+	default:
+		return false
+	}
+}
+
 func (driver) Failure(err error) db.Failure {
 	// The driver returns the network's error only when it dials.
 	if _, ok := errors.AsType[*net.OpError](err); ok {

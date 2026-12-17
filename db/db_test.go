@@ -1529,6 +1529,199 @@ func TestOnlyTheOutermostTransactionRetriesADeadlock(t *testing.T) {
 	})
 }
 
+func TestATransactionThatADeadlockRolledBackDoesNotCommit(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
+			t.Skip("only MySQL and MariaDB roll back a whole transaction on a deadlock in a savepoint")
+		}
+		ctx := conn.Context(t.Context())
+		userID, err := db.Table("dbtest_users").Value[int64](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		weight := make([]db.Values, 200)
+		for i := range weight {
+			weight[i] = db.Values{"user_id": userID, "title": "Weight"}
+		}
+		vote := func(ctx context.Context, id int) error {
+			_, err := db.Exec(ctx, "update dbtest_posts set votes = votes + 1 where id = ?", id)
+			return err
+		}
+		add := func(ctx context.Context, name string) error {
+			return db.Table("dbtest_users").Insert(ctx, db.Values{"name": name, "email": strings.ToLower(name) + "@example.com"})
+		}
+		count := func(name string) int {
+			n, err := db.Table("dbtest_users").Where("name", "=", name).Count(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		// deadlock locks post 1 and then post 2 on ctx's transaction, while
+		// another transaction locks post 2 and then post 1. The other
+		// transaction writes 200 rows first, so InnoDB rolls back ctx's, the
+		// lighter one, to break the deadlock.
+		wonDeadlock := errors.New("won the deadlock")
+		deadlock := func(ctx context.Context) error {
+			lockedOne, lockedTwo, other := make(chan struct{}), make(chan error, 1), make(chan error, 1)
+			go func() {
+				other <- db.Transaction(db.Outside(ctx), func(ctx context.Context) error {
+					err := db.Table("dbtest_posts").Insert(ctx, weight...)
+					if err == nil {
+						<-lockedOne
+						err = vote(ctx, 2)
+					}
+					lockedTwo <- err
+					if err != nil {
+						return err
+					}
+					if err := vote(ctx, 1); err != nil {
+						return err
+					}
+					return wonDeadlock
+				})
+			}()
+			err := vote(ctx, 1)
+			close(lockedOne)
+			if err == nil {
+				err = <-lockedTwo
+			}
+			if err == nil {
+				err = vote(ctx, 2)
+			}
+			if otherErr := <-other; otherErr != wonDeadlock {
+				t.Errorf("the other transaction returned %v, want it to win the deadlock", otherErr)
+			}
+			return err
+		}
+
+		t.Run("in a nested transaction", func(t *testing.T) {
+			var observer *db.TransactionObserver
+			var nested, after error
+			ranAfterCommit := false
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				observer, _ = db.ObserveTransaction(ctx)
+				if err := add(ctx, "Before"); err != nil {
+					return err
+				}
+				if err := db.AfterCommit(ctx, func(context.Context) error {
+					ranAfterCommit = true
+					return nil
+				}); err != nil {
+					return err
+				}
+				// The transaction carries on after the nested one fails, as
+				// it may when only the nested one's writes roll back.
+				nested = db.Transaction(ctx, deadlock)
+				after = add(ctx, "After")
+				return nil
+			})
+			if db.FailureOf(nested) != db.Deadlock {
+				t.Fatalf("the nested transaction returned %v, want a deadlock", nested)
+			}
+			if db.FailureOf(after) != db.Deadlock {
+				t.Errorf("a write after the deadlock returned %v, want the deadlock", after)
+			}
+			if db.FailureOf(err) != db.Deadlock {
+				t.Errorf("the transaction returned %v, want the deadlock that rolled it back", err)
+			}
+			if outcome, _ := observer.Outcome(); outcome != db.TransactionRolledBack {
+				t.Errorf("the observer saw the transaction %v, want rolled back", outcome)
+			}
+			if ranAfterCommit {
+				t.Error("the work waiting for the commit ran")
+			}
+			if before, after := count("Before"), count("After"); before != 0 || after != 0 {
+				t.Errorf("%d rows from before the deadlock and %d from after it outlived the transaction, want none", before, after)
+			}
+		})
+
+		t.Run("retried by the outermost transaction", func(t *testing.T) {
+			attempts := 0
+			err := db.TransactionWithAttempts(ctx, 2, func(ctx context.Context) error {
+				attempts++
+				if err := add(ctx, "Retried"); err != nil {
+					return err
+				}
+				if attempts == 1 {
+					_ = db.Transaction(ctx, deadlock)
+				}
+				return nil
+			})
+			if err != nil || attempts != 2 {
+				t.Errorf("the transaction ran %d times and returned %v, want 2 runs and nil", attempts, err)
+			}
+			if n := count("Retried"); n != 1 {
+				t.Errorf("%d rows from the retried transaction, want 1", n)
+			}
+		})
+
+		t.Run("ignored in the outermost transaction", func(t *testing.T) {
+			var observer *db.TransactionObserver
+			var ignored error
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				observer, _ = db.ObserveTransaction(ctx)
+				if err := add(ctx, "Ignored"); err != nil {
+					return err
+				}
+				ignored = deadlock(ctx)
+				return nil
+			})
+			if db.FailureOf(ignored) != db.Deadlock {
+				t.Fatalf("the update returned %v, want a deadlock", ignored)
+			}
+			if db.FailureOf(err) != db.Deadlock {
+				t.Errorf("the transaction returned %v, want the deadlock that rolled it back", err)
+			}
+			if outcome, _ := observer.Outcome(); outcome != db.TransactionRolledBack {
+				t.Errorf("the observer saw the transaction %v, want rolled back", outcome)
+			}
+		})
+	})
+}
+
+func TestANestedTransactionThatCantRollBackEndsTheTransaction(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	for _, statement := range []string{
+		"create table codes (code text primary key)",
+		"insert into codes values ('taken')",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var observer *db.TransactionObserver
+	var after error
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		observer, _ = db.ObserveTransaction(ctx)
+		if _, err := db.Exec(ctx, "insert into codes values ('before')"); err != nil {
+			return err
+		}
+		// SQLite's insert or rollback rolls back the whole transaction, so
+		// the nested transaction's savepoint is gone.
+		_ = db.Transaction(ctx, func(ctx context.Context) error {
+			_, err := db.Exec(ctx, "insert or rollback into codes values ('taken')")
+			return err
+		})
+		_, after = db.Exec(ctx, "insert into codes values ('after')")
+		return nil
+	})
+	if after == nil {
+		t.Error("a write after the nested transaction failed to roll back ran, want it to fail")
+	}
+	if err == nil {
+		t.Error("the transaction committed after its nested transaction failed to roll back")
+	}
+	if outcome, _ := observer.Outcome(); outcome != db.TransactionRolledBack {
+		t.Errorf("the observer saw the transaction %v, want rolled back", outcome)
+	}
+	if codes, err := db.Select[string](ctx, "select code from codes order by code"); err != nil || !slices.Equal(codes, []string{"taken"}) {
+		t.Errorf("codes = %q (%v), want only taken", codes, err)
+	}
+}
+
 func TestSkipLockedClaimsRowsThatNoOtherTransactionLocked(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		if conn.Dialect() == db.SQLite {

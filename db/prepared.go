@@ -144,6 +144,7 @@ func (s prepared) ExecContext(ctx context.Context, args []driver.NamedValue) (dr
 		return s.stmt.ExecContext(ctx, params...)
 	})
 	s.db.recordWrite(ctx, s.sql, err)
+	s.db.recordAbort(s.sql, err)
 	release()
 
 	return result, s.db.finish(ctx, s.sql, start, err)
@@ -161,6 +162,7 @@ func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 		return s.stmt.QueryContext(ctx, params...)
 	})
 	if err != nil {
+		s.db.recordAbort(s.sql, err)
 		release()
 		return nil, s.db.finish(ctx, s.sql, start, err)
 	}

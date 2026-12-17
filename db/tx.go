@@ -31,7 +31,11 @@ import (
 // Transaction commits when fn returns nil, and rolls back when fn returns an
 // error or panics (re-panicking after rollback). Inside an existing
 // transaction, Transaction creates a savepoint so a failure in fn rolls back
-// only its own writes and lets the outer transaction continue.
+// only its own writes and lets the outer transaction continue. MySQL and
+// MariaDB roll back the whole transaction on a deadlock, even in a savepoint,
+// so after one, every later query in the transaction fails, and the outermost
+// transaction rolls back and returns the deadlock even when its fn returns
+// nil.
 //
 // Work that outlives fn, such as a goroutine started inside fn, must not use
 // the transaction context after Transaction returns because queries on an ended
@@ -240,6 +244,11 @@ type transaction struct {
 	// ended is set once the transaction or savepoint commits or rolls
 	// back.
 	ended *atomic.Bool
+	// aborted is set once the database rolls back the whole transaction
+	// while the transaction goes on, such as MySQL after a deadlock in a
+	// savepoint. A transaction shares it with its savepoints, and every
+	// later query on them fails with it.
+	aborted *atomic.Pointer[abortedError]
 	// outside is the connection the outermost transaction began on, which
 	// Outside returns to. Nil for a transaction from AsCommitted, which
 	// code under test stays in.
@@ -256,6 +265,11 @@ func (d *DB) child(t transaction) *DB {
 	t.ended = new(atomic.Bool)
 	t.guarding = new(bool)
 	t.statements = new(statements)
+	t.aborted = new(atomic.Pointer[abortedError])
+	if d.tx != nil {
+		// A savepoint is rolled back with the transaction it's in.
+		t.aborted = d.tx.aborted
+	}
 	t.outside = d
 	if d.tx != nil && d.tx.outside != nil {
 		t.outside = d.tx.outside
@@ -274,8 +288,14 @@ func (d *DB) usable() error {
 	if d.err != nil {
 		return d.err
 	}
-	if d.tx != nil && d.tx.ended.Load() {
+	if d.tx == nil {
+		return nil
+	}
+	if d.tx.ended.Load() {
 		return ErrTransactionEnded
+	}
+	if aborted := d.tx.aborted.Load(); aborted != nil {
+		return aborted
 	}
 
 	return nil
@@ -285,14 +305,21 @@ func (d *DB) usable() error {
 // savepoint. When the outermost transaction commits, Commit notifies any
 // [TransactionObserver] values watching it and then runs callbacks registered
 // with [AfterCommit] in registration order, returning the first failure wrapped
-// in an [*AfterCommitError]. Calling Commit on a connection pool or an
-// already-ended transaction returns an error. Once Commit finishes, any further
-// queries on d fail with [ErrTransactionEnded].
+// in an [*AfterCommitError]. If the database has already rolled back the whole
+// transaction, such as MySQL after a deadlock, Commit rolls it back instead and
+// returns an error wrapping the failure that rolled it back. Calling Commit on
+// a connection pool or an already-ended transaction returns an error. Once
+// Commit finishes, any further queries on d fail with [ErrTransactionEnded].
 func (d *DB) Commit(ctx context.Context) error {
 	if d.tx == nil {
 		return errors.New("db: Commit needs a transaction, but this DB is a connection pool")
 	}
 	if err := d.usable(); err != nil {
+		if _, aborted := errors.AsType[*abortedError](err); aborted {
+			// There's nothing left to commit, so the transaction ends as
+			// rolled back.
+			_ = d.Rollback(ctx)
+		}
 		return err
 	}
 
@@ -353,12 +380,26 @@ func (d *DB) Rollback(ctx context.Context) error {
 		// The outer transaction can still commit after the child context is canceled.
 		rollbackCtx := context.WithoutCancel(ctx)
 		release, err := d.hold(rollbackCtx, statementHold)
+		if _, aborted := errors.AsType[*abortedError](err); aborted {
+			// The database has rolled back the savepoint with the whole
+			// transaction.
+			d.end()
+			d.tx.frame.finish(TransactionRolledBack)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		_, err = d.execHeld(rollbackCtx, func() {}, "rollback to savepoint "+d.savepoint())
 		if err == nil {
 			_, err = d.execHeld(rollbackCtx, func() {}, "release savepoint "+d.savepoint())
+		} else {
+			// The savepoint's writes didn't roll back, or the database has
+			// rolled back the whole transaction, as MySQL does on a lock
+			// wait timeout with innodb_rollback_on_timeout and SQLite does
+			// for insert or rollback. Either way, going on would commit
+			// those writes or run outside the transaction.
+			d.tx.abort(err)
 		}
 		release()
 		d.end()
@@ -398,6 +439,42 @@ func (d *DB) commitRejected(err error) bool {
 
 	return false
 }
+
+type abortClassifier interface {
+	AbortsTransaction(err error) bool
+}
+
+// recordAbort records that the database rolled back d's whole transaction
+// when err, from a statement on it, is a failure that does, such as MySQL's
+// deadlock in a savepoint. A statement records it before it lets go of the
+// transaction's level, so the next statement can't run outside the
+// transaction.
+func (d *DB) recordAbort(query string, err error) {
+	if err == nil || d.tx == nil {
+		return
+	}
+	if classifier, ok := d.driver.(abortClassifier); ok && classifier.AbortsTransaction(err) {
+		d.tx.abort(d.wrap(query, err))
+	}
+}
+
+// abort records that the database rolled back the whole transaction after
+// err, unless an earlier failure has.
+func (t *transaction) abort(err error) {
+	t.aborted.CompareAndSwap(nil, &abortedError{err: err})
+}
+
+// An abortedError is what queries and the commit fail with once the database
+// has rolled back the whole transaction. It wraps the failure that rolled the
+// transaction back, so [FailureOf] classifies it as that failure, and
+// [TransactionWithAttempts] retries the whole transaction after a deadlock.
+type abortedError struct{ err error }
+
+func (e *abortedError) Error() string {
+	return "db: the database rolled back the whole transaction, so it can't run more queries or commit: " + e.err.Error()
+}
+
+func (e *abortedError) Unwrap() error { return e.err }
 
 // end ends the transaction or savepoint, and lets a savepoint's parent run
 // its other work again.
