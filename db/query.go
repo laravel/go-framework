@@ -265,6 +265,11 @@ func (q *Query) Distinct() *Query {
 	return c
 }
 
+// IsDistinct reports whether [Query.Distinct] was applied to the query.
+func (q *Query) IsDistinct() bool {
+	return q.distinct
+}
+
 // SelectSub appends a scalar subquery to the select list under alias:
 //
 //	posts := db.Table("posts").SelectRaw("count(*)").WhereColumn("posts.user_id", "=", "users.id")

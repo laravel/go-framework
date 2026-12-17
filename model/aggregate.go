@@ -13,7 +13,7 @@ import (
 // the field tagged for it, of the rows that query keeps when it isn't nil.
 type aggregateLoad struct {
 	relation, fn, column string
-	query                countConstraint
+	query                constraint
 }
 
 // WithCount populates each model's count field (tagged model:"count" and named
@@ -49,7 +49,7 @@ func (b *Builder[T]) WithCountWhere[R any](relation string, query func(*Builder[
 	b.schema.aggregated(relation, "count", "")
 	checkRelated[R](b.schema, relation, "WithCountWhere")
 
-	return b.withAggregate(relation, "count", "", constrainCount(query))
+	return b.withAggregate(relation, "count", "", constrain(query))
 }
 
 // WithSum computes the sum of column across each model's related rows without
@@ -156,7 +156,7 @@ func values[T any](m *T) []reflect.Value {
 	return []reflect.Value{reflect.ValueOf(m).Elem()}
 }
 
-func (b *Builder[T]) withAggregate(relation, fn, column string, query countConstraint) *Builder[T] {
+func (b *Builder[T]) withAggregate(relation, fn, column string, query constraint) *Builder[T] {
 	r, _ := b.schema.aggregated(relation, fn, column)
 	if column != "" {
 		schemaFor(r.related).column(column)
@@ -468,13 +468,15 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 					q = q.GroupBy(parentLocal)
 				}
 			} else {
-				expr := "count(*)"
-				if !counts {
-					expr = a.fn + "(" + related.column(a.column) + ")"
-				}
 				q = r.rows(s, related, keys).WhereIn(k.remote, keys)
 				if a.query != nil {
-					q, expr = a.query(q)
+					q, _ = a.query(q)
+				}
+				var expr string
+				if counts {
+					expr = related.countExpression(q)
+				} else {
+					expr = a.fn + "(" + related.column(a.column) + ")"
 				}
 				q = q.Select(k.remote+" as laravel_parent", expr+" as laravel_value").
 					GroupBy(k.remote).

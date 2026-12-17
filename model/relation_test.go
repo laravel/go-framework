@@ -47,6 +47,9 @@ type User struct {
 	LatestUnpopular      *Article  `json:"latest_unpopular,omitzero" model:"has_one,of_many=latest,scope=Unpopular"`
 	LastEdited           *Article  `json:"last_edited,omitzero" model:"has_one,of_many=max:editor_id"`
 
+	CommentedArticles      []Article `json:"commented_articles,omitzero" model:"has_many,scope=Commented"`
+	CommentedArticlesCount int       `json:"commented_articles_count,omitzero" model:"count"`
+
 	ArticleComments        []Comment `json:"article_comments,omitzero" model:"has_many_through,through=articles.comments"`
 	ArticleCommentsCount   int       `json:"article_comments_count" model:"count"`
 	PopularArticleComments []Comment `json:"popular_article_comments,omitzero" model:"has_many_through,through=popular_articles.comments"`
@@ -98,6 +101,10 @@ func (Article) TableName() string { return "modeltest_articles" }
 
 func (Article) Popular(q *model.Builder[Article]) *model.Builder[Article] {
 	return q.Where("votes", ">", 20)
+}
+
+func (Article) Commented(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Join("modeltest_comments", "modeltest_comments.article_id", "=", "id").Distinct()
 }
 
 func (Article) Unpopular(q *model.Builder[Article]) *model.Builder[Article] {
@@ -508,19 +515,26 @@ func TestRelationCountsRespectDistinct(t *testing.T) {
 		related(t, conn)
 
 		// Three comments match Taylor's first article and none match the second.
-		commented := func(q *model.Builder[Article]) *model.Builder[Article] {
-			return q.Join("modeltest_comments", "modeltest_comments.article_id", "=", "id").Distinct()
-		}
-		users, err := model.Query[User]().WithCountWhere("articles", commented).Get(ctx)
+		commented := Article{}.Commented
+		users, err := model.Query[User]().
+			WithCountWhere("articles", commented).
+			WithCount("commented_articles").
+			OrderByCountDesc("commented_articles").OrderBy("name").
+			Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		counts := map[string]int{}
-		for _, user := range users {
-			counts[user.Name] = user.ArticlesCount
+		type result struct {
+			Name            string
+			Callback, Scope int
 		}
-		if diff := cmp.Diff(map[string]int{"Taylor": 1, "Abigail": 1, "Nuno": 0}, counts); diff != "" {
-			t.Errorf("article counts differ (-want +got):\n%s", diff)
+		var got []result
+		for _, user := range users {
+			got = append(got, result{user.Name, user.ArticlesCount, user.CommentedArticlesCount})
+		}
+		want := []result{{"Abigail", 1, 1}, {"Taylor", 1, 1}, {"Nuno", 0, 0}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("users by commented article count differ (-want +got):\n%s", diff)
 		}
 
 		for op, want := range map[string][]string{
@@ -533,6 +547,13 @@ func TestRelationCountsRespectDistinct(t *testing.T) {
 			}
 			if diff := cmp.Diff(want, names(found, userName)); diff != "" {
 				t.Errorf("HasCountWhere %s 1 differs (-want +got):\n%s", op, diff)
+			}
+			scoped, err := model.Query[User]().HasCount("commented_articles", op, 1).Get(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, names(scoped, userName)); diff != "" {
+				t.Errorf("HasCount %s 1 differs (-want +got):\n%s", op, diff)
 			}
 		}
 	})

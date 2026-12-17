@@ -10,6 +10,10 @@ Laravel now retries reads and writes once on a new connection if the database co
 
 Laravel also recognizes failover messages from PlanetScale and Vitess when the server returns a generic error code. MySQL errors about `--secure-file-priv` no longer trigger a retry.
 
+### Relationship counts
+
+When a relationship scope or callback uses `Distinct()`, Laravel now counts each related model once, even if a join matches it multiple times. This also applies when filtering or sorting by the count. [#738](https://github.com/laravel/go-framework/pull/738)
+
 ## [v0.4.0](https://github.com/laravel/go-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs
