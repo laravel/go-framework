@@ -502,6 +502,42 @@ func TestWithCountCountsRelatedModels(t *testing.T) {
 	})
 }
 
+func TestRelationCountsRespectDistinct(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		related(t, conn)
+
+		// Three comments match Taylor's first article and none match the second.
+		commented := func(q *model.Builder[Article]) *model.Builder[Article] {
+			return q.Join("modeltest_comments", "modeltest_comments.article_id", "=", "id").Distinct()
+		}
+		users, err := model.Query[User]().WithCountWhere("articles", commented).Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := map[string]int{}
+		for _, user := range users {
+			counts[user.Name] = user.ArticlesCount
+		}
+		if diff := cmp.Diff(map[string]int{"Taylor": 1, "Abigail": 1, "Nuno": 0}, counts); diff != "" {
+			t.Errorf("article counts differ (-want +got):\n%s", diff)
+		}
+
+		for op, want := range map[string][]string{
+			"=":  {"Abigail", "Taylor"},
+			"<>": {"Nuno"},
+		} {
+			found, err := model.Query[User]().HasCountWhere("articles", op, 1, commented).Get(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, names(found, userName)); diff != "" {
+				t.Errorf("HasCountWhere %s 1 differs (-want +got):\n%s", op, diff)
+			}
+		}
+	})
+}
+
 func TestHasFiltersByRelatedModels(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

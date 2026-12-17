@@ -40,6 +40,8 @@ type Builder[T any] struct {
 	// by, having, union, or row locks) that prevent folding aggregate subqueries
 	// into its SELECT list.
 	nonInline bool
+	// distinct tells relationship counts to count model keys instead of joined rows.
+	distinct bool
 	// locked reports whether the query locks rows, so its reads and eager loads
 	// run on the write connection.
 	locked bool
@@ -369,7 +371,10 @@ func (b *Builder[T]) LeftJoin(table, first, operator, second string) *Builder[T]
 // Distinct returns each matching model at most once, which is useful when a
 // join matches the same model row multiple times.
 func (b *Builder[T]) Distinct() *Builder[T] {
-	return b.withNonInline(b.query.Distinct())
+	c := b.withNonInline(b.query.Distinct())
+	c.distinct = true
+
+	return c
 }
 
 // GroupBy groups rows by columns, typically paired with [Builder.Having] or

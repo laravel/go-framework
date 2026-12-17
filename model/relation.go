@@ -940,7 +940,22 @@ func (b *Builder[T]) HasCountWhere[R any](relation, operator string, count int, 
 	path, _ := b.schema.path(relation)
 	checkRelated[R](b.schema, relation, "HasCountWhere")
 
-	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, constrain(query)))
+	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, constrainCount(query)))
+}
+
+// A countConstraint applies the related model's scope and returns the
+// aggregate to use in both SELECT and HAVING.
+type countConstraint func(*db.Query) (*db.Query, string)
+
+func constrainCount[R any](scope func(*Builder[R]) *Builder[R]) countConstraint {
+	return func(q *db.Query) (*db.Query, string) {
+		b := query[R]().with(q).Scope(scope)
+		if b.distinct {
+			return b.query, "count(distinct " + b.schema.column(b.schema.key.Column) + ")"
+		}
+
+		return b.query, "count(*)"
+	}
 }
 
 // counts are the operators that compare a number of related models, with
@@ -960,7 +975,7 @@ func checkCount(operator string) string {
 // count by operator. query adds its clauses to the last relationship's
 // rows, the ones it counts, and the relationships before them need one
 // related row whose count compares.
-func (s *schema) hasCount(q *db.Query, path []string, operator string, count int, query constraint) *db.Query {
+func (s *schema) hasCount(q *db.Query, path []string, operator string, count int, query countConstraint) *db.Query {
 	r := s.relation(path[0])
 	if r.kind == morphTo {
 		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no count: filter with Has instead", s.name, r.name))
@@ -974,8 +989,9 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 
 	k := r.keys(s, related)
 	sub := r.rows(s, related, nil)
+	expr := "count(*)"
 	if query != nil {
-		sub, _ = query(sub)
+		sub, expr = query(sub)
 	}
 	local := s.table + "." + k.local
 	keyed := sub.Reselect(k.remote + " as laravel_key").Reorder()
@@ -993,9 +1009,9 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	// when zero compares, the condition keeps the models outside the groups
 	// whose count doesn't.
 	if !compareCount(0, operator, count) {
-		return q.WhereIn(local, sub.Reselect(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count).Reorder())
+		return q.WhereIn(local, sub.Reselect(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).Having(expr, operator, count).Reorder())
 	}
-	failing := keyed.WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+counts[operator]+" ?", count)
+	failing := keyed.WhereNotNull(k.remote).GroupBy(k.remote).Having(expr, counts[operator], count)
 
 	return q.WhereNotExists(existsSubquery(local, failing))
 }
