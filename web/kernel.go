@@ -159,7 +159,8 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	defer func() {
 		// Finish any callbacks registered during a streamed response before
 		// canceling the request context. For non-streamed responses this is
-		// already closed and returns immediately.
+		// already closed, or left to a handler still running past its
+		// timeout, and returns immediately.
 		r.state.finisher.Close(r.Context())
 
 		// Cleanup happens after the visitor has the response, so it stays

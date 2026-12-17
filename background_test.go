@@ -316,6 +316,72 @@ func TestServeWaitsForBackgroundWorkAndRunsShutdownTicks(t *testing.T) {
 	}
 }
 
+func TestServeDoesNotWaitForAHandlerPastItsTimeoutAndRunsShutdownTicks(t *testing.T) {
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	finished := make(chan error, 1)
+	ticked := make(chan struct{}, 1)
+
+	app, _ := backgroundApp(t, func(route *routing.Router, _ *config.Config) {
+		route.Get("/import", func(r *web.Request) *web.Response {
+			OnFinish(r, func(ctx context.Context) error {
+				finished <- ctx.Err()
+
+				return nil
+			})
+			<-release
+
+			return web.NoContent()
+		}).Timeout(10 * time.Millisecond)
+	}, func(options *Options) {
+		options.Ticks = []Tick{{Name: "flush-metrics", Every: time.Hour, RunOnShutdown: true, Run: func(ctx context.Context) error {
+			ticked <- struct{}{}
+
+			return nil
+		}}}
+	})
+
+	url, stop, done, output := running(t, app)
+	res, err := http.Get(url + "/api/import")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("got status %d, want 503", res.StatusCode)
+	}
+
+	// Shutdown waits for neither the handler nor its finish callbacks.
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	if got, want := <-output, "Stopping. Waiting up to 2s for the work in progress.\n"; got != want {
+		t.Errorf("serve wrote %q, want %q", got, want)
+	}
+	select {
+	case <-ticked:
+	default:
+		t.Error("serve didn't run the shutdown tick")
+	}
+	select {
+	case err := <-finished:
+		t.Errorf("the finish callbacks ran (with %v) while the handler was still running", err)
+	default:
+	}
+
+	unblock()
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Errorf("the finish callback's context ended with %v, want it live", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the finish callbacks didn't run once the handler returned")
+	}
+}
+
 func TestTicksRunAtTheirInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex

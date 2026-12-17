@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/internal/symbol"
@@ -106,8 +107,15 @@ func (h Handler) Respond(r *Request) (res *Response) {
 }
 
 type withinFrame struct {
-	req   Request
-	state state
+	req     Request
+	state   state
+	cleanup cleanup
+	// done is set by whichever comes first: the handler ending, or Within
+	// answering without it.
+	done atomic.Bool
+	// finish starts the request's finish callbacks once a handler that
+	// Within answered without ends.
+	finish func()
 }
 
 var (
@@ -117,8 +125,21 @@ var (
 	withinTimerPool = sync.Pool{}
 )
 
-func runWithin(h Handler, run *Request, answered chan *Response) {
-	answered <- h.Respond(run)
+func runWithin(h Handler, frame *withinFrame, answered chan *Response) {
+	var res *Response
+	// A handler may also end without an answer, as t.FailNow does in a test
+	// by calling runtime.Goexit.
+	defer func() {
+		if !frame.done.CompareAndSwap(false, true) {
+			// Within answered with a 503 and left the finish callbacks to run
+			// now, rather than alongside the handler.
+			frame.finish()
+		} else if res != nil {
+			answered <- res
+		}
+	}()
+
+	res = h.Respond(&frame.req)
 }
 
 // Within returns a [Handler] that cancels the request context with cause and
@@ -128,6 +149,14 @@ func runWithin(h Handler, run *Request, answered chan *Response) {
 // Within executes h against an isolated copy of the request state and commits
 // that state back only if h finishes in time. A handler that outlives the
 // deadline cannot mutate the session, input, or cookies of the 503 response.
+//
+// The request's finish callbacks, and then the [Request.AfterResponse]
+// callbacks that h registered, run once such a handler returns, never alongside
+// it. They start then as background work (see [Request.Background]), with a
+// context that keeps the request's values but not its cancellation. Nothing
+// waits for the handler itself, not even the server's shutdown, so a handler
+// that never returns never runs them, and one cut off at the shutdown deadline
+// may lose them when the process exits.
 func (h Handler) Within(timeout time.Duration, cause error) Handler {
 	return func(r *Request) *Response {
 		// The context stays live after an answer in time, since a streamed
@@ -149,11 +178,20 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 
 		frame := &withinFrame{state: *r.state}
 		frame.req = Request{Request: r.Request.WithContext(ctx), state: &frame.state}
+		frame.state.cleanup = &frame.cleanup
 
 		answered := withinAnswerPool.Get().(chan *Response)
-		go runWithin(h, &frame.req, answered)
+		go runWithin(h, frame, answered)
 
 		unavailable := func(cause error) *Response {
+			// The handler keeps running and may still register finish
+			// callbacks or change what they flush, so they wait for it to
+			// return, unless it just has.
+			r.state.finisher.Hold()
+			frame.finish = r.state.kernel.finishAbandoned(r, &frame.cleanup)
+			if !frame.done.CompareAndSwap(false, true) {
+				r.state.finisher.Release(parent, func() { frame.cleanup.moveInto(r.state.cleanup) })
+			}
 			cancel(cause)
 			return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
 		}
@@ -191,6 +229,7 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 			}
 		}
 		r.state.pipeline = frame.state.pipeline
+		frame.cleanup.moveInto(r.state.cleanup)
 
 		return res
 	}

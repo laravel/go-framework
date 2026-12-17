@@ -1,6 +1,7 @@
 package laravel_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +24,8 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/log"
@@ -28,6 +33,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
 	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 type finishTeamKey struct{}
@@ -295,6 +301,528 @@ func TestOnFinishSurvivesRouteTimeoutCancelAndRunsOutsideTransactions(t *testing
 	}
 	if count != 2 {
 		t.Errorf("count after rolled-back AfterCommit + OnFinishFor = %d, want 2", count)
+	}
+}
+
+func TestOnFinishWaitsForAHandlerStillRunningPastItsTimeout(t *testing.T) {
+	type flush struct {
+		rows []string
+		err  error
+	}
+	resume := make(chan struct{})
+	flushed := make(chan flush, 2)
+	refused := make(chan any, 1)
+
+	app, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/import", func(r *web.Request) *web.Response {
+				defer func() {
+					if v := recover(); v != nil {
+						refused <- v
+					}
+				}()
+
+				// A bulk import buffers its rows and flushes them once.
+				var rows []string
+				buffer := func(row string) {
+					rows = append(rows, row)
+					laravel.OnFinishFor(r, "rows", func(ctx context.Context) error {
+						flushed <- flush{slices.Clone(rows), ctx.Err()}
+
+						return nil
+					})
+				}
+
+				buffer("before the timeout")
+				<-r.Done()
+				<-resume
+				buffer("after the timeout")
+
+				return web.NoContent()
+			}).Timeout(10 * time.Millisecond)
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	// The kernel answers without waiting for the handler.
+	res := httptest.NewRecorder()
+	app.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/import", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("got status %d, want 503", res.Code)
+	}
+	select {
+	case got := <-flushed:
+		t.Errorf("flushed %q while the handler was still running", got.rows)
+	default:
+	}
+
+	close(resume)
+	select {
+	case got := <-flushed:
+		if want := []string{"before the timeout", "after the timeout"}; !slices.Equal(got.rows, want) {
+			t.Errorf("flushed %q once the handler returned, want %q", got.rows, want)
+		}
+		if got.err != nil {
+			t.Errorf("the flush's context ended with %v, want it live", got.err)
+		}
+	case v := <-refused:
+		t.Fatalf("the handler couldn't buffer a row after its timeout: %v", v)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the rows weren't flushed once the handler returned")
+	}
+}
+
+func TestAFinishCallbackOfAHandlerPastItsTimeoutWritesToTheDatabase(t *testing.T) {
+	urls := map[string]string{
+		"sqlite":   "sqlite:" + filepath.Join(t.TempDir(), "imports.sqlite"),
+		"postgres": os.Getenv("LARAVEL_TEST_POSTGRES_URL"),
+		"mysql":    os.Getenv("LARAVEL_TEST_MYSQL_URL"),
+	}
+	for name, url := range urls {
+		t.Run(name, func(t *testing.T) {
+			if url == "" {
+				t.Skip("no database URL is set")
+			}
+
+			release := make(chan struct{})
+			inserted := make(chan error, 1)
+			cfg := laraveltest.Config()
+			cfg.Database.URL = url
+			client := laraveltest.New(t, laravel.Options{
+				Config:  cfg,
+				Drivers: []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver},
+				Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+					route.Get("/import", func(r *web.Request) *web.Response {
+						// The handler registers the callback once the
+						// visitor has the 503.
+						<-release
+						laravel.OnFinish(r, func(ctx context.Context) error {
+							_, err := db.Exec(ctx, "insert into late_imports (body) values (?)", "after the timeout")
+							inserted <- err
+
+							return err
+						})
+
+						return web.NoContent()
+					}).Timeout(10 * time.Millisecond)
+				}},
+			})
+			ctx := client.Context()
+			for _, statement := range []string{"drop table if exists late_imports", "create table late_imports (body varchar(32) not null)"} {
+				if _, err := db.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { _, _ = db.Exec(context.WithoutCancel(ctx), "drop table late_imports") })
+
+			client.Get("/api/import").AssertStatus(http.StatusServiceUnavailable)
+			close(release)
+			select {
+			case err := <-inserted:
+				if err != nil {
+					t.Fatalf("the finish callback's insert failed: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the finish callback didn't run once the handler returned")
+			}
+			client.AssertDatabaseHas("late_imports", db.Values{"body": "after the timeout"})
+		})
+	}
+}
+
+func TestALateFinishCallbackTakesTurnsWithTheTestInItsTransaction(t *testing.T) {
+	release := make(chan struct{})
+	opened := make(chan struct{})
+	finished := make(chan error, 1)
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite:" + filepath.Join(t.TempDir(), "turns.sqlite")
+	client := laraveltest.New(t, laravel.Options{
+		Config:  cfg,
+		Drivers: []db.Driver{sqlite.Driver},
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/import", func(r *web.Request) *web.Response {
+				laravel.OnFinish(r, func(ctx context.Context) error {
+					err := db.Transaction(ctx, func(ctx context.Context) error {
+						close(opened)
+						// Stay open long enough for the test's query to
+						// arrive meanwhile.
+						time.Sleep(50 * time.Millisecond)
+						_, err := db.Exec(ctx, "select 1")
+
+						return err
+					})
+					finished <- err
+
+					return err
+				})
+				<-release
+
+				return web.NoContent()
+			}).Timeout(10 * time.Millisecond)
+		}},
+	}, laraveltest.RefreshDatabase)
+
+	client.Get("/api/import").AssertStatus(http.StatusServiceUnavailable)
+	close(release)
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the finish callback didn't run once the handler returned")
+	}
+	if _, err := db.Exec(client.Context(), "select 1"); err != nil {
+		t.Errorf("the test's query failed while the callback's transaction was open: %v", err)
+	}
+	if err := <-finished; err != nil {
+		t.Errorf("the finish callback failed: %v", err)
+	}
+}
+
+func TestATestRequestDoesNotWaitForAHandlerPastItsTimeout(t *testing.T) {
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	cfg := laraveltest.Config()
+	cfg.Server.ShutdownTimeout = 2 * time.Second
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg,
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/report", func(r *web.Request) *web.Response {
+				laravel.OnFinish(r, func(context.Context) error {
+					close(finished)
+
+					return nil
+				})
+				<-release
+
+				return web.NoContent()
+			}).Timeout(10 * time.Millisecond)
+		}},
+	})
+
+	// The test releases the handler only once it has the response.
+	client.Get("/api/report").AssertStatus(http.StatusServiceUnavailable)
+	close(release)
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the finish callbacks didn't run once the handler returned")
+	}
+}
+
+// outlive serves a request whose handler calls start and is still running at
+// its timeout. The function it returns lets the handler return, runs the
+// background work that kernel then starts, and returns what it panicked with.
+func outlive(t *testing.T, kernel *web.Kernel, start func(r *web.Request)) (end func() any) {
+	t.Helper()
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	works := make(chan func() any, 1)
+	kernel.Handler = web.Handler(func(r *web.Request) *web.Response {
+		start(r)
+		<-release
+
+		return web.NoContent()
+	}).Within(10*time.Millisecond, errors.New("too slow"))
+	kernel.Background = func(ctx context.Context, work func(ctx context.Context)) {
+		works <- func() (panicked any) {
+			defer func() { panicked = recover() }()
+			work(ctx)
+
+			return nil
+		}
+	}
+
+	res := httptest.NewRecorder()
+	kernel.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("got status %d, want 503", res.Code)
+	}
+
+	return func() any {
+		t.Helper()
+		unblock()
+		select {
+		case work := <-works:
+			return work()
+		case <-time.After(5 * time.Second):
+			t.Fatal("the kernel started no work once the handler returned")
+
+			return nil
+		}
+	}
+}
+
+func TestAKernelStartsTheFinishCallbacksOfAHandlerPastItsTimeoutWithALiveContext(t *testing.T) {
+	var ran []error
+	end := outlive(t, &web.Kernel{}, func(r *web.Request) {
+		laravel.OnFinish(r, func(ctx context.Context) error {
+			ran = append(ran, ctx.Err())
+
+			return nil
+		})
+	})
+	if end(); !slices.Equal(ran, []error{nil}) {
+		t.Errorf("the finish callback ran with the context errors %v, want it to run once with none", ran)
+	}
+}
+
+func TestOnlyTheCleanupOfAHandlerPastItsTimeoutWaitsForIt(t *testing.T) {
+	var events []string
+	kernel := &web.Kernel{Errors: web.Errors{Render: func(r *web.Request, err error) *web.Response {
+		// As web.DiskFile does with the file it sends.
+		r.AfterResponse(func() { events = append(events, "close the error page") })
+
+		return web.HTML("<h1>Back soon</h1>").WithStatus(web.StatusOf(err))
+	}}}
+	end := outlive(t, kernel, func(r *web.Request) {
+		r.AfterResponse(func() { events = append(events, "remove the upload") })
+		laravel.OnFinish(r, func(context.Context) error {
+			events = append(events, "store the upload")
+
+			return nil
+		})
+	})
+	if want := []string{"close the error page"}; !slices.Equal(events, want) {
+		t.Errorf("ran %q while the handler was still running, want %q", events, want)
+	}
+	end()
+	if want := []string{"close the error page", "store the upload", "remove the upload"}; !slices.Equal(events, want) {
+		t.Errorf("ran %q once the handler returned, want %q", events, want)
+	}
+}
+
+func TestAPanicInAnErrorReportDoesNotSkipTheCleanup(t *testing.T) {
+	lost := errors.New("the rows are lost")
+	kernel := func() *web.Kernel {
+		return &web.Kernel{Errors: web.Errors{Report: func(_ context.Context, err error) {
+			if errors.Is(err, lost) {
+				panic("the tracker is down")
+			}
+		}}}
+	}
+	var cleaned bool
+	start := func(r *web.Request) {
+		r.AfterResponse(func() { cleaned = true })
+		laravel.OnFinish(r, func(context.Context) error { return lost })
+	}
+
+	t.Run("in time", func(t *testing.T) {
+		cleaned = false
+		k := kernel()
+		k.Handler = func(r *web.Request) *web.Response {
+			start(r)
+
+			return web.NoContent()
+		}
+		func() {
+			// The server recovers a panic in the kernel.
+			defer func() {
+				if got := recover(); got != "the tracker is down" {
+					t.Errorf("the kernel panicked with %v, want the report's panic", got)
+				}
+			}()
+			k.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		}()
+		if !cleaned {
+			t.Error("the request's cleanup didn't run")
+		}
+	})
+
+	t.Run("past the timeout", func(t *testing.T) {
+		cleaned = false
+		if panicked := outlive(t, kernel(), start)(); panicked != nil {
+			t.Errorf("the background work panicked with %v, which ends the process", panicked)
+		}
+		if !cleaned {
+			t.Error("the handler's cleanup didn't run")
+		}
+	})
+}
+
+func TestALateCleanupThatPanicsDoesNotEndTheProcess(t *testing.T) {
+	for _, test := range []struct {
+		value  any
+		logged bool
+	}{{http.ErrAbortHandler, false}, {"the disk is gone", true}} {
+		t.Run(fmt.Sprint(test.value), func(t *testing.T) {
+			var logs bytes.Buffer
+			kernel := &web.Kernel{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			end := outlive(t, kernel, func(r *web.Request) {
+				r.AfterResponse(func() { panic(test.value) })
+			})
+			if panicked := end(); panicked != nil {
+				t.Errorf("the background work panicked with %v, which ends the process", panicked)
+			}
+			if logged := strings.Contains(logs.String(), fmt.Sprintf("panic: %v", test.value)); logged != test.logged {
+				t.Errorf("logged the panic = %t, want %t:\n%s", logged, test.logged, logs.String())
+			}
+		})
+	}
+}
+
+func TestAHandlerThatExitsItsGoroutineStillRunsItsFinishCallbacks(t *testing.T) {
+	// t.FailNow, and so testify's require, exits a handler's goroutine.
+	for _, name := range []string{"before its timeout", "past its timeout"} {
+		t.Run(name, func(t *testing.T) {
+			events := make(chan string, 2)
+			kernel := &web.Kernel{Handler: web.Handler(func(r *web.Request) *web.Response {
+				r.AfterResponse(func() { events <- "cleanup" })
+				laravel.OnFinish(r, func(context.Context) error {
+					events <- "callback"
+
+					return nil
+				})
+				if name == "past its timeout" {
+					<-r.Done()
+				}
+				runtime.Goexit()
+
+				return nil
+			}).Within(10*time.Millisecond, errors.New("too slow"))}
+
+			res := httptest.NewRecorder()
+			kernel.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/", nil))
+			if res.Code != http.StatusServiceUnavailable {
+				t.Errorf("got status %d, want 503", res.Code)
+			}
+			for _, want := range []string{"callback", "cleanup"} {
+				select {
+				case got := <-events:
+					if got != want {
+						t.Errorf("ran the %s, want the %s", got, want)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("the %s didn't run", want)
+				}
+			}
+		})
+	}
+}
+
+func TestATimeoutInsideATimeoutKeepsEachHandlersCleanup(t *testing.T) {
+	var mu sync.Mutex
+	var events []string
+	record := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	}
+	recorded := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return slices.Clone(events)
+	}
+	releaseInner, releaseOuter := make(chan struct{}), make(chan struct{})
+	answered := make(chan struct{})
+	works := make(chan func(), 2)
+	inner := web.Handler(func(r *web.Request) *web.Response {
+		r.AfterResponse(func() { record("inner cleanup") })
+		laravel.OnFinish(r, func(context.Context) error {
+			record("callback")
+
+			return nil
+		})
+		<-releaseInner
+
+		return web.NoContent()
+	}).Within(10*time.Millisecond, errors.New("inner too slow"))
+	kernel := &web.Kernel{
+		Handler: web.Handler(func(r *web.Request) *web.Response {
+			r.AfterResponse(func() { record("outer cleanup") })
+			res := inner.Respond(r)
+			close(answered)
+			<-releaseOuter
+
+			return res
+		}).Within(20*time.Millisecond, errors.New("outer too slow")),
+		Background: func(ctx context.Context, work func(ctx context.Context)) {
+			works <- func() { work(ctx) }
+		},
+	}
+
+	kernel.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	<-answered
+	close(releaseOuter)
+	(<-works)()
+	if got := recorded(); len(got) > 0 {
+		t.Errorf("ran %q while the inner handler was still running", got)
+	}
+	close(releaseInner)
+	(<-works)()
+	if got, want := recorded(), []string{"callback", "outer cleanup", "inner cleanup"}; !slices.Equal(got, want) {
+		t.Errorf("ran %q once both handlers returned, want %q", got, want)
+	}
+}
+
+func TestCleanupUnderATimeoutRunsInTheOrderItWasRegistered(t *testing.T) {
+	var events []string
+	record := func(event string) func() { return func() { events = append(events, event) } }
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		r.AfterResponse(record("handler"))
+
+		return web.Stream(func(w io.Writer) error {
+			r.AfterResponse(record("stream"))
+
+			return nil
+		})
+	}).Within(time.Minute, errors.New("too slow"))
+	kernel := &web.Kernel{Handler: func(r *web.Request) *web.Response {
+		r.AfterResponse(record("before"))
+		res := handler.Respond(r)
+		r.AfterResponse(record("after"))
+
+		return res
+	}}
+
+	kernel.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if want := []string{"before", "handler", "after", "stream"}; !slices.Equal(events, want) {
+		t.Errorf("cleaned up in the order %q, want %q", events, want)
+	}
+}
+
+func TestAfterResponseCleanupOfARequestPastItsTimeoutWaitsForItsFinishCallbacks(t *testing.T) {
+	resume := make(chan struct{})
+	opened := make(chan error, 1)
+	client := laraveltest.New(t, laravel.Options{
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Post("/avatar", func(r *web.Request) *web.Response {
+				var form struct {
+					Avatar *web.Upload `json:"avatar"`
+				}
+				if err := r.BindInto(&form); err != nil {
+					return web.Fail(err)
+				}
+				// The upload is stored once the request finishes.
+				laravel.OnFinish(r, func(ctx context.Context) error {
+					file, err := form.Avatar.Open()
+					if err == nil {
+						file.Close()
+					}
+					opened <- err
+
+					return err
+				})
+				<-resume
+
+				return web.NoContent()
+			}).Timeout(100 * time.Millisecond)
+		}},
+	})
+
+	client.Upload("/api/avatar", nil, webtest.File{Field: "avatar", Name: "me.png", Content: []byte("avatar")}).AssertStatus(http.StatusServiceUnavailable)
+	close(resume)
+	select {
+	case err := <-opened:
+		if err != nil {
+			t.Errorf("the finish callback couldn't open the upload: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the finish callback didn't run")
 	}
 }
 
