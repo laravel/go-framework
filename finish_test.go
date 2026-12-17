@@ -501,6 +501,134 @@ func TestOnFinishInQueuedJobsRunsBeforeChainAndJobProcessed(t *testing.T) {
 	}
 }
 
+// bufferAddition adds one to the counter when ctx's unit of work finishes,
+// once from ctx and once from a transaction that the unit begins, as code
+// that buffers its writes does.
+func bufferAddition(ctx context.Context, key string) error {
+	flush := func(ctx context.Context) error {
+		_, err := db.Exec(ctx, "update apptest_finish_counters set n = n + 1 where id = 1")
+		if err != nil {
+			note(key, err.Error())
+		}
+
+		return err
+	}
+	laravel.OnFinish(ctx, flush)
+
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		laravel.OnFinish(ctx, flush)
+
+		return nil
+	})
+}
+
+type finishCounterJob struct{ Key string }
+
+func (j finishCounterJob) Handle(ctx context.Context) error {
+	return bufferAddition(ctx, j.Key)
+}
+
+type finishCounterCommand struct{}
+
+func (*finishCounterCommand) Name() string        { return "finish:counter" }
+func (*finishCounterCommand) Description() string { return "Add to the counter on finish" }
+
+func (*finishCounterCommand) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "KEY", Required: true}}
+}
+
+func (*finishCounterCommand) Run(ctx context.Context, c *console.Console) error {
+	return bufferAddition(ctx, c.Args[0])
+}
+
+func TestOnFinishInAUnitThatBeginsInATransactionRunsInThatTransaction(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		for _, statement := range []string{
+			"drop table if exists apptest_finish_counters",
+			"create table apptest_finish_counters (id integer primary key, n integer not null)",
+			"insert into apptest_finish_counters (id, n) values (1, 0)",
+		} {
+			if _, err := conn.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		app, err := laravel.New(laravel.Options{
+			Config:   cfg,
+			Drivers:  databaseDrivers,
+			Jobs:     []any{finishCounterJob{}},
+			Commands: []laravel.Command{&finishCounterCommand{}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close() })
+		counter := func(t *testing.T) int {
+			t.Helper()
+			n, err := conn.SelectOne[int](t.Context(), "select n from apptest_finish_counters where id = 1")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return n
+		}
+
+		for _, unit := range []struct {
+			name string
+			run  func(ctx context.Context, key string) error
+		}{
+			{"a job that DispatchSync runs", func(ctx context.Context, key string) error {
+				return queue.DispatchSync(ctx, finishCounterJob{Key: key})
+			}},
+			{"a job that DispatchSync runs in a nested transaction", func(ctx context.Context, key string) error {
+				return db.Transaction(ctx, func(ctx context.Context) error {
+					return queue.DispatchSync(ctx, finishCounterJob{Key: key})
+				})
+			}},
+			{"a command that App.Call runs", func(ctx context.Context, key string) error {
+				return app.Call(ctx, console.New(nil, io.Discard, io.Discard), "finish:counter", key)
+			}},
+		} {
+			t.Run(unit.name, func(t *testing.T) {
+				key := noteKey(t)
+				// Outside the transaction, the additions would wait on the
+				// lock that the transaction holds for as long as ctx lasts.
+				ctx, cancel := context.WithTimeout(app.Context(t.Context()), 2*time.Second)
+				defer cancel()
+				errRolledBack := errors.New("rolled back")
+				transaction := func(outcome error) error {
+					return db.Transaction(ctx, func(ctx context.Context) error {
+						if _, err := db.Exec(ctx, "update apptest_finish_counters set n = n + 1 where id = 1"); err != nil {
+							return err
+						}
+						if err := unit.run(ctx, key); err != nil {
+							return err
+						}
+
+						return outcome
+					})
+				}
+
+				before := counter(t)
+				if err := transaction(nil); err != nil {
+					t.Fatalf("the transaction returned %v, want nil; the finish callbacks noted %q", err, noted(key))
+				}
+				if got := counter(t); got != before+3 || len(noted(key)) > 0 {
+					t.Fatalf("after the commit, the counter is %d, want %d; the finish callbacks noted %q", got, before+3, noted(key))
+				}
+
+				// The additions roll back with the transaction, as the
+				// unit's other writes do.
+				if err := transaction(errRolledBack); !errors.Is(err, errRolledBack) {
+					t.Fatalf("the transaction returned %v, want %v", err, errRolledBack)
+				}
+				if got := counter(t); got != before+3 || len(noted(key)) > 0 {
+					t.Errorf("after the rollback, the counter is %d, want %d; the finish callbacks noted %q", got, before+3, noted(key))
+				}
+			})
+		}
+	})
+}
+
 func TestOnFinishInScheduledTaskRunsBeforeOverlapReleaseAndTaskFinished(t *testing.T) {
 	var mu sync.Mutex
 	var events []string

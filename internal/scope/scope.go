@@ -25,7 +25,7 @@ func (c *scopeContext) Value(k any) any {
 	case unitKey{}:
 		return &c.unit
 	case finishKey{}:
-		return (*Finisher)(nil)
+		return (*finishContext)(nil)
 	default:
 		return c.Context.Value(k)
 	}
