@@ -74,6 +74,75 @@ func doJSONRequest(
 	return raw, nil
 }
 
+func doRawRequest(
+	ctx context.Context,
+	client *http.Client,
+	provider string,
+	endpoint string,
+	contentType string,
+	headers map[string]string,
+	body []byte,
+	timeout time.Duration,
+) ([]byte, http.Header, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, fmt.Errorf("ai: creating request for %s: %w", provider, err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	res, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
+		}
+		return nil, nil, &ProviderError{
+			Provider:  provider,
+			Message:   err.Error(),
+			Retryable: true,
+			Err:       err,
+		}
+	}
+	defer res.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	if err != nil {
+		return nil, nil, &ProviderError{
+			Provider:  provider,
+			Status:    res.StatusCode,
+			Message:   err.Error(),
+			Retryable: true,
+			Err:       err,
+		}
+	}
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, nil, classifyHTTPError(provider, res.StatusCode, res.Header, raw)
+	}
+
+	return raw, res.Header, nil
+}
+
+func mergeHeaders(mapsList ...map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, m := range mapsList {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func openSSERequest(
 	ctx context.Context,
 	client *http.Client,

@@ -6,7 +6,9 @@
     - [Anthropic](#anthropic)
     - [OpenAI](#openai)
     - [Gemini](#gemini)
+    - [ElevenLabs](#elevenlabs)
     - [xAI](#xai)
+    - [TypeSafe](#typesafe)
     - [Ollama](#ollama)
     - [Default models](#default-models)
     - [Providers and failover](#providers-and-failover)
@@ -53,16 +55,45 @@
     - [Inspecting and resuming approvals](#inspecting-and-resuming-approvals)
     - [Complete approval flow](#complete-approval-flow)
     - [Combining approvals with workflows](#combining-approvals-with-workflows)
+- [Images](#images)
+    - [Generating and editing images](#generating-and-editing-images)
+    - [Storing images](#storing-images)
+- [Audio](#audio)
+    - [Generating speech](#generating-speech)
+    - [Storing audio](#storing-audio)
+- [Transcriptions](#transcriptions)
+    - [Transcribing audio](#transcribing-audio)
+    - [Speaker diarization](#speaker-diarization)
+- [Embeddings](#embeddings)
+    - [Generating embeddings](#generating-embeddings)
+    - [Multimodal embeddings](#multimodal-embeddings)
+    - [Querying embeddings](#querying-embeddings)
+    - [Similarity search tool](#similarity-search-tool)
+    - [Caching embeddings](#caching-embeddings)
+    - [Batching and streaming](#batching-and-streaming)
+- [Classification](#classification)
+    - [Yes / no decisions](#yes-no-decisions)
+    - [Choosing an option](#choosing-an-option)
+    - [Rating on a scale](#rating-on-a-scale)
+    - [Asking multiple questions](#asking-multiple-questions)
+    - [Typed classification structs](#typed-classification-structs)
+    - [Multimodal and structured inputs](#multimodal-and-structured-inputs)
+    - [Classification providers and failover](#classification-providers-and-failover)
 - [Events and tracing](#events-and-tracing)
 - [Testing](#testing)
     - [Testing agents](#testing-agents)
         - [Scripting multi-step tool runs](#scripting-multi-step-tool-runs)
         - [Faking specific agents and providers](#faking-specific-agents-and-providers)
+    - [Testing images](#testing-images)
+    - [Testing audio](#testing-audio)
+    - [Testing transcriptions](#testing-transcriptions)
+    - [Testing embeddings](#testing-embeddings)
+    - [Testing classification](#testing-classification)
 
 <a name="introduction"></a>
 ## Introduction
 
-The Laravel AI SDK gives your application one Go API for text generation, streaming, structured output, tool calling, human-in-the-loop tool approvals, and persisted conversations across Anthropic, OpenAI, Google Gemini, xAI, Laravel Cloud, Ollama, and custom OpenAI-compatible endpoints.
+The Laravel for Go AI SDK gives your application one Go API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, TypeSafe, Ollama, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to browsers, generate and edit images, synthesize and transcribe audio, create vector embeddings, and classify content through one consistent interface.
 
 For a quick one-off request, call `ai.Prompt` with a prompt string and run it against the request context:
 
@@ -104,11 +135,15 @@ When an AI feature grows beyond a single prompt, define a reusable agent value w
 <a name="configuration"></a>
 ## Configuration
 
-Laravel configures the built-in AI providers from environment variables when your application boots. Set `AI_PROVIDER` to choose the default provider (`anthropic`, `openai`, `gemini`, `laravel-cloud`, `xai`, or `ollama`) and supply that provider's API key:
+Laravel configures the built-in AI providers from environment variables when your application boots. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `xai`, `laravel-cloud`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
 
 ```env
 AI_PROVIDER=anthropic
-ANTHROPIC_API_KEY=sk-ant-...
+AI_EMBEDDINGS_PROVIDER=openai
+AI_CLASSIFICATION_PROVIDER=laravel-cloud
+AI_IMAGES_PROVIDER=gemini
+AI_AUDIO_PROVIDER=openai
+AI_TRANSCRIPTION_PROVIDER=openai
 ```
 
 If `AI_PROVIDER` is unset, Laravel defaults to `anthropic`. Every provider's configuration is also available in Go on `config.AI` inside `config.Config`.
@@ -116,14 +151,23 @@ If `AI_PROVIDER` is unset, Laravel defaults to `anthropic`. Every provider's con
 <a name="laravel-cloud"></a>
 ### Laravel Cloud
 
-[Laravel Cloud](https://laravel.com/cloud) includes a unified Model Gateway that routes requests to Anthropic, OpenAI, Google, and xAI models through one API key and billing account. Set `AI_PROVIDER=laravel-cloud` and provide your gateway key:
+The [Laravel Cloud Model Gateway](https://laravel.com/cloud/docs/model-gateway) lets your application call models across providers through a single managed gateway on [Laravel Cloud](https://laravel.com/cloud):
+
+- **One API key across providers.** Access models from Anthropic, OpenAI, Google, Amazon, and Cloudflare without managing separate accounts, keys, or billing cycles.
+- **Unified balance and spending caps.** Draw from a single credit balance and set per-key monthly spending limits to prevent runaway AI or agent costs.
+- **Automatic environment wiring.** Attaching the Model Gateway resource to an environment on Laravel Cloud injects `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY` automatically, with usage tracking in the Cloud dashboard.
+
+For local development, mint a gateway key from the Cloud dashboard or with the Cloud CLI and add it to `.env`:
 
 ```env
 AI_PROVIDER=laravel-cloud
-LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=lc-...
+AI_EMBEDDINGS_PROVIDER=laravel-cloud
+LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=your-gateway-key
 ```
 
-You may override the gateway origin and tier models with `LARAVEL_CLOUD_MODEL_GATEWAY_URL`, `LARAVEL_CLOUD_MODEL`, `LARAVEL_CLOUD_CHEAPEST_MODEL`, and `LARAVEL_CLOUD_SMARTEST_MODEL`. Claude models (`anthropic/*` and `claude-*`) route to the gateway's Anthropic Messages endpoint, while other models (`openai/*`, `google/*`, `xai/*`) route to its OpenAI Responses endpoint.
+Model IDs use a `provider/model` format, such as `anthropic/claude-sonnet-5-5` or `openai/gpt-6.2-sol`. Laravel routes Claude models through the gateway's Anthropic Messages endpoint and other text models through stateless Open Responses automatically.
+
+Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_GATEWAY_URL`). You may override the default and tier models with `LARAVEL_CLOUD_MODEL`, `LARAVEL_CLOUD_CHEAPEST_MODEL`, `LARAVEL_CLOUD_SMARTEST_MODEL`, `LARAVEL_CLOUD_EMBEDDING_MODEL` (defaults to `amazon/nova-2-multimodal-embeddings`), `LARAVEL_CLOUD_EMBEDDING_DIMENSIONS`, and `LARAVEL_CLOUD_CLASSIFICATION_MODEL` (defaults to `cloudflare/clef-2`).
 
 > [!NOTE]
 > The Laravel Cloud Model Gateway does not fetch remote file URLs. Attach inline bytes, local files, storage paths, or uploads instead of `ai.FromURL`.
@@ -136,45 +180,75 @@ Set `ANTHROPIC_API_KEY` to call the Anthropic Messages API:
 ```env
 AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=sk-ant-...
+ANTHROPIC_MODEL=claude-sonnet-5-5
 ```
 
-Optional overrides include `ANTHROPIC_URL` (defaults to `https://api.anthropic.com`), `ANTHROPIC_VERSION` (defaults to `2023-06-01`), `ANTHROPIC_MODEL`, `ANTHROPIC_CHEAPEST_MODEL`, and `ANTHROPIC_SMARTEST_MODEL`.
+Optional overrides include `ANTHROPIC_URL` (defaults to `https://api.anthropic.com`), `ANTHROPIC_VERSION` (defaults to `2023-06-01`), `ANTHROPIC_CHEAPEST_MODEL`, and `ANTHROPIC_SMARTEST_MODEL`.
 
 <a name="openai"></a>
 ### OpenAI
 
-Set `OPENAI_API_KEY` to call the stateless OpenAI Responses API:
+Set `OPENAI_API_KEY` to call OpenAI's Responses, Embeddings, Images, Audio, and Transcriptions APIs:
 
 ```env
 AI_PROVIDER=openai
 OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-6.2-sol
 ```
 
-Optional overrides include `OPENAI_URL` (defaults to `https://api.openai.com/v1`), `OPENAI_ORGANIZATION`, `OPENAI_PROJECT`, `OPENAI_MODEL`, `OPENAI_CHEAPEST_MODEL`, and `OPENAI_SMARTEST_MODEL`.
+Optional overrides include `OPENAI_URL` (defaults to `https://api.openai.com/v1`), `OPENAI_ORGANIZATION`, `OPENAI_PROJECT`, `OPENAI_CHEAPEST_MODEL`, `OPENAI_SMARTEST_MODEL`, `OPENAI_EMBEDDING_MODEL` (defaults to `text-embedding-3-small`), `OPENAI_EMBEDDING_DIMENSIONS`, `OPENAI_IMAGE_MODEL`, `OPENAI_AUDIO_MODEL`, and `OPENAI_TRANSCRIPTION_MODEL`.
 
 <a name="gemini"></a>
 ### Gemini
 
-Set `GEMINI_API_KEY` to call the Google Gemini Interactions API:
+Set `GEMINI_API_KEY` to call Google's Gemini APIs for text, embeddings, classification, images, speech, and transcription:
 
 ```env
 AI_PROVIDER=gemini
 GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-4-hydrogen
 ```
 
-Optional overrides include `GEMINI_URL` (defaults to `https://generativelanguage.googleapis.com`), `GEMINI_MODEL`, `GEMINI_CHEAPEST_MODEL`, and `GEMINI_SMARTEST_MODEL`.
+Optional overrides include `GEMINI_URL` (defaults to `https://generativelanguage.googleapis.com`), `GEMINI_CHEAPEST_MODEL`, `GEMINI_SMARTEST_MODEL`, `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`), `GEMINI_CLASSIFICATION_MODEL` (defaults to `gemini-decision-2`), `GEMINI_IMAGE_MODEL`, `GEMINI_AUDIO_MODEL`, and `GEMINI_TRANSCRIPTION_MODEL`.
+
+<a name="elevenlabs"></a>
+### ElevenLabs
+
+To generate speech or transcribe audio with ElevenLabs, set `ELEVENLABS_API_KEY` and point `AI_AUDIO_PROVIDER` or `AI_TRANSCRIPTION_PROVIDER` at `eleven`:
+
+```env
+AI_AUDIO_PROVIDER=eleven
+AI_TRANSCRIPTION_PROVIDER=eleven
+ELEVENLABS_API_KEY=your-api-key
+```
+
+You may override the default models with `ELEVENLABS_AUDIO_MODEL` (defaults to `eleven_multilingual_v2`) and `ELEVENLABS_TRANSCRIPTION_MODEL` (defaults to `scribe_v2`), or set `ELEVENLABS_URL` to target a custom base URL. ElevenLabs supports audio generation and transcription only.
 
 <a name="xai"></a>
 ### xAI
 
-Set `XAI_API_KEY` to call xAI Grok models through the xAI Responses API:
+To generate text or images with xAI's Grok models, set `XAI_API_KEY` and point `AI_PROVIDER` or `AI_IMAGES_PROVIDER` at `xai`:
 
 ```env
 AI_PROVIDER=xai
+AI_IMAGES_PROVIDER=xai
 XAI_API_KEY=xai-...
 ```
 
-Optional overrides include `XAI_URL` (defaults to `https://api.x.ai/v1`), `XAI_MODEL`, `XAI_CHEAPEST_MODEL`, and `XAI_SMARTEST_MODEL`.
+Optional overrides include `XAI_URL` (defaults to `https://api.x.ai/v1`), `XAI_MODEL`, `XAI_CHEAPEST_MODEL`, `XAI_SMARTEST_MODEL`, and `XAI_IMAGE_MODEL` (defaults to `grok-imagine-image-2.0`).
+
+<a name="typesafe"></a>
+### TypeSafe
+
+To call TypeSafe's Jev classification models directly, set `TYPESAFE_API_KEY` and switch `AI_CLASSIFICATION_PROVIDER` to `typesafe`:
+
+```env
+AI_CLASSIFICATION_PROVIDER=typesafe
+TYPESAFE_API_KEY=your-api-key
+TYPESAFE_CLASSIFICATION_MODEL=jev-1.14
+```
+
+You may set `TYPESAFE_URL` to target a custom base URL. TypeSafe is a classification provider and does not support text generation or embeddings.
 
 <a name="ollama"></a>
 ### Ollama
@@ -185,6 +259,7 @@ Point `AI_PROVIDER=ollama` at a local Ollama server to run models on your own ma
 AI_PROVIDER=ollama
 OLLAMA_URL=http://localhost:11434/v1
 OLLAMA_MODEL=llama3.2
+OLLAMA_EMBEDDING_MODEL=nomic-embed-text
 ```
 
 You may also configure `OLLAMA_API_KEY`, `OLLAMA_CHEAPEST_MODEL`, and `OLLAMA_SMARTEST_MODEL`.
@@ -196,12 +271,38 @@ Rather than hardcoding model identifiers across your codebase, pass one of three
 
 | Provider | `ai.Cheapest` | `ai.Balanced` (default) | `ai.Smartest` |
 | --- | --- | --- | --- |
+| `laravel-cloud` | `anthropic/claude-haiku-5-5` | `anthropic/claude-sonnet-5-5` | `anthropic/claude-fable-5-2` |
 | `anthropic` | `claude-haiku-5-5` | `claude-sonnet-5-5` | `claude-fable-5-2` |
 | `openai` | `gpt-6-luna` | `gpt-6.2-sol` | `gpt-6.3-astra` |
-| `gemini` | `gemini-4-hydrogen` | `gemini-4-neon` | `gemini-4-neon` |
-| `laravel-cloud` | `anthropic/claude-haiku-5-5` | `anthropic/claude-sonnet-5-5` | `anthropic/claude-fable-5-2` |
+| `gemini` | `gemini-3.5-flash-lite` | `gemini-4-hydrogen` | `gemini-4-carbon` |
 | `xai` | `grok-4.20-non-reasoning` | `grok-4.7` | `grok-4.7` |
 | `ollama` | `llama3.2` | `llama3.2` | `llama3.2` |
+
+Providers that support [images](#images), [audio](#audio), or [transcriptions](#transcriptions) define default media models:
+
+| Provider | Images | Audio | Transcriptions |
+| --- | --- | --- | --- |
+| `openai` | `gpt-image-2.6-flare` | `gpt-4o-mini-tts` | `gpt-transcribe` |
+| `gemini` | `gemini-nano-banana-3` | `gemini-3.8-flash-lite-tts` | `gemini-3.5-transcribe` |
+| `eleven` | - | `eleven_multilingual_v2` | `scribe_v2` |
+| `xai` | `grok-imagine-image-2.0` | - | - |
+
+Providers that support [embeddings](#embeddings) define a default embedding model:
+
+| Provider | Model |
+| --- | --- |
+| `laravel-cloud` | `amazon/nova-2-multimodal-embeddings` |
+| `openai` | `text-embedding-3-small` |
+| `gemini` | `gemini-embedding-2` |
+| `ollama` | `nomic-embed-text` |
+
+Providers that support [classification](#classification) define a default decision model:
+
+| Provider | Model |
+| --- | --- |
+| `laravel-cloud` | `cloudflare/clef-2` |
+| `typesafe` | `jev-1.14` |
+| `gemini` | `gemini-decision-2` |
 
 When you need a concrete model identifier instead of a tier, pass `ai.ModelID`:
 
@@ -251,6 +352,8 @@ ai.OpenAI(apiKey)
 ai.Gemini(apiKey)
 ai.LaravelCloud(apiKey)
 ai.XAI(apiKey)
+ai.ElevenLabs(apiKey)
+ai.TypeSafe(apiKey)
 ai.Ollama("http://gpu.internal:11434/v1")
 ai.OpenAICompatible("https://api.groq.com/openai/v1", groqKey)
 ```
@@ -271,7 +374,7 @@ laravel.Options{
 }
 ```
 
-Once registered, select it with `AI_PROVIDER=bedrock` or `ai.Provider("bedrock")`. If your provider needs per-request runtime configuration, register a factory in `Options.AIDrivers` (or `Registrar.AIDriver`) and select it with `ai.Driver("bedrock", map[string]any{"region": tenant.Region})`. For one-off inline providers, wrap any `ai.TextProvider` directly with `ai.Custom(provider)`.
+Once registered, select it with `AI_PROVIDER=bedrock` or `ai.Provider("bedrock")`. If your provider needs per-request runtime configuration, register a factory in `Options.AIDrivers` (or `Registrar.AIDriver`) and select it with `ai.Driver("bedrock", map[string]any{"region": tenant.Region})`. For one-off inline providers, wrap any `ai.TextProvider` with `ai.Custom(provider)`, or wrap any `ai.EmbeddingProvider`, `ai.ClassificationProvider`, `ai.ImageProvider`, `ai.AudioProvider`, or `ai.TranscriptionProvider` with `ai.CustomService(name, provider)`.
 
 <a name="prompts"></a>
 ## Prompts
@@ -1101,23 +1204,951 @@ func (w RefundWorkflow) Handle(run *workflow.Run) (string, error) {
 }
 ```
 
+<a name="images"></a>
+## Images
+
+The `ai.Image` helper generates and edits images through `gemini`, `openai`, `xai`, or any `OpenAICompatible` provider. Calling `Bytes()` on the returned `*ai.ImageResponse` gives you the raw encoded image bytes (`[]byte`, such as PNG or JPEG) alongside its `MimeType()`, ready to return from an HTTP handler with `Response()`, encode with `DataURL()`, or [store on disk](#storing-images):
+
+```go
+// handlers/images.go
+package handlers
+
+import (
+	"go.laravel.com/ai"
+	"go.laravel.com/web"
+)
+
+func Cover(r *web.Request) *web.Response {
+	img, err := ai.Image("A watercolor coffee shop at sunrise").Run(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return img.Response()
+}
+```
+
+Inspect `img.Usage` for reported token counts (`TotalTokens()`, `ImageInputTokens`, and `ImageOutputTokens`) alongside `img.Provider` and `img.Model`.
+
+<a name="generating-and-editing-images"></a>
+### Generating and editing images
+
+Control the image's aspect ratio with `.Square()`, `.Portrait()`, `.Landscape()`, or `.Size(ai.ImageSize("16:9"))`, and choose the output quality with `ai.ImageQualityLow`, `ai.ImageQualityMedium`, or `ai.ImageQualityHigh`. Because image generation can take longer than a text call, `.Timeout(...)` defaults to 120 seconds:
+
+```go
+img, err := ai.Image("A donut sitting on a sunlit kitchen counter").
+	Landscape().
+	Quality(ai.ImageQualityHigh).
+	Timeout(90 * time.Second).
+	Run(r)
+```
+
+To embed a generated image directly in an `<img>` tag or JSON response without writing it to disk first, call `DataURL()` to encode it as a base64 `data:` URI:
+
+```go
+img, err := ai.Image("A minimal logo for a weather app").Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+dataURL := img.DataURL()
+// "data:image/png;base64,..."
+```
+
+<a name="editing-images"></a>
+#### Editing images
+
+To edit an existing image or guide the style of a new one, attach reference images with `.Attach(...)` or `.Upload(file)`. You may pass any `ai.Attachment` from storage, a local path, a URL, raw bytes, or an uploaded file from `*web.Request`. When editing with OpenAI, you may also pass a transparency mask with `.Mask(...)`:
+
+```go
+type StylePhotoInput struct {
+	Photo *web.Upload `json:"photo" validate:"required"`
+}
+
+func StylePhoto(r *web.Request) *web.Response {
+	in, err := r.Validate[StylePhotoInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	styled, err := ai.Image("Make this photo look like an oil painting.").
+		Upload(in.Photo).
+		Landscape().
+		Run(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return styled.Response()
+}
+
+edited, err := ai.Image("Replace the background with a mountain lake.").
+	Attach(ai.FromStorage("products/mug.png")).
+	Mask(ai.FromStorage("products/mug-mask.png")).
+	Provider(ai.Provider("openai")).
+	Run(r)
+```
+
+<a name="returning-multiple-images"></a>
+#### Returning multiple images
+
+OpenAI and xAI can return multiple images in one request when you pass `n` through `.ProviderOption(...)`. Inspect every generated image through `res.Images`, `res.Len()`, or `res.First()`:
+
+```go
+res, err := ai.Image("A minimal logo for a weather app").
+	Provider(ai.Provider("openai")).
+	ProviderOption("openai", "n", 4).
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+for _, generated := range res.Images {
+	if _, err := generated.Store(r, "logos"); err != nil {
+		return web.Fail(err)
+	}
+}
+```
+
+<a name="image-providers-and-failover"></a>
+#### Providers and failover
+
+Override the provider or model on any call with `.Provider(...)` and `.Model(...)`, call `.Failover(...)` to fall back automatically when a provider is unavailable, or supply a runtime provider target such as `ai.OpenAI(key)` or `ai.XAI(key)`:
+
+```go
+img, err := ai.Image("A minimalist mountain cabin at dusk").
+	Failover(ai.Provider("gemini"), ai.Provider("openai")).
+	Run(r)
+
+custom, err := ai.Image("A minimalist mountain cabin at dusk").
+	Provider(ai.OpenAI(user.OpenAIKey)).
+	Model("gpt-image-2.6-flare").
+	Run(r)
+```
+
+<a name="storing-images"></a>
+### Storing images
+
+Every `*ai.ImageResponse` and `ai.GeneratedImage` provides `.Store(ctx, directory, opts...)` and `.StoreAs(ctx, directory, name, opts...)` to write the generated image to your configured [storage disks](filesystem.md). Both methods write to your default disk, or to a named disk when you pass `ai.Disk(name)`:
+
+```go
+img, err := ai.Image("A vintage travel poster of Lisbon").
+	Portrait().
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+path, err := img.Store(r, "posters")
+if err != nil {
+	return web.Fail(err)
+}
+
+publicPath, err := img.StoreAs(r, "posters", "lisbon.png", ai.Disk("public"))
+```
+
+Because image generation can take several seconds, consider dispatching it from a [queued job](queues.md) rather than blocking an HTTP request.
+
+<a name="audio"></a>
+## Audio
+
+The `ai.Audio` helper turns text into spoken audio using `openai`, `gemini`, `eleven`, or any `OpenAICompatible` provider. The returned `*ai.AudioResponse` holds the raw encoded audio file bytes (`res.Bytes`, such as MP3 or WAV) alongside `res.MimeType`, ready to return from an HTTP handler with `Response()`, embed in an `<audio>` tag with `DataURL()`, or [store on disk](#storing-audio):
+
+```go
+// handlers/audio.go
+package handlers
+
+import (
+	"go.laravel.com/ai"
+	"go.laravel.com/web"
+)
+
+func DigestAudio(r *web.Request) *web.Response {
+	audio, err := ai.Audio("Welcome to your weekly digest.").Run(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return audio.Response()
+}
+```
+
+Inspect `audio.Usage` for reported token counts alongside `audio.Provider` and `audio.Model`.
+
+<a name="generating-speech"></a>
+### Generating speech
+
+Choose a default voice with `.Female()` or `.Male()`, or pass a provider-specific voice name or ElevenLabs voice ID with `.Voice(...)`. You may also guide pacing, tone, or accent with `.Instructions(...)`:
+
+```go
+audio, err := ai.Audio("All hands on deck, the release is live!").
+	Female().
+	Instructions("Speak with warm enthusiasm.").
+	Run(r)
+
+custom, err := ai.Audio("Your shipment arrives tomorrow morning.").
+	Voice("nova").
+	Provider(ai.Provider("openai")).
+	Run(r)
+```
+
+Switch providers with `.Provider(...)`, call `.Failover(...)` for automatic failover, or pass provider-specific options such as ElevenLabs' `output_format` and `voice_settings` through `.ProviderOption(...)`:
+
+```go
+audio, err := ai.Audio("Breaking news from the studio.").
+	Female().
+	Provider(ai.Provider("eleven")).
+	ProviderOption("eleven", "output_format", "mp3_44100_128").
+	ProviderOption("eleven", "voice_settings", map[string]any{"stability": 0.6}).
+	Run(r)
+```
+
+OpenAI and ElevenLabs return MP3 audio (`audio/mpeg`) by default. Gemini returns raw PCM audio that Laravel wraps into a standard WAV file (`audio/wav`) automatically so browsers and players can play it directly.
+
+<a name="storing-audio"></a>
+### Storing audio
+
+Store generated audio on your application's [storage disks](filesystem.md) with `.Store(ctx, directory, opts...)` or `.StoreAs(ctx, directory, name, opts...)`. Pass `ai.Disk(...)` to write to a named disk such as `public` or `s3`:
+
+```go
+audio, err := ai.Audio("Thanks for subscribing.").Female().Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+path, err := audio.Store(r, "announcements")
+if err != nil {
+	return web.Fail(err)
+}
+
+publicPath, err := audio.StoreAs(r, "announcements", "welcome.mp3", ai.Disk("public"))
+```
+
+<a name="transcriptions"></a>
+## Transcriptions
+
+The `ai.Transcribe` helper converts spoken audio into text using `openai`, `gemini`, `eleven`, or any `OpenAICompatible` provider. For example, a podcast or meeting handler can accept an uploaded recording and transcribe it directly with `ai.TranscribeUpload`:
+
+```go
+// handlers/voice_notes.go
+package handlers
+
+import (
+	"go.laravel.com/ai"
+	"go.laravel.com/web"
+)
+
+type VoiceNoteInput struct {
+	Recording *web.Upload `json:"recording" validate:"required"`
+}
+
+func TranscribeVoiceNote(r *web.Request) *web.Response {
+	in, err := r.Validate[VoiceNoteInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	transcript, err := ai.TranscribeUpload(in.Recording).Run(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]string{
+		"text": transcript.Text,
+	})
+}
+```
+
+Inspect `transcript.Usage` for reported token counts and optional audio duration (`transcript.Usage.AudioSeconds`) alongside `transcript.Provider` and `transcript.Model`.
+
+<a name="transcribing-audio"></a>
+### Transcribing audio
+
+Pass any `ai.Attachment` to `ai.Transcribe`, including files from storage, local paths, raw bytes, or remote URLs. Chain `.Language(...)` with an ISO-639-1 language code when you know the spoken language up front to improve accuracy:
+
+```go
+transcript, err := ai.Transcribe(ai.FromStorage("recordings/call.mp3")).
+	Language("en").
+	Timeout(60 * time.Second).
+	Run(r)
+```
+
+Override the provider or model with `.Provider(...)` and `.Model(...)`, or call `.Failover(...)` to fall back automatically when a provider is unavailable.
+
+<a name="speaker-diarization"></a>
+### Speaker diarization
+
+When an audio recording contains multiple voices, chain `.Diarize()` to receive timestamped segments identifying who spoke each phrase. Iterate over `transcript.Segments` to read each `ai.TranscriptionSegment`:
+
+```go
+transcript, err := ai.Transcribe(ai.FromStorage("meetings/standup.mp3")).
+	Diarize().
+	Provider(ai.Provider("gemini")).
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+for _, segment := range transcript.Segments {
+	fmt.Printf(
+		"[%.1fs - %.1fs] %s: %s\n",
+		segment.StartSeconds,
+		segment.EndSeconds,
+		segment.Speaker,
+		segment.Text,
+	)
+}
+```
+
+Gemini (`gemini-3.5-transcribe`) and ElevenLabs (`scribe_v2`) support speaker diarization on their default models. OpenAI's default `gpt-transcribe` model does not support diarization, so select `gpt-4o-transcribe-diarize` when diarizing with OpenAI:
+
+```go
+transcript, err := ai.TranscribeUpload(recording).
+	Diarize().
+	Provider(ai.Provider("openai")).
+	Model("gpt-4o-transcribe-diarize").
+	Run(r)
+```
+
+<a name="embeddings"></a>
+## Embeddings
+
+Vector embeddings turn text, images, audio, and documents into dense numeric arrays that capture semantic meaning, powering semantic search, recommendations, and retrieval-augmented generation (RAG). You can generate embeddings for a single input or thousands of chunks, cache them automatically, store them in PostgreSQL or MariaDB vector columns, and search them directly from your queries or agents.
+
+<a name="generating-embeddings"></a>
+### Generating embeddings
+
+When you need a single vector, call `ai.Embed` and run it against the request context. The returned `*ai.EmbeddingResponse` holds `Embedding` (an alias for `db.Vector`), `Usage`, `Provider`, `Model`, and `Cached`, so you can store `res.Embedding` directly in a [vector column](#querying-embeddings):
+
+```go
+// handlers/documents.go
+package handlers
+
+import (
+	"go.laravel.com/ai"
+	"go.laravel.com/db"
+	"go.laravel.com/web"
+)
+
+func StoreDocument(r *web.Request) *web.Response {
+	res, err := ai.Embed("Napa Valley has great wine.").
+		Dimensions(1536).
+		ForDocument().
+		Cache().
+		Run(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	err = db.Table("documents").Insert(r, db.Values{
+		"title":     "Napa Valley Guide",
+		"content":   "Napa Valley has great wine.",
+		"published": true,
+		"embedding": res.Embedding,
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.Created(nil)
+}
+```
+
+<a name="embedding-multiple-inputs"></a>
+#### Embedding multiple inputs
+
+When you are indexing multiple paragraphs or documents at once, pass strings to `ai.Embeddings`. Laravel sends them together and returns an `*ai.EmbeddingsResponse` whose `Embeddings` slice matches your input order:
+
+```go
+res, err := ai.Embeddings(
+	"Napa Valley has great wine.",
+	"Laravel is a Go web framework.",
+).
+	Dimensions(1536).
+	Provider(ai.Provider("openai")).
+	Model("text-embedding-3-small").
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+for _, embedding := range res.Embeddings {
+	// Store each vector alongside its document...
+	_ = embedding
+}
+```
+
+<a name="document-and-query-hints"></a>
+#### Document and query hints
+
+When indexing articles for search, call `ForDocument()` on the article and `ForQuery()` on the search term. Models such as Gemini and Amazon Nova use this hint to distinguish indexed content from search queries:
+
+```go
+docEmbedding, err := ai.Embed("Napa Valley has great wine.").
+	ForDocument().
+	Run(r)
+
+queryEmbedding, err := ai.Embed("best wineries in Napa").
+	ForQuery().
+	Run(r)
+```
+
+If you are grouping articles by topic instead of searching them, tell Gemini how you plan to use the embeddings with `Purpose`:
+
+```go
+articles, err := ai.Embeddings("Growing wine grapes", "Choosing a vineyard").
+	Provider(ai.Provider("gemini")).
+	Purpose(ai.PurposeClustering).
+	Run(r)
+```
+
+<a name="per-request-embedding-options"></a>
+#### Per-request providers and options
+
+If your customers supply their own API keys, configure the provider for a single request. You may also set a timeout, HTTP headers, and provider options:
+
+```go
+res, err := ai.Embed("Summarize quarterly revenue trends.").
+	Provider(ai.OpenAI(tenant.OpenAIKey)).
+	Timeout(30 * time.Second).
+	Header("X-Tenant-Id", "acme").
+	ProviderOption("openai", "user", "user-42").
+	Run(r)
+```
+
+<a name="openai-compatible-embedding-endpoints"></a>
+#### OpenAI-compatible endpoints
+
+For OpenAI-compatible endpoints such as LM Studio, vLLM, Mistral, or OpenRouter, configure an embedding model on `ai.OpenAICompatible` or through `config.AIOpenAICompatible`. If you leave `EmbeddingDimensions` unset and omit `.Dimensions(...)`, Laravel omits the `dimensions` parameter so the endpoint uses the model's native dimensions:
+
+```go
+res, err := ai.Embed("Index this product description.").
+	Provider(ai.OpenAICompatible("http://localhost:1234/v1", "")).
+	Model("text-embedding-qwen3-embedding-0.6b").
+	Dimensions(1024).
+	Run(r)
+```
+
+> [!NOTE]
+> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `openai` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `openai`, `gemini`, `laravel-cloud`, `ollama`, or another embedding-capable provider in `.env`. Embeddings also reject `ai.Failover(...)` because vectors from different embedding models live in incompatible vector spaces.
+
+<a name="multimodal-embeddings"></a>
+### Multimodal embeddings
+
+Multimodal embeddings let you search photos, audio, and video using plain text, even when the files have no captions or transcripts. Both Laravel Cloud (using `amazon/nova-2-multimodal-embeddings` by default) and Gemini (`gemini-embedding-2`) support multimodal embeddings.
+
+For example, embed a photo from storage with `ai.EmbedAttachment` (or an HTTP upload with `ai.EmbedUpload`), store its vector in your database, and later search your photos using plain text:
+
+```go
+// Embed and store a photo...
+res, err := ai.EmbedAttachment(ai.FromStorage("vineyard.jpg")).
+	ForDocument().
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+err = db.Table("photos").Insert(r, db.Values{
+	"path":      "vineyard.jpg",
+	"embedding": res.Embedding,
+})
+if err != nil {
+	return web.Fail(err)
+}
+
+// Later, find matching photos using plain text...
+q, err := ai.SimilarTo(r, db.Table("photos"), "embedding", "Grapevines at sunset", 0.5)
+if err != nil {
+	return web.Fail(err)
+}
+
+photos, err := q.Limit(10).Get[Photo](r)
+```
+
+You can also mix text and media files in a single batch by chaining `.Input(...)` for each attachment. Laravel returns a separate vector for each item in the order you supplied it:
+
+```go
+batch, err := ai.Embeddings("A vineyard at sunset.").
+	Input(ai.FromStorage("vineyard.jpg")).
+	Input(ai.FromPath("resources/interview.wav")).
+	Input(ai.FromPath("resources/tour.mp4")).
+	Provider(ai.Provider("laravel-cloud")).
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+for _, embedding := range batch.Embeddings {
+	// Store each vector alongside its item...
+	_ = embedding
+}
+```
+
+Gemini's `gemini-embedding-2` model also supports PDFs and can combine a photo and its caption into a single vector using `ai.MultimodalEmbedding`:
+
+```go
+joint, err := ai.EmbedInput(ai.MultimodalEmbedding(
+	"A vineyard at sunset.",
+	ai.FromStorage("vineyard.jpg"),
+)).
+	Provider(ai.Provider("gemini")).
+	Run(r)
+```
+
+Local and stored files are read when the request runs, and their contents are hashed into the cache key when [embedding caching](#caching-embeddings) is enabled.
+
+> [!NOTE]
+> On Laravel Cloud, pass attachments from bytes, a local path, or a storage disk rather than a remote URL, keep audio and video clips at 30 seconds or under, and use [smaller batches](#batching-and-streaming) if a batch's encoded files exceed 10 MiB.
+
+<a name="querying-embeddings"></a>
+### Querying embeddings
+
+You may store embeddings in a [vector column](schema.md#vector-columns) on PostgreSQL or MariaDB 11.7 and later. If you are using PostgreSQL, install `pgvector` on your server and enable the extension in your [migration](migrations.md) before creating the table. MariaDB supports vectors without an extension.
+
+The column's dimensions must match the vectors your model returns. For example, OpenAI's `text-embedding-3-small` returns 1,536 dimensions by default:
+
+```go
+// migrations/20260401_create_documents.go
+package migrations
+
+import (
+	"context"
+
+	"go.laravel.com/db"
+)
+
+func Up(ctx context.Context, schema *db.Schema) error {
+	if err := schema.EnsureVectorExtension(ctx); err != nil {
+		return err
+	}
+
+	return schema.Create(ctx, "documents", func(table *db.Blueprint) {
+		table.ID()
+		table.String("title")
+		table.Text("content")
+		table.Boolean("published").Default(false)
+		table.Vector("embedding", 1536).Index()
+		table.Timestamps()
+	})
+}
+```
+
+Declare the column as `ai.Embedding` (or `db.Vector`) on your struct:
+
+```go
+type Document struct {
+	ID        int64        `db:"id" json:"id"`
+	Title     string       `db:"title" json:"title"`
+	Content   string       `db:"content" json:"content"`
+	Published bool         `db:"published" json:"published"`
+	Embedding ai.Embedding `db:"embedding" json:"embedding"`
+}
+```
+
+Pass a query builder and a search phrase to `ai.SimilarTo` to embed and cache the search phrase with query hints and filter rows by cosine similarity:
+
+```go
+q, err := ai.SimilarTo(
+	r,
+	db.Table("documents").WhereEq("published", true),
+	"embedding",
+	"best wineries in Napa Valley",
+	0.4,
+)
+if err != nil {
+	return web.Fail(err)
+}
+
+documents, err := q.Limit(10).Get[Document](r)
+```
+
+To sort all rows by closeness without a minimum threshold, call `ai.OrderBySimilarity`:
+
+```go
+q, err := ai.OrderBySimilarity(r, db.Table("documents"), "embedding", "best wineries in Napa Valley")
+if err != nil {
+	return web.Fail(err)
+}
+
+documents, err := q.Limit(10).Get[Document](r)
+```
+
+If you already hold a vector (`ai.Embedding` or `[]float32`), pass it directly to `WhereVectorSimilarTo` and `OrderByVectorDistance` on the [query builder](queries.md#vector-similarity). You can also compare two vectors in memory with `ai.CosineSimilarity(a, b)`.
+
+<a name="similarity-search-tool"></a>
+### Similarity search tool
+
+Because letting an agent search a database table by similarity is a common requirement, Laravel includes a built-in `ai.SimilaritySearch[T]` tool so you do not have to write a custom querying tool yourself. Pass the table name and vector column to `ai.SimilaritySearch[Document]("documents", "embedding")`, and the tool returns matching records to the agent with the vector column stripped from JSON. Use `.Query(...)` to restrict which records the agent may read, such as limiting results to published articles:
+
+```go
+// agents/docs.go
+package agents
+
+import (
+	"go.laravel.com/ai"
+	"go.laravel.com/db"
+)
+
+var DocsAgent = ai.Agent("docs").
+	Model(ai.Balanced).
+	Instructions("Answer questions using the documentation search tool.").
+	Tools(
+		ai.SimilaritySearch[Document]("documents", "embedding").
+			MinSimilarity(0.5).
+			Limit(10).
+			Query(func(q *db.Query) *db.Query {
+				return q.WhereEq("published", true)
+			}).
+			Description("Search published documentation articles.").
+			Tool(),
+	)
+```
+
+If you want to choose which fields the agent receives or customize the query flow, pass a callback to `ai.SimilaritySearchUsing`:
+
+```go
+search := ai.SimilaritySearchUsing(
+	"search_docs",
+	"Find published articles to recommend.",
+	func(ctx context.Context, query string) ([]string, error) {
+		q, err := ai.SimilarTo(
+			ctx,
+			db.Table("documents").WhereEq("published", true),
+			"embedding",
+			query,
+			0.5,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		return q.Limit(5).Pluck[string](ctx, "title")
+	},
+)
+
+reply, err := ai.Prompt("Which articles cover Redis configuration?").
+	Instructions("Answer questions about our docs.").
+	Tools(search).
+	Run(r)
+```
+
+<a name="caching-embeddings"></a>
+### Caching embeddings
+
+Repeatedly embedding identical queries or unchanged paragraphs wastes latency and API spend. Enable global embedding caching through environment variables in `.env`:
+
+```env
+AI_EMBEDDINGS_CACHE=true
+AI_EMBEDDINGS_CACHE_STORE=redis
+AI_EMBEDDINGS_CACHE_INDIVIDUALLY=true
+```
+
+When caching is enabled, embeddings are stored for 30 days by default under a key derived from the provider, model, dimensions, purpose, provider options, and input content (per-request HTTP headers are excluded). With `AI_EMBEDDINGS_CACHE_INDIVIDUALLY=true` (the default), each input in a batch is cached under its own key: if a batch contains inputs you have already embedded, Laravel loads those hits from the cache in one round trip, requests only the cache misses from the provider, and stitches the final vectors back into your original order.
+
+You may also enable caching for a single call, pick a custom TTL or cache store, or opt out when global caching is on:
+
+```go
+// Cache with the default 30-day TTL...
+cached, err := ai.Embeddings("Napa Valley has great wine.").
+	Cache().
+	Run(r)
+
+// Cache for a custom duration on a specific cache store...
+query, err := ai.Embed("best wineries in Napa Valley").
+	CacheFor(time.Hour).
+	CacheStore("redis").
+	Run(r)
+
+// Bypass caching when global caching is enabled...
+fresh, err := ai.Embed("live breaking update").
+	WithoutCache().
+	Run(r)
+```
+
+<a name="batching-and-streaming"></a>
+### Batching and streaming
+
+When you generate hundreds or thousands of embeddings at a time, such as backfilling a table in a [queued job](queues.md) or console command, Laravel automatically splits large batches to stay within each provider's per-request limit (96 inputs on Laravel Cloud, 100 on Gemini, and 2,048 on OpenAI). Chain `Batch` and `Concurrency` to send smaller chunks in parallel while keeping the returned vectors in your original order:
+
+```go
+res, err := ai.Embeddings(documentChunks...).
+	Batch(256).
+	Concurrency(4).
+	Run(ctx)
+```
+
+Laravel also deduplicates identical inputs within a single batch by default, embedding each unique input once and fanning the vector out to every matching position. Pass `.Deduplicate(false)` if you want every element sent verbatim.
+
+When indexing a large dataset, call `Stream(ctx)` to persist each batch as soon as it finishes instead of waiting for every chunk to complete. Because concurrent batches may finish out of order, each `ai.EmbeddingBatch` includes the `Offset` of its first input so you can match each vector back to its original record:
+
+```go
+docs, err := db.Table("documents").Get[Document](ctx)
+if err != nil {
+	return err
+}
+
+contents := make([]string, len(docs))
+for i, doc := range docs {
+	contents[i] = doc.Content
+}
+
+for chunk, err := range ai.Embeddings(contents...).Batch(256).Concurrency(4).Stream(ctx) {
+	if err != nil {
+		return err
+	}
+
+	for i, embedding := range chunk.Embeddings {
+		doc := docs[chunk.Offset+i]
+
+		_, err := db.Table("documents").
+			WhereEq("id", doc.ID).
+			Update(ctx, db.Values{"embedding": embedding})
+		if err != nil {
+			return err
+		}
+	}
+}
+```
+
+Because `ai.Embedding`, `ai.EmbeddingResponse`, and `ai.EmbeddingsResponse` serialize cleanly to JSON, you can also return embeddings directly from durable [workflow](workflows.md) steps so retries never re-bill completed embedding work.
+
+<a name="classification"></a>
+## Classification
+
+When your application needs fast routing, spam filtering, moderation, or triage decisions, prompting a chat model and parsing prose adds latency and fragility. Classification models evaluate text, structured JSON, or images against typed questions and return calibrated probabilities directly.
+
+Laravel routes classification calls through `laravel-cloud` (`cloudflare/clef-2`) by default, and also supports TypeSafe (`jev-1.14`) and Google Gemini (`gemini-decision-2`).
+
+<a name="yes-no-decisions"></a>
+### Yes / no decisions
+
+To ask a yes or no question about text, a file upload, or an attachment, call `ai.Classify` with `.Decide(...)`. Calling `.Run(ctx)` returns `*ai.ClassificationResponse[ai.BooleanAnswer]` whose `Value` gives you `Probability`, `Confidence`, `IsTrue()`, `IsFalse()`, `IsTrueAbove(threshold)`, `IsFalseAbove(threshold)`, and `IsConfident(threshold)`:
+
+```go
+spam, err := ai.Classify(comment.Body).
+	Decide("Is this comment spam?").
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+if spam.Value.IsTrueAbove(0.85) {
+	// Hold the comment for moderation...
+}
+```
+
+When you only need a `bool` back, call `.Bool(ctx)` (with an optional `.Threshold(...)` and `.IfTrue(...)` / `.IfFalse(...)` criteria), or use the `ai.Decide` shorthand for a default `0.5` threshold:
+
+```go
+isSpam, err := ai.Classify(comment.Body).
+	Decide("Is this comment spam?").
+	Threshold(0.85).
+	Bool(r)
+
+isUrgent, err := ai.Decide(r, "Is this message urgent?", ticket.Body)
+```
+
+<a name="choosing-an-option"></a>
+### Choosing an option
+
+To classify input into one of several categories, call `.Choose(...)` on `ai.Classify`. Running it returns `*ai.ClassificationResponse[ai.ChoiceAnswer]` whose `Value` exposes the winning `Choice`, its `Probability`, `Confidence`, `IsConfident(threshold)`, and `ProbabilityOf(key)`:
+
+```go
+team, err := ai.Classify(ticket.Body).
+	Choose("Which team should handle this?", "billing", "shipping", "technical").
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+// team.Value.Choice                  -> "shipping"
+// team.Value.Probability             -> 0.94
+// prob, ok := team.Value.ProbabilityOf("billing")
+```
+
+To classify into a slice of domain structs and receive the winning item back directly, call `ai.ChooseFrom`:
+
+```go
+department, matched, err := ai.ChooseFrom(
+	departments,
+	"Which department should handle this?",
+	ticket.Body,
+	func(d Department) string { return d.Name },
+).
+	Describe(func(d Department) string { return d.Description }).
+	Threshold(0.8).
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+if matched {
+	// Assign the ticket to department...
+}
+```
+
+When `.Threshold(...)` is set and the winning option's probability falls below the threshold, `matched` is `false`.
+
+<a name="rating-on-a-scale"></a>
+### Rating on a scale
+
+To score input along an ordered scale, call `.Rate(...)` with labeled levels or `.RateScale(...)` with a count such as `5` (which creates numbered levels `"1"` through `"5"`). The returned `ai.ScoreAnswer` exposes `Score` (the probability-weighted position along your ordered levels), `Normalized()` (scaled into `0.0..1.0`), `TopLevel()`, `TopLabel()`, and `MeetsNormalized(threshold)`:
+
+```go
+clarity, err := ai.Classify(draft.Body).
+	Rate("How clear are the instructions?", "Unclear", "Adequate", "Crystal clear").
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+// clarity.Value.Score        -> 1.24 (probability-weighted position across levels 0..2)
+// clarity.Value.TopLevel()   -> 1, true
+// clarity.Value.TopLabel()   -> "Adequate", true
+// clarity.Value.Normalized() -> 0.62
+
+if !clarity.Value.MeetsNormalized(0.7) {
+	// Flag the draft for editing...
+}
+```
+
+<a name="asking-multiple-questions"></a>
+### Asking multiple questions
+
+When you want to evaluate several criteria against the same input in one request, chain `.Boolean`, `.Choice`, and `.Score` questions on `ai.Classify`. All questions are evaluated together and returned in `*ai.ClassificationResponse[ai.ClassificationAnswers]`, where `.Boolean(key)`, `.Choice(key)`, and `.Score(key)` return the same `BooleanAnswer`, `ChoiceAnswer`, and `ScoreAnswer` types:
+
+```go
+res, err := ai.Classify(ticket.Body).
+	Boolean("is_urgent", "Does this message convey urgency?").
+	Choice(
+		"department",
+		"Which team should handle this?",
+		ai.Option("billing", "Payments, invoicing, and refunds"),
+		ai.Option("shipping", "Damaged, missing, or delayed deliveries"),
+		ai.Option("technical", "Bugs, outages, and API errors"),
+	).
+	Score(
+		"frustration",
+		"How frustrated is the customer?",
+		"Calm, stating facts",
+		"Frustrated but civil",
+		"Very angry",
+	).
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+urgent, err := res.Boolean("is_urgent")
+if err == nil && urgent.IsTrueAbove(0.8) {
+	// Escalate immediately...
+}
+
+department, err := res.Choice("department")
+frustration, err := res.Score("frustration")
+```
+
+If your choice options do not need descriptions, use `.ChoiceKeys(...)`, and use `.ScoreScale(key, question, 5)` to create numbered levels (`"1"` through `"5"`):
+
+```go
+res, err := ai.Classify(draft.Body).
+	ChoiceKeys("format", "What kind of article is this?", "tutorial", "announcement", "opinion").
+	ScoreScale("actionability", "How actionable are the steps?", 5).
+	Run(r)
+```
+
+If you build questions dynamically from a database or configuration, pass `ai.Question` values constructed with `ai.BooleanQuestion`, `ai.ChoiceQuestion`, and `ai.ScoreQuestion` to `.Questions(...)`.
+
+<a name="typed-classification-structs"></a>
+### Typed classification structs
+
+When you classify the same domain object across handlers or jobs, looking up string keys by hand leaves room for typos. Define a struct with `ask:"..."` and `ai:"..."` tags and call `ai.ClassifyAs[T]`:
+
+```go
+type TicketTriage struct {
+	IsUrgent    bool            `json:"is_urgent" ask:"Does this message convey urgency?" ai:"threshold=0.8"`
+	Department  ai.ChoiceAnswer `json:"department" ask:"Which team should handle this ticket?" ai:"options=billing|shipping|technical_support"`
+	Frustration ai.ScoreAnswer  `json:"frustration" ask:"How frustrated is the customer?" ai:"levels=Calm|Frustrated|Very angry"`
+}
+
+triage, err := ai.ClassifyAs[TicketTriage](ticket.Body).Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+switch triage.Value.Department.Choice {
+case "shipping":
+	if triage.Value.IsUrgent {
+		// Page the fulfillment team...
+	}
+case "billing":
+	// Route to billing...
+default:
+	// Add to the standard queue...
+}
+```
+
+Struct fields support `bool` or `ai.BooleanAnswer` (with optional `threshold=0.8`), `string` or `ai.ChoiceAnswer` (with `options=a|b|c`), and `float64` or `ai.ScoreAnswer` (with `levels=Low|Medium|High` or `scale=5`).
+
+<a name="multimodal-and-structured-inputs"></a>
+### Multimodal and structured inputs
+
+Classification models can evaluate structured JSON records and media attachments alongside plain text. Call `ai.ClassifyJSON(value)` for a structured record, or chain `.Context(value)` and `.Attach(...)` onto `ai.Classify` (or start directly from a file upload with `ai.ClassifyUpload`):
+
+```go
+review, err := ai.Classify(listing.Description).
+	Context(map[string]any{
+		"price":           listing.Price,
+		"seller_verified": seller.Verified,
+	}).
+	Attach(ai.FromStorage(listing.PhotoPath)).
+	Boolean("matches_photo", "Does the photo match the item description?").
+	Boolean("policy_violation", "Does the listing violate marketplace rules?").
+	Run(r)
+```
+
+Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Google Gemini's decision models accept images, audio, video, and PDF attachments.
+
+<a name="classification-providers-and-failover"></a>
+### Classification providers and failover
+
+Override the provider or model on any classification call with `.Provider(...)` and `.Model(...)`, or call `.Failover(...)` to fall back automatically when a provider is rate-limited or unavailable:
+
+```go
+res, err := ai.Classify(ticket.Body).
+	Decide("Is this an active outage?").
+	Failover(ai.Provider("laravel-cloud"), ai.Provider("gemini")).
+	Timeout(5 * time.Second).
+	Run(r)
+
+direct, err := ai.Classify(ticket.Body).
+	Decide("Is this an active outage?").
+	Provider(ai.TypeSafe(user.TypeSafeKey)).
+	Run(r)
+```
+
 <a name="events-and-tracing"></a>
 ## Events and tracing
 
-Laravel dispatches typed [events](events.md) throughout every run so you can log usage, bill customers, or alert on provider failovers without cluttering agent definitions:
+Laravel dispatches typed [events](events.md) across every AI call so you can log usage, bill customers, or alert on provider failovers without cluttering agent definitions:
 
-- `ai.Prompting`, `ai.Prompted`, and `ai.PromptFailed` fire around each run with agent name, provider, resolved model, total usage, step count, stop reason or error, and duration.
+- `ai.Prompting`, `ai.Prompted`, and `ai.PromptFailed` fire around each agent or prompt run with agent name, provider, resolved model, total usage, step count, stop reason or error, and duration.
 - `ai.StepStarting` and `ai.StepFinished` fire around every model step.
 - `ai.ToolCalling`, `ai.ToolCalled`, and `ai.ToolFailed` fire around every local tool execution.
 - `ai.ProviderFailed` fires whenever a provider attempt errors, including before failing over to a backup provider.
 - `ai.ApprovalRequested` fires when a turn pauses awaiting human tool approval.
+- `ai.GeneratingImage`, `ai.ImageGenerated`, and `ai.ImageFailed` fire around image generation, carrying provider, model, image count, and `ImageUsage`.
+- `ai.GeneratingAudio`, `ai.AudioGenerated`, and `ai.AudioFailed` fire around audio generation, carrying provider, model, MIME type, byte length, and `Usage`.
+- `ai.GeneratingTranscription`, `ai.TranscriptionGenerated`, and `ai.TranscriptionFailed` fire around transcription, carrying provider, model, segment count, and `TranscriptionUsage`.
+- `ai.GeneratingEmbeddings`, `ai.EmbeddingsGenerated`, and `ai.EmbeddingsFailed` fire around embedding generation, carrying input count, dimensions, `Usage`, cache hits, and cache misses.
+- `ai.Classifying`, `ai.Classified`, and `ai.ClassificationFailed` fire around classification, carrying provider, model, question count, and `Usage`.
 
-When OpenTelemetry [tracing](tracing.md) is enabled, Laravel automatically creates `ai.agent.run`, `ai.step`, and `ai.tool.execute` spans tagged with `gen_ai.*` attributes (provider, model, input/output tokens, and tool names) while keeping prompt contents and raw error bodies out of span attributes.
+When OpenTelemetry [tracing](tracing.md) is enabled, Laravel creates `ai.agent.run`, `ai.step`, `ai.tool.execute`, `laravel.ai.image`, `laravel.ai.audio`, `laravel.ai.transcribe`, `ai.embed`, and `laravel.ai.classify` spans tagged with `gen_ai.*` attributes while keeping prompt contents and raw error bodies out of span attributes.
 
 <a name="testing"></a>
 ## Testing
 
-Install an AI fake on any `laraveltest.Client` with `aitest.New(client)` to test prompts, agents, tools, structured outputs, approvals, streaming, and failover without making real network calls.
+Install AI fakes on any `laraveltest.Client` using the `aitest` package to test prompts, agents, tools, structured outputs, approvals, streaming, images, audio, transcriptions, embeddings, classification, and failover without making real network calls.
 
 <a name="testing-agents"></a>
 ### Testing agents
@@ -1184,3 +2215,200 @@ res, err := ai.Prompt("Hello").
 ```
 
 For dynamic responses based on the incoming request, register a callback with `fake.RespondFunc(func(req aitest.RecordedRequest) (aitest.Reply, error) { ... })`.
+
+<a name="testing-images"></a>
+### Testing images
+
+Call `aitest.FakeImages(client)` to intercept `ai.Image` calls in your tests. By default, every call returns a valid 1x1 PNG image so handlers that store or forward the bytes continue to work without hitting a live provider:
+
+```go
+func TestPostCoverGeneration(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options())
+	fake := aitest.FakeImages(client)
+
+	client.PostJSON("/posts/42/cover", map[string]any{
+		"prompt": "A sunrise over coastal cliffs",
+	}).AssertOK()
+
+	fake.AssertGenerated(func(req aitest.RecordedImage) bool {
+		return req.Contains("sunrise") && req.IsLandscape()
+	})
+	fake.AssertGeneratedTimes(1)
+	fake.AssertNotGenerated(func(req aitest.RecordedImage) bool {
+		return req.Contains("night")
+	})
+}
+```
+
+The callback passed to `AssertGenerated` receives an `aitest.RecordedImage`, exposing `Prompt`, `Size`, `Quality`, `Attachments`, `Mask`, `Provider`, and `Model`, along with `Contains(...)`, `IsSquare()`, `IsLandscape()`, and `IsPortrait()`.
+
+When a test needs specific image bytes or wants to reject unexpected calls, queue replies with `.Respond(bytes)`, `.RespondImages(...)`, or `.RespondFunc(...)`, and chain `.PreventStray()`:
+
+```go
+fake := aitest.FakeImages(client).
+	Respond([]byte("fake-png-bytes")).
+	PreventStray()
+```
+
+You can also assert that no images were generated with `fake.AssertNothingGenerated()`.
+
+<a name="testing-audio"></a>
+### Testing audio
+
+Call `aitest.FakeAudio(client)` to intercept `ai.Audio` calls in your tests. By default, every call returns placeholder `audio/mpeg` bytes so handlers that store or return the audio work without hitting a live provider:
+
+```go
+func TestArticleNarration(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options())
+	fake := aitest.FakeAudio(client)
+
+	client.PostJSON("/articles/7/narrate", map[string]any{
+		"voice": "female",
+	}).AssertOK()
+
+	fake.AssertGenerated(func(req aitest.RecordedAudio) bool {
+		return req.Contains("Laravel") && req.IsFemale()
+	})
+	fake.AssertGeneratedTimes(1)
+}
+```
+
+The callback passed to `AssertGenerated` receives an `aitest.RecordedAudio`, exposing `Text`, `Voice`, `Instructions`, `Provider`, and `Model`, along with `Contains(...)`, `IsFemale()`, and `IsMale()`.
+
+When a test needs specific audio bytes or wants to reject unexpected calls, queue replies with `.Respond(bytes)`, `.RespondWithMime(bytes, mime)`, or `.RespondFunc(...)`, and chain `.PreventStray()`:
+
+```go
+fake := aitest.FakeAudio(client).
+	Respond([]byte("fake-mp3-bytes")).
+	PreventStray()
+```
+
+You can also assert that no audio was generated with `fake.AssertNothingGenerated()`, or check that no call matched a predicate with `fake.AssertNotGenerated(...)`.
+
+<a name="testing-transcriptions"></a>
+### Testing transcriptions
+
+Call `aitest.FakeTranscriptions(client)` to intercept `ai.Transcribe` calls in your tests. By default, every call returns placeholder transcript text so your tests never hit a live provider:
+
+```go
+func TestVoiceNoteTranscription(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options())
+	fake := aitest.FakeTranscriptions(client)
+
+	client.Upload("/voice-notes", nil, webtest.File{
+		Field:   "recording",
+		Name:    "note.wav",
+		Content: []byte("RIFF....WAVE"),
+	}).AssertCreated()
+
+	fake.AssertGenerated(func(req aitest.RecordedTranscription) bool {
+		return req.Language == "en" && req.IsDiarized()
+	})
+	fake.AssertGeneratedTimes(1)
+}
+```
+
+The callback passed to `AssertGenerated` receives an `aitest.RecordedTranscription`, exposing `Audio`, `Language`, `Diarized` (or `IsDiarized()`), `Provider`, and `Model`.
+
+When a test needs specific transcript text, explicit speaker segments, or strict call matching, use `.Respond(text)`, `.RespondSegments(text, segments...)`, or `.RespondFunc(...)`, and chain `.PreventStray()`:
+
+```go
+fake := aitest.FakeTranscriptions(client).
+	RespondSegments(
+		"Ship the release tomorrow.",
+		ai.TranscriptionSegment{
+			Text:         "Ship the release tomorrow.",
+			Speaker:      "Speaker 1",
+			StartSeconds: 0.0,
+			EndSeconds:   2.4,
+		},
+	).
+	PreventStray()
+```
+
+You can also assert that no transcriptions ran with `fake.AssertNothingGenerated()`, or verify no call matched a condition with `fake.AssertNotGenerated(...)`.
+
+<a name="testing-embeddings"></a>
+### Testing embeddings
+
+Call `aitest.FakeEmbeddings(client)` to intercept `ai.Embed`, `ai.Embeddings`, and `ai.SimilarTo` calls in your tests. The fake returns deterministic vectors matching the requested dimensions and uses its own in-memory cache so your tests never reach a live provider:
+
+```go
+func TestPublishingArticleGeneratesEmbedding(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options())
+	fake := aitest.FakeEmbeddings(client)
+
+	client.PostJSON("/articles", map[string]any{
+		"title":   "Napa Valley Guide",
+		"content": "Napa Valley has great wine.",
+	}).AssertCreated()
+
+	fake.AssertGenerated(func(req aitest.RecordedEmbedding) bool {
+		return req.Contains("Napa Valley") && req.Dimensions == 1536
+	})
+	fake.AssertGeneratedTimes(1)
+	fake.AssertNotGenerated(func(req aitest.RecordedEmbedding) bool {
+		return req.Contains("Other")
+	})
+}
+```
+
+The callback passed to `AssertGenerated` receives an `aitest.RecordedEmbedding`, exposing `Inputs`, `Dimensions`, `Purpose`, `Provider`, and `Model`, along with `Contains(...)` and `Texts()`. You can also assert that no embeddings were generated with `fake.AssertNothingGenerated()`.
+
+<a name="testing-classification"></a>
+### Testing classification
+
+Call `aitest.FakeClassification(client)` to intercept classification calls in your tests. For single-question calls (`Decide`, `Choose`, and `ChooseFrom`), pass a `bool`, a `float64` probability, or a choice key (`"shipping"`) directly to `.Respond(...)`:
+
+```go
+func TestSpamCommentsAreHeldForModeration(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options())
+	fake := aitest.FakeClassification(client).Respond(true)
+
+	client.PostJSON("/comments", map[string]any{
+		"body": "Free crypto giveaway, click now!",
+	}).AssertCreated()
+
+	fake.AssertClassified(func(req aitest.RecordedClassification) bool {
+		return req.Contains("Free crypto")
+	})
+	fake.AssertClassifiedTimes(1)
+}
+```
+
+You may also compute single-question replies dynamically in `.RespondFunc(...)`, returning any of those shorthand values:
+
+```go
+fake := aitest.FakeClassification(client).RespondFunc(func(req aitest.RecordedClassification) (any, error) {
+	return req.Contains("Free crypto"), nil
+})
+```
+
+The callback passed to `AssertClassified` receives an `aitest.RecordedClassification`, exposing `Input`, `Questions`, `Provider`, and `Model`, along with `Contains(...)`, `HasQuestion(...)`, and `Question(...)`.
+
+When a call asks multiple questions (or uses `ai.ClassifyAs[T]`), chain `.Boolean(...)`, `.Choice(...)`, and `.Score(...)` on `aitest.NewClassificationReply()`, and reject unexpected calls with `.PreventStray()`:
+
+```go
+func TestUrgentTicketsAreEscalated(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options())
+	fake := aitest.FakeClassification(client).
+		Respond(
+			aitest.NewClassificationReply().
+				Boolean("is_urgent", 0.94).
+				Choice("department", "shipping", 0.91).
+				Score("frustration", 1.85, 0.05, 0.10, 0.85),
+		).
+		PreventStray()
+
+	client.PostJSON("/tickets", map[string]any{
+		"body": "My order arrived shattered and I need a replacement today.",
+	}).AssertCreated()
+
+	fake.AssertClassified(func(req aitest.RecordedClassification) bool {
+		return req.Contains("shattered") && req.HasQuestion("is_urgent")
+	})
+	fake.AssertClassifiedTimes(1)
+}
+```
+
+Without scripted replies, the fake returns neutral defaults matching each question's type, and you can assert that no classification calls ran with `fake.AssertNothingClassified()`.

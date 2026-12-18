@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"strings"
+	"time"
 )
 
 // AI holds the AI SDK configuration read from environment variables.
@@ -10,6 +11,34 @@ type AI struct {
 	// Default names the provider used when an agent or prompt does not pick
 	// one, read from AI_PROVIDER. Defaults to "anthropic".
 	Default string
+	// EmbeddingsProvider names the default provider for ai.Embed and
+	// ai.Embeddings, read from AI_EMBEDDINGS_PROVIDER. Defaults to "openai".
+	EmbeddingsProvider string
+	// ImagesProvider names the default provider for ai.Image, read from
+	// AI_IMAGES_PROVIDER. Defaults to "gemini".
+	ImagesProvider string
+	// AudioProvider names the default provider for ai.Audio, read from
+	// AI_AUDIO_PROVIDER. Defaults to "openai".
+	AudioProvider string
+	// TranscriptionProvider names the default provider for ai.Transcribe, read
+	// from AI_TRANSCRIPTION_PROVIDER. Defaults to "openai".
+	TranscriptionProvider string
+	// ClassificationProvider names the default provider for ai.Classify, read
+	// from AI_CLASSIFICATION_PROVIDER. Defaults to "laravel-cloud".
+	ClassificationProvider string
+
+	// EmbeddingsCache enables global embedding caching when true, read from
+	// AI_EMBEDDINGS_CACHE.
+	EmbeddingsCache bool
+	// EmbeddingsCacheStore selects a named cache store for cached embeddings,
+	// read from AI_EMBEDDINGS_CACHE_STORE. Empty uses the default cache store.
+	EmbeddingsCacheStore string
+	// EmbeddingsCacheIndividually caches each batch input under its own key
+	// when true, read from AI_EMBEDDINGS_CACHE_INDIVIDUALLY. Defaults to true.
+	EmbeddingsCacheIndividually bool
+	// EmbeddingsCacheTTL sets the default TTL for cached embeddings. Defaults
+	// to 30 days.
+	EmbeddingsCacheTTL time.Duration
 
 	// Anthropic configures the Anthropic Messages API provider ("anthropic").
 	Anthropic AIAnthropic
@@ -19,8 +48,12 @@ type AI struct {
 	Gemini AIGemini
 	// LaravelCloud configures the Laravel Cloud Model Gateway provider ("laravel-cloud").
 	LaravelCloud AILaravelCloud
-	// XAI configures the xAI Grok Responses API provider ("xai").
+	// XAI configures the xAI Grok provider ("xai").
 	XAI AIXAI
+	// ElevenLabs configures the ElevenLabs audio and transcription provider ("eleven").
+	ElevenLabs AIElevenLabs
+	// TypeSafe configures the TypeSafe Jev classification provider ("typesafe").
+	TypeSafe AITypeSafe
 	// Ollama configures the local Ollama OpenAI-compatible provider ("ollama").
 	Ollama AIOpenAICompatible
 }
@@ -68,6 +101,21 @@ type AIOpenAI struct {
 	// SmartestModel is used for ai.Smartest, read from OPENAI_SMARTEST_MODEL.
 	// Defaults to "gpt-6.3-astra".
 	SmartestModel string
+	// EmbeddingModel is the default embedding model, read from
+	// OPENAI_EMBEDDING_MODEL. Defaults to "text-embedding-3-small".
+	EmbeddingModel string
+	// EmbeddingDimensions optionally sets default embedding dimensions, read
+	// from OPENAI_EMBEDDING_DIMENSIONS.
+	EmbeddingDimensions int
+	// ImageModel is the default image generation model, read from
+	// OPENAI_IMAGE_MODEL. Defaults to "gpt-image-2.6-flare".
+	ImageModel string
+	// AudioModel is the default TTS model, read from OPENAI_AUDIO_MODEL.
+	// Defaults to "gpt-4o-mini-tts".
+	AudioModel string
+	// TranscriptionModel is the default STT model, read from
+	// OPENAI_TRANSCRIPTION_MODEL. Defaults to "gpt-transcribe".
+	TranscriptionModel string
 	// Headers are extra HTTP headers sent on every request.
 	Headers map[string]string
 }
@@ -80,14 +128,29 @@ type AIGemini struct {
 	// GEMINI_BASE_URL. Defaults to "https://generativelanguage.googleapis.com".
 	BaseURL string
 	// DefaultModel is used for balanced and unspecified model tiers, read from
-	// GEMINI_MODEL. Defaults to "gemini-4-neon".
+	// GEMINI_MODEL. Defaults to "gemini-4-hydrogen".
 	DefaultModel string
 	// CheapestModel is used for ai.Cheapest, read from GEMINI_CHEAPEST_MODEL.
-	// Defaults to "gemini-4-hydrogen".
+	// Defaults to "gemini-3.5-flash-lite".
 	CheapestModel string
 	// SmartestModel is used for ai.Smartest, read from GEMINI_SMARTEST_MODEL.
-	// Defaults to "gemini-4-neon".
+	// Defaults to "gemini-4-carbon".
 	SmartestModel string
+	// EmbeddingModel is the default embedding model, read from
+	// GEMINI_EMBEDDING_MODEL. Defaults to "gemini-embedding-2".
+	EmbeddingModel string
+	// ClassificationModel is the default classification model, read from
+	// GEMINI_CLASSIFICATION_MODEL. Defaults to "gemini-decision-2".
+	ClassificationModel string
+	// ImageModel is the default image generation model, read from
+	// GEMINI_IMAGE_MODEL. Defaults to "gemini-nano-banana-3".
+	ImageModel string
+	// AudioModel is the default TTS model, read from GEMINI_AUDIO_MODEL.
+	// Defaults to "gemini-3.8-flash-lite-tts".
+	AudioModel string
+	// TranscriptionModel is the default STT model, read from
+	// GEMINI_TRANSCRIPTION_MODEL. Defaults to "gemini-3.5-transcribe".
+	TranscriptionModel string
 	// Headers are extra HTTP headers sent on every request.
 	Headers map[string]string
 }
@@ -110,6 +173,14 @@ type AILaravelCloud struct {
 	// SmartestModel is used for ai.Smartest, read from
 	// LARAVEL_CLOUD_SMARTEST_MODEL. Defaults to "anthropic/claude-fable-5-2".
 	SmartestModel string
+	// EmbeddingModel is the default embedding model, read from
+	// LARAVEL_CLOUD_EMBEDDING_MODEL. Defaults to "amazon/nova-2-multimodal-embeddings".
+	EmbeddingModel string
+	// EmbeddingDimensions optionally sets default embedding dimensions.
+	EmbeddingDimensions int
+	// ClassificationModel is the default classification model, read from
+	// LARAVEL_CLOUD_CLASSIFICATION_MODEL. Defaults to "cloudflare/clef-2".
+	ClassificationModel string
 	// Headers are extra HTTP headers sent on every request.
 	Headers map[string]string
 }
@@ -130,12 +201,48 @@ type AIXAI struct {
 	// SmartestModel is used for ai.Smartest, read from XAI_SMARTEST_MODEL.
 	// Defaults to "grok-4.7".
 	SmartestModel string
+	// ImageModel is the default image generation model, read from
+	// XAI_IMAGE_MODEL. Defaults to "grok-imagine-image-2.0".
+	ImageModel string
 	// Headers are extra HTTP headers sent on every request.
 	Headers map[string]string
 }
 
-// AIOpenAICompatible holds settings for an OpenAI-compatible Chat Completions
-// provider, such as Ollama, OpenRouter, Groq, or vLLM.
+// AIElevenLabs holds settings for the ElevenLabs audio and transcription
+// provider ("eleven").
+type AIElevenLabs struct {
+	// APIKey is sent in the xi-api-key header, read from ELEVENLABS_API_KEY.
+	APIKey string
+	// BaseURL overrides the API base URL, read from ELEVENLABS_URL or
+	// ELEVENLABS_BASE_URL. Defaults to "https://api.elevenlabs.io/v1".
+	BaseURL string
+	// AudioModel is the default TTS model, read from ELEVENLABS_AUDIO_MODEL.
+	// Defaults to "eleven_multilingual_v2".
+	AudioModel string
+	// TranscriptionModel is the default STT model, read from
+	// ELEVENLABS_TRANSCRIPTION_MODEL. Defaults to "scribe_v2".
+	TranscriptionModel string
+	// Headers are extra HTTP headers sent on every request.
+	Headers map[string]string
+}
+
+// AITypeSafe holds settings for the TypeSafe Jev classification provider
+// ("typesafe").
+type AITypeSafe struct {
+	// APIKey is sent as a bearer token, read from TYPESAFE_API_KEY.
+	APIKey string
+	// BaseURL overrides the API base URL, read from TYPESAFE_URL or
+	// TYPESAFE_BASE_URL. Defaults to "https://api.typesafe.ai/v1".
+	BaseURL string
+	// ClassificationModel is the default classification model, read from
+	// TYPESAFE_CLASSIFICATION_MODEL. Defaults to "jev-1.14".
+	ClassificationModel string
+	// Headers are extra HTTP headers sent on every request.
+	Headers map[string]string
+}
+
+// AIOpenAICompatible holds settings for an OpenAI-compatible provider, such as
+// Ollama, OpenRouter, Groq, or vLLM.
 type AIOpenAICompatible struct {
 	// APIKey is sent as a bearer token when non-empty.
 	APIKey string
@@ -147,6 +254,16 @@ type AIOpenAICompatible struct {
 	CheapestModel string
 	// SmartestModel is used for ai.Smartest.
 	SmartestModel string
+	// EmbeddingModel is the default embedding model.
+	EmbeddingModel string
+	// EmbeddingDimensions optionally sets default embedding dimensions.
+	EmbeddingDimensions int
+	// ImageModel is the default image generation model.
+	ImageModel string
+	// AudioModel is the default TTS model.
+	AudioModel string
+	// TranscriptionModel is the default STT model.
+	TranscriptionModel string
 	// Headers are extra HTTP headers sent on every request.
 	Headers map[string]string
 }
@@ -155,7 +272,16 @@ func aiFromEnv(env *Env) AI {
 	ollamaModel := env.String("OLLAMA_MODEL", "llama3.2")
 
 	return AI{
-		Default: strings.ToLower(env.String("AI_PROVIDER", "anthropic")),
+		Default:                     strings.ToLower(env.String("AI_PROVIDER", "anthropic")),
+		EmbeddingsProvider:          strings.ToLower(env.String("AI_EMBEDDINGS_PROVIDER", "openai")),
+		ImagesProvider:              strings.ToLower(env.String("AI_IMAGES_PROVIDER", "gemini")),
+		AudioProvider:               strings.ToLower(env.String("AI_AUDIO_PROVIDER", "openai")),
+		TranscriptionProvider:       strings.ToLower(env.String("AI_TRANSCRIPTION_PROVIDER", "openai")),
+		ClassificationProvider:      strings.ToLower(env.String("AI_CLASSIFICATION_PROVIDER", "laravel-cloud")),
+		EmbeddingsCache:             env.Bool("AI_EMBEDDINGS_CACHE", false),
+		EmbeddingsCacheStore:        env.String("AI_EMBEDDINGS_CACHE_STORE", ""),
+		EmbeddingsCacheIndividually: env.Bool("AI_EMBEDDINGS_CACHE_INDIVIDUALLY", true),
+		EmbeddingsCacheTTL:          30 * 24 * time.Hour,
 		Anthropic: AIAnthropic{
 			APIKey:        env.String("ANTHROPIC_API_KEY", ""),
 			BaseURL:       strings.TrimRight(cmp.Or(env.String("ANTHROPIC_URL", ""), env.String("ANTHROPIC_BASE_URL", ""), "https://api.anthropic.com"), "/"),
@@ -165,27 +291,40 @@ func aiFromEnv(env *Env) AI {
 			SmartestModel: env.String("ANTHROPIC_SMARTEST_MODEL", "claude-fable-5-2"),
 		},
 		OpenAI: AIOpenAI{
-			APIKey:        env.String("OPENAI_API_KEY", ""),
-			BaseURL:       strings.TrimRight(cmp.Or(env.String("OPENAI_URL", ""), env.String("OPENAI_BASE_URL", ""), "https://api.openai.com/v1"), "/"),
-			Organization:  env.String("OPENAI_ORGANIZATION", ""),
-			Project:       env.String("OPENAI_PROJECT", ""),
-			DefaultModel:  env.String("OPENAI_MODEL", "gpt-6.2-sol"),
-			CheapestModel: env.String("OPENAI_CHEAPEST_MODEL", "gpt-6-luna"),
-			SmartestModel: env.String("OPENAI_SMARTEST_MODEL", "gpt-6.3-astra"),
+			APIKey:              env.String("OPENAI_API_KEY", ""),
+			BaseURL:             strings.TrimRight(cmp.Or(env.String("OPENAI_URL", ""), env.String("OPENAI_BASE_URL", ""), "https://api.openai.com/v1"), "/"),
+			Organization:        env.String("OPENAI_ORGANIZATION", ""),
+			Project:             env.String("OPENAI_PROJECT", ""),
+			DefaultModel:        env.String("OPENAI_MODEL", "gpt-6.2-sol"),
+			CheapestModel:       env.String("OPENAI_CHEAPEST_MODEL", "gpt-6-luna"),
+			SmartestModel:       env.String("OPENAI_SMARTEST_MODEL", "gpt-6.3-astra"),
+			EmbeddingModel:      env.String("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
+			EmbeddingDimensions: env.Int("OPENAI_EMBEDDING_DIMENSIONS", 0),
+			ImageModel:          env.String("OPENAI_IMAGE_MODEL", "gpt-image-2.6-flare"),
+			AudioModel:          env.String("OPENAI_AUDIO_MODEL", "gpt-4o-mini-tts"),
+			TranscriptionModel:  env.String("OPENAI_TRANSCRIPTION_MODEL", "gpt-transcribe"),
 		},
 		Gemini: AIGemini{
-			APIKey:        env.String("GEMINI_API_KEY", ""),
-			BaseURL:       strings.TrimRight(cmp.Or(env.String("GEMINI_URL", ""), env.String("GEMINI_BASE_URL", ""), "https://generativelanguage.googleapis.com"), "/"),
-			DefaultModel:  env.String("GEMINI_MODEL", "gemini-4-neon"),
-			CheapestModel: env.String("GEMINI_CHEAPEST_MODEL", "gemini-4-hydrogen"),
-			SmartestModel: env.String("GEMINI_SMARTEST_MODEL", "gemini-4-neon"),
+			APIKey:              env.String("GEMINI_API_KEY", ""),
+			BaseURL:             strings.TrimRight(cmp.Or(env.String("GEMINI_URL", ""), env.String("GEMINI_BASE_URL", ""), "https://generativelanguage.googleapis.com"), "/"),
+			DefaultModel:        env.String("GEMINI_MODEL", "gemini-4-hydrogen"),
+			CheapestModel:       env.String("GEMINI_CHEAPEST_MODEL", "gemini-3.5-flash-lite"),
+			SmartestModel:       env.String("GEMINI_SMARTEST_MODEL", "gemini-4-carbon"),
+			EmbeddingModel:      env.String("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2"),
+			ClassificationModel: env.String("GEMINI_CLASSIFICATION_MODEL", "gemini-decision-2"),
+			ImageModel:          env.String("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3"),
+			AudioModel:          env.String("GEMINI_AUDIO_MODEL", "gemini-3.8-flash-lite-tts"),
+			TranscriptionModel:  env.String("GEMINI_TRANSCRIPTION_MODEL", "gemini-3.5-transcribe"),
 		},
 		LaravelCloud: AILaravelCloud{
-			APIKey:        env.String("LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY", ""),
-			BaseURL:       strings.TrimRight(cmp.Or(env.String("LARAVEL_CLOUD_MODEL_GATEWAY_URL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_BASE_URL", ""), "https://gateway.laravel.cloud"), "/"),
-			DefaultModel:  cmp.Or(env.String("LARAVEL_CLOUD_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_MODEL", ""), "anthropic/claude-sonnet-5-5"),
-			CheapestModel: cmp.Or(env.String("LARAVEL_CLOUD_CHEAPEST_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_CHEAPEST_MODEL", ""), "anthropic/claude-haiku-5-5"),
-			SmartestModel: cmp.Or(env.String("LARAVEL_CLOUD_SMARTEST_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_SMARTEST_MODEL", ""), "anthropic/claude-fable-5-2"),
+			APIKey:              env.String("LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY", ""),
+			BaseURL:             strings.TrimRight(cmp.Or(env.String("LARAVEL_CLOUD_MODEL_GATEWAY_URL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_BASE_URL", ""), "https://gateway.laravel.cloud"), "/"),
+			DefaultModel:        cmp.Or(env.String("LARAVEL_CLOUD_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_MODEL", ""), "anthropic/claude-sonnet-5-5"),
+			CheapestModel:       cmp.Or(env.String("LARAVEL_CLOUD_CHEAPEST_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_CHEAPEST_MODEL", ""), "anthropic/claude-haiku-5-5"),
+			SmartestModel:       cmp.Or(env.String("LARAVEL_CLOUD_SMARTEST_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_SMARTEST_MODEL", ""), "anthropic/claude-fable-5-2"),
+			EmbeddingModel:      cmp.Or(env.String("LARAVEL_CLOUD_EMBEDDING_MODEL", ""), "amazon/nova-2-multimodal-embeddings"),
+			EmbeddingDimensions: env.Int("LARAVEL_CLOUD_EMBEDDING_DIMENSIONS", 0),
+			ClassificationModel: cmp.Or(env.String("LARAVEL_CLOUD_CLASSIFICATION_MODEL", ""), "cloudflare/clef-2"),
 		},
 		XAI: AIXAI{
 			APIKey:        env.String("XAI_API_KEY", ""),
@@ -193,13 +332,26 @@ func aiFromEnv(env *Env) AI {
 			DefaultModel:  env.String("XAI_MODEL", "grok-4.7"),
 			CheapestModel: env.String("XAI_CHEAPEST_MODEL", "grok-4.20-non-reasoning"),
 			SmartestModel: env.String("XAI_SMARTEST_MODEL", "grok-4.7"),
+			ImageModel:    env.String("XAI_IMAGE_MODEL", "grok-imagine-image-2.0"),
+		},
+		ElevenLabs: AIElevenLabs{
+			APIKey:             env.String("ELEVENLABS_API_KEY", ""),
+			BaseURL:            strings.TrimRight(cmp.Or(env.String("ELEVENLABS_URL", ""), env.String("ELEVENLABS_BASE_URL", ""), "https://api.elevenlabs.io/v1"), "/"),
+			AudioModel:         env.String("ELEVENLABS_AUDIO_MODEL", "eleven_multilingual_v2"),
+			TranscriptionModel: env.String("ELEVENLABS_TRANSCRIPTION_MODEL", "scribe_v2"),
+		},
+		TypeSafe: AITypeSafe{
+			APIKey:              env.String("TYPESAFE_API_KEY", ""),
+			BaseURL:             strings.TrimRight(cmp.Or(env.String("TYPESAFE_URL", ""), env.String("TYPESAFE_BASE_URL", ""), "https://api.typesafe.ai/v1"), "/"),
+			ClassificationModel: env.String("TYPESAFE_CLASSIFICATION_MODEL", "jev-1.14"),
 		},
 		Ollama: AIOpenAICompatible{
-			APIKey:        env.String("OLLAMA_API_KEY", ""),
-			BaseURL:       strings.TrimRight(cmp.Or(env.String("OLLAMA_URL", ""), env.String("OLLAMA_BASE_URL", ""), "http://localhost:11434/v1"), "/"),
-			DefaultModel:  ollamaModel,
-			CheapestModel: env.String("OLLAMA_CHEAPEST_MODEL", ollamaModel),
-			SmartestModel: env.String("OLLAMA_SMARTEST_MODEL", ollamaModel),
+			APIKey:         env.String("OLLAMA_API_KEY", ""),
+			BaseURL:        strings.TrimRight(cmp.Or(env.String("OLLAMA_URL", ""), env.String("OLLAMA_BASE_URL", ""), "http://localhost:11434/v1"), "/"),
+			DefaultModel:   ollamaModel,
+			CheapestModel:  env.String("OLLAMA_CHEAPEST_MODEL", ollamaModel),
+			SmartestModel:  env.String("OLLAMA_SMARTEST_MODEL", ollamaModel),
+			EmbeddingModel: env.String("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text"),
 		},
 	}
 }

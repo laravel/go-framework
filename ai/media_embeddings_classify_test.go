@@ -1,0 +1,532 @@
+package ai_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.laravel.com"
+	"go.laravel.com/ai"
+	"go.laravel.com/aitest"
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/storage"
+)
+
+func encodeBase64Float32s(vals ...float32) string {
+	buf := make([]byte, len(vals)*4)
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(v))
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+func TestEmbeddingsFakesCachingDeduplicationBatchingAndStreaming(t *testing.T) {
+	var genEvents, doneEvents atomic.Int32
+	client := newTestClient(t, func(o *laravel.Options) {
+		o.Listeners = []laravel.Listener{
+			laravel.Listen(func(_ context.Context, _ ai.GeneratingEmbeddings) error {
+				genEvents.Add(1)
+				return nil
+			}),
+			laravel.Listen(func(_ context.Context, _ ai.EmbeddingsGenerated) error {
+				doneEvents.Add(1)
+				return nil
+			}),
+		}
+	})
+	fake := aitest.FakeEmbeddings(client)
+
+	// 1. Deterministic dimensions + caching (second call hits cache, zero provider call).
+	r1, err := ai.Embed("Napa Valley has great wine.").Dimensions(8).ForDocument().Cache().Run(client.Context())
+	if err != nil {
+		t.Fatalf("first Embed: %v", err)
+	}
+	if len(r1.Embedding) != 8 || r1.Cached {
+		t.Fatalf("first Embed dims=%d cached=%v", len(r1.Embedding), r1.Cached)
+	}
+	r2, err := ai.Embed("Napa Valley has great wine.").Dimensions(8).ForDocument().Header("X-Tenant", "acme").Cache().Run(client.Context())
+	if err != nil {
+		t.Fatalf("cached Embed: %v", err)
+	}
+	if !r2.Cached || ai.CosineSimilarity(r1.Embedding, r2.Embedding) < 0.9999 {
+		t.Fatalf("expected cache hit with identical vector, cached=%v", r2.Cached)
+	}
+	fake.AssertGeneratedTimes(1)
+
+	// 2. Within-batch deduplication & individual partial cache hits preserve input order.
+	batch, err := ai.Embeddings(
+		"Napa Valley has great wine.",
+		"Fresh item A",
+		"Fresh item A",
+		"Fresh item B",
+	).Dimensions(8).ForDocument().Cache().Run(client.Context())
+	if err != nil {
+		t.Fatalf("batch Embeddings: %v", err)
+	}
+	if len(batch.Embeddings) != 4 || batch.CacheHits != 1 {
+		t.Fatalf("batch len=%d cacheHits=%d, want 4 and 1", len(batch.Embeddings), batch.CacheHits)
+	}
+	if ai.CosineSimilarity(batch.Embeddings[1], batch.Embeddings[2]) < 0.9999 {
+		t.Fatal("deduplicated items should share identical vectors")
+	}
+	// Only 2 unique misses ("Fresh item A", "Fresh item B") should have been sent to provider.
+	recs := fake.Recorded()
+	if len(recs) != 2 || len(recs[1].Inputs) != 2 {
+		t.Fatalf("expected 2 unique misses sent to provider, got %+v", recs[1].Inputs)
+	}
+
+	// 3. Batching + concurrent streaming with original offsets.
+	var seenOffsets []int
+	totalVecs := 0
+	for chunk, err := range ai.Embeddings("a", "b", "c", "d", "e").Dimensions(4).Batch(2).Concurrency(2).Stream(client.Context()) {
+		if err != nil {
+			t.Fatalf("stream err: %v", err)
+		}
+		seenOffsets = append(seenOffsets, chunk.Offset)
+		totalVecs += len(chunk.Embeddings)
+	}
+	if totalVecs != 5 || len(seenOffsets) != 3 {
+		t.Fatalf("stream totalVecs=%d chunks=%d", totalVecs, len(seenOffsets))
+	}
+
+	// 4. Failover is explicitly rejected on embeddings.
+	_, err = ai.Embed("no failover").Provider(ai.Failover(ai.Provider("openai"), ai.Provider("gemini"))).Run(client.Context())
+	if err == nil || !strings.Contains(err.Error(), "failover") {
+		t.Fatalf("expected failover rejection on embeddings, got %v", err)
+	}
+
+	// 5. Events dispatched.
+	if genEvents.Load() < 2 || doneEvents.Load() < 2 {
+		t.Fatalf("events gen=%d done=%d", genEvents.Load(), doneEvents.Load())
+	}
+}
+
+func TestEmbeddingsWireAdaptersOpenAIGeminiAndLaravelCloud(t *testing.T) {
+	client := newTestClient(t)
+
+	var seenOpenAIBody map[string]any
+	var seenGeminiPath string
+	var seenCloudBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/openai/v1/embeddings"):
+			seenCloudBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model":"amazon/nova-2-multimodal-embeddings",
+				"data":[
+					{"index":1,"embedding":"` + encodeBase64Float32s(0.2, 0.8) + `"},
+					{"index":0,"embedding":"` + encodeBase64Float32s(0.9, 0.1) + `"}
+				],
+				"usage":{"prompt_tokens":14}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/embeddings"):
+			seenOpenAIBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model":"text-embedding-3-small",
+				"data":[
+					{"index":1,"embedding":"` + encodeBase64Float32s(0.0, 1.0) + `"},
+					{"index":0,"embedding":"` + encodeBase64Float32s(1.0, 0.0) + `"}
+				],
+				"usage":{"prompt_tokens":9}
+			}`))
+		case strings.Contains(r.URL.Path, ":embedContent"):
+			seenGeminiPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"embedding":{"values":[0.25, 0.75]},
+				"usageMetadata":{"promptTokenCount":6}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// OpenAI base64 decoding + out-of-order index sorting.
+	oaiRes, err := ai.Embeddings("first", "second").
+		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
+		Dimensions(2).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("OpenAI embeddings: %v", err)
+	}
+	if oaiRes.Embeddings[0][0] != 1.0 || oaiRes.Embeddings[1][1] != 1.0 || oaiRes.Usage.InputTokens != 9 {
+		t.Fatalf("OpenAI embeddings mismatch: %+v", oaiRes)
+	}
+	if seenOpenAIBody["encoding_format"] != "base64" {
+		t.Fatalf("expected base64 encoding_format, got %+v", seenOpenAIBody)
+	}
+
+	// Gemini multimodal embedding.
+	gemRes, err := ai.Embed("A vineyard").
+		Attach(ai.FromBytes([]byte{0x89, 'P', 'N', 'G'}, "image/png")).
+		Provider(ai.Gemini("k").BaseURL(srv.URL)).
+		Dimensions(2).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Gemini embeddings: %v", err)
+	}
+	if !strings.Contains(seenGeminiPath, "gemini-embedding-2:embedContent") || gemRes.Embedding[1] != 0.75 {
+		t.Fatalf("Gemini path=%q res=%+v", seenGeminiPath, gemRes)
+	}
+
+	// Laravel Cloud Nova multimodal mix + remote URL 422 rejection.
+	lcRes, err := ai.Embeddings("Vineyard caption").
+		Input(ai.FromBytes([]byte{0x89, 'P', 'N', 'G'}, "image/png")).
+		ForDocument().
+		Provider(ai.LaravelCloud("k").BaseURL(srv.URL)).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Laravel Cloud embeddings: %v", err)
+	}
+	if len(lcRes.Embeddings) != 2 || lcRes.Embeddings[0][0] != 0.9 || seenCloudBody["input_type"] != "search_document" {
+		t.Fatalf("Laravel Cloud mismatch: res=%+v body=%+v", lcRes, seenCloudBody)
+	}
+
+	_, err = ai.EmbedAttachment(ai.FromURL("https://example.com/a.png", "image/png")).
+		Provider(ai.LaravelCloud("k").BaseURL(srv.URL)).
+		Run(client.Context())
+	var unsup *ai.UnsupportedAttachmentError
+	if !errors.As(err, &unsup) || unsup.StatusCode() != 422 {
+		t.Fatalf("expected 422 UnsupportedAttachmentError for Laravel Cloud remote URL, got %v", err)
+	}
+}
+
+func TestClassificationFakesTypedStructAndWireAdapters(t *testing.T) {
+	client := newTestClient(t)
+	fake := aitest.FakeClassification(client)
+
+	// 1. Boolean shorthand + threshold.
+	fake.Respond(true)
+	isSpam, err := ai.Classify("Free crypto giveaway!").Decide("Is this spam?").Threshold(0.85).Bool(client.Context())
+	if err != nil || !isSpam {
+		t.Fatalf("Decide: isSpam=%v err=%v", isSpam, err)
+	}
+	fake.AssertClassified(func(r aitest.RecordedClassification) bool {
+		return r.Contains("Free crypto")
+	})
+
+	// 2. ChooseFrom on domain structs.
+	type dept struct {
+		Name string
+		Desc string
+	}
+	depts := []dept{
+		{Name: "billing", Desc: "Payments and refunds"},
+		{Name: "shipping", Desc: "Lost packages"},
+	}
+	fake.Respond("shipping")
+	winner, ok, err := ai.ChooseFrom(depts, "Which team?", "My box never arrived", func(d dept) string { return d.Name }).
+		Describe(func(d dept) string { return d.Desc }).
+		Threshold(0.8).
+		Run(client.Context())
+	if err != nil || !ok || winner.Name != "shipping" {
+		t.Fatalf("ChooseFrom: winner=%+v ok=%v err=%v", winner, ok, err)
+	}
+
+	// 3. Typed struct ClassifyAs[T] with bool threshold, ChoiceAnswer, and ScoreAnswer.
+	type ticketTriage struct {
+		IsUrgent    bool            `json:"is_urgent" ask:"Does this convey urgency?" ai:"threshold=0.8"`
+		Department  ai.ChoiceAnswer `json:"department" ask:"Which team?" ai:"options=billing|shipping|technical"`
+		Frustration ai.ScoreAnswer  `json:"frustration" ask:"How frustrated?" ai:"levels=Calm|Frustrated|Very angry"`
+	}
+	fake.Respond(
+		aitest.NewClassificationReply().
+			Boolean("is_urgent", 0.92).
+			Choice("department", "billing", 0.88).
+			Score("frustration", 1.6, 0.05, 0.30, 0.65),
+	)
+	triage, err := ai.ClassifyAs[ticketTriage]("Double charged my card!!").Run(client.Context())
+	if err != nil {
+		t.Fatalf("ClassifyAs: %v", err)
+	}
+	if !triage.Result.IsUrgent || triage.Result.Department.Choice != "billing" {
+		t.Fatalf("triage mismatch: %+v", triage.Result)
+	}
+	topLbl, ok := triage.Result.Frustration.TopLabel()
+	if !ok || topLbl != "Very angry" || !triage.Result.Frustration.MeetsNormalized(0.75) {
+		t.Fatalf("frustration score mismatch: %+v", triage.Result.Frustration)
+	}
+
+	// 4. Wire test against Laravel Cloud / TypeSafe / Gemini evaluate formats + failover.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/cloudflare/v1/evaluate"):
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+		case strings.HasSuffix(r.URL.Path, "/v1beta/decisions"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model":"gemini-decision-2",
+				"answers":{
+					"urgent":{"noul":0.91},
+					"clarity":{"score":1.5,"probabilities":{"0":0.1,"1":0.3,"2":0.6},"legend":{"0":"Poor","1":"OK","2":"Great"}}
+				},
+				"usage":{"input_tokens":20}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client2 := newTestClient(t)
+	res, err := ai.Classify("Database is down").
+		Boolean("urgent", "Is this urgent?").
+		Score("clarity", "How clear?", "Poor", "OK", "Great").
+		Provider(ai.Failover(
+			ai.LaravelCloud("lc-k").BaseURL(srv.URL),
+			ai.Gemini("gem-k").BaseURL(srv.URL),
+		)).
+		Run(client2.Context())
+	if err != nil {
+		t.Fatalf("classification failover failed: %v", err)
+	}
+	if res.Provider != "gemini" {
+		t.Fatalf("expected failover to gemini, got %q", res.Provider)
+	}
+	urg, _ := res.Boolean("urgent")
+	clr, _ := res.Score("clarity")
+	if !urg.IsTrueAbove(0.9) || clr.Normalized() != 0.75 {
+		t.Fatalf("wire answers mismatch: urg=%+v clr=%+v", urg, clr)
+	}
+}
+
+func TestImagesAudioTranscriptionsFakesStorageAndWireAdapters(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{}, laraveltest.FakeDisk())
+	imgFake := aitest.FakeImages(client)
+	audFake := aitest.FakeAudio(client)
+	trFake := aitest.FakeTranscriptions(client)
+
+	// 1. Images fake + StoreAs + DataURL + Response.
+	img, err := ai.Image("A sunrise over Lisbon").Landscape().Quality(ai.ImageQualityHigh).Run(client.Context())
+	if err != nil {
+		t.Fatalf("Image: %v", err)
+	}
+	if img.MimeType() != "image/png" || !strings.HasPrefix(img.DataURL(), "data:image/png;base64,") {
+		t.Fatalf("unexpected image mime/dataURL: %q", img.MimeType())
+	}
+	storedPath, err := img.StoreAs(client.Context(), "posters", "lisbon.png")
+	if err != nil || storedPath != "posters/lisbon.png" {
+		t.Fatalf("StoreAs: path=%q err=%v", storedPath, err)
+	}
+	exists, _ := storage.From(client.Context()).Exists(client.Context(), storedPath)
+	if !exists {
+		t.Fatal("stored image not found on disk")
+	}
+	imgFake.AssertGenerated(func(r aitest.RecordedImage) bool {
+		return r.Contains("Lisbon") && r.IsLandscape()
+	})
+
+	// 2. Audio fake + Store + Response.
+	aud, err := ai.Audio("Welcome to Laravel Go.").Female().Instructions("Speak warmly.").Run(client.Context())
+	if err != nil {
+		t.Fatalf("Audio: %v", err)
+	}
+	audPath, err := aud.Store(client.Context(), "announcements")
+	if err != nil || !strings.HasPrefix(audPath, "announcements/") || !strings.HasSuffix(audPath, ".mp3") {
+		t.Fatalf("Audio Store: path=%q err=%v", audPath, err)
+	}
+	audFake.AssertGenerated(func(r aitest.RecordedAudio) bool {
+		return r.Contains("Laravel") && r.IsFemale()
+	})
+
+	// 3. Transcriptions fake + diarized segments.
+	trFake.RespondSegments("Hello team.", ai.TranscriptionSegment{
+		Text:         "Hello team.",
+		Speaker:      "Speaker 1",
+		StartSeconds: 0.0,
+		EndSeconds:   1.5,
+	})
+	tr, err := ai.Transcribe(ai.FromStorage(audPath)).Language("en").Diarize().Run(client.Context())
+	if err != nil || tr.Text != "Hello team." || len(tr.Segments) != 1 {
+		t.Fatalf("Transcribe: %+v err=%v", tr, err)
+	}
+	trFake.AssertGenerated(func(r aitest.RecordedTranscription) bool {
+		return r.Language == "en" && r.IsDiarized()
+	})
+
+	// 4. Wire tests: Gemini PCM->WAV, ElevenLabs TTS/STT, xAI image edit, OpenAI diarization guard.
+	png1x1 := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+	pcmB64 := base64.StdEncoding.EncodeToString(make([]byte, 48))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1beta/interactions"):
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), `"type":"audio"`) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"outputs":[{"type":"audio","data":"` + pcmB64 + `","sample_rate":24000,"channels":1}],"usage":{"total_input_tokens":5}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"outputs":[{"type":"image","data":"` + png1x1 + `","mime_type":"image/png"}],"usage":{"total_input_tokens":5}}`))
+		case strings.Contains(r.URL.Path, "/text-to-speech/"):
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write([]byte{0xff, 0xfb, 0x90, 0x00})
+		case strings.HasSuffix(r.URL.Path, "/speech-to-text"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"text":"Ship it","audio_duration_secs":1.2,"words":[{"type":"word","text":"Ship","speaker_id":"speaker_0","start":0.0,"end":0.4}]}`))
+		case strings.HasSuffix(r.URL.Path, "/images/generations"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + png1x1 + `","mime_type":"image/png"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client2 := newTestClient(t)
+
+	// Gemini audio wraps raw PCM into a valid RIFF/WAVE file automatically.
+	gemAud, err := ai.Audio("Hi").Provider(ai.Gemini("k").BaseURL(srv.URL)).Run(client2.Context())
+	if err != nil {
+		t.Fatalf("Gemini audio: %v", err)
+	}
+	if gemAud.MimeType != "audio/wav" || len(gemAud.Bytes) != 44+48 || string(gemAud.Bytes[:4]) != "RIFF" || string(gemAud.Bytes[8:12]) != "WAVE" {
+		t.Fatalf("expected valid WAV header from Gemini PCM, len=%d mime=%q", len(gemAud.Bytes), gemAud.MimeType)
+	}
+
+	// ElevenLabs TTS + diarized STT.
+	elAud, err := ai.Audio("Breaking news").Male().
+		Provider(ai.ElevenLabs("k").BaseURL(srv.URL)).
+		ProviderOption("eleven", "output_format", "mp3_44100_128").
+		Timeout(10 * time.Second).
+		Run(client2.Context())
+	if err != nil || elAud.MimeType != "audio/mpeg" {
+		t.Fatalf("ElevenLabs audio: %+v err=%v", elAud, err)
+	}
+	elTr, err := ai.Transcribe(ai.FromBytes(elAud.Bytes, "audio/mpeg")).
+		Diarize().
+		Provider(ai.ElevenLabs("k").BaseURL(srv.URL)).
+		Run(client2.Context())
+	if err != nil || elTr.Text != "Ship it" || len(elTr.Segments) != 1 || elTr.Usage.AudioSeconds == nil {
+		t.Fatalf("ElevenLabs transcribe: %+v err=%v", elTr, err)
+	}
+
+	// xAI image generation + mask rejection guard.
+	xaiImg, err := ai.Image("Neon cube").Square().Quality(ai.ImageQualityLow).Provider(ai.XAI("k").BaseURL(srv.URL)).Run(client2.Context())
+	if err != nil || xaiImg.MimeType() != "image/png" {
+		t.Fatalf("xAI image: %+v err=%v", xaiImg, err)
+	}
+	_, err = ai.Image("Edit").Mask(ai.FromBytes([]byte{1}, "image/png")).Provider(ai.XAI("k").BaseURL(srv.URL)).Run(client2.Context())
+	if err == nil || !strings.Contains(err.Error(), "mask") {
+		t.Fatalf("expected xAI mask rejection, got %v", err)
+	}
+
+	// OpenAI gpt-transcribe diarization guard.
+	_, err = ai.Transcribe(ai.FromBytes(elAud.Bytes, "audio/mpeg")).Diarize().Provider(ai.OpenAI("k").BaseURL(srv.URL)).Run(client2.Context())
+	if err == nil || !strings.Contains(err.Error(), "diarization") {
+		t.Fatalf("expected OpenAI gpt-transcribe diarization error, got %v", err)
+	}
+}
+
+func TestSimilaritySearchToolAndSimilarToWithPostgres(t *testing.T) {
+	pgURL := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if pgURL == "" {
+		t.Skip("set LARAVEL_TEST_POSTGRES_URL to test pgvector similarity search")
+	}
+	t.Setenv("DATABASE_URL", pgURL)
+
+	client := laraveltest.New(t, laravel.Options{
+		Drivers: []db.Driver{postgres.Driver},
+	})
+	ctx := client.Context()
+
+	schema := db.From(ctx).Schema()
+	if err := schema.EnsureVectorExtension(ctx); err != nil {
+		t.Fatalf("EnsureVectorExtension: %v", err)
+	}
+	const table = "ai_similarity_test_docs"
+	_ = schema.DropIfExists(ctx, table)
+	t.Cleanup(func() { _ = schema.DropIfExists(ctx, table) })
+
+	if err := schema.Create(ctx, table, func(tb *db.Blueprint) {
+		tb.ID()
+		tb.String("title")
+		tb.Boolean("published")
+		tb.Vector("embedding", 3).Index()
+	}); err != nil {
+		t.Fatalf("Create table: %v", err)
+	}
+
+	if err := db.Table(table).Insert(ctx,
+		db.Values{"title": "Napa Wine Guide", "published": true, "embedding": ai.Embedding{1, 0, 0}},
+		db.Values{"title": "Draft Napa Notes", "published": false, "embedding": ai.Embedding{1, 0, 0}},
+		db.Values{"title": "Redis Caching", "published": true, "embedding": ai.Embedding{0, 1, 0}},
+	); err != nil {
+		t.Fatalf("Insert docs: %v", err)
+	}
+
+	embFake := aitest.FakeEmbeddings(client)
+	embFake.RespondFunc(func(rec aitest.RecordedEmbedding) ([]ai.Embedding, error) {
+		if rec.Contains("wine") {
+			return []ai.Embedding{{0.99, 0.1, 0}}, nil
+		}
+		return []ai.Embedding{{0, 1, 0}}, nil
+	})
+
+	type doc struct {
+		ID        int64        `db:"id" json:"id"`
+		Title     string       `db:"title" json:"title"`
+		Published bool         `db:"published" json:"published"`
+		Embedding ai.Embedding `db:"embedding" json:"embedding"`
+	}
+
+	// 1. ai.SimilarTo query helper.
+	q, err := ai.SimilarTo(ctx, db.Table(table).WhereEq("published", true), "embedding", "best wine", 0.7)
+	if err != nil {
+		t.Fatalf("SimilarTo: %v", err)
+	}
+	docs, err := q.Limit(5).Get[doc](ctx)
+	if err != nil {
+		t.Fatalf("Get docs: %v", err)
+	}
+	if len(docs) != 1 || docs[0].Title != "Napa Wine Guide" {
+		t.Fatalf("expected only published Napa Wine Guide, got %+v", docs)
+	}
+
+	// 2. Built-in ai.SimilaritySearch agent tool strips the embedding column from JSON output.
+	textFake := aitest.New(client).PreventStrayPrompts()
+	textFake.Respond(
+		aitest.Call("similarity_search", map[string]any{"query": "best wine"}),
+		aitest.Text("Read Napa Wine Guide."),
+	)
+	searchTool := ai.SimilaritySearch[doc](table, "embedding").
+		MinSimilarity(0.7).
+		Limit(5).
+		Query(func(q *db.Query) *db.Query { return q.WhereEq("published", true) }).
+		Tool()
+
+	res, err := ai.Prompt("Find articles about wine").Tools(searchTool).Run(ctx)
+	if err != nil {
+		t.Fatalf("agent similarity_search run: %v", err)
+	}
+	if len(res.ToolResults) != 1 {
+		t.Fatalf("expected 1 tool result, got %d", len(res.ToolResults))
+	}
+	outJSON := string(res.ToolResults[0].Output)
+	if !strings.Contains(outJSON, "Napa Wine Guide") || strings.Contains(outJSON, "Draft Napa Notes") || strings.Contains(outJSON, `"embedding"`) {
+		t.Fatalf("unexpected similarity_search output (should include published match and strip embedding): %s", outJSON)
+	}
+}

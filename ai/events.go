@@ -117,6 +117,133 @@ type ApprovalRequested struct {
 	Approvals      []PendingApproval
 }
 
+// GeneratingEmbeddings is dispatched before an embedding request executes.
+type GeneratingEmbeddings struct {
+	Provider   string
+	Model      string
+	InputCount int
+	Dimensions int
+}
+
+// EmbeddingsGenerated is dispatched after an embedding request finishes.
+type EmbeddingsGenerated struct {
+	Provider    string
+	Model       string
+	InputCount  int
+	Dimensions  int
+	Usage       Usage
+	CacheHits   int
+	CacheMisses int
+	Duration    time.Duration
+}
+
+// EmbeddingsFailed is dispatched when an embedding request fails.
+type EmbeddingsFailed struct {
+	Provider   string
+	Model      string
+	InputCount int
+	Err        error
+	Duration   time.Duration
+}
+
+// Classifying is dispatched before a classification request executes.
+type Classifying struct {
+	Provider      string
+	Model         string
+	QuestionCount int
+}
+
+// Classified is dispatched after a classification request succeeds.
+type Classified struct {
+	Provider      string
+	Model         string
+	QuestionCount int
+	Usage         Usage
+	Duration      time.Duration
+}
+
+// ClassificationFailed is dispatched when a classification request fails.
+type ClassificationFailed struct {
+	Provider      string
+	Model         string
+	QuestionCount int
+	Err           error
+	Duration      time.Duration
+}
+
+// GeneratingImage is dispatched before an image generation request executes.
+type GeneratingImage struct {
+	Provider string
+	Model    string
+	Prompt   string
+}
+
+// ImageGenerated is dispatched after an image generation request succeeds.
+type ImageGenerated struct {
+	Provider   string
+	Model      string
+	ImageCount int
+	Usage      ImageUsage
+	Duration   time.Duration
+}
+
+// ImageFailed is dispatched when an image generation request fails.
+type ImageFailed struct {
+	Provider string
+	Model    string
+	Err      error
+	Duration time.Duration
+}
+
+// GeneratingAudio is dispatched before an audio synthesis request executes.
+type GeneratingAudio struct {
+	Provider string
+	Model    string
+	Voice    string
+}
+
+// AudioGenerated is dispatched after an audio synthesis request succeeds.
+type AudioGenerated struct {
+	Provider string
+	Model    string
+	MimeType string
+	ByteLen  int
+	Usage    Usage
+	Duration time.Duration
+}
+
+// AudioFailed is dispatched when an audio synthesis request fails.
+type AudioFailed struct {
+	Provider string
+	Model    string
+	Err      error
+	Duration time.Duration
+}
+
+// GeneratingTranscription is dispatched before an audio transcription request executes.
+type GeneratingTranscription struct {
+	Provider string
+	Model    string
+	Diarize  bool
+}
+
+// TranscriptionGenerated is dispatched after a transcription request succeeds.
+type TranscriptionGenerated struct {
+	Provider     string
+	Model        string
+	SegmentCount int
+	Usage        TranscriptionUsage
+	Duration     time.Duration
+}
+
+// TranscriptionFailed is dispatched when a transcription request fails.
+type TranscriptionFailed struct {
+	Provider string
+	Model    string
+	Err      error
+	Duration time.Duration
+}
+
 func dispatchEvent(ctx context.Context, ev any) {
 	if _, ok := scope.Find[interface{ Events() *event.Dispatcher }](ctx); !ok {
 		return

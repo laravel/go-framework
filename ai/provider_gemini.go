@@ -26,13 +26,13 @@ func newGeminiProvider(name string, cfg config.AIGemini, client *http.Client) *g
 		cfg.BaseURL = "https://generativelanguage.googleapis.com"
 	}
 	if cfg.DefaultModel == "" {
-		cfg.DefaultModel = "gemini-4-neon"
+		cfg.DefaultModel = "gemini-4-hydrogen"
 	}
 	if cfg.CheapestModel == "" {
-		cfg.CheapestModel = "gemini-4-hydrogen"
+		cfg.CheapestModel = "gemini-3.5-flash-lite"
 	}
 	if cfg.SmartestModel == "" {
-		cfg.SmartestModel = "gemini-4-neon"
+		cfg.SmartestModel = "gemini-4-carbon"
 	}
 	return &geminiProvider{name: name, cfg: cfg, client: client}
 }

@@ -39,27 +39,8 @@ func newOpenAIProvider(name string, cfg config.AIOpenAI, client *http.Client) *o
 	return &openAIProvider{name: name, cfg: cfg, client: client, extraHeaders: maps.Clone(cfg.Headers)}
 }
 
-func newXAIProvider(name string, cfg config.AIXAI, client *http.Client) *openAIProvider {
-	if cfg.BaseURL == "" {
-		cfg.BaseURL = "https://api.x.ai/v1"
-	}
-	if cfg.DefaultModel == "" {
-		cfg.DefaultModel = "grok-4.7"
-	}
-	if cfg.CheapestModel == "" {
-		cfg.CheapestModel = "grok-4.20-non-reasoning"
-	}
-	if cfg.SmartestModel == "" {
-		cfg.SmartestModel = "grok-4.7"
-	}
-	return newOpenAIProvider(name, config.AIOpenAI{
-		APIKey:        cfg.APIKey,
-		BaseURL:       cfg.BaseURL,
-		DefaultModel:  cfg.DefaultModel,
-		CheapestModel: cfg.CheapestModel,
-		SmartestModel: cfg.SmartestModel,
-		Headers:       cfg.Headers,
-	}, client)
+func newXAIProvider(name string, cfg config.AIXAI, client *http.Client) *xaiProvider {
+	return newXAIWrapper(name, cfg, client)
 }
 
 func (p *openAIProvider) Name() string { return p.name }
