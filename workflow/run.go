@@ -37,7 +37,7 @@ var defaultBackoff = []time.Duration{10 * time.Second, time.Minute}
 // Run represents a single advance of a workflow run passed to the workflow's
 // Handle method. Perform all durable operations through its methods:
 // [Run.Step], [Run.Do], [Run.Go], [Run.Sleep], [Run.SleepUntil],
-// [Run.WaitFor], [Run.WaitWithin], and [Run.Inbox].
+// [Run.WaitFor], [Run.WaitWithin], [Run.Inbox], and [Run.Now].
 //
 // Each advance calls Handle from the top. Operations already recorded in the
 // run's journal return their saved results immediately without re-executing,
@@ -69,9 +69,9 @@ type Run struct {
 	// reached are the operations this advance has reached, to catch a name
 	// used twice.
 	reached map[entryKey]bool
-	// sleeps and tokens number the unnamed sleeps and the generated tokens
-	// in the order the advance reaches them.
-	sleeps, tokens int
+	// sleeps, tokens, and nows number the unnamed sleeps, the generated
+	// tokens, and the clock reads in the order the advance reaches them.
+	sleeps, tokens, nows int
 	// outstanding counts the tasks that [Run.Go] started and nothing has
 	// waited for, while which numbering an operation could change on a
 	// replay.
@@ -144,6 +144,42 @@ func (r *Run) ID() RunID {
 // across every advance.
 func (r *Run) StartedAt() time.Time {
 	return r.startedAt
+}
+
+// Now returns the current time on the application's clock and records it in
+// the journal so later advances replay the same instant. Calls are numbered
+// in the order reached ("now 1", "now 2", and so on). Calling Now while a
+// [Run.Go] task is outstanding fails the run.
+func (r *Run) Now() time.Time {
+	r.mu.Lock()
+	if r.outstanding > 0 {
+		_ = r.endLocked(broken, fmt.Errorf("the workflow %s reads the clock while a task is outstanding: wait for the task first", r.workflow))
+		r.mu.Unlock()
+		runtime.Goexit()
+	}
+	r.nows++
+	name := fmt.Sprintf("now %d", r.nows)
+	r.mu.Unlock()
+
+	recorded, found, err := r.reach(KindNow, name)
+	if err != nil {
+		runtime.Goexit()
+	}
+	output := recorded.Output
+	if !found || recorded.Status != Completed {
+		now := r.now()
+		encoded, _ := json.Marshal(now)
+		output = string(encoded)
+		r.record(Entry{Kind: KindNow, Name: name, Status: Completed, Output: output, StartedAt: now, FinishedAt: now})
+	}
+
+	var t time.Time
+	if err := json.Unmarshal([]byte(output), &t); err != nil {
+		_ = r.end(broken, fmt.Errorf("the clock read `%s` of the workflow %s recorded a value that doesn't decode as time.Time: %w", name, r.workflow, err))
+		runtime.Goexit()
+	}
+
+	return t
 }
 
 // Attributes returns a copy of the run's labels from start and
@@ -532,8 +568,8 @@ type Task[T any] struct {
 //
 // If one concurrent step suspends for a retry, sibling tasks finish their
 // current attempts first and keep their recorded results for the next advance.
-// Wait for all tasks before calling an unnamed [Run.Sleep] or [Run.NewToken],
-// because doing so while a task is outstanding fails the run.
+// Wait for all tasks before calling an unnamed [Run.Sleep], [Run.Now], or
+// [Run.NewToken], because doing so while a task is outstanding fails the run.
 func (r *Run) Go[T any](name string, work func(ctx context.Context) (T, error), options ...StepOption) *Task[T] {
 	task := &Task[T]{run: r, done: make(chan struct{})}
 	// Reach the step before its goroutine starts, so a sibling that
@@ -852,6 +888,8 @@ func (r *Run) reach(kind Kind, name string) (Entry, bool, error) {
 			what = fmt.Sprintf("the sleep `%s` is reached twice: give each sleep its own name", name)
 		case KindWait:
 			what = fmt.Sprintf("the token `%s` is waited for twice: give each wait its own token", name)
+		case KindNow:
+			what = fmt.Sprintf("the clock read `%s` is reached twice", name)
 		default:
 			what = fmt.Sprintf("the inbox read `%s` is reached twice: read each token's inbox once", name)
 		}
