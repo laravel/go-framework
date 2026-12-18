@@ -303,9 +303,10 @@ func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 	return c
 }
 
-// past keeps rows past the cursor in the requested direction. For a
-// multi-column order, bound the first column as well as comparing ties
-// so an index scan can skip rows before the cursor's first value.
+// past keeps rows beyond the cursor. PostgreSQL can start an index scan
+// at a row comparison, but an OR over the same columns leaves it scanning
+// earlier rows. When directions differ, bound the first column and use
+// the remaining columns to break ties.
 func past(q *Query, dialect Dialect, orders []order, values map[string]any, backwards bool) *Query {
 	o := orders[0]
 	operator := ">"
@@ -316,9 +317,6 @@ func past(q *Query, dialect Dialect, orders []order, values map[string]any, back
 		return q.Where(o.column, operator, values[o.column])
 	}
 
-	// With tied values, a bound on the first column still scans to the
-	// cursor within the group. PostgreSQL can seek to the whole key when
-	// the columns sort in the same direction.
 	if dialect == Postgres && !slices.ContainsFunc(orders, func(other order) bool {
 		return other.desc != o.desc || strings.Contains(other.column, "->")
 	}) {
