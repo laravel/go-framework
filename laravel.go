@@ -105,6 +105,13 @@ type Options struct {
 	// [Options.Config] is nil and that packages and services read for their
 	// own settings. When nil, Laravel reads the process environment and the
 	// .env file in the application's root directory.
+	//
+	// [App.Run] exports this environment's .env variables into the process
+	// environment instead of reading .env from the root directory again. An
+	// environment built with [config.NewEnv] has no .env variables, so Run
+	// leaves the process environment as it is:
+	//
+	//	Env: config.NewEnv(map[string]string{"APP_ENV": "production"}),
 	Env *config.Env
 	// Packages lists the [Package] values installed in the application. Each
 	// package registers its routes, middleware, assets, migrations, and
@@ -390,6 +397,9 @@ type App struct {
 	reverb web.Stack
 	// root is the directory that holds the .env file.
 	root string
+	// env is [Options.Env], whose .env variables Run exports, or nil to
+	// export the .env file in root.
+	env *config.Env
 
 	db           *db.DB
 	connections  map[string]*db.DB
@@ -624,6 +634,7 @@ func New(options Options) (*App, error) {
 		router: router,
 		reverb: slices.Clone(m.Reverb),
 		root:   root,
+		env:    options.Env,
 
 		db:           conn,
 		connections:  connections,

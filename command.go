@@ -74,12 +74,18 @@ func Run(options Options) {
 //
 // Run installs the application's logger as the default [slog] logger and
 // exports .env variables into the process environment, so call it from main
-// before starting other goroutines.
+// before starting other goroutines. The variables come from [Options.Env]
+// when the application sets it, or from the .env file in the application's
+// root directory otherwise.
 func (a *App) Run(ctx context.Context) error {
 	slog.SetDefault(a.kernel.Logger)
 	ctx = db.TrackWrites(ctx)
 
-	if err := config.ReadEnv(a.root).Export(); err != nil {
+	env := a.env
+	if env == nil {
+		env = config.ReadEnv(a.root)
+	}
+	if err := env.Export(); err != nil {
 		return err
 	}
 

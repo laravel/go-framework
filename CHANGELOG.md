@@ -14,6 +14,10 @@ Laravel now retries reads and writes once on a new connection if the database co
 
 Laravel also recognizes failover messages from PlanetScale and Vitess when the server returns a generic error code. MySQL errors about `--secure-file-priv` no longer trigger a retry.
 
+### Changed
+
+* `laravel.Run` exports the `.env` variables of the environment you pass in `Options.Env` instead of reading `.env` from the root directory again. An environment from `config.NewEnv` exports nothing, so a [command-line tool](docs/configuration.md#environment-configuration) run in another project's directory keeps that project's `.env` out of the processes it starts. Applications that leave `Options.Env` nil still export their `.env` file.
+
 ## [v0.4.0](https://github.com/laravel/go-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs

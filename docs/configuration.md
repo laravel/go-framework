@@ -28,6 +28,19 @@ Laravel reads your environment variables from the `.env` file in your applicatio
 
 Variables set by your server or process manager take precedence over `.env`, so in production you may set them there instead. When your application starts, Laravel also copies the `.env` file's variables into the process's environment, so a library that calls `os.Getenv` (like a payment provider's SDK) sees them too.
 
+A command-line tool built with Laravel may run in any directory, where a `.env` file belongs to someone else's project. To keep that file out of your configuration and out of the environment of the processes your tool starts, pass the environment yourself in `Options.Env`. Laravel then reads only that environment, and `laravel.Run` exports only the `.env` variables it holds. An environment built with `config.NewEnv` holds none:
+
+```go
+func Options() laravel.Options {
+	return laravel.Options{
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV": "production",
+		}),
+		// ...
+	}
+}
+```
+
 > [!WARNING]
 > Your `.env` file holds secrets like your encryption key and database password, so don't commit it to source control.
 

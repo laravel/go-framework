@@ -597,6 +597,45 @@ func TestRunSetsTheDotEnvInTheProcessEnvironment(t *testing.T) {
 	}
 }
 
+func TestRunExportsTheDotEnvOfTheGivenEnvironment(t *testing.T) {
+	root, elsewhere := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(root, ".env"), "BILLING_REGION=eu\n")
+	writeFile(t, filepath.Join(elsewhere, ".env"), "BILLING_REGION=us\n")
+	t.Setenv("BILLING_REGION", "")
+
+	args, logger := os.Args, slog.Default()
+	t.Cleanup(func() {
+		os.Args = args
+		slog.SetDefault(logger)
+	})
+	os.Args = []string{"app", "--unknown"}
+	t.Chdir(root)
+
+	for _, tt := range []struct {
+		name string
+		env  func() *config.Env
+		want string
+		set  bool
+	}{
+		{"built from a map", func() *config.Env { return config.NewEnv(map[string]string{"BILLING_REGION": "ap"}) }, "", false},
+		{"read from another directory", func() *config.Env { return config.ReadEnv(elsewhere) }, "us", true},
+	} {
+		os.Unsetenv("BILLING_REGION")
+
+		app, err := New(Options{Env: tt.env()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.Run(t.Context()); !errors.As(err, new(usageError)) {
+			t.Fatalf("Run returned %v, want a usage error", err)
+		}
+
+		if got, set := os.LookupEnv("BILLING_REGION"); got != tt.want || set != tt.set {
+			t.Errorf("with an environment %s, BILLING_REGION is %q (set %t), want %q (set %t)", tt.name, got, set, tt.want, tt.set)
+		}
+	}
+}
+
 func TestServeAnswersRequestsUntilStopped(t *testing.T) {
 	url, stop, done, _ := running(t, application(t, t.TempDir(), nil))
 

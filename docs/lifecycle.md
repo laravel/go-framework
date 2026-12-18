@@ -47,7 +47,7 @@ Laravel keeps none of the application's state in global variables. Instead, it p
 <a name="running-a-command"></a>
 ### Running a command
 
-Once the application is built, `laravel.Run` makes your application's logger the default `slog` logger, and copies the variables from your `.env` file into the process's environment, so a library that reads the environment itself sees them too. Then it reads the command name from the command line.
+Once the application is built, `laravel.Run` makes your application's logger the default `slog` logger, and copies the variables from your `.env` file into the process's environment, so a library that reads the environment itself sees them too. If you pass your own environment in `Options.Env`, `laravel.Run` copies that environment's `.env` variables instead, and copies none for one [built from a map](configuration.md#environment-configuration). Then it reads the command name from the command line.
 
 With no command name, `laravel.Run` runs `serve`, which serves your application on `127.0.0.1:8000` by default. When you name a [console command](console.md), such as `laravel route:list` or one your application defines, `laravel.Run` runs that command instead, with the same configuration, database, and services.
 
