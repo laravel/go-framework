@@ -1,0 +1,9 @@
+{
+  "Hello": "Hello",
+  "Hello :name": "Hello :name",
+  "Welcome, :Name": "Welcome, :Name",
+  "Goodbye :NAME": "Goodbye :NAME",
+  "breeze :foo :foobar": "breeze :foo :foobar",
+  "Hello :foo!": "Hello :foo!",
+  "HTML <b>bold</b>": "HTML <b>bold</b>"
+}
