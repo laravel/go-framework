@@ -111,7 +111,16 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 		}
 	}
 	if len(sysParts) > 0 {
-		body["system"] = strings.Join(sysParts, "\n\n")
+		systemText := strings.Join(sysParts, "\n\n")
+		if req.CacheInstructions {
+			body["system"] = []map[string]any{{
+				"type":          "text",
+				"text":          systemText,
+				"cache_control": map[string]any{"type": "ephemeral"},
+			}}
+		} else {
+			body["system"] = systemText
+		}
 	}
 
 	if req.Temperature != nil && anthropicSupportsSampling(req.Model, req.Reasoning) {
@@ -126,6 +135,9 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 
 	if len(req.Tools) > 0 && !(req.ToolChoice.Kind == "none" && !messagesHaveToolHistory(req.Messages)) {
 		tools := encodeAnthropicTools(req.Tools)
+		if req.CacheToolDefinitions && len(tools) > 0 {
+			tools[len(tools)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
 		if len(tools) > 0 {
 			body["tools"] = tools
 		}
@@ -241,11 +253,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			switch evType {
 			case "error":
 				errObj := mapField(payload, "error")
-				msg := stringField(errObj, "message")
-				if msg == "" {
-					msg = "Anthropic stream error"
-				}
-				yield(StreamChunk{}, classifyHTTPError(p.name, 500, nil, []byte(data)))
+				yield(StreamChunk{}, classifyAnthropicSSEError(p.name, errObj))
 				return
 
 			case "message_start":
@@ -739,4 +747,38 @@ func stripAnthropicOutputSchemaConstraints(node map[string]any) map[string]any {
 		out["items"] = stripAnthropicOutputSchemaConstraints(items)
 	}
 	return out
+}
+
+func classifyAnthropicSSEError(provider string, errObj map[string]any) error {
+	errType := strings.ToLower(stringField(errObj, "type"))
+	msg := stringField(errObj, "message")
+	if msg == "" {
+		msg = "Anthropic stream error"
+	}
+	lowerMsg := strings.ToLower(msg)
+
+	if errType == "billing_error" ||
+		strings.Contains(lowerMsg, "credit balance is too low") ||
+		strings.Contains(lowerMsg, "insufficient credits") {
+		return &InsufficientCreditsError{Provider: provider, Message: msg}
+	}
+
+	switch errType {
+	case "overloaded_error":
+		return &OverloadedError{Provider: provider, Status: 529, Message: msg}
+	case "rate_limit_error":
+		return &RateLimitedError{Provider: provider, Message: msg}
+	case "invalid_request_error":
+		return &ProviderError{Provider: provider, Status: 400, Code: errType, Message: msg, Retryable: false}
+	case "authentication_error":
+		return &ProviderError{Provider: provider, Status: 401, Code: errType, Message: msg, Retryable: false}
+	case "permission_error":
+		return &ProviderError{Provider: provider, Status: 403, Code: errType, Message: msg, Retryable: false}
+	case "not_found_error":
+		return &ProviderError{Provider: provider, Status: 404, Code: errType, Message: msg, Retryable: false}
+	case "request_too_large":
+		return &ProviderError{Provider: provider, Status: 413, Code: errType, Message: msg, Retryable: false}
+	default:
+		return &ProviderError{Provider: provider, Status: 500, Code: errType, Message: msg, Retryable: true}
+	}
 }

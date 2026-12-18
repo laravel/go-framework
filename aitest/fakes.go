@@ -224,6 +224,23 @@ func (f *EmbeddingsFake) AssertNothingGenerated() {
 	f.AssertGeneratedTimes(0)
 }
 
+// FakeEmbedding generates a deterministic normalized unit vector of dimensions
+// length, useful for seeding vector columns or scripting embedding replies in
+// tests.
+func FakeEmbedding(dimensions int) ai.Embedding {
+	return FakeEmbeddingFor("laravel-ai-fake-embedding", dimensions)
+}
+
+// FakeEmbeddingFor generates a deterministic normalized unit vector seeded by
+// seed with dimensions length. Two calls with the same seed and dimensions
+// return identical vectors.
+func FakeEmbeddingFor(seed string, dimensions int) ai.Embedding {
+	if dimensions <= 0 {
+		dimensions = 1536
+	}
+	return deterministicEmbedding(ai.TextEmbedding(seed), dimensions)
+}
+
 func deterministicEmbedding(in ai.EmbeddingInput, dims int) ai.Embedding {
 	h := sha256.New()
 	_, _ = h.Write([]byte(in.Text))
@@ -317,6 +334,12 @@ func (r ClassificationReply) Boolean(key string, probability float64) Classifica
 	return cp
 }
 
+// Decide adds a scripted yes/no probability for a single-question
+// [ai.PendingClassification.Decide] call.
+func (r ClassificationReply) Decide(probability float64) ClassificationReply {
+	return r.Boolean("decision", probability)
+}
+
 // Choice adds a scripted winning choice and probability for key.
 func (r ClassificationReply) Choice(key, choice string, probability float64) ClassificationReply {
 	cp := r.clone()
@@ -328,6 +351,39 @@ func (r ClassificationReply) Choice(key, choice string, probability float64) Cla
 	}
 	cp.answers[key] = ai.ClassificationAnswer{Kind: ai.QuestionChoice, Choice: &ans}
 	return cp
+}
+
+// ChoiceProbabilities adds a scripted choice probability distribution for key,
+// selecting the highest-probability key as the winner.
+func (r ClassificationReply) ChoiceProbabilities(key string, probabilities map[string]float64) ClassificationReply {
+	cp := r.clone()
+	bestKey := ""
+	bestProb := -1.0
+	probs := make(map[string]float64, len(probabilities))
+	for k, p := range probabilities {
+		probs[k] = p
+		if p > bestProb || (p == bestProb && k < bestKey) {
+			bestKey = k
+			bestProb = p
+		}
+	}
+	if bestProb < 0 {
+		bestProb = 0
+	}
+	ans := ai.ChoiceAnswer{
+		Choice:        bestKey,
+		Probability:   bestProb,
+		Confidence:    bestProb,
+		Probabilities: probs,
+	}
+	cp.answers[key] = ai.ClassificationAnswer{Kind: ai.QuestionChoice, Choice: &ans}
+	return cp
+}
+
+// Choose adds a scripted winning choice and probability for a single-question
+// [ai.PendingClassification.Choose] call.
+func (r ClassificationReply) Choose(choice string, probability float64) ClassificationReply {
+	return r.Choice("choice", choice, probability)
 }
 
 // Score adds a scripted score and optional level probabilities for key.
@@ -346,6 +402,12 @@ func (r ClassificationReply) Score(key string, score float64, probabilities ...f
 	}
 	cp.answers[key] = ai.ClassificationAnswer{Kind: ai.QuestionScore, Score: &ans}
 	return cp
+}
+
+// Rate adds a scripted score and optional level probabilities for a
+// single-question [ai.PendingClassification.Rate] call.
+func (r ClassificationReply) Rate(score float64, probabilities ...float64) ClassificationReply {
+	return r.Score("score", score, probabilities...)
 }
 
 func (r ClassificationReply) clone() ClassificationReply {

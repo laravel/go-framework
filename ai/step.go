@@ -26,25 +26,41 @@ type Step struct {
 // PendingStep is the mutable per-step configuration passed to [PrepareStepFn]
 // and [StepMiddleware] before each model call.
 type PendingStep struct {
-	StepNumber      int
-	Agent           string
-	Provider        ProviderTarget
-	Model           Model
-	Instructions    string
-	Messages        []Message
-	Tools           []Tool
-	ToolChoice      ToolChoice
-	Temperature     *float64
-	TopP            *float64
-	MaxOutputTokens *int
-	StopSequences   []string
-	Seed            *int64
-	Reasoning       ReasoningEffort
-	ProviderOptions map[string]any
-	Headers         map[string]string
-	PreviousSteps   []Step
-	TotalUsage      Usage
+	StepNumber           int
+	Agent                string
+	Provider             ProviderTarget
+	Model                Model
+	Instructions         string
+	Messages             []Message
+	Tools                []Tool
+	ToolChoice           ToolChoice
+	Temperature          *float64
+	TopP                 *float64
+	MaxOutputTokens      *int
+	StopSequences        []string
+	Seed                 *int64
+	Reasoning            ReasoningEffort
+	CacheInstructions    bool
+	CacheToolDefinitions bool
+	ProviderOptions      map[string]any
+	Headers              map[string]string
+	PreviousSteps        []Step
+	TotalUsage           Usage
 }
+
+// StartInfo describes a run as it begins, passed to [StartHookFn].
+type StartInfo struct {
+	InvocationID string
+	Agent        string
+	Provider     string
+	Model        string
+}
+
+// StartHookFn runs once before the first model step of a prompt or agent run.
+type StartHookFn func(ctx context.Context, info StartInfo) error
+
+// StepStartHookFn runs right before each model call (after [PrepareStepFn]).
+type StepStartHookFn func(ctx context.Context, step *PendingStep) error
 
 // PrepareStepFn adjusts a step right before the model call runs. Returning a
 // non-nil error aborts the run.
@@ -52,6 +68,12 @@ type PrepareStepFn func(ctx context.Context, step *PendingStep) error
 
 // StepHookFn runs after each step completes (for logging, billing, or tracing).
 type StepHookFn func(ctx context.Context, step Step) error
+
+// ToolStartHookFn runs right before a local tool executes.
+type ToolStartHookFn func(ctx context.Context, call ToolCall) error
+
+// ToolFinishHookFn runs right after a local tool finishes executing.
+type ToolFinishHookFn func(ctx context.Context, call ToolCall, result ToolResult) error
 
 // StopCondition inspects completed steps and reports whether the agent loop
 // should stop before starting another model turn.

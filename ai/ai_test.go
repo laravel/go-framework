@@ -80,8 +80,8 @@ func TestPromptAndReusableAgent(t *testing.T) {
 	}
 	fake.AssertPromptedCount(1)
 	fake.AssertPromptedText("Say hello")
-	if got := fake.Requests()[0].Request.Model; got != "claude-haiku-5-5" {
-		t.Fatalf("Cheapest model = %q, want claude-haiku-5-5", got)
+	if got := fake.Requests()[0].Request.Model; got != "anthropic/claude-haiku-5-5" {
+		t.Fatalf("Cheapest model = %q, want anthropic/claude-haiku-5-5", got)
 	}
 
 	writer := ai.Agent("release-notes").
@@ -96,8 +96,8 @@ func TestPromptAndReusableAgent(t *testing.T) {
 	if res2.Output != "v1.0 shipped." {
 		t.Fatalf("got %q", res2.Output)
 	}
-	if got := fake.Requests()[1].Request.Model; got != "claude-fable-5-2" {
-		t.Fatalf("Smartest model = %q, want claude-fable-5-2", got)
+	if got := fake.Requests()[1].Request.Model; got != "anthropic/claude-fable-5-2" {
+		t.Fatalf("Smartest model = %q, want anthropic/claude-fable-5-2", got)
 	}
 }
 
@@ -362,7 +362,7 @@ func TestLoopControlPrepareStepMiddlewareSteeringAndMaxSteps(t *testing.T) {
 	if stepMWCount != 2 || toolMWCount != 2 {
 		t.Fatalf("middleware counts step=%d tool=%d, want 2/2", stepMWCount, toolMWCount)
 	}
-	if !slices.Equal(modelsUsed, []string{"claude-haiku-5-5", "claude-fable-5-2"}) {
+	if !slices.Equal(modelsUsed, []string{"anthropic/claude-haiku-5-5", "anthropic/claude-fable-5-2"}) {
 		t.Fatalf("modelsUsed = %v", modelsUsed)
 	}
 	// Steering message must appear in step 2's messages.
@@ -1048,14 +1048,14 @@ func TestPromptFailedEventAndResolvedPromptingModelAndConversationHelper(t *test
 	}
 	fake := aitest.New(client).PreventStrayPrompts()
 
-	// Prompting.Model reports concrete model ID ("claude-haiku-5-5"), and PromptFailed fires on error.
+	// Prompting.Model reports concrete model ID ("anthropic/claude-haiku-5-5"), and PromptFailed fires on error.
 	fake.Respond(aitest.RateLimited())
 	_, err := ai.Prompt("Fail me").Model(ai.Cheapest).Run(client.Context())
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if promptingModel != "claude-haiku-5-5" {
-		t.Fatalf("Prompting.Model = %q, want claude-haiku-5-5", promptingModel)
+	if promptingModel != "anthropic/claude-haiku-5-5" {
+		t.Fatalf("Prompting.Model = %q, want anthropic/claude-haiku-5-5", promptingModel)
 	}
 	if failedCount.Load() != 1 {
 		t.Fatalf("PromptFailed count = %d, want 1", failedCount.Load())
@@ -1084,5 +1084,165 @@ func TestPromptFailedEventAndResolvedPromptingModelAndConversationHelper(t *test
 		if row.Role == ai.RoleAssistant && row.Usage == nil {
 			t.Fatal("assistant message row missing turn usage")
 		}
+	}
+}
+
+func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "windowing.sqlite")
+	t.Setenv("DATABASE_URL", "sqlite://"+dbPath)
+	migs := []db.Migration{{Name: "2026_01_01_000000_create_ai_tables", Run: ai.CreateTables}}
+	client := laraveltest.New(t, laravel.Options{
+		Drivers:    []db.Driver{sqlite.Driver},
+		Migrations: migs,
+	})
+	if _, err := (db.Migrator{DB: db.From(client.Context()), Migrations: migs}).Migrate(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fake := aitest.New(client).PreventStrayPrompts()
+	alice := ai.OwnerFor("alice")
+
+	// 1. Per-step persistence: if step 2 fails, user prompt + step 1 assistant/tool messages
+	// are still persisted in the database, and the latest assistant row is marked failed.
+	type lookupIn struct {
+		ID string `json:"id"`
+	}
+	lookup := ai.Function("lookup", "Look up an order.", func(_ context.Context, in lookupIn) (string, error) {
+		return "order:" + in.ID, nil
+	})
+
+	var hookOrder []string
+	agent := ai.Agent("support").
+		Tools(lookup).
+		OnStart(func(_ context.Context, info ai.StartInfo) error {
+			hookOrder = append(hookOrder, "start:"+info.Agent)
+			return nil
+		}).
+		OnStepStart(func(_ context.Context, step *ai.PendingStep) error {
+			hookOrder = append(hookOrder, fmt.Sprintf("step_start:%d", step.StepNumber))
+			return nil
+		}).
+		OnToolStart(func(_ context.Context, call ai.ToolCall) error {
+			hookOrder = append(hookOrder, "tool_start:"+call.Name)
+			return nil
+		}).
+		OnToolFinish(func(_ context.Context, call ai.ToolCall, _ ai.ToolResult) error {
+			hookOrder = append(hookOrder, "tool_finish:"+call.Name)
+			return nil
+		})
+
+	fake.Respond(
+		aitest.Call("lookup", map[string]any{"id": "42"}),
+		aitest.Overloaded(),
+	)
+	_, err := agent.Prompt("Check order 42").ForUser(alice).Run(client.Context())
+	if err == nil {
+		t.Fatal("expected step 2 overload error")
+	}
+	fake.AssertToolCalled("lookup")
+	fake.AssertAgentToolCalled("support", "lookup")
+	wantHooks := []string{"start:support", "step_start:1", "tool_start:lookup", "tool_finish:lookup", "step_start:2"}
+	if !slices.Equal(hookOrder, wantHooks) {
+		t.Fatalf("hookOrder = %v, want %v", hookOrder, wantHooks)
+	}
+
+	convs, err := ai.Conversations().ListFor(client.Context(), alice, 10)
+	if err != nil || len(convs) != 1 {
+		t.Fatalf("expected 1 persisted conversation after mid-run failure, got %d (err=%v)", len(convs), err)
+	}
+	convID := convs[0].ID
+	rows, err := db.Table("agent_conversation_messages").
+		WhereEq("conversation_id", string(convID)).
+		OrderBy("created_at").
+		OrderBy("id").
+		Get[ai.ConversationMessage](client.Context())
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("expected 3 persisted messages (user + assistant + tool) after step 2 failure, got %d (err=%v)", len(rows), err)
+	}
+	if rows[1].Role != ai.RoleAssistant || rows[1].Status != ai.MessageStatusFailed {
+		t.Fatalf("assistant row status = %q, want %q", rows[1].Status, ai.MessageStatusFailed)
+	}
+
+	// 2. Conversation windowing + orphan leading tool-result trimming:
+	// Requesting MaxConversationMessages(1) lands on the trailing RoleTool row,
+	// which must be trimmed so the provider never receives an orphaned leading tool message.
+	fake.Respond(aitest.Text("Fresh turn."))
+	_, err = agent.Prompt("Next question").
+		Continue(convID, alice).
+		MaxConversationMessages(1).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("windowed resume failed: %v", err)
+	}
+	lastReq := fake.Requests()[len(fake.Requests())-1].Request
+	if len(lastReq.Messages) != 1 || lastReq.Messages[0].Role != ai.RoleUser {
+		t.Fatalf("expected orphan tool message trimmed leaving only new user prompt, got %+v", lastReq.Messages)
+	}
+
+	// 3. RepairUnknownTools(false) fails immediately with *ai.NoSuchToolError,
+	// while RepairUnknownTools(true) feeds the available tools list back to the model.
+	fake.Respond(aitest.Call("nonexistent_tool", nil))
+	_, err = ai.Prompt("Call bad tool").Tools(lookup).Run(client.Context())
+	var noSuch *ai.NoSuchToolError
+	if !errors.As(err, &noSuch) || noSuch.Name != "nonexistent_tool" {
+		t.Fatalf("expected *ai.NoSuchToolError when RepairUnknownTools is false, got %v", err)
+	}
+
+	fake.Respond(
+		aitest.Call("nonexistent_tool", nil),
+		aitest.Call("lookup", map[string]any{"id": "99"}),
+		aitest.Text("Fixed."),
+	)
+	repairedRes, err := ai.Prompt("Call bad tool with repair").
+		Tools(lookup).
+		RepairUnknownTools(true).
+		Run(client.Context())
+	if err != nil || repairedRes.Text != "Fixed." {
+		t.Fatalf("RepairUnknownTools(true) failed: res=%+v err=%v", repairedRes, err)
+	}
+	step2Msgs := fake.Requests()[len(fake.Requests())-2].Request.Messages
+	foundAvailable := false
+	for _, m := range step2Msgs {
+		if m.Role == ai.RoleTool && strings.Contains(string(m.ToolResults()[0].Output), "available tools: lookup") {
+			foundAvailable = true
+		}
+	}
+	if !foundAvailable {
+		t.Fatalf("expected repair tool result listing available tools, got %+v", step2Msgs)
+	}
+
+	// 4. aitest.FakeEmbedding / FakeEmbeddingFor and ClassificationReply shortcuts.
+	v1 := aitest.FakeEmbedding(8)
+	v2 := aitest.FakeEmbeddingFor("doc-1", 8)
+	v3 := aitest.FakeEmbeddingFor("doc-1", 8)
+	if len(v1) != 8 || !slices.Equal(v2, v3) {
+		t.Fatalf("FakeEmbedding helpers inconsistent: len=%d equal=%v", len(v1), slices.Equal(v2, v3))
+	}
+
+	clsFake := aitest.FakeClassification(client).PreventStray()
+	clsFake.Respond(
+		aitest.NewClassificationReply().Decide(0.91),
+		aitest.NewClassificationReply().Choose("billing", 0.87),
+		aitest.NewClassificationReply().ChoiceProbabilities("team", map[string]float64{"sales": 0.2, "support": 0.8}),
+		aitest.NewClassificationReply().Rate(3.0, 0.1, 0.2, 0.7),
+	)
+	decRes, err := ai.Classify("Refund?").Decide("Is refund?").Run(client.Context())
+	if err != nil || !decRes.Result.IsTrue() {
+		t.Fatalf("Decide reply failed: %+v %v", decRes, err)
+	}
+	chRes, err := ai.Classify("Invoice").Choose("Category?", "billing", "sales").Run(client.Context())
+	if err != nil || chRes.Result.Choice != "billing" {
+		t.Fatalf("Choose reply failed: %+v %v", chRes, err)
+	}
+	cpRes, err := ai.Classify("Help").ChoiceKeys("team", "Route", "sales", "support").Run(client.Context())
+	if err != nil {
+		t.Fatalf("ChoiceProbabilities failed: %v", err)
+	}
+	teamAns, err := cpRes.Choice("team")
+	if err != nil || teamAns.Choice != "support" || teamAns.Probabilities["sales"] != 0.2 {
+		t.Fatalf("ChoiceProbabilities answer = %+v err=%v", teamAns, err)
+	}
+	rtRes, err := ai.Classify("Great").Rate("Quality?", "Low", "Med", "High").Run(client.Context())
+	if err != nil || rtRes.Result.Score != 3.0 {
+		t.Fatalf("Rate reply failed: %+v %v", rtRes, err)
 	}
 }

@@ -9,10 +9,10 @@ import (
 // AI holds the AI SDK configuration read from environment variables.
 type AI struct {
 	// Default names the provider used when an agent or prompt does not pick
-	// one, read from AI_PROVIDER. Defaults to "anthropic".
+	// one, read from AI_PROVIDER. Defaults to "laravel-cloud".
 	Default string
 	// EmbeddingsProvider names the default provider for ai.Embed and
-	// ai.Embeddings, read from AI_EMBEDDINGS_PROVIDER. Defaults to "openai".
+	// ai.Embeddings, read from AI_EMBEDDINGS_PROVIDER. Defaults to "laravel-cloud".
 	EmbeddingsProvider string
 	// ImagesProvider names the default provider for ai.Image, read from
 	// AI_IMAGES_PROVIDER. Defaults to "gemini".
@@ -275,8 +275,8 @@ func aiFromEnv(env *Env) AI {
 	ollamaModel := env.String("OLLAMA_MODEL", "llama3.2")
 
 	return AI{
-		Default:                     strings.ToLower(env.String("AI_PROVIDER", "anthropic")),
-		EmbeddingsProvider:          strings.ToLower(env.String("AI_EMBEDDINGS_PROVIDER", "openai")),
+		Default:                     strings.ToLower(env.String("AI_PROVIDER", "laravel-cloud")),
+		EmbeddingsProvider:          strings.ToLower(env.String("AI_EMBEDDINGS_PROVIDER", "laravel-cloud")),
 		ImagesProvider:              strings.ToLower(env.String("AI_IMAGES_PROVIDER", "gemini")),
 		AudioProvider:               strings.ToLower(env.String("AI_AUDIO_PROVIDER", "openai")),
 		TranscriptionProvider:       strings.ToLower(env.String("AI_TRANSCRIPTION_PROVIDER", "openai")),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +67,19 @@ type Conversation struct {
 	UpdatedAt    time.Time      `db:"updated_at" json:"updated_at"`
 }
 
+// DefaultMaxConversationMessages is the default number of recent messages
+// loaded when resuming a stored conversation.
+const DefaultMaxConversationMessages = 100
+
+// MessageStatus records the outcome status of a stored conversation message.
+type MessageStatus string
+
+const (
+	MessageStatusCompleted        MessageStatus = "completed"
+	MessageStatusAwaitingApproval MessageStatus = "awaiting_approval"
+	MessageStatusFailed           MessageStatus = "failed"
+)
+
 // ConversationMessage is a stored row in `agent_conversation_messages`.
 type ConversationMessage struct {
 	ID             string         `db:"id" json:"id"`
@@ -73,6 +87,7 @@ type ConversationMessage struct {
 	UserID         *string        `db:"user_id" json:"user_id,omitzero"`
 	Agent          string         `db:"agent" json:"agent"`
 	Role           Role           `db:"role" json:"role"`
+	Status         MessageStatus  `db:"status" json:"status,omitzero"`
 	Content        string         `db:"content" json:"content"`
 	Parts          string         `db:"parts" json:"parts"`
 	Attachments    *string        `db:"attachments" json:"attachments,omitzero"`
@@ -112,6 +127,7 @@ func CreateTables(ctx context.Context) error {
 		table.String("user_id").Nullable()
 		table.String("agent")
 		table.String("role").Length(24)
+		table.String("status").Length(24).Default(string(MessageStatusCompleted))
 		table.LongText("content")
 		table.LongText("parts")
 		table.LongText("attachments").Nullable()
@@ -236,7 +252,7 @@ func (ConversationStore) ListFor(ctx context.Context, owner Owner, limit int) ([
 	return q.Get[Conversation](ctx)
 }
 
-// Messages loads the stored messages of a conversation in chronological order.
+// Messages loads all stored messages of a conversation in chronological order.
 func (ConversationStore) Messages(ctx context.Context, id ConversationID, owner ...Owner) ([]Message, error) {
 	if _, err := (ConversationStore{}).Find(ctx, id, owner...); err != nil {
 		return nil, err
@@ -259,6 +275,50 @@ func (ConversationStore) Messages(ctx context.Context, id ConversationID, owner 
 	}
 
 	return out, nil
+}
+
+// RecentMessages loads the most recent limit messages of a conversation in
+// chronological order (defaulting to [DefaultMaxConversationMessages] when
+// limit <= 0) and drops any leading orphaned tool-result messages if the window
+// boundary splits a tool-call pair.
+func (ConversationStore) RecentMessages(ctx context.Context, id ConversationID, limit int, owner ...Owner) ([]Message, error) {
+	if _, err := (ConversationStore{}).Find(ctx, id, owner...); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = DefaultMaxConversationMessages
+	}
+	rows, err := db.Table(conversationMessagesTable).
+		WhereEq("conversation_id", string(id)).
+		OrderByDesc("created_at").
+		OrderByDesc("id").
+		Limit(limit).
+		Get[ConversationMessage](ctx)
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(rows)
+
+	out := make([]Message, 0, len(rows))
+	for _, row := range rows {
+		msg, err := decodeStoredMessage(row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, msg)
+	}
+	return trimLeadingOrphanToolMessages(out), nil
+}
+
+func trimLeadingOrphanToolMessages(messages []Message) []Message {
+	first := 0
+	for first < len(messages) && messages[first].Role == RoleTool {
+		first++
+	}
+	if first == 0 {
+		return messages
+	}
+	return messages[first:]
 }
 
 // Delete deletes a conversation and all of its messages.
@@ -337,7 +397,11 @@ func appendConversationMessages(
 	messages []Message,
 	usage Usage,
 	meta map[string]any,
+	status MessageStatus,
 ) error {
+	if status == "" {
+		status = MessageStatusCompleted
+	}
 	now := scope.Now(ctx)
 	var userID any
 	if owner != nil && owner.UserID != "" {
@@ -362,7 +426,7 @@ func appendConversationMessages(
 	for i, msg := range messages {
 		partsRaw := mustMarshalRaw(msg.Parts)
 		var callsRaw, resultsRaw, attRaw, rowUsage any
-		if i == lastAssistantIdx {
+		if i == lastAssistantIdx && usage.TotalTokens() > 0 {
 			rowUsage = string(usageRaw)
 		}
 		if calls := msg.ToolCalls(); len(calls) > 0 {
@@ -386,12 +450,17 @@ func appendConversationMessages(
 
 		// Preserve monotonic ordering across messages written in the same turn.
 		ts := now.Add(time.Duration(i) * time.Microsecond)
+		rowStatus := MessageStatusCompleted
+		if i == lastAssistantIdx {
+			rowStatus = status
+		}
 		err := db.Table(conversationMessagesTable).Insert(ctx, db.Values{
 			"id":              str.UUID7(),
 			"conversation_id": string(id),
 			"user_id":         userID,
 			"agent":           agentName,
 			"role":            string(msg.Role),
+			"status":          string(rowStatus),
 			"content":         msg.Text(),
 			"parts":           string(partsRaw),
 			"attachments":     attRaw,
@@ -410,6 +479,28 @@ func appendConversationMessages(
 	_, err := db.Table(conversationsTable).
 		WhereEq("id", string(id)).
 		Update(ctx, db.Values{"updated_at": now})
+	return err
+}
+
+func markLatestAssistantStatus(ctx context.Context, id ConversationID, status MessageStatus) error {
+	row, err := db.Table(conversationMessagesTable).
+		WhereEq("conversation_id", string(id)).
+		WhereEq("role", string(RoleAssistant)).
+		OrderByDesc("created_at").
+		OrderByDesc("id").
+		First[ConversationMessage](ctx)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	_, err = db.Table(conversationMessagesTable).
+		WhereEq("id", row.ID).
+		Update(ctx, db.Values{
+			"status":     string(status),
+			"updated_at": scope.Now(ctx),
+		})
 	return err
 }
 

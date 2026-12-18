@@ -34,6 +34,9 @@ func executeRun[T any](
 	if maxSteps < 1 {
 		maxSteps = defaultMaxSteps
 	}
+	if !cfg.maxStepsExplicit && cfg.repairUnknownTools {
+		maxSteps++
+	}
 
 	ctx, runSpan := startSpan(ctx, "ai.agent.run",
 		attribute.String("gen_ai.operation.name", "invoke_agent"),
@@ -106,7 +109,7 @@ func executeRun[T any](
 			if cfg.owner != nil && cfg.owner.UserID != "" {
 				owners = []Owner{*cfg.owner}
 			}
-			loaded, err := (ConversationStore{}).Messages(ctx, conversationID, owners...)
+			loaded, err := (ConversationStore{}).RecentMessages(ctx, conversationID, cfg.maxConversationMessages, owners...)
 			if err != nil {
 				return nil, err
 			}
@@ -129,10 +132,42 @@ func executeRun[T any](
 		return nil, err
 	}
 
+	flushConversation := func(flushCtx context.Context, stepUsage Usage, status MessageStatus) error {
+		if !cfg.remember || !hasDatabaseScope(flushCtx) {
+			return nil
+		}
+		if isNewConv {
+			title := cfg.conversationTitle
+			if title == "" {
+				title = defaultConversationTitle(cfg.prompt)
+			}
+			if err := createConversationRow(flushCtx, conversationID, cfg.owner, cfg.agentName, title); err != nil {
+				return err
+			}
+			isNewConv = false
+		}
+		if len(messages) > persistedCount {
+			if err := appendConversationMessages(
+				flushCtx,
+				conversationID,
+				cfg.owner,
+				cfg.agentName,
+				messages[persistedCount:],
+				stepUsage,
+				cfg.meta,
+				status,
+			); err != nil {
+				return err
+			}
+			persistedCount = len(messages)
+		}
+		return nil
+	}
+
 	// Build tool lookup map for initial tool list (PrepareStep may adjust per step).
 	toolIndex := indexTools(cfg.tools)
 
-	// Dispatch Prompting event & StreamStart.
+	// Dispatch Prompting event, OnStart hooks & StreamStart.
 	initialProviderName := cfg.provider.name
 	initialModelName := cfg.model.String()
 	if cands, err := reg.resolveTargets(cfg.provider, cfg.model); err == nil && len(cands) > 0 {
@@ -149,8 +184,21 @@ func executeRun[T any](
 		Model:        initialModelName,
 		Prompt:       cfg.prompt,
 	})
+	for _, hook := range cfg.onStart {
+		if err := hook(ctx, StartInfo{
+			InvocationID: invocationID,
+			Agent:        cfg.agentName,
+			Provider:     initialProviderName,
+			Model:        initialModelName,
+		}); err != nil {
+			return nil, err
+		}
+	}
 	defer func() {
 		if retErr != nil {
+			if cfg.remember && !isNewConv && conversationID != "" && hasDatabaseScope(ctx) {
+				_ = markLatestAssistantStatus(context.WithoutCancel(ctx), conversationID, MessageStatusFailed)
+			}
 			prov := lastProvider
 			if prov == "" {
 				prov = initialProviderName
@@ -171,6 +219,9 @@ func executeRun[T any](
 			})
 		}
 	}()
+	if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
+		return nil, err
+	}
 	if emit != nil {
 		if !emit(StreamEvent[T]{
 			Kind:           StreamEventStart,
@@ -214,6 +265,7 @@ func executeRun[T any](
 
 		execResults, err := executeLocalTools(
 			ctx,
+			reg,
 			cfg.agentName,
 			invocationID,
 			resumingState.StepNumber,
@@ -221,6 +273,8 @@ func executeRun[T any](
 			toolIndex,
 			cfg.middlewares,
 			cfg.toolConcurrency,
+			cfg.onToolStart,
+			cfg.onToolFinish,
 			toolProgressCh,
 		)
 		if toolProgressCh != nil {
@@ -265,6 +319,12 @@ func executeRun[T any](
 			if err := saveConversationPendingState(ctx, conversationID, nil); err != nil {
 				return nil, err
 			}
+			if err := markLatestAssistantStatus(ctx, conversationID, MessageStatusCompleted); err != nil {
+				return nil, err
+			}
+			if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -307,24 +367,26 @@ func executeRun[T any](
 		}
 
 		pending := &PendingStep{
-			StepNumber:      stepNum,
-			Agent:           cfg.agentName,
-			Provider:        cfg.provider,
-			Model:           cfg.model,
-			Instructions:    cfg.instructions,
-			Messages:        cloneMessages(messages),
-			Tools:           slices.Clone(cfg.tools),
-			ToolChoice:      cfg.toolChoice,
-			Temperature:     cfg.temperature,
-			TopP:            cfg.topP,
-			MaxOutputTokens: cfg.maxOutputTokens,
-			StopSequences:   slices.Clone(cfg.stopSequences),
-			Seed:            cfg.seed,
-			Reasoning:       cfg.reasoning,
-			ProviderOptions: maps.Clone(cfg.providerOptions),
-			Headers:         maps.Clone(cfg.headers),
-			PreviousSteps:   slices.Clone(steps),
-			TotalUsage:      totalUsage,
+			StepNumber:           stepNum,
+			Agent:                cfg.agentName,
+			Provider:             cfg.provider,
+			Model:                cfg.model,
+			Instructions:         cfg.instructions,
+			Messages:             cloneMessages(messages),
+			Tools:                slices.Clone(cfg.tools),
+			ToolChoice:           cfg.toolChoice,
+			Temperature:          cfg.temperature,
+			TopP:                 cfg.topP,
+			MaxOutputTokens:      cfg.maxOutputTokens,
+			StopSequences:        slices.Clone(cfg.stopSequences),
+			Seed:                 cfg.seed,
+			Reasoning:            cfg.reasoning,
+			CacheInstructions:    cfg.cacheInstructions,
+			CacheToolDefinitions: cfg.cacheToolDefinitions,
+			ProviderOptions:      maps.Clone(cfg.providerOptions),
+			Headers:              maps.Clone(cfg.headers),
+			PreviousSteps:        slices.Clone(steps),
+			TotalUsage:           totalUsage,
 		}
 
 		for _, prep := range cfg.prepareSteps {
@@ -333,7 +395,13 @@ func executeRun[T any](
 			}
 		}
 
-		// Re-sync messages if PrepareStep modified them.
+		for _, hook := range cfg.onStepStart {
+			if err := hook(ctx, pending); err != nil {
+				return nil, err
+			}
+		}
+
+		// Re-sync messages if PrepareStep or OnStepStart modified them.
 		messages = cloneMessages(pending.Messages)
 		stepToolIndex := indexTools(pending.Tools)
 
@@ -413,6 +481,9 @@ func executeRun[T any](
 			} else {
 				stoppedBy = StoppedNatural
 			}
+			if err := flushConversation(ctx, step.Usage, MessageStatusCompleted); err != nil {
+				return nil, err
+			}
 			break
 		}
 
@@ -423,7 +494,9 @@ func executeRun[T any](
 		var clientCalls []ToolCall
 
 		for i, tc := range step.ToolCalls {
-			repaired, preErr, isClient, err := validateOrRepairToolCall(ctx, tc, stepToolIndex, pending.Tools, stepNum, cfg.repairToolCall)
+			repaired, preErr, isClient, err := validateOrRepairToolCall(
+				ctx, tc, stepToolIndex, pending.Tools, stepNum, cfg.repairToolCall, cfg.repairUnknownTools, stepNum >= maxSteps,
+			)
 			if err != nil {
 				return nil, err
 			}
@@ -496,22 +569,8 @@ func executeRun[T any](
 			}
 
 			// Persist any new messages up to this point before pausing.
-			if cfg.remember && hasDatabaseScope(ctx) {
-				if isNewConv {
-					title := cfg.conversationTitle
-					if title == "" {
-						title = defaultConversationTitle(cfg.prompt)
-					}
-					if err := createConversationRow(ctx, conversationID, cfg.owner, cfg.agentName, title); err != nil {
-						return nil, err
-					}
-					isNewConv = false
-				}
-				if len(messages) > persistedCount {
-					if err := appendConversationMessages(ctx, conversationID, cfg.owner, cfg.agentName, messages[persistedCount:], totalUsage, cfg.meta); err != nil {
-						return nil, err
-					}
-				}
+			if err := flushConversation(ctx, step.Usage, MessageStatusAwaitingApproval); err != nil {
+				return nil, err
 			}
 
 			var autoList []string
@@ -621,6 +680,7 @@ func executeRun[T any](
 
 		execResults, err := executeLocalTools(
 			ctx,
+			reg,
 			cfg.agentName,
 			invocationID,
 			stepNum,
@@ -628,6 +688,8 @@ func executeRun[T any](
 			stepToolIndex,
 			cfg.middlewares,
 			cfg.toolConcurrency,
+			cfg.onToolStart,
+			cfg.onToolFinish,
 			toolProgressCh,
 		)
 		if toolProgressCh != nil {
@@ -671,6 +733,10 @@ func executeRun[T any](
 		steps = append(steps, step)
 		messages = append(messages, ToolMessage(orderedResults...))
 
+		if err := flushConversation(ctx, step.Usage, MessageStatusCompleted); err != nil {
+			return nil, err
+		}
+
 		for _, hook := range cfg.onStepFinish {
 			if err := hook(ctx, step); err != nil {
 				return nil, err
@@ -698,22 +764,9 @@ func executeRun[T any](
 		}
 	}
 
-	// 3. Persist conversation messages if enabled.
-	if cfg.remember && hasDatabaseScope(ctx) {
-		if isNewConv {
-			title := cfg.conversationTitle
-			if title == "" {
-				title = defaultConversationTitle(cfg.prompt)
-			}
-			if err := createConversationRow(ctx, conversationID, cfg.owner, cfg.agentName, title); err != nil {
-				return nil, err
-			}
-		}
-		if len(messages) > persistedCount {
-			if err := appendConversationMessages(ctx, conversationID, cfg.owner, cfg.agentName, messages[persistedCount:], totalUsage, cfg.meta); err != nil {
-				return nil, err
-			}
-		}
+	// 3. Flush any remaining unpersisted messages (such as client-tool turns).
+	if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
+		return nil, err
 	}
 
 	result := &Response[T]{
@@ -787,20 +840,22 @@ func runProviderStep[T any](
 		}
 
 		req := TextRequest{
-			Model:           modelID,
-			Instructions:    ps.Instructions,
-			Messages:        ps.Messages,
-			Tools:           toolSpecs,
-			ToolChoice:      ps.ToolChoice,
-			OutputSchema:    schema,
-			Temperature:     ps.Temperature,
-			TopP:            ps.TopP,
-			MaxOutputTokens: ps.MaxOutputTokens,
-			StopSequences:   ps.StopSequences,
-			Seed:            ps.Seed,
-			Reasoning:       ps.Reasoning,
-			ProviderOptions: ps.ProviderOptions,
-			Headers:         headers,
+			Model:                modelID,
+			Instructions:         ps.Instructions,
+			Messages:             ps.Messages,
+			Tools:                toolSpecs,
+			ToolChoice:           ps.ToolChoice,
+			OutputSchema:         schema,
+			Temperature:          ps.Temperature,
+			TopP:                 ps.TopP,
+			MaxOutputTokens:      ps.MaxOutputTokens,
+			StopSequences:        ps.StopSequences,
+			Seed:                 ps.Seed,
+			Reasoning:            ps.Reasoning,
+			CacheInstructions:    ps.CacheInstructions,
+			CacheToolDefinitions: ps.CacheToolDefinitions,
+			ProviderOptions:      ps.ProviderOptions,
+			Headers:              headers,
 		}
 
 		stepStart := time.Now()
@@ -1132,6 +1187,8 @@ func validateOrRepairToolCall(
 	tools []Tool,
 	stepNum int,
 	repair ToolCallRepairFn,
+	repairUnknownTools bool,
+	isFinalStep bool,
 ) (resolved ToolCall, errResult *ToolResult, isClient bool, fatal error) {
 	if tc.ID == "" {
 		tc.ID = str.UUID7()
@@ -1188,7 +1245,31 @@ func validateOrRepairToolCall(
 		}
 	}
 
-	// Feed tool validation / unknown-tool error back to the model as an error
+	var noSuch *NoSuchToolError
+	if errors.As(err, &noSuch) {
+		if !repairUnknownTools && !isFinalStep {
+			return tc, nil, false, noSuch
+		}
+		names := make([]string, 0, len(tools))
+		for _, t := range tools {
+			if n := t.Name(); n != "" {
+				names = append(names, n)
+			}
+		}
+		msg := err.Error()
+		if len(names) > 0 {
+			msg = fmt.Sprintf("%s; available tools: %s", msg, strings.Join(names, ", "))
+		}
+		res := ToolResult{
+			CallID:  tc.ID,
+			Name:    tc.Name,
+			Output:  mustMarshalRaw(map[string]any{"error": msg}),
+			IsError: true,
+		}
+		return tc, &res, false, nil
+	}
+
+	// Feed tool argument validation errors back to the model as an error
 	// ToolResult so it can self-correct on the next step.
 	res := ToolResult{
 		CallID:  tc.ID,
@@ -1268,8 +1349,13 @@ func preflightApprovalDecisions(
 	return approved, denied, autoApprove, nil
 }
 
+type toolCallRecorder interface {
+	RecordToolCall(agentName, toolName string)
+}
+
 func executeLocalTools(
 	ctx context.Context,
+	reg *Registry,
 	agentName string,
 	invocationID string,
 	stepNum int,
@@ -1277,6 +1363,8 @@ func executeLocalTools(
 	toolIndex map[string]Tool,
 	mws []Middleware,
 	concurrency int,
+	onToolStart []ToolStartHookFn,
+	onToolFinish []ToolFinishHookFn,
 	progressCh chan<- ToolProgressEvent,
 ) ([]ToolResult, error) {
 	if len(calls) == 0 {
@@ -1286,7 +1374,14 @@ func executeLocalTools(
 		concurrency = 1
 	}
 
-	runOne := func(call ToolCall) ToolResult {
+	var recorder toolCallRecorder
+	if reg != nil {
+		if r, ok := reg.FakeHook().(toolCallRecorder); ok {
+			recorder = r
+		}
+	}
+
+	runOne := func(call ToolCall) (ToolResult, error) {
 		start := time.Now()
 		dispatchEvent(ctx, ToolCalling{
 			InvocationID: invocationID,
@@ -1295,6 +1390,14 @@ func executeLocalTools(
 			CallID:       call.ID,
 			Tool:         call.Name,
 		})
+		for _, hook := range onToolStart {
+			if err := hook(ctx, call); err != nil {
+				return ToolResult{}, err
+			}
+		}
+		if recorder != nil {
+			recorder.RecordToolCall(agentName, call.Name)
+		}
 
 		toolCtx := withToolContext(ctx, ToolContext{
 			CallID:       call.ID,
@@ -1362,12 +1465,18 @@ func executeLocalTools(
 				Err:          err,
 				Duration:     dur,
 			})
-			return ToolResult{
+			errRes := ToolResult{
 				CallID:  call.ID,
 				Name:    call.Name,
 				Output:  mustMarshalRaw(map[string]any{"error": err.Error()}),
 				IsError: true,
 			}
+			for _, hook := range onToolFinish {
+				if hookErr := hook(ctx, call, errRes); hookErr != nil {
+					return ToolResult{}, hookErr
+				}
+			}
+			return errRes, nil
 		}
 
 		if res.CallID == "" {
@@ -1384,7 +1493,12 @@ func executeLocalTools(
 			Tool:         call.Name,
 			Duration:     dur,
 		})
-		return res
+		for _, hook := range onToolFinish {
+			if hookErr := hook(ctx, call, res); hookErr != nil {
+				return ToolResult{}, hookErr
+			}
+		}
+		return res, nil
 	}
 
 	results := make([]ToolResult, len(calls))
@@ -1393,23 +1507,43 @@ func executeLocalTools(
 			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
 			}
-			results[i] = runOne(call)
+			res, err := runOne(call)
+			if err != nil {
+				return nil, err
+			}
+			results[i] = res
 		}
 		return results, nil
 	}
 
 	sem := make(chan struct{}, concurrency)
-	var wg sync.WaitGroup
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
 	for i, call := range calls {
 		wg.Add(1)
 		go func(idx int, tc ToolCall) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[idx] = runOne(tc)
+			res, err := runOne(tc)
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+				return
+			}
+			results[idx] = res
 		}(i, call)
 	}
 	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
 	}

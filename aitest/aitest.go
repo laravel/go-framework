@@ -183,6 +183,11 @@ func (r Reply) WithChunkSize(n int) Reply {
 // Responder dynamically produces a [Reply] from a [RecordedRequest].
 type Responder func(req RecordedRequest) (Reply, error)
 
+type recordedToolCall struct {
+	agent string
+	tool  string
+}
+
 // Fake intercepts AI model steps on a test application, returning scripted
 // responses and recording every request for assertions.
 type Fake struct {
@@ -190,6 +195,7 @@ type Fake struct {
 
 	mu             sync.Mutex
 	requests       []RecordedRequest
+	toolCalls      []recordedToolCall
 	queue          []Reply
 	agentQueues    map[string][]Reply
 	providerQueues map[string][]Reply
@@ -487,4 +493,37 @@ func (f *Fake) AssertPromptedCount(want int) {
 func (f *Fake) AssertNothingPrompted() {
 	f.t.Helper()
 	f.AssertPromptedCount(0)
+}
+
+// RecordToolCall records a local tool invocation for [Fake.AssertToolCalled].
+func (f *Fake) RecordToolCall(agentName, toolName string) {
+	f.mu.Lock()
+	f.toolCalls = append(f.toolCalls, recordedToolCall{agent: agentName, tool: toolName})
+	f.mu.Unlock()
+}
+
+// AssertToolCalled fails the test unless a local tool named toolName was invoked.
+func (f *Fake) AssertToolCalled(toolName string) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, tc := range f.toolCalls {
+		if tc.tool == toolName {
+			return
+		}
+	}
+	f.t.Errorf("expected tool %q to be called, but it was not invoked", toolName)
+}
+
+// AssertAgentToolCalled fails the test unless agentName invoked toolName.
+func (f *Fake) AssertAgentToolCalled(agentName, toolName string) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, tc := range f.toolCalls {
+		if tc.agent == agentName && tc.tool == toolName {
+			return
+		}
+	}
+	f.t.Errorf("expected agent %q to call tool %q, but it was not invoked", agentName, toolName)
 }

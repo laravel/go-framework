@@ -113,8 +113,8 @@ func TestDefault(t *testing.T) {
 
 func defaultAIConfig() config.AI {
 	return config.AI{
-		Default:                     "anthropic",
-		EmbeddingsProvider:          "openai",
+		Default:                     "laravel-cloud",
+		EmbeddingsProvider:          "laravel-cloud",
 		ImagesProvider:              "gemini",
 		AudioProvider:               "openai",
 		TranscriptionProvider:       "openai",

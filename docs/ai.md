@@ -23,11 +23,13 @@
         - [Inspecting the response](#inspecting-the-response)
         - [Token usage and steps](#token-usage-and-steps)
         - [Returning responses from handlers](#returning-responses-from-handlers)
+    - [Prompt caching](#prompt-caching)
 - [Streaming](#streaming)
     - [HTTP streams](#http-streams)
     - [Consuming streams in Go](#consuming-streams-in-go)
     - [Broadcasting streams](#broadcasting-streams)
 - [Storing conversations](#storing-conversations)
+    - [Limiting loaded messages](#limiting-loaded-messages)
     - [Pruning old conversations](#pruning-old-conversations)
     - [Attaching metadata](#attaching-metadata)
     - [Database tables](#database-tables)
@@ -143,18 +145,18 @@ When an AI feature grows beyond a single prompt, define a reusable agent value w
 <a name="configuration"></a>
 ## Configuration
 
-Laravel configures the built-in AI providers from environment variables when your application boots. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `xai`, `laravel-cloud`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
+Laravel configures the built-in AI providers from environment variables when your application boots. Set `AI_PROVIDER` to choose the default text provider (`laravel-cloud`, `anthropic`, `openai`, `gemini`, `xai`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
 
 ```env
-AI_PROVIDER=anthropic
-AI_EMBEDDINGS_PROVIDER=openai
+AI_PROVIDER=laravel-cloud
+AI_EMBEDDINGS_PROVIDER=laravel-cloud
 AI_CLASSIFICATION_PROVIDER=laravel-cloud
 AI_IMAGES_PROVIDER=gemini
 AI_AUDIO_PROVIDER=openai
 AI_TRANSCRIPTION_PROVIDER=openai
 ```
 
-If `AI_PROVIDER` is unset, Laravel defaults to `anthropic` for text, `openai` for embeddings, audio, and transcriptions, `gemini` for images (`AI_IMAGES_PROVIDER`), and `laravel-cloud` for classification. Every provider's configuration is also available in Go on `config.AI` inside `config.Config`.
+If `AI_PROVIDER` is unset, Laravel defaults to `laravel-cloud` for text, embeddings, and classification, `gemini` for images (`AI_IMAGES_PROVIDER`), and `openai` for audio and transcriptions. Every provider's configuration is also available in Go on `config.AI` inside `config.Config`.
 
 <a name="laravel-cloud"></a>
 ### Laravel Cloud
@@ -165,11 +167,9 @@ The [Laravel Cloud Model Gateway](https://laravel.com/cloud/docs/model-gateway) 
 - **Unified balance and spending caps.** Draw from a single credit balance and set per-key monthly spending limits to prevent runaway AI or agent costs.
 - **Automatic environment wiring.** Attaching the Model Gateway resource to an environment on Laravel Cloud injects `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY` automatically, with usage tracking in the Cloud dashboard.
 
-For local development, mint a gateway key from the Cloud dashboard or with the Cloud CLI and add it to `.env`:
+Because `laravel-cloud` is the default provider for text, embeddings, and classification, local development only needs a gateway key. Mint one from the Cloud dashboard or with the Cloud CLI and add it to `.env`:
 
 ```env
-AI_PROVIDER=laravel-cloud
-AI_EMBEDDINGS_PROVIDER=laravel-cloud
 LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=your-gateway-key
 ```
 
@@ -183,7 +183,7 @@ Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_
 <a name="anthropic"></a>
 ### Anthropic
 
-Set `ANTHROPIC_API_KEY` to call the Anthropic Messages API:
+To use Anthropic's Messages API, set `ANTHROPIC_API_KEY` and switch `AI_PROVIDER` to `anthropic` in your `.env` file:
 
 ```env
 AI_PROVIDER=anthropic
@@ -574,6 +574,22 @@ func Ask(r *web.Request) *web.Response {
 }
 ```
 
+<a name="prompt-caching"></a>
+### Prompt caching
+
+When an agent sends long instructions or many tool definitions on every turn, enable prompt caching on the agent definition or on a single call to mark those blocks for provider-side caching:
+
+```go
+var DocsAgent = ai.Agent("docs").
+	Model(ai.ModelID("anthropic/claude-sonnet-5-5")).
+	Instructions(referenceMarkdown).
+	Tools(SearchDocs).
+	CacheInstructions(true).
+	CacheToolDefinitions(true)
+```
+
+Anthropic (directly and through Laravel Cloud Claude models) translates these flags into ephemeral `cache_control` breakpoints, and `res.Usage` reports `CacheWriteTokens` and `CacheReadTokens` when the provider returns them.
+
 <a name="streaming"></a>
 ## Streaming
 
@@ -739,6 +755,22 @@ msgs, err := ai.Conversations().Messages(r, convID, ai.OwnerFromContext(r))
 err = ai.Conversations().Delete(r, convID, ai.OwnerFromContext(r))
 ```
 
+<a name="limiting-loaded-messages"></a>
+### Limiting loaded messages
+
+When resuming a conversation, Laravel loads the most recent 100 messages by default (`ai.DefaultMaxConversationMessages`) and trims any leading orphaned tool-result message if the cutoff splits a tool call pair. To change that window, call `.MaxConversationMessages(...)` on an agent definition or a single turn:
+
+```go
+var SupportCoach = ai.Agent("support-coach").
+	MaxConversationMessages(50)
+
+// Or override it for a single turn...
+res, err := SupportCoach.Prompt("What did we decide?").
+	Continue(conversationID, ai.OwnerFromContext(r)).
+	MaxConversationMessages(25).
+	Run(r)
+```
+
 <a name="pruning-old-conversations"></a>
 ### Pruning old conversations
 
@@ -764,7 +796,7 @@ res, err := agents.SupportCoach.Prompt(question).
 <a name="database-tables"></a>
 ### Database tables
 
-Register `ai.CreateTables` in your application's migration list to create the `agent_conversations` and `agent_conversation_messages` tables:
+Register `ai.CreateTables` in your application's migration list to create the `agent_conversations` and `agent_conversation_messages` tables. Laravel persists messages after each step so partial progress survives mid-run errors, recording `completed`, `awaiting_approval`, or `failed` in the `status` column:
 
 ```go
 // database/migrations/migrations.go
@@ -960,11 +992,12 @@ The Laravel Cloud Model Gateway does not run provider tools, so `laravel-cloud` 
 
 Control whether the model must call a tool on a step with `.ToolChoice(...)`: `ai.ToolChoiceAuto`, `ai.ToolChoiceRequired`, `ai.ToolChoiceNone`, or `ai.ToolChoiceNamed("lookup_order")`.
 
-If a model hallucinates a misspelled tool name or malformed arguments, register `.RepairToolCall(...)` to inspect the failure and return a corrected `*ai.ToolCall` before Laravel reports the error back to the model:
+If a model hallucinates a misspelled tool name or malformed arguments, register `.RepairToolCall(...)` to inspect the failure and return a corrected `*ai.ToolCall`. By default, an unfixed unknown tool name fails the run with `*ai.NoSuchToolError`; enable `.RepairUnknownTools(true)` to send the list of available tools back to the model as a tool error result so it can retry on the next step (which also increases the default step budget by 1):
 
 ```go
 agent := ai.Agent("assistant").
 	Tools(LookupOrder).
+	RepairUnknownTools(true).
 	RepairToolCall(func(ctx context.Context, rc ai.ToolRepairContext) (*ai.ToolCall, error) {
 		if rc.Call.Name == "get_order" {
 			fixed := rc.Call
@@ -978,7 +1011,7 @@ agent := ai.Agent("assistant").
 <a name="controlling-the-step-loop"></a>
 ## Controlling the step loop
 
-Every tool-using agent runs a step loop: prepare the step, call the model, validate output or execute tools, and repeat until the model finishes or a limit is reached. Laravel gives you both lightweight per-agent hooks (`PrepareStep`, `OnStepFinish`, `StopWhen`) and composable `ai.Middleware` so you can customize the loop without rewriting it.
+Every tool-using agent runs a step loop: prepare the step, call the model, validate output or execute tools, and repeat until the model finishes or a limit is reached. Laravel gives you both lightweight per-agent hooks (`PrepareStep`, `OnStart`, `OnStepStart`, `OnStepFinish`, `OnToolStart`, `OnToolFinish`, `StopWhen`) and composable `ai.Middleware` so you can customize the loop without rewriting it.
 
 <a name="preparing-steps-and-stop-conditions"></a>
 ### Preparing steps and stop conditions
@@ -1684,7 +1717,7 @@ res, err := ai.Embed("Index this product description.").
 ```
 
 > [!NOTE]
-> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `openai` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `openai`, `gemini`, `laravel-cloud`, `ollama`, or another embedding-capable provider in `.env`. Embeddings also reject `ai.Failover(...)` because vectors from different embedding models live in incompatible vector spaces.
+> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `laravel-cloud` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `laravel-cloud`, `openai`, `gemini`, `ollama`, or another embedding-capable provider in `.env`. Embeddings also reject `ai.Failover(...)` because vectors from different embedding models live in incompatible vector spaces.
 
 <a name="multimodal-embeddings"></a>
 ### Multimodal embeddings
@@ -2255,9 +2288,10 @@ fake.Respond(
 )
 
 res, err := agents.OrderAgent.Prompt("Where is ord_1042?").Run(client.Context())
+fake.AssertToolCalled("lookup_order")
 ```
 
-Use `aitest.Reply{}.CallWithID("call_1", "issue_refund", args)` when you want deterministic call IDs for testing approval resumption.
+Use `fake.AssertAgentToolCalled("order-agent", "lookup_order")` to scope the assertion to one agent, and `aitest.Reply{}.CallWithID("call_1", "issue_refund", args)` when you want deterministic call IDs for testing approval resumption.
 
 <a name="faking-specific-agents-and-providers"></a>
 #### Faking specific agents and providers
@@ -2412,7 +2446,7 @@ func TestPublishingArticleGeneratesEmbedding(t *testing.T) {
 }
 ```
 
-The callback passed to `AssertGenerated` receives an `aitest.RecordedEmbedding`, exposing `Inputs`, `Dimensions`, `Purpose`, `Provider`, and `Model`, along with `Contains(...)` and `Texts()`. You can also assert that no embeddings were generated with `fake.AssertNothingGenerated()`.
+The callback passed to `AssertGenerated` receives an `aitest.RecordedEmbedding`, exposing `Inputs`, `Dimensions`, `Purpose`, `Provider`, and `Model`, along with `Contains(...)` and `Texts()`. You can also generate deterministic unit vectors for seeding database rows with `aitest.FakeEmbedding(1536)` or `aitest.FakeEmbeddingFor("doc-1", 1536)`, and assert that no embeddings were generated with `fake.AssertNothingGenerated()`.
 
 <a name="testing-classification"></a>
 ### Testing classification
@@ -2445,7 +2479,7 @@ fake := aitest.FakeClassification(client).RespondFunc(func(req aitest.RecordedCl
 
 The callback passed to `AssertClassified` receives an `aitest.RecordedClassification`, exposing `Input`, `Questions` (each an `ai.Question` whose prompt text is on `Instructions`), `Provider`, and `Model`, along with `Contains(...)`, `HasQuestion(...)`, and `Question(...)`. Single-question calls use the keys `"decision"` (`Decide`), `"choice"` (`Choose` and `ChooseFrom`), and `"score"` (`Rate` and `RateScale`).
 
-When a call asks multiple questions (or uses `ai.ClassifyAs[T]`), chain `.Boolean(...)`, `.Choice(...)`, and `.Score(...)` on `aitest.NewClassificationReply()`, and reject unexpected calls with `.PreventStray()`:
+When a call asks multiple questions (or uses `ai.ClassifyAs[T]`), chain `.Boolean(...)`, `.Choice(...)`, `.ChoiceProbabilities(...)`, and `.Score(...)` on `aitest.NewClassificationReply()` (or `.Decide(...)`, `.Choose(...)`, and `.Rate(...)` for single-question replies), and reject unexpected calls with `.PreventStray()`:
 
 ```go
 func TestUrgentTicketsAreEscalated(t *testing.T) {

@@ -18,21 +18,23 @@ import (
 
 // TextRequest is the normalized single-step request handed to a [TextProvider].
 type TextRequest struct {
-	Model           string
-	Instructions    string
-	Messages        []Message
-	Tools           []ToolSpec
-	ToolChoice      ToolChoice
-	OutputSchema    *Schema
-	Temperature     *float64
-	TopP            *float64
-	MaxOutputTokens *int
-	StopSequences   []string
-	Seed            *int64
-	Reasoning       ReasoningEffort
-	ProviderOptions map[string]any
-	Headers         map[string]string
-	Timeout         time.Duration
+	Model                string
+	Instructions         string
+	Messages             []Message
+	Tools                []ToolSpec
+	ToolChoice           ToolChoice
+	OutputSchema         *Schema
+	Temperature          *float64
+	TopP                 *float64
+	MaxOutputTokens      *int
+	StopSequences        []string
+	Seed                 *int64
+	Reasoning            ReasoningEffort
+	CacheInstructions    bool
+	CacheToolDefinitions bool
+	ProviderOptions      map[string]any
+	Headers              map[string]string
+	Timeout              time.Duration
 }
 
 // TextStep is the normalized output of a single model turn.
@@ -317,7 +319,7 @@ func NewRegistry(cfg config.AI, basePath string) *Registry {
 		drivers:     map[string]DriverFactory{},
 	}
 	if r.defaultName == "" {
-		r.defaultName = "anthropic"
+		r.defaultName = "laravel-cloud"
 	}
 
 	anth := newAnthropicProvider("anthropic", cfg.Anthropic, r.httpClient)
@@ -814,7 +816,7 @@ func expandServiceTargets[P any](
 func (r *Registry) resolveEmbeddingProvider(target ProviderTarget) (EmbeddingProvider, map[string]string, error) {
 	def := r.cfg.EmbeddingsProvider
 	if def == "" {
-		def = "openai"
+		def = "laravel-cloud"
 	}
 	var out []serviceCandidate[EmbeddingProvider]
 	if err := expandServiceTargets[EmbeddingProvider](r, target, def, "embeddings", false, &out, 0); err != nil {

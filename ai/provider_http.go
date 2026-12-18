@@ -218,7 +218,7 @@ func classifyHTTPError(provider string, status int, headers http.Header, body []
 		return &OverloadedError{Provider: provider, Status: status, Message: msg}
 	}
 
-	if status == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests || strings.Contains(lowerCode, "rate_limit") {
 		retryAfter := parseRetryAfter(headers.Get("Retry-After"))
 		return &RateLimitedError{
 			Provider:   provider,

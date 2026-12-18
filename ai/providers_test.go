@@ -432,3 +432,101 @@ func TestProviderCompatibilityFixes(t *testing.T) {
 		t.Fatalf("Gemini citations = %+v", gemRes.Citations)
 	}
 }
+
+func TestAnthropicPromptCachingAndSSEErrorMapping(t *testing.T) {
+	client := newTestClient(t)
+
+	var capturedBody map[string]any
+	sseErrorType := ""
+	sseErrorMsg := ""
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+		capturedBody = body
+
+		if sseErrorType != "" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":%q,\"message\":%q}}\n\n", sseErrorType, sseErrorMsg)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"msg_cache_1",
+			"model":"claude-sonnet-5-5",
+			"content":[{"type":"text","text":"Cached reply"}],
+			"stop_reason":"end_turn",
+			"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":500,"cache_read_input_tokens":200}
+		}`)
+	}))
+	defer srv.Close()
+
+	type pingIn struct {
+		Host string `json:"host"`
+	}
+	ping := ai.Function("ping", "Ping a host.", func(_ context.Context, in pingIn) (string, error) {
+		return "pong:" + in.Host, nil
+	})
+
+	// 1. Prompt caching emits ephemeral cache_control on system block and last tool definition.
+	res, err := ai.Agent("docs").
+		Instructions("Long reference documentation.").
+		Tools(ping).
+		CacheInstructions(true).
+		CacheToolDefinitions(true).
+		Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).
+		Prompt("Explain caching").
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic cached Run failed: %v", err)
+	}
+	if res.Usage.CacheWriteTokens != 500 || res.Usage.CacheReadTokens != 200 {
+		t.Fatalf("unexpected cache usage: %+v", res.Usage)
+	}
+	sysBlocks, ok := capturedBody["system"].([]any)
+	if !ok || len(sysBlocks) != 1 {
+		t.Fatalf("expected system array with cache_control, got %#v", capturedBody["system"])
+	}
+	sysMap, _ := sysBlocks[0].(map[string]any)
+	if cc, _ := sysMap["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("system block missing ephemeral cache_control: %#v", sysMap)
+	}
+	toolBlocks, ok := capturedBody["tools"].([]any)
+	if !ok || len(toolBlocks) != 1 {
+		t.Fatalf("expected tools array, got %#v", capturedBody["tools"])
+	}
+	toolMap, _ := toolBlocks[0].(map[string]any)
+	if cc, _ := toolMap["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("last tool block missing ephemeral cache_control: %#v", toolMap)
+	}
+
+	// 2. Anthropic SSE error events map to exact typed errors & retryability.
+	sseErrorType, sseErrorMsg = "rate_limit_error", "too many requests"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var rl *ai.RateLimitedError
+	if !errors.As(err, &rl) {
+		t.Fatalf("expected *ai.RateLimitedError for SSE rate_limit_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "overloaded_error", "server busy"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var ov *ai.OverloadedError
+	if !errors.As(err, &ov) {
+		t.Fatalf("expected *ai.OverloadedError for SSE overloaded_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "billing_error", "credit balance is too low"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var ic *ai.InsufficientCreditsError
+	if !errors.As(err, &ic) {
+		t.Fatalf("expected *ai.InsufficientCreditsError for SSE billing_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "invalid_request_error", "bad tool schema"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var pe *ai.ProviderError
+	if !errors.As(err, &pe) || pe.Status != 400 || pe.Retryable {
+		t.Fatalf("expected non-retryable 400 *ai.ProviderError, got %#v (%v)", pe, err)
+	}
+}

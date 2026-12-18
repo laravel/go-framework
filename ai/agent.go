@@ -12,34 +12,43 @@ import (
 const defaultMaxSteps = 10
 
 type runConfig struct {
-	agentName       string
-	instructions    string
-	messages        []Message
-	prompt          string
-	attachments     []Attachment
-	provider        ProviderTarget
-	model           Model
-	tools           []Tool
-	toolChoice      ToolChoice
-	toolConcurrency int
-	maxSteps        int
-	stopWhen        []StopCondition
-	prepareSteps    []PrepareStepFn
-	onStepFinish    []StepHookFn
-	repairToolCall  ToolCallRepairFn
-	middlewares     []Middleware
-	steering        *Steering
-	steeringFn      SteeringFn
-	temperature     *float64
-	topP            *float64
-	maxOutputTokens *int
-	stopSequences   []string
-	seed            *int64
-	reasoning       ReasoningEffort
-	providerOptions map[string]any
-	headers         map[string]string
-	timeout         time.Duration
-	meta            map[string]any
+	agentName               string
+	instructions            string
+	messages                []Message
+	prompt                  string
+	attachments             []Attachment
+	provider                ProviderTarget
+	model                   Model
+	tools                   []Tool
+	toolChoice              ToolChoice
+	toolConcurrency         int
+	maxSteps                int
+	maxStepsExplicit        bool
+	stopWhen                []StopCondition
+	prepareSteps            []PrepareStepFn
+	onStart                 []StartHookFn
+	onStepStart             []StepStartHookFn
+	onStepFinish            []StepHookFn
+	onToolStart             []ToolStartHookFn
+	onToolFinish            []ToolFinishHookFn
+	repairToolCall          ToolCallRepairFn
+	repairUnknownTools      bool
+	cacheInstructions       bool
+	cacheToolDefinitions    bool
+	middlewares             []Middleware
+	steering                *Steering
+	steeringFn              SteeringFn
+	temperature             *float64
+	topP                    *float64
+	maxOutputTokens         *int
+	stopSequences           []string
+	seed                    *int64
+	reasoning               ReasoningEffort
+	providerOptions         map[string]any
+	headers                 map[string]string
+	timeout                 time.Duration
+	meta                    map[string]any
+	maxConversationMessages int
 
 	// Conversation and approval resumption state.
 	conversationID    ConversationID
@@ -58,7 +67,11 @@ func (c runConfig) clone() runConfig {
 	out.tools = slices.Clone(c.tools)
 	out.stopWhen = slices.Clone(c.stopWhen)
 	out.prepareSteps = slices.Clone(c.prepareSteps)
+	out.onStart = slices.Clone(c.onStart)
+	out.onStepStart = slices.Clone(c.onStepStart)
 	out.onStepFinish = slices.Clone(c.onStepFinish)
+	out.onToolStart = slices.Clone(c.onToolStart)
+	out.onToolFinish = slices.Clone(c.onToolFinish)
 	out.middlewares = slices.Clone(c.middlewares)
 	out.stopSequences = slices.Clone(c.stopSequences)
 	out.providerOptions = maps.Clone(c.providerOptions)
@@ -190,6 +203,7 @@ func (d Definition[T]) MaxSteps(n int) Definition[T] {
 	}
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
 	out.cfg.maxSteps = n
+	out.cfg.maxStepsExplicit = true
 	return out
 }
 
@@ -210,6 +224,24 @@ func (d Definition[T]) PrepareStep(fn PrepareStepFn) Definition[T] {
 	return out
 }
 
+// OnStart registers a hook called once when a turn starts.
+func (d Definition[T]) OnStart(fn StartHookFn) Definition[T] {
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	if fn != nil {
+		out.cfg.onStart = append(out.cfg.onStart, fn)
+	}
+	return out
+}
+
+// OnStepStart registers a hook called right before each model call.
+func (d Definition[T]) OnStepStart(fn StepStartHookFn) Definition[T] {
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	if fn != nil {
+		out.cfg.onStepStart = append(out.cfg.onStepStart, fn)
+	}
+	return out
+}
+
 // OnStepFinish registers a hook called after each completed step.
 func (d Definition[T]) OnStepFinish(fn StepHookFn) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
@@ -219,11 +251,66 @@ func (d Definition[T]) OnStepFinish(fn StepHookFn) Definition[T] {
 	return out
 }
 
+// OnToolStart registers a hook called right before each local tool executes.
+func (d Definition[T]) OnToolStart(fn ToolStartHookFn) Definition[T] {
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	if fn != nil {
+		out.cfg.onToolStart = append(out.cfg.onToolStart, fn)
+	}
+	return out
+}
+
+// OnToolFinish registers a hook called right after each local tool finishes.
+func (d Definition[T]) OnToolFinish(fn ToolFinishHookFn) Definition[T] {
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	if fn != nil {
+		out.cfg.onToolFinish = append(out.cfg.onToolFinish, fn)
+	}
+	return out
+}
+
 // RepairToolCall registers a hook invoked when the model emits an unknown tool
 // name or invalid JSON arguments.
 func (d Definition[T]) RepairToolCall(fn ToolCallRepairFn) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
 	out.cfg.repairToolCall = fn
+	return out
+}
+
+// RepairUnknownTools controls whether unknown tool calls are fed back to the
+// model with the list of available tools instead of failing immediately with
+// [*NoSuchToolError]. When enabled, the default step budget increases by 1.
+func (d Definition[T]) RepairUnknownTools(enabled bool) Definition[T] {
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	out.cfg.repairUnknownTools = enabled
+	return out
+}
+
+// CacheInstructions marks system instructions for provider-side prompt caching
+// (ephemeral cache_control breakpoints on Anthropic and Laravel Cloud Claude
+// models).
+func (d Definition[T]) CacheInstructions(enabled bool) Definition[T] {
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	out.cfg.cacheInstructions = enabled
+	return out
+}
+
+// CacheToolDefinitions marks tool definitions for provider-side prompt caching
+// where supported.
+func (d Definition[T]) CacheToolDefinitions(enabled bool) Definition[T] {
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	out.cfg.cacheToolDefinitions = enabled
+	return out
+}
+
+// MaxConversationMessages limits how many prior messages are loaded when
+// resuming a stored conversation (defaults to [DefaultMaxConversationMessages]).
+func (d Definition[T]) MaxConversationMessages(limit int) Definition[T] {
+	if limit < 1 {
+		limit = 1
+	}
+	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
+	out.cfg.maxConversationMessages = limit
 	return out
 }
 
@@ -473,6 +560,7 @@ func (p Pending[T]) MaxSteps(n int) Pending[T] {
 	}
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
 	out.cfg.maxSteps = n
+	out.cfg.maxStepsExplicit = true
 	return out
 }
 
@@ -492,6 +580,24 @@ func (p Pending[T]) PrepareStep(fn PrepareStepFn) Pending[T] {
 	return out
 }
 
+// OnStart appends a hook run once when this turn starts.
+func (p Pending[T]) OnStart(fn StartHookFn) Pending[T] {
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	if fn != nil {
+		out.cfg.onStart = append(out.cfg.onStart, fn)
+	}
+	return out
+}
+
+// OnStepStart appends a hook run right before each model call.
+func (p Pending[T]) OnStepStart(fn StepStartHookFn) Pending[T] {
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	if fn != nil {
+		out.cfg.onStepStart = append(out.cfg.onStepStart, fn)
+	}
+	return out
+}
+
 // OnStepFinish appends a per-step completion hook.
 func (p Pending[T]) OnStepFinish(fn StepHookFn) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
@@ -501,10 +607,61 @@ func (p Pending[T]) OnStepFinish(fn StepHookFn) Pending[T] {
 	return out
 }
 
+// OnToolStart appends a hook run right before each local tool executes.
+func (p Pending[T]) OnToolStart(fn ToolStartHookFn) Pending[T] {
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	if fn != nil {
+		out.cfg.onToolStart = append(out.cfg.onToolStart, fn)
+	}
+	return out
+}
+
+// OnToolFinish appends a hook run right after each local tool finishes.
+func (p Pending[T]) OnToolFinish(fn ToolFinishHookFn) Pending[T] {
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	if fn != nil {
+		out.cfg.onToolFinish = append(out.cfg.onToolFinish, fn)
+	}
+	return out
+}
+
 // RepairToolCall sets the tool call repair callback.
 func (p Pending[T]) RepairToolCall(fn ToolCallRepairFn) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
 	out.cfg.repairToolCall = fn
+	return out
+}
+
+// RepairUnknownTools controls whether unknown tool calls are fed back to the
+// model for self-repair instead of failing immediately with [*NoSuchToolError].
+func (p Pending[T]) RepairUnknownTools(enabled bool) Pending[T] {
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	out.cfg.repairUnknownTools = enabled
+	return out
+}
+
+// CacheInstructions marks system instructions for provider-side prompt caching.
+func (p Pending[T]) CacheInstructions(enabled bool) Pending[T] {
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	out.cfg.cacheInstructions = enabled
+	return out
+}
+
+// CacheToolDefinitions marks tool definitions for provider-side prompt caching.
+func (p Pending[T]) CacheToolDefinitions(enabled bool) Pending[T] {
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	out.cfg.cacheToolDefinitions = enabled
+	return out
+}
+
+// MaxConversationMessages limits how many prior messages are loaded when
+// resuming a stored conversation (defaults to [DefaultMaxConversationMessages]).
+func (p Pending[T]) MaxConversationMessages(limit int) Pending[T] {
+	if limit < 1 {
+		limit = 1
+	}
+	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
+	out.cfg.maxConversationMessages = limit
 	return out
 }
 
