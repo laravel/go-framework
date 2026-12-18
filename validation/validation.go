@@ -371,8 +371,27 @@ type plannedBucket struct {
 // fields that failed binding or that the input leaves out, and buckets them by
 // field in rule order.
 func (r *run) plan(in Input) []plannedBucket {
-	buckets := make([]plannedBucket, 0, len(r.groups))
-	bucketIndex := make(map[jsontext.Pointer]int, len(r.groups))
+	// Check parents before children even when Each precedes Max. Sort the
+	// declarations before expanding wildcards, preserving order on each field.
+	slices.SortStableFunc(r.groups, func(a, b ruleGroupEntry) int {
+		return cmp.Compare(len(a.base)+strings.Count(a.pattern, "."), len(b.base)+strings.Count(b.pattern, "."))
+	})
+	// Expand wildcards first so the buckets are allocated once.
+	var expanded [][]match
+	total := len(r.groups)
+	for i, g := range r.groups {
+		if !strings.Contains(g.pattern, "*") {
+			continue
+		}
+		if expanded == nil {
+			expanded = make([][]match, len(r.groups))
+		}
+		expanded[i] = r.expand(g.base, g.pattern)
+		total += len(expanded[i]) - 1
+	}
+
+	buckets := make([]plannedBucket, 0, total)
+	bucketIndex := make(map[jsontext.Pointer]int, total)
 	add := func(g ruleGroupEntry, found match) {
 		if in.Filter != nil && !in.Filter(found.path) {
 			// Precognition can select the items without selecting their list. Keep
@@ -412,17 +431,12 @@ func (r *run) plan(in Input) []plannedBucket {
 		}
 	}
 
-	// Check parents before children even when Each precedes Max. Sort the
-	// declarations before expanding wildcards, preserving order on each field.
-	slices.SortStableFunc(r.groups, func(a, b ruleGroupEntry) int {
-		return cmp.Compare(len(a.base)+strings.Count(a.pattern, "."), len(b.base)+strings.Count(b.pattern, "."))
-	})
-	for _, g := range r.groups {
+	for i, g := range r.groups {
 		if !strings.Contains(g.pattern, "*") {
 			add(g, r.expandConcrete(g.base, g.pattern))
 			continue
 		}
-		for _, found := range r.expand(g.base, g.pattern) {
+		for _, found := range expanded[i] {
 			add(g, found)
 		}
 	}
