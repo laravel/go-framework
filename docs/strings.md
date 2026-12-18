@@ -239,4 +239,4 @@ number.Currency(invoice.Total.Round(2).Float64(), "USD") // $1,883.55
 ```
 
 > [!WARNING]
-> Round a `numeric.Decimal` before you convert it. A `float64` can't hold every half cent exactly, so an unrounded `1.005` shows as `$1.00` rather than `$1.01`.
+> Round a `numeric.Decimal` before you convert it. A `float64` keeps only about 15 significant digits, so a large amount with many decimal places can change before `Currency` rounds it.
