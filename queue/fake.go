@@ -91,16 +91,24 @@ type Batched struct {
 	Connection, Queue string
 }
 
-// recorded hands the job to the fake, and reports whether the fake took
-// it.
-func (q *Queue) recorded(ctx context.Context, out routed, delay time.Duration) bool {
+type recordOutcome int
+
+const (
+	recordNotFaked recordOutcome = iota
+	recordRecorded
+	recordSuppressed
+)
+
+// recorded hands the job to the fake and reports whether the fake recorded it,
+// suppressed it as a unique duplicate, or left it for the real driver.
+func (q *Queue) recorded(ctx context.Context, out routed, delay time.Duration) recordOutcome {
 	active, ok := q.shared.fake.Get()
 	if !ok || !active.recorder.Records(out.value) {
-		return false
+		return recordNotFaked
 	}
 	p := out.p
 	if active.suppressUnique(scope.Now(ctx), p.Job, p.Unique) {
-		return true
+		return recordSuppressed
 	}
 	job, err := q.readBack(p.Job, p.Data, out.value)
 	if err != nil {
@@ -116,7 +124,7 @@ func (q *Queue) recorded(ctx context.Context, out routed, delay time.Duration) b
 		Batch:      p.Batch,
 	})
 
-	return true
+	return recordRecorded
 }
 
 func (q *Queue) readBackChain(c chain) []any {

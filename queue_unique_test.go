@@ -591,6 +591,54 @@ type badUniqueIDSignature struct{}
 func (badUniqueIDSignature) UniqueID() int                { return 1 }
 func (badUniqueIDSignature) Handle(context.Context) error { return nil }
 
+func TestDroppedUniqueDispatchesReturnEmptyID(t *testing.T) {
+	url := "sqlite://" + filepath.Join(t.TempDir(), "dropped.sqlite")
+	conn, err := db.Open(db.Config{URL: url}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	cfg := laraveltest.Config()
+	cfg.Database.URL = url
+	useQueueTables(t, cfg, conn)
+
+	client := laraveltest.New(t, uniqueQueueOptions(cfg)).Freeze()
+	ctx, key := client.Context(), noteKey(t)
+
+	first, err := queue.Dispatch(ctx, uniqueIndexJob{Key: key, ID: 1})
+	if err != nil || first == "" {
+		t.Fatalf("first dispatch = (%q, %v), want non-empty ID", first, err)
+	}
+	second, err := queue.Dispatch(ctx, uniqueIndexJob{Key: key, ID: 1})
+	if err != nil || second != "" {
+		t.Fatalf("duplicate dispatch = (%q, %v), want empty ID", second, err)
+	}
+
+	bulkIDs, err := queue.Bulk(ctx, uniqueIndexJob{Key: key, ID: 1}, uniqueIndexJob{Key: key, ID: 2}, uniqueIndexJob{Key: key, ID: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bulkIDs) != 3 || bulkIDs[0] != "" || bulkIDs[1] == "" || bulkIDs[2] != "" {
+		t.Fatalf("bulk IDs = %q, want [\"\", <id>, \"\"]", bulkIDs)
+	}
+
+	chained, err := queue.NewChain(uniqueIndexJob{Key: key, ID: 1}, noteJob{Key: key, Note: "skipped"}).Dispatch(ctx)
+	if err != nil || chained != "" {
+		t.Fatalf("duplicate chain dispatch = (%q, %v), want empty ID", chained, err)
+	}
+
+	fake := queuetest.New(client)
+	fakeFirst, err := queue.Dispatch(ctx, uniqueIndexJob{Key: key, ID: 1})
+	if err != nil || fakeFirst == "" {
+		t.Fatalf("fake first dispatch = (%q, %v), want non-empty ID", fakeFirst, err)
+	}
+	fakeDup, err := queue.Dispatch(ctx, uniqueIndexJob{Key: key, ID: 1})
+	if err != nil || fakeDup != "" {
+		t.Fatalf("fake duplicate dispatch = (%q, %v), want empty ID", fakeDup, err)
+	}
+	fake.AssertPushedTimes[uniqueIndexJob](1)
+}
+
 func TestUniqueJobOptionValidationAndSerialization(t *testing.T) {
 	for _, tc := range []struct {
 		job  any
