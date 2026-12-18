@@ -1,6 +1,8 @@
 package schedule
 
 import (
+	"math"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -41,6 +43,9 @@ func TestExpressionsMatchTheirMinutes(t *testing.T) {
 		{"0 15 L * *", "2028-02-28 15:00 UTC", false}, // a leap year
 		{"0 15 L * *", "2028-02-29 15:00 UTC", true},
 		{"0 15 1,L * *", "2026-03-01 15:00 UTC", true},
+		// A step large enough to overflow int when added to low still matches low without panicking.
+		{"0 0 */" + strconv.Itoa(math.MaxInt) + " * *", "2026-10-01 00:00 UTC", true},
+		{"0 0 */" + strconv.Itoa(math.MaxInt) + " * *", "2026-10-02 00:00 UTC", false},
 	}
 	for _, test := range tests {
 		e, err := parseExpression(test.expression)

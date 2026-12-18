@@ -128,8 +128,11 @@ func (f field) parse(part string) (uint64, error) {
 			}
 		}
 
-		for v := low; v <= high; v += step {
+		for v := low; ; v += step {
 			set |= 1 << v
+			if v > high-step {
+				break
+			}
 		}
 	}
 
