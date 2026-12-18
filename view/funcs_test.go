@@ -56,6 +56,10 @@ func TestFormattingFunctions(t *testing.T) {
 		{"date in its default layout", `{{date .}}`, createdAt, "October 5, 2026"},
 		{"date in a layout", `{{. | date "Jan 2, 15:04"}}`, createdAt, "Oct 5, 02:30"},
 		{"date in a location", `{{date "Jan 2, 15:04" "America/Chicago" .}}`, createdAt, "Oct 4, 21:30"},
+		{"date in a nullable column's location", `{{date "Jan 2, 15:04" .Timezone .At}}`, struct {
+			Timezone *string
+			At       time.Time
+		}{new("America/Chicago"), createdAt}, "Oct 4, 21:30"},
 		{"date of a nil time", `[{{date .}}]`, (*time.Time)(nil), "[]"},
 		{"date of a time's pointer", `{{date .}}`, &createdAt, "October 5, 2026"},
 		{"forHumans", `{{forHumans .}}`, time.Now().Add(-3*time.Minute - time.Second), "3 minutes ago"},
@@ -84,6 +88,19 @@ func TestFormattingFunctions(t *testing.T) {
 		got, err := render(t, false, test.source, test.data)
 		if err != nil || got != test.want {
 			t.Errorf("%s: %s rendered %q, %v, want %q", test.name, test.source, got, err, test.want)
+		}
+	}
+}
+
+func TestDateRejectsInvalidLocations(t *testing.T) {
+	createdAt := time.Date(2026, 10, 5, 2, 30, 0, 0, time.UTC)
+	for _, source := range []string{
+		`{{date "Jan 2, 15:04" 123 .}}`,
+		`{{date "Jan 2, 15:04" "" .}}`,
+		`{{date "Jan 2, 15:04" "Mars/Olympus" .}}`,
+	} {
+		if got, err := render(t, false, source, createdAt); err == nil || !strings.Contains(err.Error(), "isn't a location") {
+			t.Errorf("%s rendered %q, %v; want an invalid location error", source, got, err)
 		}
 	}
 }
