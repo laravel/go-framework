@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -360,11 +359,7 @@ func cacheTime(value string) time.Time {
 // fromProcess runs a profile's credential_process with the shell, and reads
 // the credentials it prints.
 func (e environment) fromProcess(ctx context.Context, name, command string) (Credentials, error) {
-	shell := []string{"sh", "-c", command}
-	if runtime.GOOS == "windows" {
-		shell = []string{"cmd.exe", "/C", command}
-	}
-	out, err := exec.CommandContext(ctx, shell[0], shell[1:]...).Output()
+	out, err := shellCommand(ctx, command).Output()
 	if exited, ok := errors.AsType[*exec.ExitError](err); ok {
 		return Credentials{}, fmt.Errorf("aws: the %s profile's credential_process failed: %w: %s", name, err, strings.TrimSpace(string(exited.Stderr)))
 	}

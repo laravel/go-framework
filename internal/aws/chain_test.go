@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -274,9 +275,11 @@ func TestChainTradesAnSSOLogin(t *testing.T) {
 
 func TestChainRunsACredentialProcess(t *testing.T) {
 	env := testEnvironment(t, nil)
-	writeFile(t, env.home, ".aws/config", `[default]
-credential_process = echo '{"Version": 1, "AccessKeyId": "AKIDPROCESS", "SecretAccessKey": "process-secret", "Expiration": "2030-01-01T00:00:00Z"}'
-`)
+	cmd := `echo '{"Version": 1, "AccessKeyId": "AKIDPROCESS", "SecretAccessKey": "process-secret", "Expiration": "2030-01-01T00:00:00Z"}'`
+	if runtime.GOOS == "windows" {
+		cmd = `echo {"Version": 1, "AccessKeyId": "AKIDPROCESS", "SecretAccessKey": "process-secret", "Expiration": "2030-01-01T00:00:00Z"}`
+	}
+	writeFile(t, env.home, ".aws/config", "[default]\ncredential_process = "+cmd+"\n")
 
 	got, err := retrieve(t, env)
 	if want := (Credentials{AccessKeyID: "AKIDPROCESS", SecretAccessKey: "process-secret", Expires: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}); err != nil || got != want {

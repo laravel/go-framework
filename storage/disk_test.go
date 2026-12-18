@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,11 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/storage"
 )
+
+func init() {
+	// Windows with Excel installed maps .csv to application/vnd.ms-excel in the registry.
+	_ = mime.AddExtensionType(".csv", "text/csv; charset=utf-8")
+}
 
 // s3Config returns the S3 disk that LARAVEL_TEST_S3_URL names, such as
 // http://minio:password@127.0.0.1:9000/laravel for MinIO's laravel bucket, or

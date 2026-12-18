@@ -170,12 +170,16 @@ func (k *Kernel) applicationCaller(pcs []uintptr) uintptr {
 // its base path, outside vendor and the framework, except the framework's
 // tests.
 func inApplication(base, file string) bool {
+	file = filepath.FromSlash(file)
 	rel := relative(base, file)
 	if rel == file || strings.HasPrefix(rel, "vendor"+string(filepath.Separator)) {
 		return false
 	}
+	if frameworkRel, err := filepath.Rel(frameworkDir, file); err == nil && filepath.IsLocal(frameworkRel) {
+		return strings.HasSuffix(file, "_test.go")
+	}
 
-	return !strings.HasPrefix(file, frameworkDir+string(filepath.Separator)) || strings.HasSuffix(file, "_test.go")
+	return true
 }
 
 // frameworkDir is the framework's source directory, the parent of this

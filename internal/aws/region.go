@@ -3,10 +3,8 @@ package aws
 import (
 	"cmp"
 	"context"
-	"errors"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -95,7 +93,7 @@ func (e environment) findRegion(ctx context.Context, offAWS bool) (string, bool)
 	}
 	read, err := e.metadata(ctx)
 	if err != nil {
-		return "us-east-1", errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)
+		return "us-east-1", isNoMetadataService(err)
 	}
 	if region, err := read("placement/region"); err == nil && strings.TrimSpace(string(region)) != "" {
 		return strings.TrimSpace(string(region)), true

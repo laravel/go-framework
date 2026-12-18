@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -2079,7 +2080,7 @@ func TestListenersSeeEachQueryThatRan(t *testing.T) {
 	var statements []string
 	for _, q := range seen {
 		statements = append(statements, q.SQL)
-		if q.Dialect != db.SQLite || q.Duration <= 0 {
+		if q.Dialect != db.SQLite || q.Duration < 0 || (runtime.GOOS != "windows" && q.Duration == 0) {
 			t.Errorf("the listener saw %+v, want SQLite and a duration", q)
 		}
 	}
@@ -2720,7 +2721,7 @@ func TestPreparedStatementsReachTheListener(t *testing.T) {
 			var statements []string
 			for _, q := range executed {
 				statements = append(statements, q.SQL)
-				if q.Duration <= 0 || q.Duration > time.Minute {
+				if q.Duration < 0 || (runtime.GOOS != "windows" && q.Duration == 0) || q.Duration > time.Minute {
 					t.Errorf("%q took %v, want the time it ran", q.SQL, q.Duration)
 				}
 			}

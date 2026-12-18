@@ -532,7 +532,7 @@ func TestAnEmailMayHaveATextViewOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	// text/template escapes nothing, so the text shows & and < as they are.
-	if want := "Order #42 shipped & arrives <Friday>.\nTrack it at https://acme.test/orders/42/track"; email.Text != want {
+	if want := "Order #42 shipped & arrives <Friday>.\nTrack it at https://acme.test/orders/42/track"; strings.ReplaceAll(email.Text, "\r\n", "\n") != want {
 		t.Errorf("text body %q, want %q", email.Text, want)
 	}
 	if !strings.Contains(email.HTML, "Arriving &lt;Friday&gt;") {

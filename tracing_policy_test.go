@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -768,6 +769,9 @@ func TestSpansConformToTheExportPolicy(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			if row.needs != "" && os.Getenv(row.needs) == "" {
 				t.Skip(row.needs + " isn't set")
+			}
+			if runtime.GOOS == "windows" && row.errorType == "signal" {
+				t.Skip("Windows does not report POSIX signal exits")
 			}
 			options := laravel.Options{Config: laraveltest.Config()}
 			row.setup(t, &options)
