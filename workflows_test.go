@@ -474,6 +474,11 @@ func (b brokenFlow) Handle(run *workflow.Run) error {
 		}
 		_, err := task.Wait()
 		return err
+	case "now":
+		task := run.Go("work", func(context.Context) (int, error) { return 1, nil })
+		_ = run.Now()
+		_, err := task.Wait()
+		return err
 	}
 
 	return nil
@@ -484,6 +489,7 @@ func TestAWorkflowThatBreaksAReplayRuleFails(t *testing.T) {
 
 	workflowtest.Start(client, brokenFlow{Rule: "twice"}).AssertFailedWith("the step `send` runs twice")
 	workflowtest.Start(client, brokenFlow{Rule: "unnamed sleep"}).AssertFailedWith("sleeps without a name while a task is outstanding")
+	workflowtest.Start(client, brokenFlow{Rule: "now"}).AssertFailedWith("reads the clock while a task is outstanding")
 }
 
 var errAccountNotCreated = errors.New("the account couldn't be created")
@@ -1889,5 +1895,34 @@ func TestAnEarlyWakeUpReschedulesInsteadOfHangingTheRun(t *testing.T) {
 			}
 			client.AssertDatabaseCount("apptest_jobs", 0)
 		})
+	})
+}
+
+type nowFlow struct{}
+
+func (nowFlow) Handle(run *workflow.Run) ([]time.Time, error) {
+	first := run.Now()
+	if err := run.Sleep(time.Hour); err != nil {
+		return nil, err
+	}
+
+	return []time.Time{first, run.Now()}, nil
+}
+
+func TestRunNowReplaysRecordedTime(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, nowFlow{}))
+		start := client.Freeze().Now()
+
+		run := workflowtest.Start(client, nowFlow{})
+		if step, ok := run.Info().Step(workflow.KindNow, "now 1"); !ok || step.Status != workflow.Completed {
+			t.Fatalf("Step(KindNow, \"now 1\") = (%+v, %v), want completed", step, ok)
+		}
+
+		client.Travel(2 * time.Hour)
+		run.Advance().AssertCompletedWith([]time.Time{start, start.Add(2 * time.Hour)})
+		if step, ok := run.Info().Step(workflow.KindNow, "now 2"); !ok || step.Status != workflow.Completed {
+			t.Fatalf("Step(KindNow, \"now 2\") = (%+v, %v), want completed", step, ok)
+		}
 	})
 }

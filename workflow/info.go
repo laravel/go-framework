@@ -48,18 +48,20 @@ type RunInfo struct {
 	// Purged reports whether the run's payload data was deleted on completion
 	// because it started with [PendingStart.PurgeWhenFinished].
 	Purged bool `json:"purged"`
-	// Steps lists the run's steps, sleeps, waits, and inbox reads in the order
-	// the run first reached them.
+	// Steps lists the run's steps, sleeps, waits, inbox reads, and clock reads
+	// in the order the run first reached them.
 	Steps []StepInfo `json:"steps"`
 }
 
-// StepInfo describes a single step, sleep, wait, or inbox read recorded in a
-// [RunInfo].
+// StepInfo describes a single step, sleep, wait, inbox read, or clock read
+// recorded in a [RunInfo].
 type StepInfo struct {
-	// Kind identifies whether this entry is a step, sleep, wait, or inbox read.
+	// Kind identifies whether this entry is a step, sleep, wait, inbox read,
+	// or clock read.
 	Kind Kind `json:"kind"`
-	// Name is the step or sleep name, the wait token, or the inbox token and
-	// read number (such as "expenses.7.votes #2").
+	// Name is the step or sleep name, the wait token, the inbox token and
+	// read number (such as "expenses.7.votes #2"), or the numbered clock read
+	// (such as "now 1").
 	Name string `json:"name"`
 	// Status is the entry's current [Status].
 	Status Status `json:"status"`
@@ -145,8 +147,8 @@ func (r RunInfo) WaitingFor() []string {
 	return tokens
 }
 
-// Step looks up a recorded step, sleep, wait, or inbox read by kind and name,
-// returning false if the run has not reached it.
+// Step looks up a recorded step, sleep, wait, inbox read, or clock read by
+// kind and name, returning false if the run has not reached it.
 func (r RunInfo) Step(kind Kind, name string) (StepInfo, bool) {
 	for _, step := range r.Steps {
 		if step.Kind == kind && step.Name == name {

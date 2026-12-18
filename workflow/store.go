@@ -278,22 +278,25 @@ const (
 	// KindInbox records a single read of an [Inbox], named "<token> #<read>"
 	// such as "expenses.7.votes #2".
 	KindInbox Kind = "inbox"
+	// KindNow records a clock read from [Run.Now]
+	KindNow Kind = "now"
 )
 
-// Entry represents a single line in a run's journal: a step, sleep, wait, or
-// inbox read, uniquely identified within the run by Kind and Name.
+// Entry represents a single line in a run's journal: a step, sleep, wait,
+// inbox read, or clock read, uniquely identified within the run by Kind and
+// Name.
 type Entry struct {
 	// Kind identifies the entry type.
 	Kind Kind
-	// Name is the step or sleep name, the wait token, or the inbox token and
-	// read number.
+	// Name is the step or sleep name, the wait token, the inbox token and
+	// read number, or the numbered clock read.
 	Name string
 	// Status is [Pending], [Completed], or [Failed].
 	Status Status
 	// Tries is the number of attempts made for a step entry.
 	Tries int
-	// Output holds the JSON-encoded step return value or resume payload, or
-	// empty for a timed-out wait or incomplete entry.
+	// Output holds the JSON-encoded step return value, resume payload, or
+	// recorded time, or empty for a timed-out wait or incomplete entry.
 	Output string
 	// Error holds the error message from the step's last failed attempt.
 	Error string

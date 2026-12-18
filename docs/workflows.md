@@ -561,9 +561,9 @@ func (i ImportContacts) Handle(run *workflow.Run) error {
 `Handle` runs from the top on every advance, so it must take the same path each time it reaches the same point. Laravel checks what it can, and fails the run with an error that names the rule:
 
 - **Do all I/O inside steps.** A query or an HTTP call outside a step may return something different on the next advance.
-- **Branch only on the workflow's fields and on what steps, sleeps, and waits returned.** Read the time and random values inside steps. `run.ID()` and `run.StartedAt()` return the same values on every advance, so you may use them anywhere.
+- **Branch only on the workflow's fields and on what steps, sleeps, and waits returned.** Read the current time with `run.Now()` instead of `time.Now()` or `date.Now`, and generate random values inside steps. `run.ID()`, `run.StartedAt()`, and `run.Now()` return the same values on every advance, so you may use them anywhere.
 - **Give each step and sleep its own name, and wait for each token once.** Reusing a step's name or a wait's token fails the run, as does reading one token's inbox through two inboxes.
-- **Run steps in goroutines only through `run.Go`, and wait for each task before you sleep or generate a token.** An unnamed sleep or a `run.NewToken` call while a task is outstanding fails the run, since its number could change on the next advance.
+- **Run steps in goroutines only through `run.Go`, and wait for each task before you sleep, read the clock, or generate a token.** An unnamed sleep, `run.Now`, or `run.NewToken` call while a task is outstanding fails the run, since its number could change on the next advance.
 
 When an operation suspends the run, it doesn't return, and code after it doesn't run in that advance. Deferred functions in `Handle` still run, so don't defer work that should happen once, like sending an email.
 
