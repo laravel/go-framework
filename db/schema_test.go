@@ -450,6 +450,144 @@ func TestRenameAndDropTables(t *testing.T) {
 	})
 }
 
+func TestSQLiteRenamesKeepPartialIndexes(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	create(t, conn, "products", func(table *db.Blueprint) {
+		table.ID()
+		table.String("sku")
+		table.SoftDeletes()
+	})
+	if _, err := conn.Exec(ctx, "create unique index live_sku on products (sku) where deleted_at is null"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "insert into products (sku, deleted_at) values ('A-1', null), ('A-1', current_timestamp)"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := conn.Schema().Alter(ctx, "products", func(table *db.Blueprint) {
+		table.RenameIndex("live_sku", "products_live_sku")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"live_sku": false, "products_live_sku": true} {
+		if has, err := conn.Schema().HasIndex(ctx, "products", name); err != nil || has != want {
+			t.Errorf("HasIndex(%s) = %t (%v), want %t", name, has, err, want)
+		}
+	}
+	if _, err := conn.Exec(ctx, "insert into products (sku, deleted_at) values ('A-1', current_timestamp)"); err != nil {
+		t.Errorf("an archived SKU was refused after renaming its partial index: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "insert into products (sku) values ('A-1')"); !db.IsUniqueViolation(err) {
+		t.Errorf("a duplicate live SKU failed with %v, want a unique violation", err)
+	}
+	if _, err := conn.Exec(ctx, "create index occupied on products (sku)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Schema().Alter(ctx, "products", func(table *db.Blueprint) {
+		table.RenameIndex("products_live_sku", "occupied")
+	}); err == nil {
+		t.Error("renaming to an existing index succeeded")
+	}
+	if has, err := conn.Schema().HasIndex(ctx, "products", "products_live_sku"); err != nil || !has {
+		t.Errorf("the failed rename left its original index = %t (%v), want true", has, err)
+	}
+}
+
+func TestSQLiteRenamesKeepIndexDefinitions(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	create(t, conn, "products", func(table *db.Blueprint) {
+		table.String("sku")
+		table.SoftDeletes()
+	})
+	for _, test := range []struct {
+		name, from, to, create, want string
+	}{
+		{
+			"descending", "sku_desc", "products_sku_desc",
+			"create index sku_desc on products (sku desc)",
+			`CREATE INDEX "products_sku_desc" on products (sku desc)`,
+		},
+		{
+			"case-insensitive name", "SKU_MIXED_CASE", "products_sku_mixed_case",
+			"create index Sku_Mixed_Case on products (sku desc)",
+			`CREATE INDEX "products_sku_mixed_case" on products (sku desc)`,
+		},
+		{
+			"quoted expression", "sku' folded index", `renamed "sku" index`,
+			"create unique index 'sku'' folded index' on products (lower(sku) collate nocase desc) where deleted_at is null",
+			`CREATE UNIQUE INDEX "renamed ""sku"" index" on products (lower(sku) collate nocase desc) where deleted_at is null`,
+		},
+		{
+			"comment", "fast_sku", "fast_sku_desc",
+			"create index fast_sku/**/on products(sku desc)",
+			`CREATE INDEX "fast_sku_desc"/**/on products(sku desc)`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, test.create); err != nil {
+				t.Fatal(err)
+			}
+			err := conn.Schema().Alter(ctx, "PRODUCTS", func(table *db.Blueprint) {
+				table.RenameIndex(test.from, test.to)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := conn.SelectOne[string](ctx, "select sql from sqlite_master where type = 'index' and name = ?", test.to)
+			if err != nil || got != test.want {
+				t.Errorf("renamed index is %q (%v), want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestSQLiteRenamesRespectTemporaryTables(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	for _, statement := range []string{
+		"create table products (sku text)",
+		"create index live_sku on products (sku)",
+		"create temp table products (sku text)",
+		"create temp table other_products (sku text)",
+		"create index temp.live_sku on other_products (sku desc)",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rename := func(table *db.Blueprint) { table.RenameIndex("live_sku", "products_live_sku") }
+	if err := conn.Schema().Alter(ctx, "products", rename); err == nil {
+		t.Fatal("renaming an index that the temporary table doesn't have succeeded")
+	}
+	if count, err := conn.SelectOne[int64](ctx, "select count(*) from temp.sqlite_master where type = 'index' and name = 'live_sku' and tbl_name = 'other_products'"); err != nil || count != 1 {
+		t.Fatalf("the other table's index count is %d (%v), want 1", count, err)
+	}
+
+	for _, statement := range []string{
+		"drop index temp.live_sku",
+		"create index temp.live_sku on products (sku desc)",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Schema().Alter(ctx, "products", rename); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ query, want string }{
+		{"select sql from main.sqlite_master where name = 'live_sku'", "CREATE INDEX live_sku on products (sku)"},
+		{"select sql from temp.sqlite_master where name = 'products_live_sku'", `CREATE INDEX "products_live_sku" on products (sku desc)`},
+	} {
+		if got, err := conn.SelectOne[string](ctx, test.query); err != nil || got != test.want {
+			t.Errorf("index definition = %q (%v), want %q", got, err, test.want)
+		}
+	}
+}
+
 func TestSQLiteRebuildsKeepTheRowsThatReferToTheTable(t *testing.T) {
 	conn := open(t, "sqlite:"+t.TempDir()+"/rebuild.sqlite")
 	ctx := conn.Context(t.Context())

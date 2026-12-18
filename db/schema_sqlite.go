@@ -86,24 +86,33 @@ func (s *SchemaBuilder) sqliteInPlace(ctx context.Context, b *Blueprint, command
 		return b.alterSQL(command)
 	}
 
-	unique, err := s.db.SelectOne[bool](ctx, "select \"unique\" from pragma_index_list(?) where name = ?", b.table, command.name)
+	schema, err := s.db.SelectOne[string](ctx, `select t.schema from pragma_table_list(?) t
+		join pragma_database_list d on d.name = t.schema order by t.schema <> 'temp', d.seq limit 1`, b.table)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
 	}
 	if err != nil {
 		return nil, err
 	}
-	columns, err := s.db.Select[string](ctx, "select name from pragma_index_info(?) order by seqno", command.name)
+	database := b.dialect.quotePart(schema) + "."
+	create, err := s.db.SelectOne[string](ctx, "select sql from "+database+"sqlite_master where type = 'index' and tbl_name = ? collate nocase and name = ? collate nocase and sql is not null", b.table, command.name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
+	}
 	if err != nil {
 		return nil, err
 	}
-	kind := plainIndex
-	if unique {
-		kind = uniqueIndex
-	}
-	statements, err := b.indexSQL(&Index{kind: kind, name: command.to, columns: columns})
 
-	return append([]string{"drop index " + b.quote(command.name)}, statements...), err
+	// SQLite normalizes this prefix; the rest keeps expressions and predicates.
+	prefix, definition, ok := strings.Cut(create, " INDEX ")
+	name, rest := leadingIdentifierEndingAt(definition, " \t\r\n\f(/-")
+	if !ok || !strings.EqualFold(name, command.name) || rest == "" {
+		return nil, fmt.Errorf("db: the definition of index `%s` can't be read", command.name)
+	}
+	oldName := database + b.dialect.quotePart(command.name)
+	newName := database + b.dialect.quotePart(command.to)
+
+	return []string{"drop index " + oldName, prefix + " INDEX " + newName + rest}, nil
 }
 
 // rebuild rebuilds the table with the commands' changes.
@@ -469,6 +478,10 @@ func scan(sql string, fn func(i int, c byte)) {
 // leadingIdentifier returns the identifier that sql starts with, unquoted,
 // and the rest of sql.
 func leadingIdentifier(sql string) (string, string) {
+	return leadingIdentifierEndingAt(sql, " \t\n(")
+}
+
+func leadingIdentifierEndingAt(sql, delimiters string) (string, string) {
 	sql = strings.TrimSpace(sql)
 	if sql == "" {
 		return "", ""
@@ -476,13 +489,13 @@ func leadingIdentifier(sql string) (string, string) {
 
 	var closing byte
 	switch sql[0] {
-	case '"', '`':
+	case '\'', '"', '`':
 		closing = sql[0]
 	case '[':
 		closing = ']'
 	}
 	if closing == 0 {
-		end := strings.IndexAny(sql, " \t\n(")
+		end := strings.IndexAny(sql, delimiters)
 		if end < 0 {
 			return sql, ""
 		}
