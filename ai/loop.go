@@ -75,7 +75,12 @@ func executeRun[T any](
 		var state pausedApprovalState
 		var err error
 		if cfg.approvalToken != nil {
-			state, err = decodeApprovalToken(*cfg.approvalToken)
+			state, err = decodeApprovalToken(ctx, *cfg.approvalToken)
+			if err == nil && state.ConversationID != "" && !cfg.resumeFromConv {
+				err = &ApprovalMismatchError{
+					Message: fmt.Sprintf("approval token belongs to stored conversation %q; resume it with Resume(conversationID, decisions, owner)", state.ConversationID),
+				}
+			}
 		} else if cfg.resumeFromConv && conversationID != "" {
 			state, err = loadConversationPendingState(ctx, conversationID, cfg.owner)
 		} else {
@@ -129,6 +134,11 @@ func executeRun[T any](
 
 	// Dispatch Prompting event & StreamStart.
 	initialProviderName := cfg.provider.name
+	initialModelName := cfg.model.String()
+	if cands, err := reg.resolveTargets(cfg.provider, cfg.model); err == nil && len(cands) > 0 {
+		initialProviderName = cands[0].provider.Name()
+		initialModelName = resolveModelString(cands[0].provider, cands[0].model)
+	}
 	if initialProviderName == "" {
 		initialProviderName = reg.Default()
 	}
@@ -136,9 +146,31 @@ func executeRun[T any](
 		InvocationID: invocationID,
 		Agent:        cfg.agentName,
 		Provider:     initialProviderName,
-		Model:        cfg.model.String(),
+		Model:        initialModelName,
 		Prompt:       cfg.prompt,
 	})
+	defer func() {
+		if retErr != nil {
+			prov := lastProvider
+			if prov == "" {
+				prov = initialProviderName
+			}
+			mod := lastModel
+			if mod == "" {
+				mod = initialModelName
+			}
+			dispatchEvent(context.WithoutCancel(ctx), PromptFailed{
+				InvocationID: invocationID,
+				Agent:        cfg.agentName,
+				Provider:     prov,
+				Model:        mod,
+				Usage:        totalUsage,
+				Steps:        len(steps),
+				Err:          retErr,
+				Duration:     time.Since(runStart),
+			})
+		}
+	}()
 	if emit != nil {
 		if !emit(StreamEvent[T]{
 			Kind:           StreamEventStart,
@@ -220,6 +252,8 @@ func executeRun[T any](
 					emit(StreamEvent[T]{
 						Kind:         StreamEventToolResult,
 						InvocationID: invocationID,
+						CallID:       rCopy.CallID,
+						ToolName:     rCopy.Name,
 						ToolResult:   &rCopy,
 					})
 				}
@@ -497,7 +531,7 @@ func executeRun[T any](
 				Provider:       lastProvider,
 				Model:          lastModel,
 			}
-			token, err := encodeApprovalToken(pauseState)
+			token, err := encodeApprovalToken(ctx, pauseState)
 			if err != nil {
 				return nil, err
 			}
@@ -621,7 +655,13 @@ func executeRun[T any](
 				orderedResults = append(orderedResults, res)
 				if emit != nil {
 					rCopy := res
-					emit(StreamEvent[T]{Kind: StreamEventToolResult, InvocationID: invocationID, ToolResult: &rCopy})
+					emit(StreamEvent[T]{
+						Kind:         StreamEventToolResult,
+						InvocationID: invocationID,
+						CallID:       rCopy.CallID,
+						ToolName:     rCopy.Name,
+						ToolResult:   &rCopy,
+					})
 				}
 			}
 		}
@@ -956,6 +996,8 @@ func runStreamingCandidate[T any](
 				if !emit(StreamEvent[T]{
 					Kind:         StreamEventToolCall,
 					InvocationID: invocationID,
+					CallID:       tc.ID,
+					ToolName:     tc.Name,
 					ToolCall:     &tc,
 				}) {
 					return TextStep{}, ErrCancelled

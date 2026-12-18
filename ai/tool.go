@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -171,9 +172,22 @@ func Function[In any, Out any](name, description string, fn func(ctx context.Con
 	}
 }
 
+// NoInput is an empty object JSON [Schema] for [Client] or [Dynamic] tools
+// that take no arguments. Passing a zero [Schema] also defaults to NoInput.
+var NoInput = Schema{
+	Raw: map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{},
+		"additionalProperties": false,
+	},
+}
+
 // Dynamic creates a local [Tool] backed by an explicit runtime [Schema] and
 // raw JSON input/output, useful for MCP servers or user-defined tools.
 func Dynamic(name, description string, schema Schema, fn func(ctx context.Context, args jsontext.Value) (any, error)) Tool {
+	if len(schema.Raw) == 0 {
+		schema = Schema{Raw: cloneMap(NoInput.Raw)}
+	}
 	schema.Name = name
 	schema.Description = description
 
@@ -217,7 +231,11 @@ func Dynamic(name, description string, schema Schema, fn func(ctx context.Contex
 // Client creates a schema-only tool with no server executor. When the model
 // invokes it, the step loop stops with [StoppedToolWithoutExecute] and returns
 // the call in Response.ToolCalls so the client can execute it and continue.
+// Passing a zero [Schema] defaults to [NoInput].
 func Client(name, description string, schema Schema) Tool {
+	if len(schema.Raw) == 0 {
+		schema = Schema{Raw: cloneMap(NoInput.Raw)}
+	}
 	schema.Name = name
 	schema.Description = description
 
@@ -434,6 +452,53 @@ type Decisions struct {
 // NewDecisions returns an empty [Decisions] builder.
 func NewDecisions() Decisions {
 	return Decisions{items: map[string]ApprovalDecision{}}
+}
+
+// DecisionsFrom builds a [Decisions] collection from one or more
+// [ApprovalDecision] values (such as those bound directly from an HTTP JSON
+// request body).
+func DecisionsFrom(items ...ApprovalDecision) Decisions {
+	out := Decisions{items: make(map[string]ApprovalDecision, len(items))}
+	for _, item := range items {
+		if item.CallID != "" {
+			out.items[item.CallID] = item
+		}
+	}
+	return out
+}
+
+// MarshalJSON encodes d as a JSON array of [ApprovalDecision] items.
+func (d Decisions) MarshalJSON() ([]byte, error) {
+	keys := make([]string, 0, len(d.items))
+	for k := range d.items {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	list := make([]ApprovalDecision, len(keys))
+	for i, k := range keys {
+		list[i] = d.items[k]
+	}
+	return json.Marshal(list)
+}
+
+// UnmarshalJSON decodes a JSON array of [ApprovalDecision] items or a single
+// [ApprovalDecision] object into d.
+func (d *Decisions) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var single ApprovalDecision
+		if err := json.Unmarshal(data, &single); err != nil {
+			return err
+		}
+		*d = DecisionsFrom(single)
+		return nil
+	}
+	var list []ApprovalDecision
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*d = DecisionsFrom(list...)
+	return nil
 }
 
 // Approve approves the pending tool call with its original arguments.

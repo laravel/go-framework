@@ -645,6 +645,16 @@ func (p Pending[T]) Continue(id ConversationID, owner ...Owner) Pending[T] {
 	return out
 }
 
+// Conversation starts a new stored conversation for owner when id is empty, or
+// continues the existing conversation id with ownership enforcement when id is
+// non-empty.
+func (p Pending[T]) Conversation(id ConversationID, owner Owner) Pending[T] {
+	if id == "" {
+		return p.ForUser(owner)
+	}
+	return p.Continue(id, owner)
+}
+
 // Approvals supplies human approval [Decisions] to resume a paused turn using
 // an [ApprovalToken].
 func (p Pending[T]) Approvals(token ApprovalToken, decisions Decisions) Pending[T] {
@@ -707,10 +717,11 @@ func (r *Response[T]) Response() *web.Response {
 		payload := map[string]any{
 			"status":            "awaiting_approval",
 			"pending_approvals": r.PendingApprovals,
-			"approval_token":    r.ApprovalToken.Data,
 		}
 		if r.ConversationID != "" {
 			payload["conversation_id"] = r.ConversationID
+		} else if !r.ApprovalToken.IsZero() {
+			payload["approval_token"] = r.ApprovalToken.Data
 		}
 		return web.JSON(payload)
 	}
@@ -731,6 +742,9 @@ func (r *Response[T]) Response() *web.Response {
 	}
 	if len(r.ToolCalls) > 0 {
 		payload["tool_calls"] = r.ToolCalls
+	}
+	if len(r.ToolResults) > 0 {
+		payload["tool_results"] = r.ToolResults
 	}
 	return web.JSON(payload)
 }

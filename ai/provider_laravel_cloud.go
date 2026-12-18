@@ -2,7 +2,6 @@ package ai
 
 import (
 	"context"
-	"fmt"
 	"iter"
 	"net/http"
 	"strings"
@@ -136,7 +135,10 @@ func validateLaravelCloudAttachments(messages []Message) error {
 	for _, msg := range messages {
 		for _, part := range msg.Parts {
 			if part.Kind == PartAttachment && part.Attachment != nil && part.Attachment.Kind == AttachmentURL {
-				return fmt.Errorf("ai: the Laravel Cloud AI gateway does not support remote file URLs; attach file contents instead")
+				return &UnsupportedAttachmentError{
+					Provider: "laravel-cloud",
+					Message:  "the Laravel Cloud AI gateway does not support remote file URLs; attach file contents instead",
+				}
 			}
 		}
 	}

@@ -381,8 +381,9 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 	}
 
 	// Alternate / legacy Gemini Interactions `outputs` array fallback.
+	outputs := sliceField(payload, "outputs")
 	if len(steps) == 0 {
-		for _, oRaw := range sliceField(payload, "outputs") {
+		for _, oRaw := range outputs {
 			oObj, ok := oRaw.(map[string]any)
 			if !ok {
 				continue
@@ -416,8 +417,46 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 
 	step.Text = textBuf.String()
 	step.Reasoning = reasonBuf.String()
+	step.Citations = extractGeminiCitations(steps, outputs)
 	step.FinishReason = mapGeminiFinishReason(payload, len(step.ToolCalls) > 0)
 	return step
+}
+
+func extractGeminiCitations(groups ...[]any) []Citation {
+	seen := map[string]bool{}
+	var out []Citation
+	collect := func(anns []any) {
+		for _, aRaw := range anns {
+			ann, ok := aRaw.(map[string]any)
+			if !ok || stringField(ann, "type") != "url_citation" {
+				continue
+			}
+			u := stringField(ann, "url")
+			if u == "" || seen[u] {
+				continue
+			}
+			seen[u] = true
+			out = append(out, Citation{
+				Title: stringField(ann, "title"),
+				URL:   u,
+			})
+		}
+	}
+	for _, items := range groups {
+		for _, sRaw := range items {
+			sObj, ok := sRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			collect(sliceField(sObj, "annotations"))
+			for _, blkRaw := range sliceField(sObj, "content") {
+				if blk, ok := blkRaw.(map[string]any); ok {
+					collect(sliceField(blk, "annotations"))
+				}
+			}
+		}
+	}
+	return out
 }
 
 func parseGeminiUsage(payload map[string]any) Usage {

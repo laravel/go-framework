@@ -35,6 +35,19 @@ type Prompted struct {
 	Duration         time.Duration
 }
 
+// PromptFailed is dispatched when an agent run ends with an error or
+// cancellation, pairing with [Prompting].
+type PromptFailed struct {
+	InvocationID string
+	Agent        string
+	Provider     string
+	Model        string
+	Usage        Usage
+	Steps        int
+	Err          error
+	Duration     time.Duration
+}
+
 // StepStarting is dispatched right before a model step executes.
 type StepStarting struct {
 	InvocationID string

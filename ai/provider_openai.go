@@ -122,10 +122,10 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 		body["instructions"] = strings.Join(sysParts, "\n\n")
 	}
 
-	if req.Temperature != nil {
+	if req.Temperature != nil && openAISupportsSampling(req.Model) {
 		body["temperature"] = *req.Temperature
 	}
-	if req.TopP != nil {
+	if req.TopP != nil && openAISupportsSampling(req.Model) {
 		body["top_p"] = *req.TopP
 	}
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {
@@ -604,6 +604,17 @@ func encodeResponsesToolChoice(choice ToolChoice) any {
 	default:
 		return nil
 	}
+}
+
+// openAISupportsSampling reports whether the OpenAI Responses model accepts
+// temperature and top_p. GPT-6 and o-series reasoning models return 400 when
+// sampling parameters are supplied.
+func openAISupportsSampling(model string) bool {
+	m := strings.ToLower(strings.TrimPrefix(model, "openai/"))
+	return !strings.HasPrefix(m, "gpt-6") &&
+		!strings.HasPrefix(m, "o1") &&
+		!strings.HasPrefix(m, "o3") &&
+		!strings.HasPrefix(m, "o4")
 }
 
 // openAICompatibleProvider implements the Chat Completions API

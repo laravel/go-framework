@@ -114,17 +114,17 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 		body["system"] = strings.Join(sysParts, "\n\n")
 	}
 
-	if req.Temperature != nil {
+	if req.Temperature != nil && anthropicSupportsSampling(req.Model, req.Reasoning) {
 		body["temperature"] = *req.Temperature
 	}
-	if req.TopP != nil {
+	if req.TopP != nil && anthropicSupportsSampling(req.Model, req.Reasoning) {
 		body["top_p"] = *req.TopP
 	}
 	if len(req.StopSequences) > 0 {
 		body["stop_sequences"] = req.StopSequences
 	}
 
-	if len(req.Tools) > 0 {
+	if len(req.Tools) > 0 && !(req.ToolChoice.Kind == "none" && !messagesHaveToolHistory(req.Messages)) {
 		tools := encodeAnthropicTools(req.Tools)
 		if len(tools) > 0 {
 			body["tools"] = tools
@@ -151,7 +151,7 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 	if req.OutputSchema != nil && len(req.OutputSchema.Raw) > 0 {
 		outputConfig["format"] = map[string]any{
 			"type":   "json_schema",
-			"schema": normalizeStrictSchema(req.OutputSchema.Raw),
+			"schema": stripAnthropicOutputSchemaConstraints(normalizeStrictSchema(req.OutputSchema.Raw)),
 		}
 	}
 	if len(outputConfig) > 0 {
@@ -213,6 +213,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 		}
 
 		blocks := map[int]*blockState{}
+		seenCitationURLs := map[string]bool{}
 		var (
 			responseID   string
 			model        = req.Model
@@ -320,7 +321,8 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 					}
 				case "citations_delta":
 					if cObj := mapField(delta, "citation"); cObj != nil {
-						if u := stringField(cObj, "url"); u != "" {
+						if u := stringField(cObj, "url"); u != "" && !seenCitationURLs[u] {
+							seenCitationURLs[u] = true
 							cit := Citation{Title: stringField(cObj, "title"), URL: u}
 							if !yield(StreamChunk{Kind: ChunkCitation, Citation: &cit}, nil) {
 								return
@@ -410,6 +412,7 @@ func parseAnthropicResponse(provider, fallbackModel string, parsed map[string]an
 	}
 
 	var textBuf, reasonBuf strings.Builder
+	seenCitationURLs := map[string]bool{}
 	for _, item := range sliceField(parsed, "content") {
 		block, ok := item.(map[string]any)
 		if !ok {
@@ -420,7 +423,8 @@ func parseAnthropicResponse(provider, fallbackModel string, parsed map[string]an
 			textBuf.WriteString(stringField(block, "text"))
 			for _, citRaw := range sliceField(block, "citations") {
 				if cm, ok := citRaw.(map[string]any); ok {
-					if u := stringField(cm, "url"); u != "" {
+					if u := stringField(cm, "url"); u != "" && !seenCitationURLs[u] {
+						seenCitationURLs[u] = true
 						step.Citations = append(step.Citations, Citation{
 							Title: stringField(cm, "title"),
 							URL:   u,
@@ -682,4 +686,57 @@ func usesAdaptiveAnthropicThinking(model string) bool {
 		strings.Contains(m, "4-6") ||
 		strings.Contains(m, "4.6") ||
 		strings.Contains(m, "fable")
+}
+
+// anthropicSupportsSampling reports whether Anthropic accepts temperature/top_p
+// for the given model and reasoning mode. Claude 5.x deprecates sampling
+// parameters (returning 400), and thinking mode forbids custom temperature/top_p.
+func anthropicSupportsSampling(model string, reasoning ReasoningEffort) bool {
+	if reasoning != "" && reasoning != ReasoningNone {
+		return false
+	}
+	m := strings.ToLower(model)
+	if strings.Contains(m, "claude-5") || strings.Contains(m, "5-5") || strings.Contains(m, "5-2") || strings.Contains(m, "fable") {
+		return false
+	}
+	return true
+}
+
+func messagesHaveToolHistory(messages []Message) bool {
+	for _, msg := range messages {
+		if msg.Role == RoleTool {
+			return true
+		}
+		for _, p := range msg.Parts {
+			if p.Kind == PartToolCall || p.Kind == PartToolResult {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stripAnthropicOutputSchemaConstraints removes JSON Schema constraint keywords
+// that Anthropic's structured output grammar rejects (numeric bounds and array
+// item count limits). Laravel still enforces all of these constraints locally
+// before decoding and runs a repair retry if the model violates them.
+func stripAnthropicOutputSchemaConstraints(node map[string]any) map[string]any {
+	out := cloneMap(node)
+	for _, key := range []string{
+		"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+		"minItems", "maxItems",
+	} {
+		delete(out, key)
+	}
+	if props, ok := out["properties"].(map[string]any); ok {
+		for k, v := range props {
+			if sub, ok := v.(map[string]any); ok {
+				props[k] = stripAnthropicOutputSchemaConstraints(sub)
+			}
+		}
+	}
+	if items, ok := out["items"].(map[string]any); ok {
+		out["items"] = stripAnthropicOutputSchemaConstraints(items)
+	}
+	return out
 }

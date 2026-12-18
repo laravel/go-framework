@@ -1,6 +1,7 @@
 package ai_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -271,13 +272,14 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 		t.Fatalf("Cloud OpenAI failed: err=%v resp=%+v", err, c2)
 	}
 
-	// Laravel Cloud rejects remote URL attachments clearly.
+	// Laravel Cloud rejects remote URL attachments with typed UnsupportedAttachmentError (422).
 	_, err = ai.Prompt("See URL").
 		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
 		Attach(ai.FromURL("https://example.com/a.png", "image/png")).
 		Run(client.Context())
-	if err == nil || !strings.Contains(err.Error(), "remote file URLs") {
-		t.Fatalf("expected remote URL rejection on Laravel Cloud, got %v", err)
+	var unsup *ai.UnsupportedAttachmentError
+	if !errors.As(err, &unsup) || unsup.StatusCode() != 422 {
+		t.Fatalf("expected UnsupportedAttachmentError (422) on Laravel Cloud, got %v", err)
 	}
 
 	// Verify HTTP error classification (429, 529, 402).
@@ -311,5 +313,122 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	var ic *ai.InsufficientCreditsError
 	if !errors.As(err, &ic) {
 		t.Fatalf("expected InsufficientCreditsError, got %v", err)
+	}
+}
+
+func TestProviderCompatibilityFixes(t *testing.T) {
+	client := newTestClient(t)
+
+	var sawAnthropicBody map[string]any
+	var sawOpenAIBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(bodyBytes, &payload)
+
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			sawAnthropicBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"msg_fix",
+				"content":[
+					{"type":"text","text":"{\"score\":4,\"tags\":[\"a\"]}","citations":[
+						{"url":"https://docs.example.com","title":"Docs"},
+						{"url":"https://docs.example.com","title":"Docs"}
+					]}
+				],
+				"stop_reason":"end_turn",
+				"usage":{"input_tokens":5,"output_tokens":5}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			sawOpenAIBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"resp_fix",
+				"status":"completed",
+				"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],
+				"usage":{"input_tokens":5,"output_tokens":2}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/interactions"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"int_fix",
+				"status":"completed",
+				"outputs":[{
+					"type":"text",
+					"text":"Grounded reply",
+					"annotations":[
+						{"type":"url_citation","url":"https://laravel.com","title":"Laravel"},
+						{"type":"url_citation","url":"https://laravel.com","title":"Laravel"}
+					]
+				}],
+				"usage":{"total_input_tokens":5,"total_output_tokens":3}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	type constrained struct {
+		Score int      `json:"score" ai:"min=1,max=5"`
+		Tags  []string `json:"tags" ai:"max_len=3"`
+	}
+	dummyTool := ai.Function("noop", "Noop", func(_ context.Context, _ struct{}) (string, error) { return "ok", nil })
+
+	// Anthropic: strips min/max/maxItems from output_config, omits temperature on Claude 5.x,
+	// omits tools on ToolChoiceNone (no prior tool history), and deduplicates citations.
+	anthRes, err := ai.Prompt("Score").
+		Provider(ai.Anthropic("k").BaseURL(srv.URL)).
+		Model(ai.ModelID("claude-sonnet-5-5")).
+		Temperature(0.2).
+		Tools(dummyTool).
+		ToolChoice(ai.ToolChoiceNone).
+		Output[constrained]().
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic structured failed: %v", err)
+	}
+	if anthRes.Output.Score != 4 {
+		t.Fatalf("score = %d, want 4", anthRes.Output.Score)
+	}
+	if _, hasTemp := sawAnthropicBody["temperature"]; hasTemp {
+		t.Fatalf("Claude 5.x request should omit temperature: %+v", sawAnthropicBody)
+	}
+	if _, hasTools := sawAnthropicBody["tools"]; hasTools {
+		t.Fatalf("Anthropic ToolChoiceNone without tool history should omit tools: %+v", sawAnthropicBody)
+	}
+	rawBody, _ := json.Marshal(sawAnthropicBody)
+	if strings.Contains(string(rawBody), `"minimum"`) || strings.Contains(string(rawBody), `"maxItems"`) {
+		t.Fatalf("Anthropic output_config should strip unsupported schema keywords: %s", rawBody)
+	}
+	if len(anthRes.Citations) != 1 {
+		t.Fatalf("Anthropic citations should be deduplicated, got %d", len(anthRes.Citations))
+	}
+
+	// OpenAI: omits temperature on GPT-6.x.
+	_, err = ai.Prompt("Hi").
+		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
+		Model(ai.ModelID("gpt-6.1-luna")).
+		Temperature(0.2).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("OpenAI GPT-6.x failed: %v", err)
+	}
+	if _, hasTemp := sawOpenAIBody["temperature"]; hasTemp {
+		t.Fatalf("OpenAI GPT-6.x request should omit temperature: %+v", sawOpenAIBody)
+	}
+
+	// Gemini: extracts deduplicated url_citation annotations from outputs.
+	gemRes, err := ai.Prompt("Search").
+		Provider(ai.Gemini("k").BaseURL(srv.URL)).
+		Model(ai.Cheapest).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Gemini grounding failed: %v", err)
+	}
+	if len(gemRes.Citations) != 1 || gemRes.Citations[0].URL != "https://laravel.com" {
+		t.Fatalf("Gemini citations = %+v", gemRes.Citations)
 	}
 }

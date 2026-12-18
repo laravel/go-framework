@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"iter"
 	"strings"
@@ -67,7 +68,7 @@ type Stream[T any] struct {
 	cfg      runConfig
 	schema   *Schema
 	onFinish func(context.Context, *Response[T]) error
-	onAbort  func()
+	onAbort  func(context.Context)
 
 	mu       sync.Mutex
 	consumed bool
@@ -88,9 +89,11 @@ func (s *Stream[T]) OnFinish(fn func(context.Context, *Response[T]) error) *Stre
 	return s
 }
 
-// OnAbort registers a callback invoked if the consumer stops reading before the
-// stream finishes cleanly.
-func (s *Stream[T]) OnAbort(fn func()) *Stream[T] {
+// OnAbort registers a callback invoked if the consumer stops reading or the
+// HTTP client disconnects before the stream finishes cleanly. The callback
+// receives a non-canceled copy of the stream's application context so logging,
+// database writes, and services remain usable.
+func (s *Stream[T]) OnAbort(fn func(context.Context)) *Stream[T] {
 	s.onAbort = fn
 	return s
 }
@@ -118,6 +121,10 @@ func (s *Stream[T]) Events() iter.Seq2[StreamEvent[T], error] {
 		)
 
 		emit := func(ev StreamEvent[T]) bool {
+			if runCtx.Err() != nil {
+				aborted = true
+				return false
+			}
 			if ev.Kind == StreamEventFinish && ev.Response != nil {
 				finalResp = ev.Response
 			}
@@ -130,9 +137,12 @@ func (s *Stream[T]) Events() iter.Seq2[StreamEvent[T], error] {
 		}
 
 		resp, err := executeRun[T](runCtx, s.cfg, s.schema, emit)
-		if aborted {
-			if s.onAbort != nil {
-				s.onAbort()
+		if aborted || errors.Is(err, ErrCancelled) || errors.Is(err, context.Canceled) || s.ctx.Err() != nil {
+			if s.onAbort != nil && finalResp == nil {
+				s.onAbort(context.WithoutCancel(s.ctx))
+			}
+			if !aborted && err != nil {
+				yield(StreamEvent[T]{}, err)
 			}
 			return
 		}
@@ -221,6 +231,7 @@ func (s *Stream[T]) Vercel() *web.Response {
 			textID := "text-" + str.UUID7()
 			reasonID := "reason-" + str.UUID7()
 			started := false
+			startedTools := map[string]bool{}
 			var (
 				usage        Usage
 				finishReason = FinishStop
@@ -228,6 +239,17 @@ func (s *Stream[T]) Vercel() *web.Response {
 
 			sendPart := func(v any) error {
 				return send(web.Event{OmitName: true, Data: mustJSONString(v)})
+			}
+			ensureToolInputStart := func(callID, toolName string) error {
+				if callID == "" || startedTools[callID] {
+					return nil
+				}
+				startedTools[callID] = true
+				return sendPart(map[string]any{
+					"type":       "tool-input-start",
+					"toolCallId": callID,
+					"toolName":   toolName,
+				})
 			}
 
 			for ev, err := range s.Events() {
@@ -270,6 +292,9 @@ func (s *Stream[T]) Vercel() *web.Response {
 						return err
 					}
 				case StreamEventToolInputDelta:
+					if err := ensureToolInputStart(ev.CallID, ev.ToolName); err != nil {
+						return err
+					}
 					if err := sendPart(map[string]any{
 						"type":           "tool-input-delta",
 						"toolCallId":     ev.CallID,
@@ -279,6 +304,9 @@ func (s *Stream[T]) Vercel() *web.Response {
 					}
 				case StreamEventToolCall:
 					if ev.ToolCall != nil {
+						if err := ensureToolInputStart(ev.ToolCall.ID, ev.ToolCall.Name); err != nil {
+							return err
+						}
 						var input any
 						_ = json.Unmarshal(ev.ToolCall.Arguments, &input)
 						if err := sendPart(map[string]any{
@@ -468,6 +496,20 @@ func (s *Stream[T]) AGUI() *web.Response {
 							return err
 						}
 					}
+				case StreamEventToolProgress:
+					var data any
+					_ = json.Unmarshal(ev.Data, &data)
+					if err := sendFrame(map[string]any{
+						"type": "CUSTOM",
+						"name": "tool_progress",
+						"value": map[string]any{
+							"toolCallId": ev.CallID,
+							"toolName":   ev.ToolName,
+							"data":       data,
+						},
+					}); err != nil {
+						return err
+					}
 				case StreamEventToolResult:
 					if ev.ToolResult != nil {
 						if err := sendFrame(map[string]any{
@@ -523,20 +565,29 @@ func laravelEventPayload[T any](ev StreamEvent[T]) string {
 	switch ev.Kind {
 	case StreamEventFinish:
 		if ev.Response != nil {
-			return mustJSONString(map[string]any{
-				"type":              ev.Kind,
-				"invocation_id":     ev.InvocationID,
-				"text":              ev.Response.Text,
-				"output":            ev.Response.Output,
-				"usage":             ev.Response.Usage,
-				"finish_reason":     ev.Response.FinishReason,
-				"stopped_by":        ev.Response.StoppedBy,
-				"provider":          ev.Response.Provider,
-				"model":             ev.Response.Model,
-				"conversation_id":   ev.Response.ConversationID,
-				"pending_approvals": ev.Response.PendingApprovals,
-				"approval_token":    ev.Response.ApprovalToken.Data,
-			})
+			m := map[string]any{
+				"type":          ev.Kind,
+				"invocation_id": ev.InvocationID,
+				"text":          ev.Response.Text,
+				"output":        ev.Response.Output,
+				"usage":         ev.Response.Usage,
+				"finish_reason": ev.Response.FinishReason,
+				"stopped_by":    ev.Response.StoppedBy,
+				"provider":      ev.Response.Provider,
+				"model":         ev.Response.Model,
+			}
+			if ev.Response.ConversationID != "" {
+				m["conversation_id"] = ev.Response.ConversationID
+			} else if !ev.Response.ApprovalToken.IsZero() {
+				m["approval_token"] = ev.Response.ApprovalToken.Data
+			}
+			if len(ev.Response.PendingApprovals) > 0 {
+				m["pending_approvals"] = ev.Response.PendingApprovals
+			}
+			if len(ev.Response.ToolResults) > 0 {
+				m["tool_results"] = ev.Response.ToolResults
+			}
+			return mustJSONString(m)
 		}
 	case StreamEventStepFinish:
 		if ev.Step != nil {

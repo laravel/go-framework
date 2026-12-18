@@ -21,8 +21,9 @@ func TestLiveProvidersGauntlet(t *testing.T) {
 		B int `json:"b" description:"Second integer"`
 	}
 	type mathAnswer struct {
-		Sum  int    `json:"sum" description:"The sum of a and b"`
-		Note string `json:"note" description:"One short word"`
+		Sum  int      `json:"sum" description:"The sum of a and b" ai:"min=0,max=100"`
+		Note string   `json:"note" description:"One short word" ai:"min_len=1"`
+		Tags []string `json:"tags" description:"One or two labels" ai:"max_len=3"`
 	}
 	addTool := ai.Function("add_numbers", "Add two integers together", func(_ context.Context, in mathInput) (map[string]int, error) {
 		return map[string]int{"sum": in.A + in.B}, nil
@@ -76,10 +77,11 @@ func TestLiveProvidersGauntlet(t *testing.T) {
 				t.Fatalf("stream text = %q, want HELLO", streamed.String())
 			}
 
-			// 3. Structured output.
-			stRes, err := ai.Prompt("Compute 19 + 23 and return JSON.").
+			// 3. Structured output (including min/max and slice max_len constraints + Temperature portability).
+			stRes, err := ai.Prompt("Compute 19 + 23 and return JSON with sum=42, a short note, and 1 tag.").
 				Provider(tc.target).
 				Model(tc.model).
+				Temperature(0.2).
 				Output[mathAnswer]().
 				Run(client.Context())
 			if err != nil {
@@ -89,7 +91,20 @@ func TestLiveProvidersGauntlet(t *testing.T) {
 				t.Fatalf("structured sum = %d, want 42 (raw=%q)", stRes.Output.Sum, stRes.Text)
 			}
 
-			// 4. Tool calling loop.
+			// 4. Tool calling loop + ToolChoiceNone portability.
+			noToolRes, err := ai.Prompt("Reply with the word BLOCKED without calling tools.").
+				Provider(tc.target).
+				Model(tc.model).
+				Tools(addTool).
+				ToolChoice(ai.ToolChoiceNone).
+				Run(client.Context())
+			if err != nil {
+				t.Fatalf("tool_choice=none: %v", err)
+			}
+			if strings.TrimSpace(noToolRes.Text) == "" {
+				t.Fatalf("tool_choice=none returned empty text")
+			}
+
 			toolRes, err := ai.Prompt("Use the add_numbers tool to add 17 and 25, then state the result.").
 				Provider(tc.target).
 				Model(tc.model).

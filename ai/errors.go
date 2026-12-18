@@ -186,6 +186,24 @@ func (e *ConversationNotFoundError) TraceSummary() (string, string) {
 	return "ai.conversation_not_found", "ai conversation not found"
 }
 
+// UnsupportedAttachmentError is returned when a provider rejects an attachment
+// kind (for example, remote URL attachments on Laravel Cloud). It maps to HTTP 422.
+type UnsupportedAttachmentError struct {
+	Provider string
+	Message  string
+}
+
+func (e *UnsupportedAttachmentError) Error() string {
+	return fmt.Sprintf("ai: provider %q: %s", e.Provider, e.Message)
+}
+
+// StatusCode allows web.Fail to render unsupported attachments as 422 Unprocessable Entity.
+func (e *UnsupportedAttachmentError) StatusCode() int { return 422 }
+
+func (e *UnsupportedAttachmentError) TraceSummary() (string, string) {
+	return "ai.unsupported_attachment", "ai attachment is not supported by provider"
+}
+
 // isFailoverEligible reports whether err allows trying the next provider in a
 // failover chain.
 func isFailoverEligible(err error) bool {

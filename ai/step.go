@@ -194,10 +194,23 @@ func PruneMessages(messages []Message, opts PruneOptions) []Message {
 	}
 
 	if opts.KeepLastMessages > 0 && len(rest) > opts.KeepLastMessages {
-		rest = rest[len(rest)-opts.KeepLastMessages:]
+		cut := len(rest) - opts.KeepLastMessages
+		dropped := rest[:cut]
+		rest = rest[cut:]
 		// Never start a window with an orphaned tool result message.
 		for len(rest) > 0 && rest[0].Role == RoleTool {
 			rest = rest[1:]
+		}
+		// Keep the user's request anchored ahead of the window when trimming
+		// would leave the history starting with an assistant turn (which
+		// Gemini rejects and Anthropic loses the task on).
+		if len(rest) > 0 && rest[0].Role != RoleUser {
+			for i := len(dropped) - 1; i >= 0; i-- {
+				if dropped[i].Role == RoleUser {
+					rest = append([]Message{dropped[i]}, rest...)
+					break
+				}
+			}
 		}
 	}
 

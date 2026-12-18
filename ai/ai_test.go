@@ -624,10 +624,14 @@ func TestStreamingProtocolsProgressAndBroadcast(t *testing.T) {
 		t.Fatalf("sawProgress=%v sawFinish=%v collected=%q", sawProgress, sawFinish, collected.String())
 	}
 
-	// Consume lazy stream with early break -> triggers OnAbort.
+	// Consume lazy stream with early break -> triggers OnAbort with a live context.
 	fake.Respond(aitest.Text("A very long streaming text response").WithChunkSize(3))
 	aborted := false
-	lazy.OnAbort(func() { aborted = true })
+	lazy.OnAbort(func(ctx context.Context) {
+		if ctx != nil && ctx.Err() == nil {
+			aborted = true
+		}
+	})
 	for ev, err := range lazy.Events() {
 		if err != nil {
 			t.Fatalf("lazy err: %v", err)
@@ -638,6 +642,28 @@ func TestStreamingProtocolsProgressAndBroadcast(t *testing.T) {
 	}
 	if !aborted {
 		t.Fatal("expected OnAbort to fire on early break")
+	}
+
+	// Client disconnect (context canceled mid-stream) MUST also fire OnAbort with a live context.
+	discCtx, discCancel := context.WithCancel(client.Context())
+	defer discCancel()
+	fake.Respond(aitest.Text("Streaming chunk one two three four five").WithChunkSize(4))
+	disconnectAborted := false
+	discStream := ai.Prompt("Disconnect").Stream(discCtx).OnAbort(func(ctx context.Context) {
+		if ctx != nil && ctx.Err() == nil {
+			disconnectAborted = true
+		}
+	})
+	for ev, err := range discStream.Events() {
+		if err != nil {
+			break
+		}
+		if ev.Kind == ai.StreamEventTextDelta {
+			discCancel()
+		}
+	}
+	if !disconnectAborted {
+		t.Fatal("expected OnAbort to fire when request context is canceled mid-stream")
 	}
 
 	// HTTP Laravel SSE endpoint.
@@ -859,5 +885,204 @@ func TestCustomProviderDriverAndBYOK(t *testing.T) {
 	r3, err := ai.Prompt("hi").Provider(ai.Custom(staticProvider{name: "inline", text: "inline ok"})).Run(client.Context())
 	if err != nil || r3.Text != "inline ok" {
 		t.Fatalf("inline custom provider: err=%v resp=%+v", err, r3)
+	}
+}
+
+func TestApprovalTokenSealedAgainstTamperingAndConversationIsolation(t *testing.T) {
+	client := newDBTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+
+	ran := false
+	refund := ai.Function("issue_refund", "Refund", func(_ context.Context, in struct {
+		Amount float64 `json:"amount"`
+	}) (string, error) {
+		ran = true
+		return fmt.Sprintf("refunded %.2f", in.Amount), nil
+	}).NeedsApproval()
+	agent := ai.Agent("billing").Tools(refund)
+
+	// 1. Stateless pause produces a sealed ApprovalToken; tampering must fail with 409.
+	fake.Respond(aitest.Reply{}.CallWithID("c_1", "issue_refund", map[string]any{"amount": 150}))
+	paused, err := agent.Prompt("Refund 150").Run(client.Context())
+	if err != nil || !paused.AwaitingApproval() {
+		t.Fatalf("pause failed: err=%v", err)
+	}
+	if strings.Contains(paused.ApprovalToken.Data, "150") || strings.Contains(paused.ApprovalToken.Data, "issue_refund") {
+		t.Fatalf("ApprovalToken should be encrypted, not plain JSON: %q", paused.ApprovalToken.Data)
+	}
+
+	tampered := ai.ParseApprovalToken(paused.ApprovalToken.Data + "x")
+	_, err = agent.ContinueWith(tampered, ai.Approve("c_1")).Run(client.Context())
+	var mismatch *ai.ApprovalMismatchError
+	if !errors.As(err, &mismatch) || mismatch.StatusCode() != 409 || ran {
+		t.Fatalf("tampered token err=%v ran=%v, want 409 ApprovalMismatchError and ran=false", err, ran)
+	}
+
+	// 2. Stored conversation pause rejects ContinueWith so conversation state never diverges.
+	alice := ai.OwnerFor("alice")
+	fake.Respond(aitest.Reply{}.CallWithID("c_2", "issue_refund", map[string]any{"amount": 200}))
+	convPaused, err := agent.Prompt("Refund 200").ForUser(alice).Run(client.Context())
+	if err != nil || !convPaused.AwaitingApproval() {
+		t.Fatalf("conv pause failed: err=%v", err)
+	}
+	_, err = agent.ContinueWith(convPaused.ApprovalToken, ai.Approve("c_2")).Run(client.Context())
+	if !errors.As(err, &mismatch) || ran {
+		t.Fatalf("ContinueWith on stored conversation token err=%v ran=%v, want ApprovalMismatchError", err, ran)
+	}
+}
+
+func TestResponseToolResultsVercelToolStartAGUIProgressAndErgonomics(t *testing.T) {
+	progressTool := ai.Function("run_report", "Run report", func(ctx context.Context, _ struct{}) (map[string]any, error) {
+		_ = ai.Progress(ctx, map[string]any{"percent": 40})
+		return map[string]any{"rows": 12}, nil
+	})
+	clientTool := ai.Client("browser_timezone", "Read browser timezone", ai.NoInput)
+
+	client := newTestClient(t, func(o *laravel.Options) {
+		o.Routes = laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/run", func(r *web.Request) *web.Response {
+					res, err := ai.Prompt("Run").Tools(progressTool).Run(r)
+					if err != nil {
+						return web.Fail(err)
+					}
+					return res.Response()
+				})
+				route.Get("/vercel-tool", func(r *web.Request) *web.Response {
+					return ai.Prompt("Run").Tools(progressTool).Stream(r).Vercel()
+				})
+				route.Get("/agui-tool", func(r *web.Request) *web.Response {
+					return ai.Prompt("Run").Tools(progressTool).Stream(r).AGUI()
+				})
+			},
+		}
+	})
+	fake := aitest.New(client).PreventStrayPrompts()
+
+	// Response() includes tool_results.
+	fake.Respond(
+		aitest.Call("run_report", nil),
+		aitest.Text("Report done."),
+	)
+	runRes := client.Get("/run")
+	runRes.AssertStatus(http.StatusOK)
+	if !strings.Contains(runRes.Body, `"tool_results"`) || !strings.Contains(runRes.Body, `"rows":12`) {
+		t.Fatalf("Response() missing tool_results: %s", runRes.Body)
+	}
+
+	// Vercel() emits tool-input-start before tool-input-delta and tool-input-available.
+	fake.Respond(
+		aitest.Reply{}.CallWithID("call_rep", "run_report", map[string]any{}),
+		aitest.Text("Done"),
+	)
+	vRes := client.Get("/vercel-tool")
+	vRes.AssertStatus(http.StatusOK)
+	startIdx := strings.Index(vRes.Body, `"type":"tool-input-start"`)
+	deltaIdx := strings.Index(vRes.Body, `"type":"tool-input-delta"`)
+	availIdx := strings.Index(vRes.Body, `"type":"tool-input-available"`)
+	if startIdx < 0 || deltaIdx < startIdx || availIdx < startIdx {
+		t.Fatalf("Vercel() missing or misordered tool-input-start:\n%s", vRes.Body)
+	}
+
+	// AGUI() emits CUSTOM tool_progress event.
+	fake.Respond(
+		aitest.Reply{}.CallWithID("call_ag", "run_report", map[string]any{}),
+		aitest.Text("Done"),
+	)
+	agRes := client.Get("/agui-tool")
+	agRes.AssertStatus(http.StatusOK)
+	if !strings.Contains(agRes.Body, `"type":"CUSTOM"`) || !strings.Contains(agRes.Body, `"name":"tool_progress"`) {
+		t.Fatalf("AGUI() missing tool_progress CUSTOM frame:\n%s", agRes.Body)
+	}
+
+	// PruneMessages preserves the user's request when KeepLastMessages trims tool turns.
+	msgs := []ai.Message{
+		ai.SystemMessage("You are helpful."),
+		ai.UserMessage("Check order 42"),
+		{Role: ai.RoleAssistant, Parts: []ai.ContentPart{ai.ToolCallPart(ai.ToolCall{ID: "1", Name: "lookup"})}},
+		ai.ToolMessage(ai.ToolResult{CallID: "1", Name: "lookup", Output: jsontext.Value(`{"ok":true}`)}),
+		ai.AssistantMessage("Done."),
+	}
+	pruned := ai.PruneMessages(msgs, ai.PruneOptions{KeepLastMessages: 2})
+	if len(pruned) < 3 || pruned[0].Role != ai.RoleSystem || pruned[1].Role != ai.RoleUser || pruned[1].Text() != "Check order 42" {
+		t.Fatalf("PruneMessages lost user message: %+v", pruned)
+	}
+
+	// Decisions JSON unmarshaling (both object and array) + NoInput client tool.
+	var dec ai.Decisions
+	if err := json.Unmarshal([]byte(`[{"call_id":"c1","action":"approve"},{"call_id":"c2","action":"deny","reason":"no"}]`), &dec); err != nil {
+		t.Fatalf("Decisions array unmarshal: %v", err)
+	}
+	var decSingle ai.Decisions
+	if err := json.Unmarshal([]byte(`{"call_id":"c1","action":"always_approve"}`), &decSingle); err != nil {
+		t.Fatalf("Decisions object unmarshal: %v", err)
+	}
+	if clientTool.Spec().Schema.Raw["type"] != "object" {
+		t.Fatalf("NoInput schema = %+v", clientTool.Spec().Schema.Raw)
+	}
+}
+
+func TestPromptFailedEventAndResolvedPromptingModelAndConversationHelper(t *testing.T) {
+	var promptingModel string
+	var failedCount atomic.Int32
+
+	dbPath := filepath.Join(t.TempDir(), "conv_helper.sqlite")
+	t.Setenv("DATABASE_URL", "sqlite://"+dbPath)
+	migs := []db.Migration{{Name: "2026_01_01_000000_create_ai_tables", Run: ai.CreateTables}}
+	client := laraveltest.New(t, laravel.Options{
+		Drivers:    []db.Driver{sqlite.Driver},
+		Migrations: migs,
+		Listeners: []laravel.Listener{
+			laravel.Listen(func(_ context.Context, ev ai.Prompting) error {
+				promptingModel = ev.Model
+				return nil
+			}),
+			laravel.Listen(func(_ context.Context, _ ai.PromptFailed) error {
+				failedCount.Add(1)
+				return nil
+			}),
+		},
+	})
+	if _, err := (db.Migrator{DB: db.From(client.Context()), Migrations: migs}).Migrate(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fake := aitest.New(client).PreventStrayPrompts()
+
+	// Prompting.Model reports concrete model ID ("claude-haiku-5-5"), and PromptFailed fires on error.
+	fake.Respond(aitest.RateLimited())
+	_, err := ai.Prompt("Fail me").Model(ai.Cheapest).Run(client.Context())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if promptingModel != "claude-haiku-5-5" {
+		t.Fatalf("Prompting.Model = %q, want claude-haiku-5-5", promptingModel)
+	}
+	if failedCount.Load() != 1 {
+		t.Fatalf("PromptFailed count = %d, want 1", failedCount.Load())
+	}
+
+	// Pending.Conversation(id, owner) starts when id=="" and continues when id!="".
+	alice := ai.OwnerFor("alice")
+	fake.Respond(aitest.Text("First"), aitest.Text("Second"))
+	r1, err := ai.Prompt("Hi").Conversation("", alice).Run(client.Context())
+	if err != nil || r1.ConversationID == "" {
+		t.Fatalf("first Conversation turn failed: err=%v id=%q", err, r1.ConversationID)
+	}
+	r2, err := ai.Prompt("Again").Conversation(r1.ConversationID, alice).Run(client.Context())
+	if err != nil || r2.ConversationID != r1.ConversationID {
+		t.Fatalf("second Conversation turn failed: err=%v id=%q", err, r2.ConversationID)
+	}
+	// Verify usage is recorded only on assistant rows, not duplicated onto user rows.
+	rows, err := db.Table("agent_conversation_messages").WhereEq("conversation_id", string(r1.ConversationID)).Get[ai.ConversationMessage](client.Context())
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+	for _, row := range rows {
+		if row.Role == ai.RoleUser && row.Usage != nil {
+			t.Fatalf("user message row should not duplicate turn usage: %q", *row.Usage)
+		}
+		if row.Role == ai.RoleAssistant && row.Usage == nil {
+			t.Fatal("assistant message row missing turn usage")
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/schema"
@@ -141,40 +142,57 @@ type pausedApprovalState struct {
 	Model          string            `json:"model,omitzero"`
 }
 
-// ApprovalToken is a serializable snapshot of a paused turn awaiting human tool
-// approval. Persist it in a workflow, database row, or queue payload and resume
-// with Pending.ContinueWith(token, decisions).
+// ApprovalToken is a sealed, authenticated snapshot of a paused turn awaiting
+// human tool approval. Persist it in a workflow, database row, or client state
+// and resume with Pending.ContinueWith(token, decisions). Tokens are encrypted
+// and authenticated with the application key (APP_KEY), so any tampering is
+// rejected with [*ApprovalMismatchError].
 type ApprovalToken struct {
 	Data string `json:"data"`
 }
 
-// MarshalText encodes the token as a JSON string.
+// ParseApprovalToken wraps a previously serialized token string as an
+// [ApprovalToken]. Cryptographic verification runs when ContinueWith resumes
+// the turn.
+func ParseApprovalToken(raw string) ApprovalToken {
+	return ApprovalToken{Data: strings.TrimSpace(raw)}
+}
+
+// MarshalText encodes the sealed token string.
 func (t ApprovalToken) MarshalText() ([]byte, error) { return []byte(t.Data), nil }
 
-// UnmarshalText decodes the token from text.
+// UnmarshalText decodes the sealed token string from text or JSON.
 func (t *ApprovalToken) UnmarshalText(text []byte) error {
-	t.Data = string(text)
+	t.Data = strings.TrimSpace(string(text))
 	return nil
 }
 
 // IsZero reports whether the token is empty.
 func (t ApprovalToken) IsZero() bool { return t.Data == "" }
 
-func encodeApprovalToken(state pausedApprovalState) (ApprovalToken, error) {
+func encodeApprovalToken(ctx context.Context, state pausedApprovalState) (ApprovalToken, error) {
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return ApprovalToken{}, fmt.Errorf("ai: encoding approval token: %w", err)
 	}
-	return ApprovalToken{Data: string(raw)}, nil
+	sealed, err := crypt.EncryptString(ctx, string(raw))
+	if err != nil {
+		return ApprovalToken{}, fmt.Errorf("ai: sealing approval token (ensure APP_KEY is set): %w", err)
+	}
+	return ApprovalToken{Data: sealed}, nil
 }
 
-func decodeApprovalToken(token ApprovalToken) (pausedApprovalState, error) {
+func decodeApprovalToken(ctx context.Context, token ApprovalToken) (pausedApprovalState, error) {
 	if token.IsZero() {
 		return pausedApprovalState{}, &ApprovalMismatchError{Message: "empty approval token"}
 	}
+	plain, err := crypt.DecryptString(ctx, token.Data)
+	if err != nil {
+		return pausedApprovalState{}, &ApprovalMismatchError{Message: "invalid or tampered approval token"}
+	}
 	var state pausedApprovalState
-	if err := json.Unmarshal([]byte(token.Data), &state); err != nil {
-		return pausedApprovalState{}, &ApprovalMismatchError{Message: "invalid approval token"}
+	if err := json.Unmarshal([]byte(plain), &state); err != nil {
+		return pausedApprovalState{}, &ApprovalMismatchError{Message: "invalid approval token payload"}
 	}
 	if len(state.Pending) == 0 {
 		return pausedApprovalState{}, &ApprovalMismatchError{Message: "approval token has no pending tool calls"}
@@ -331,9 +349,22 @@ func appendConversationMessages(
 		metaRaw = string(mustMarshalRaw(meta))
 	}
 
+	// Record turn usage only on the final assistant row so summing usage across
+	// agent_conversation_messages does not multiply token counts by message count.
+	lastAssistantIdx := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == RoleAssistant {
+			lastAssistantIdx = i
+			break
+		}
+	}
+
 	for i, msg := range messages {
 		partsRaw := mustMarshalRaw(msg.Parts)
-		var callsRaw, resultsRaw, attRaw any
+		var callsRaw, resultsRaw, attRaw, rowUsage any
+		if i == lastAssistantIdx {
+			rowUsage = string(usageRaw)
+		}
 		if calls := msg.ToolCalls(); len(calls) > 0 {
 			callsRaw = string(mustMarshalRaw(calls))
 		}
@@ -366,7 +397,7 @@ func appendConversationMessages(
 			"attachments":     attRaw,
 			"tool_calls":      callsRaw,
 			"tool_results":    resultsRaw,
-			"usage":           string(usageRaw),
+			"usage":           rowUsage,
 			"meta":            metaRaw,
 			"created_at":      ts,
 			"updated_at":      ts,
