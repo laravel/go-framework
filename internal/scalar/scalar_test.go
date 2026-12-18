@@ -56,6 +56,27 @@ func TestParseRatBoundsDigitsAndShift(t *testing.T) {
 	}
 }
 
+func TestParseNumberBool(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+		ok   bool
+	}{
+		{"0e-99999999999999999999", false, true},
+		{"-0.0000e99999999999999999999", false, true},
+		{"1" + strings.Repeat("0", 1001) + "e-1001", true, true},
+		{"0." + strings.Repeat("0", 1000) + "1e1001", true, true},
+		{"1e-99999999999999999999", false, false},
+		{"-1.0", false, false},
+		{"0e", false, false},
+		{"1/1", false, false},
+	} {
+		if got, ok := scalar.ParseNumberBool(tc.text); got != tc.want || ok != tc.ok {
+			t.Errorf("ParseNumberBool(%.24q) = (%v, %v), want (%v, %v)", tc.text, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestParseIntAndParseUintExactBounds(t *testing.T) {
 	// Boundary floats without numberText: 2^63 overflows int64; -2^63 is exact MinInt64; 2^64 overflows uint64.
 	if v, ok := scalar.ParseInt(float64(1<<63), ""); ok {

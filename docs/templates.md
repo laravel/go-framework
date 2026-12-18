@@ -436,7 +436,7 @@ Reusable components often need to accept extra HTML attributes, like a class or 
 <button class="btn mr-2" data-order="42" disabled type="submit">Ship order</button>
 ```
 
-Boolean attributes like `disabled` render without a value when `true` and are omitted when `false`.
+Boolean attributes like `disabled` render without a value when `true` and are omitted when `false`. Named boolean types and non-nil pointers to booleans follow the same rules.
 
 `merge` escapes every attribute value using Go's `html/template` rules for that attribute. If you need to pass a trusted URL, script, or style through `merge`, wrap it in `template.URL`, `template.JS`, or `template.CSS` in your handler:
 
@@ -538,7 +538,7 @@ An edit form starts with the record's current values. Pass the current value to 
 <textarea name="notes">{{old "notes" .Book.Notes}}</textarea>
 ```
 
-Select menus and checkboxes need a little more, because each option decides on its own whether it's chosen. For a select menu, `selected` reports whether an option is the field's choice, from what the user submitted or else from the current value. For checkboxes and radio buttons, `checked` reports whether the box is checked, from the same two sources. Values match when they display as the same text, so the number `3` matches the submitted text `"3"`, and a list (like a post's tags) matches any of its items:
+Select menus, radio buttons, and checkboxes need a little more, because each option decides on its own whether it's chosen. For select menus and radio buttons, `selected` reports whether an option is the field's choice, from what the user submitted or else from the current value. For checkboxes, `checked` reports whether the box is checked, from the same two sources. Values match when they display as the same text, so the number `3` matches the submitted text `"3"`, and a list (like a post's tags) matches any of its items:
 
 ```html
 <select name="rating">
@@ -549,9 +549,19 @@ Select menus and checkboxes need a little more, because each option decides on i
     {{end}}
 </select>
 
+<input type="hidden" name="tags" value="">
 {{range .AllTags}}
     <input type="checkbox" name="tags[]" value="{{.}}"{{if checked "tags" . $.Post.Tags}} checked{{end}}>
 {{end}}
+```
+
+The hidden field before a checkbox group keeps the field present when every box is unchecked, so a failed submission doesn't restore the model's earlier choices. Use the group's name without `[]` for the hidden field, and keep `[]` on the checkboxes.
+
+For a radio group, use `selected` for value matching and write the `checked` attribute. This matches both boolean choices individually:
+
+```html
+<input type="radio" name="enabled" value="true"{{if selected "enabled" true .Enabled}} checked{{end}}>
+<input type="radio" name="enabled" value="false"{{if selected "enabled" false .Enabled}} checked{{end}}>
 ```
 
 A single checkbox may take a `bool` as its current value, or `false` on a new form where the box starts unchecked. A browser sends nothing for a box that isn't checked, so put a hidden field with the same name before the box. After a failed submission, the box then stays unchecked if the user unchecked it:

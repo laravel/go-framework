@@ -111,6 +111,49 @@ func ParseBool(value any) (bool, bool) {
 	return false, false
 }
 
+// ParseNumberBool checks whether a decimal or scientific-notation number is
+// exactly zero or one without rounding or expanding its exponent.
+func ParseNumberBool(text string) (bool, bool) {
+	switch text {
+	case "0":
+		return false, true
+	case "1":
+		return true, true
+	}
+
+	sign, whole, frac, exp, ok := splitDecimal(strings.TrimSpace(text))
+	if !ok {
+		return false, false
+	}
+	whole = strings.TrimLeft(whole, "0")
+	frac = strings.TrimRight(frac, "0")
+	if whole == "" && frac == "" {
+		return false, true
+	}
+	if sign == "-" {
+		return false, false
+	}
+
+	// One has a single significant digit and an exponent that cancels
+	// the position of that digit relative to the decimal point.
+	var shift int
+	switch {
+	case frac == "" && strings.TrimRight(whole, "0") == "1":
+		shift = len(whole) - 1
+	case whole == "" && strings.TrimLeft(frac, "0") == "1":
+		shift = -len(frac)
+	default:
+		return false, false
+	}
+	if exp == "" {
+		return shift == 0, shift == 0
+	}
+	exponent, err := strconv.Atoi(exp)
+	one := err == nil && exponent == -shift
+
+	return one, one
+}
+
 // ParseFloat parses s as a finite decimal or scientific-notation float64,
 // rejecting Go-only syntax such as underscores ("1_000") and hexadecimal
 // floats ("0x1p10"), as well as NaN and Infinity.

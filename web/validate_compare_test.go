@@ -2,7 +2,9 @@ package web_test
 
 import (
 	"errors"
+	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -412,4 +414,157 @@ func TestValidateComparesBoundValues(t *testing.T) {
 		}`)).AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("role", "code")
 	})
+}
+
+type marshaledBool bool
+
+func (b marshaledBool) MarshalText() ([]byte, error) {
+	return strconv.AppendBool(nil, bool(b)), nil
+}
+
+func TestValidateCollectionMembershipPreservesScalarTypes(t *testing.T) {
+	tests := []struct {
+		name  string
+		body  string
+		check rule.Check
+		match bool
+	}{
+		{"bool against text", `{"items":[false]}`, rule.Contains("false"), false},
+		{"text against bool", `{"items":["true"]}`, rule.Contains(true), false},
+		{"bool against forbidden text", `{"items":[false]}`, rule.DoesntContain("false"), true},
+		{"text against forbidden bool", `{"items":["true"]}`, rule.DoesntContain(true), true},
+		{"bool matches bool", `{"items":[false]}`, rule.Contains(false), true},
+		{"bool matches forbidden bool", `{"items":[true]}`, rule.DoesntContain(true), false},
+		{"number against text", `{"items":[0]}`, rule.Contains("0"), false},
+		{"text against number", `{"items":["0"]}`, rule.Contains(0), false},
+		{"null against empty text", `{"items":[null]}`, rule.Contains(""), false},
+		{"nested value against scalar", `{"items":[[true]]}`, rule.Contains(true), false},
+		{"enum text against bool", `{"items":[true]}`, rule.Contains(marshaledBool(true)), true},
+		{"forbidden enum text against bool", `{"items":[true]}`, rule.DoesntContain(marshaledBool(true)), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := client(t, func(r *web.Request) *web.Response {
+				var form struct {
+					Items []any `json:"items"`
+				}
+				if err := r.ValidateInto(&form, rule.Field(&form.Items, tc.check)); err != nil {
+					return web.Fail(err)
+				}
+				return web.NoContent()
+			}).WithHeader("Accept", "application/json")
+
+			res := c.PostBody("/", "application/json", []byte(tc.body))
+			if tc.match {
+				res.AssertNoContent()
+			} else {
+				res.AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("items")
+			}
+		})
+	}
+}
+
+func TestValidateDistinctPreservesScalarTypes(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		var form struct {
+			Items []any `json:"items"`
+		}
+		if err := r.ValidateInto(&form, rule.Field(&form.Items, rule.Each(rule.Distinct))); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	for _, body := range []string{
+		`{"items":[false,"false",true,"true",1,"1",0,"0"]}`,
+		`{"items":[[false],[{"flag":false}],[{"flag":"false"}],["false"]]}`,
+		`{"items":[null,"",[],{}]}`,
+	} {
+		c.PostBody("/", "application/json", []byte(body)).AssertNoContent()
+	}
+	for _, body := range []string{
+		`{"items":[false,false]}`,
+		`{"items":[{"flag":false,"ids":[1]},{"ids":[1],"flag":false}]}`,
+	} {
+		c.PostBody("/", "application/json", []byte(body)).
+			AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("items.0", "items.1")
+	}
+}
+
+func TestValidateCollectionMembershipComparesBoundTypes(t *testing.T) {
+	type flag bool
+	c := client(t, func(r *web.Request) *web.Response {
+		var form struct {
+			Flags  []*flag           `json:"flags"`
+			Prices []numeric.Decimal `json:"prices"`
+		}
+		if err := r.ValidateInto(&form,
+			rule.Field(&form.Flags,
+				rule.Contains(flag(false), flag(true)),
+				rule.Contains("false", "true"),
+				rule.DoesntContain("1"),
+				rule.In("", "1"),
+				rule.Each(rule.Distinct),
+			),
+			rule.Field(&form.Prices, rule.Contains(1), rule.Contains("1.0")),
+		); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostBody("/", "application/json", []byte(`{"flags":["off","on"],"prices":["1.00"]}`)).
+		AssertNoContent()
+	c.PostBody("/", "application/json", []byte(`{"flags":[false,"off","on"],"prices":["1.00"]}`)).
+		AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("flags.0", "flags.1")
+}
+
+func TestCollectionMembershipPreservesNumericTextMarshaling(t *testing.T) {
+	form := struct {
+		Items []any `json:"items"`
+	}{Items: []any{ptrEnumAdmin}}
+
+	for _, tc := range []struct {
+		name  string
+		check rule.Check
+		match bool
+	}{
+		{"plain text cannot match a numeric enum", rule.Contains("admin"), false},
+		{"forbidden plain text cannot match a numeric enum", rule.DoesntContain("admin"), true},
+		{"enum matches its marshaled text", rule.Contains(ptrEnumAdmin), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errs, err := validation.Validate(t.Context(), &form, rule.Field(&form.Items, tc.check))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if valid := len(errs.Messages("items")) == 0; valid != tc.match {
+				t.Fatalf("expected valid=%v, got %v", tc.match, errs)
+			}
+		})
+	}
+}
+
+func TestDistinctComparesUntypedNumericValues(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"decimal", numeric.MustParse("1")},
+		{"big integer", *big.NewInt(1)},
+		{"big integer pointer", big.NewInt(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			form := struct {
+				Items []any `json:"items"`
+			}{Items: []any{tc.value, 1}}
+			errs, err := validation.Validate(t.Context(), &form, rule.Field(&form.Items, rule.Each(rule.Distinct)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("items.0")) == 0 || len(errs.Messages("items.1")) == 0 {
+				t.Fatalf("expected both equal numbers to be reported as duplicates, got %v", errs)
+			}
+		})
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -37,8 +38,8 @@ func merge(attrs, defaults map[string]any) (template.HTMLAttr, error) {
 			return "", fmt.Errorf("view: %q isn't a valid attribute name", name)
 		}
 		values := merged[name]
-		if value, ok := values[0].(bool); ok && len(values) == 1 {
-			if value {
+		if value := indirect(reflect.ValueOf(values[0])); len(values) == 1 && value.Kind() == reflect.Bool {
+			if value.Bool() {
 				rendered = append(rendered, name)
 			}
 			continue
