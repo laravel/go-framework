@@ -456,7 +456,7 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-On a route that [`Authenticate`](#protecting-routes) protects, the user is never nil. The session middleware loads the user once, before your handler runs, so `r.User` returns no error, and every call during the request shares that one lookup.
+On a route that [`Authenticate`](#protecting-routes) protects, the user is never nil. The session middleware loads the user once, before your handler runs, so `r.User` returns no error, and every call during the request shares that one lookup. Each call returns its own copy of the user, though, so changing a field on the user you got back doesn't change what later calls return. If middleware updates the user with `model.Update`, code that reads the user again during the same request, like the `share` function for Inertia pages, still sees the old values. The next request loads the saved ones.
 
 Code below the handler reads the user from its `ctx` with `auth.User`, so it doesn't need the user as an argument. On pages that guests can see too, check for nil:
 
