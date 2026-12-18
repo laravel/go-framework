@@ -41,6 +41,10 @@ func TestScopedKeepsAnOrAmongTheConditionsItAdds(t *testing.T) {
 		if got := titles(t, posts.Where("votes", "<", 100).Scope(draftOrPopular)); !slices.Equal(got, []string{"Popular"}) {
 			t.Errorf("a condition before the scope kept %v, want Popular", got)
 		}
+		published := func(q *db.Query) *db.Query { return q.WhereNotNull("published_at") }
+		if got := titles(t, posts.Scope(draftOrPopular, published)); !slices.Equal(got, []string{"Popular"}) {
+			t.Errorf("two scopes in one call kept %v, want Popular", got)
+		}
 	})
 }
 

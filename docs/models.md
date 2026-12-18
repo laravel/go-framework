@@ -563,11 +563,12 @@ func Published(q *model.Builder[Post]) *model.Builder[Post] {
 
 ```go
 posts, err := model.Query[models.Post]().
-	Scope(models.Popular).
-	Scope(models.Published).
+	Scope(models.Popular, models.Published).
 	Latest("published_at").
 	Get(r)
 ```
+
+`Scope` applies its scopes in order and keeps the conditions of each one in their own parentheses, so `Scope(models.Popular, models.Published)` builds the same query as `Scope(models.Popular).Scope(models.Published)`.
 
 For parameterized scopes, return a scope function:
 
@@ -577,6 +578,12 @@ func By(userID int64) func(*model.Builder[Post]) *model.Builder[Post] {
 		return q.WhereEq("user_id", userID)
 	}
 }
+```
+
+```go
+posts, err := model.Query[models.Post]().
+	Scope(models.Published, models.By(user.ID)).
+	Get(r)
 ```
 
 Use [`WhereContainsIf`](queries.md#conditional-clauses) to search titles only when the visitor enters a search term. Laravel treats `%` and `_` as ordinary characters. To apply several clauses together, use `When`:
