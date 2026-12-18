@@ -2,6 +2,8 @@ package session_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -265,6 +267,38 @@ func TestStoresKeepASessionDestroyedWhileAnotherRequestSavesIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFileStoreCollectGarbageKeepsConcurrentlyRefreshedSessions(t *testing.T) {
+	dir := t.TempDir()
+	store := session.NewFileStore(dir, time.Hour)
+	ctx := context.Background()
+
+	id := session.NewID()
+	if err := store.Write(ctx, id, []byte(`{"v":1}`), session.Write{}); err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, id), expired, expired); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_ = store.CollectGarbage(ctx)
+	})
+	if err := store.Write(ctx, id, []byte(`{"v":2}`), session.Write{}); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	payload, err := store.Read(ctx, id)
+	if err != nil {
+		t.Fatalf("Read after concurrent CollectGarbage and Write = %v", err)
+	}
+	if string(payload) != `{"v":2}` {
+		t.Errorf("Read = %q, want %q (CollectGarbage removed a refreshed session)", payload, `{"v":2}`)
 	}
 }
 

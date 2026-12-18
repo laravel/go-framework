@@ -262,7 +262,12 @@ func (f *FileStore) CollectGarbage(ctx context.Context) error {
 		if err != nil || !ValidID(entry.Name()) || scope.Now(ctx).Sub(info.ModTime()) <= f.lifetime {
 			continue
 		}
-		os.Remove(filepath.Join(f.dir, entry.Name()))
+		path := filepath.Join(f.dir, entry.Name())
+		f.mu.Lock()
+		if current, err := os.Stat(path); err == nil && scope.Now(ctx).Sub(current.ModTime()) > f.lifetime {
+			_ = os.Remove(path)
+		}
+		f.mu.Unlock()
 	}
 
 	return nil
