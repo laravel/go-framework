@@ -631,7 +631,7 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 		}
 		if ba, ok := ai.(big.Int); ok && isString {
 			var parsed big.Int
-			return parsed.UnmarshalText([]byte(bv.String())) == nil && ba.Cmp(&parsed) == 0
+			return scalar.WithinMaxDigits(bv.String()) && parsed.UnmarshalText([]byte(bv.String())) == nil && ba.Cmp(&parsed) == 0
 		}
 		if ra, okA := numericRat(ai); okA {
 			if rb, okB := numericRat(bi); okB {

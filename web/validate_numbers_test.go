@@ -141,6 +141,17 @@ func (f *bigIntHTTPForm) Rules() validation.Rules {
 	)
 }
 
+type bigNumbersForm struct {
+	Int    big.Int   `json:"int"`
+	Rat    big.Rat   `json:"rat"`
+	Float  big.Float `json:"float"`
+	Number big.Float `json:"number"`
+}
+
+func (f *bigNumbersForm) Rules() validation.Rules {
+	return validation.For(f)
+}
+
 type largeDecimalForm struct {
 	Amount numeric.Decimal `json:"amount"`
 	Limit  numeric.Decimal `json:"limit"`
@@ -370,6 +381,41 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 		c.PostBody("/", "application/json", []byte(`{"big": "18446744073709551616"}`)).
 			AssertStatus(http.StatusUnprocessableEntity).
 			AssertJSONPath("errors.big", []string{"The big field must not be greater than 18446744073709551615."})
+	})
+
+	t.Run("big numbers bind at most 1000 digits", func(t *testing.T) {
+		c := validateClient[bigNumbersForm](t)
+		body := func(digits string) []byte {
+			return fmt.Appendf(nil, `{"int": "%s", "rat": "-%s/7", "float": "-9.%s", "number": -9.%s}`, digits, digits[1:], digits[1:], digits[1:])
+		}
+
+		c.PostBody("/", "application/json", body(strings.Repeat("9", 1000))).AssertNoContent()
+		c.PostBody("/", "application/json", body(strings.Repeat("9", 1001))).
+			AssertStatus(http.StatusUnprocessableEntity).
+			AssertInvalid("int", "rat", "float", "number")
+
+		assertRequests(t, c, []requestCase{
+			{body: map[string]any{"int": strings.Repeat("0", 1001) + "7"}, status: http.StatusNoContent},
+			{body: map[string]any{"int": "0x" + strings.Repeat("f", 1001)}, status: http.StatusUnprocessableEntity, invalid: []string{"int"}},
+			{body: map[string]any{"rat": "0." + strings.Repeat("0", 1000) + "1"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+		})
+	})
+
+	t.Run("big rationals bind bounded exponents", func(t *testing.T) {
+		c := validateClient[bigNumbersForm](t)
+
+		assertRequests(t, c, []requestCase{
+			{body: map[string]any{"rat": "1e1000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "-1.5E-1000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "0x1e5"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "1e1_000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "1e1001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+			{body: map[string]any{"rat": "1e-1001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+			{body: map[string]any{"rat": "0x1p4000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "0b1P-4000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "0x1p4001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+			{body: map[string]any{"rat": "0x1p-4001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+		})
 	})
 
 	t.Run("large numeric decimal validation end to end", func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"maps"
+	"math/big"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -136,6 +137,17 @@ var (
 	dateType        = reflect.TypeFor[date.Date]()
 	addrType        = reflect.TypeFor[netip.Addr]()
 	decimalType     = reflect.TypeFor[numeric.Decimal]()
+	bigIntType      = reflect.TypeFor[big.Int]()
+	bigRatType      = reflect.TypeFor[big.Rat]()
+	bigFloatType    = reflect.TypeFor[big.Float]()
+)
+
+// maxBigExponent and maxBigBinaryExponent limit a big.Rat's "e" and "p"
+// exponents: math/big scales a big.Rat by the exact power, which costs time
+// and memory that grow with the exponent.
+const (
+	maxBigExponent       = 1000
+	maxBigBinaryExponent = 4000
 )
 
 // textOf returns the text of a form's value or of a JSON string or number,
@@ -494,6 +506,21 @@ func (b *binder) decodeText(target reflect.Value, value any, ptr jsontext.Pointe
 	text, ok := textOf(value)
 	if _, number := value.(float64); number {
 		text = cmp.Or(b.numberTextAt(ptr), text)
+	}
+	switch target.Type() {
+	case bigIntType, bigRatType, bigFloatType:
+		ok = ok && scalar.WithinMaxDigits(text)
+	}
+	if target.Type() == bigRatType {
+		// In hexadecimal text, "e" is a digit, not an exponent.
+		i, limit := strings.IndexAny(text, "pP"), maxBigBinaryExponent
+		if i < 0 && !strings.ContainsAny(text, "xX") {
+			i, limit = strings.IndexAny(text, "eE"), maxBigExponent
+		}
+		if i >= 0 {
+			exponent, err := strconv.Atoi(strings.ReplaceAll(text[i+1:], "_", ""))
+			ok = ok && err == nil && exponent >= -limit && exponent <= limit
+		}
 	}
 	// Unmarshal into a fresh value: UnmarshalText may reuse or leave half
 	// written the memory of the value it replaces, such as a big.Int's

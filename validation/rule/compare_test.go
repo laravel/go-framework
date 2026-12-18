@@ -436,6 +436,20 @@ func TestDecimalAndBigIntCompareEqualAgainstStrings(t *testing.T) {
 		}
 	})
 
+	t.Run("Different rejects equal strings with leading zeros", func(t *testing.T) {
+		f := form{ID: *big.NewInt(1), OtherID: strings.Repeat("0", 1001) + "1"}
+		rules := validation.For(&f, rule.Field(&f.ID, rule.Different(&f.OtherID)))
+
+		errs := mustValidate(t, rules, validation.Input{
+			Data:   map[string]any{"id": "1", "other_id": f.OtherID},
+			Target: &f,
+		})
+
+		if diff := cmp.Diff([]string{"The id field and other id must be different."}, errs.Messages("id")); diff != "" {
+			t.Errorf("id errors differ (-want +got):\n%s", diff)
+		}
+	})
+
 	t.Run("Confirmed fails on mismatched or invalid strings", func(t *testing.T) {
 		f := form{Amount: amt, ID: *huge, OtherAmount: "10.01", OtherID: "999"}
 		rules := validation.For(&f,

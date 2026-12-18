@@ -349,6 +349,34 @@ func validSignedDigits(s string) bool {
 	return len(s) > 0 && allDigits(s)
 }
 
+func WithinMaxDigits(s string) bool {
+	hex := strings.ContainsAny(s, "xX")
+	digits, started := 0, false
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c == '0':
+		case c >= '1' && c <= '9', hex && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'):
+			started = true
+		case c == '.':
+			// Zeros after a point still count: they size a big.Rat's
+			// denominator.
+			started = true
+			continue
+		case c == '/':
+			started = false
+			continue
+		default:
+			continue
+		}
+		if started {
+			digits++
+		}
+	}
+
+	return digits <= maxDigits
+}
+
 func allDigits(s string) bool {
 	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
