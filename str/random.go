@@ -3,8 +3,9 @@ package str
 import (
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
+	"sync"
 	"time"
+	"uuid"
 )
 
 const (
@@ -52,48 +53,44 @@ func Password(n int) string {
 // UUID generates a random version 4 UUID string, such as
 // "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".
 func UUID() string {
-	var b [16]byte
-	rand.Read(b[:])
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-
-	return formatUUID(b)
+	return uuid.New().String()
 }
 
 // UUID7 generates a time-ordered version 7 UUID combining the current Unix
-// timestamp in milliseconds with random bits. Values sort chronologically by
-// creation millisecond, making them well suited for database primary keys;
-// values created within the same millisecond sort in random order.
+// timestamp with random bits. Values sort in the order they were generated,
+// making them well suited for database primary keys.
 func UUID7() string {
-	var b [16]byte
-	rand.Read(b[6:])
-	putMilliseconds(b[:6])
-	b[6] = b[6]&0x0f | 0x70
-	b[8] = b[8]&0x3f | 0x80
-
-	return formatUUID(b)
-}
-
-func formatUUID(b [16]byte) string {
-	h := hex.EncodeToString(b[:])
-
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+	return uuid.NewV7().String()
 }
 
 // crockford is the base-32 alphabet used by ULIDs, omitting I, L, O, and U.
 const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 
+var (
+	ulidMu   sync.Mutex
+	lastULID [2]uint64
+)
+
 // ULID generates a 26-character lowercase Universally Unique Lexicographically
 // Sortable Identifier such as "01arz3ndektsv4rrffq69g5fav", combining the
 // current Unix timestamp in milliseconds with random bits. Values sort
-// chronologically as both text and bytes; values created within the same
-// millisecond sort in random order.
+// chronologically as both text and bytes; within the same millisecond, each
+// value is the previous one plus one.
 func ULID() string {
-	var b [16]byte
-	putMilliseconds(b[:6])
-	rand.Read(b[6:])
+	ms := uint64(time.Now().UnixMilli())
 
-	hi, lo := binary.BigEndian.Uint64(b[:8]), binary.BigEndian.Uint64(b[8:])
+	ulidMu.Lock()
+	hi, lo := lastULID[0], lastULID[1]+1
+	if ms > hi>>16 {
+		var b [10]byte
+		rand.Read(b[:])
+		hi, lo = ms<<16|uint64(binary.BigEndian.Uint16(b[:2])), binary.BigEndian.Uint64(b[2:])
+	} else if lo == 0 {
+		hi++
+	}
+	lastULID = [2]uint64{hi, lo}
+	ulidMu.Unlock()
+
 	var id [26]byte
 	for i := 25; i >= 0; i-- {
 		id[i] = crockford[lo&31]
@@ -102,12 +99,6 @@ func ULID() string {
 	}
 
 	return string(id[:])
-}
-
-func putMilliseconds(b []byte) {
-	var ms [8]byte
-	binary.BigEndian.PutUint64(ms[:], uint64(time.Now().UnixMilli()))
-	copy(b, ms[2:])
 }
 
 // below returns a random number from 0 to n-1, each as likely as the others.
