@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"go.laravel.com/config"
@@ -38,6 +39,9 @@ type shard struct {
 type app struct {
 	settings config.ReverbApp
 	log      Log
+	// cluster is the cluster the server is part of, or nil when it runs
+	// alone.
+	cluster *cluster
 
 	seed maphash.Seed
 	// shards hold the channels with subscribers, by name. A channel's lock
@@ -64,8 +68,11 @@ func (a *app) shard(name string) *shard {
 }
 
 // sequence numbers each socket ID, so no two connections of this process
-// share one.
+// share one. It starts at random, so two processes' socket IDs are as
+// unlikely to match as two random numbers would be.
 var sequence atomic.Uint64
+
+func init() { sequence.Store(rand.Uint64N(1_000_000_000)) }
 
 // newSocketID returns an ID in the digits.digits form that Pusher clients
 // send back in X-Socket-ID: a random number, then a sequence number.
@@ -142,11 +149,15 @@ func (a *app) with(name string, f func(*channel)) bool {
 // member's last connection leaves, and forgets the channel once it's empty.
 func (a *app) leave(socket string, ch *channel) {
 	ch.mu.Lock()
-	if left, _ := ch.unsubscribe(socket); left != nil {
+	left, _ := ch.unsubscribe(socket)
+	if left != nil && a.cluster == nil {
 		ch.broadcast(memberRemoved(ch.name, left), "")
 	}
 	empty := ch.empty()
 	ch.mu.Unlock()
+	if left != nil && a.cluster != nil {
+		a.cluster.leave(a, ch.name, left)
+	}
 	if !empty {
 		return
 	}
@@ -338,8 +349,19 @@ func (s *session) subscribe(m *message) pusherError {
 		joined = memberAdded(name, cmp.Or(m.channelData, "{}"))
 	}
 	sub := &subscriber{socket: s.id, out: s.out, member: mem}
+	// In a cluster, a presence subscriber's member list comes from every
+	// node, which join gathers once the subscription is made.
+	gathers := s.app.cluster != nil && kind == kindPresence
+	if gathers {
+		sub.subscribedAt = time.Now().UnixNano()
+	}
+	first := false
 	ch := s.app.enter(name, func(ch *channel) {
 		joins := ch.subscribe(sub)
+		if gathers {
+			first = joins
+			return
+		}
 		s.out.send(subscriptionSucceeded(name, ch.subscriptionData()))
 		if replay := ch.replay(); replay != nil {
 			s.out.send(replay)
@@ -348,6 +370,9 @@ func (s *session) subscribe(m *message) pusherError {
 			ch.broadcast(joined, s.id)
 		}
 	})
+	if gathers {
+		s.app.cluster.join(s.app, ch, sub, joined, first)
+	}
 
 	if len(s.channels) == 0 {
 		s.app.subscribed.Add(1)
@@ -387,6 +412,10 @@ func (s *session) whisper(m *message) pusherError {
 
 	// Rebuild the event, so a member can't claim another member's user ID.
 	f := clientEvent(m.event, m.channel, m.data, membership.userID)
+	if c := s.app.cluster; c != nil {
+		c.post(c.channel, envelope{Type: "relay", App: s.app.settings.ID, Channel: m.channel, Frame: f.payload(), Except: s.id, Remember: true})
+		return 0
+	}
 	recipients := 0
 	relay := func(ch *channel) {
 		ch.remember(f)

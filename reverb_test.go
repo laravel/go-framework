@@ -38,6 +38,30 @@ func TestReverbStartNeedsAnApplicationWithCredentials(t *testing.T) {
 	}
 }
 
+func TestReverbStartScalesOnlyThroughAStandaloneRedisServer(t *testing.T) {
+	for _, test := range []struct {
+		connection string
+		configure  func(*config.Config)
+	}{
+		{"missing", nil},
+		{"default", func(cfg *config.Config) {
+			cfg.Redis.Connections["default"] = config.RedisConnection{Cluster: []string{"redis://10.0.0.1:6379"}}
+		}},
+	} {
+		app := application(t, t.TempDir(), func(cfg *config.Config) {
+			cfg.Reverb.Apps = []config.ReverbApp{config.NewReverbApp("app", "key", "secret")}
+			cfg.Reverb.Scaling = &config.ReverbScaling{Connection: test.connection, Channel: "reverb"}
+			if test.configure != nil {
+				test.configure(cfg)
+			}
+		})
+		want := "no standalone Redis server named `" + test.connection + "` is configured for scaling Reverb; set `REVERB_SCALING_CONNECTION` to one"
+		if _, _, err := runCommand(t, app, "reverb:start", "--port=0"); err == nil || err.Error() != want {
+			t.Errorf("reverb:start scaling through %s returned %v", test.connection, err)
+		}
+	}
+}
+
 func TestReverbStartServesUntilStopped(t *testing.T) {
 	cfg := config.Default()
 	cfg.App.Debug = true

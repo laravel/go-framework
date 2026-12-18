@@ -106,6 +106,41 @@ func verify(secret, method, path string, query url.Values, body []byte, now int6
 	return hmac.Equal(expected, []byte(query.Get("auth_signature"))) && recent
 }
 
+// dispatch delivers e to the application's connections on this node when
+// the server runs alone, and otherwise publishes it to every node, this one
+// included. When it can't publish e, it answers with a 503, which the
+// application's broadcast job retries, and returns false.
+func (r *signedRequest) dispatch(w http.ResponseWriter, e envelope) bool {
+	c := r.app.cluster
+	if c == nil {
+		e.deliver(r.app)
+		return true
+	}
+	e.App = r.app.settings.ID
+	if _, err := c.publish(r.r.Context(), e); err != nil {
+		unavailable(w)
+		return false
+	}
+
+	return true
+}
+
+// gather asks every node about the application's channels. When it can't,
+// it answers with a 503 and returns false.
+func (r *signedRequest) gather(w http.ResponseWriter, q query) ([]answer, bool) {
+	answers, err := r.app.cluster.gather(r.r.Context(), r.app, q)
+	if err != nil {
+		unavailable(w)
+		return nil, false
+	}
+
+	return answers, true
+}
+
+func unavailable(w http.ResponseWriter) {
+	http.Error(w, "The other Reverb servers can't be reached.", http.StatusServiceUnavailable)
+}
+
 func writeJSON(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -151,16 +186,26 @@ func events(w http.ResponseWriter, r *signedRequest) {
 		return
 	}
 
-	name, _ := stringValue(body.Name)
 	socket, _ := stringValue(body.SocketID)
-	r.app.publish(name, body.Name, body.Data, channels, socket)
+	if !r.dispatch(w, envelope{Type: "event", Event: body.Name, Data: body.Data, Channels: channels, Except: socket}) {
+		return
+	}
 
 	info, ok := stringValue(body.Info)
 	if !ok {
 		writeJSON(w, http.StatusOK, []byte("{}"))
 		return
 	}
-	details := r.app.info(channels, parseInfo(info))
+	var details [][]byte
+	if r.app.cluster == nil {
+		details = r.app.info(channels, parseInfo(info))
+	} else {
+		answers, ok := r.gather(w, query{Names: channels})
+		if !ok {
+			return
+		}
+		details = merge(answers).info(channels, parseInfo(info))
+	}
 	o := newObject([]byte(`{"channels":`))
 	for i, channel := range channels {
 		if slices.Index(channels, channel) == i {
@@ -214,20 +259,47 @@ func batchEvents(w http.ResponseWriter, r *signedRequest) {
 
 	results := make([][]byte, len(items))
 	answered := false
+	// A cluster describes the channels that items ask about all at once,
+	// after publishing every item.
+	var asked []string
 	for i, item := range items {
-		name, _ := stringValue(item.Name)
 		channel, _ := stringValue(item.Channel)
 		socket, _ := stringValue(item.SocketID)
-		channels := []string{channel}
-		r.app.publish(name, item.Name, item.Data, channels, socket)
-		if info, ok := stringValue(item.Info); ok {
-			results[i], answered = r.app.info(channels, parseInfo(info))[0], true
+		info, wanted := stringValue(item.Info)
+		answered = answered || wanted
+		if r.app.cluster == nil {
+			name, _ := stringValue(item.Name)
+			channels := []string{channel}
+			r.app.publish(name, item.Name, item.Data, channels, socket)
+			if wanted {
+				results[i] = r.app.info(channels, parseInfo(info))[0]
+			}
+			continue
+		}
+		if !r.dispatch(w, envelope{Type: "event", Event: item.Name, Data: item.Data, Channels: []string{channel}, Except: socket}) {
+			return
+		}
+		if wanted {
+			asked = append(asked, channel)
 		}
 	}
 
 	if !answered {
 		writeJSON(w, http.StatusOK, []byte(`{"batch":{}}`))
 		return
+	}
+	if asked != nil {
+		answers, ok := r.gather(w, query{Names: asked})
+		if !ok {
+			return
+		}
+		census := merge(answers)
+		for i, item := range items {
+			if info, ok := stringValue(item.Info); ok {
+				channel, _ := stringValue(item.Channel)
+				results[i] = census.info([]string{channel}, parseInfo(info))[0]
+			}
+		}
 	}
 	b := []byte(`{"batch":[`)
 	for i, details := range results {
@@ -246,8 +318,19 @@ func batchEvents(w http.ResponseWriter, r *signedRequest) {
 // subscribers, or those whose names start with filter_by_prefix.
 func channels(w http.ResponseWriter, r *signedRequest) {
 	want := parseInfo(r.query.Get("info"))
+	prefix := r.query.Get("filter_by_prefix")
+	var list []channelInfo
+	if r.app.cluster == nil {
+		list = r.app.channels(prefix, want)
+	} else {
+		answers, ok := r.gather(w, query{Prefix: prefix})
+		if !ok {
+			return
+		}
+		list = merge(answers).channels(want)
+	}
 	o := newObject([]byte(`{"channels":`))
-	for _, channel := range r.app.channels(r.query.Get("filter_by_prefix"), want) {
+	for _, channel := range list {
 		o.key(channel.name)
 		o.b = append(o.b, channel.details...)
 	}
@@ -259,13 +342,32 @@ func channels(w http.ResponseWriter, r *signedRequest) {
 func channelDetails(w http.ResponseWriter, r *signedRequest) {
 	want := parseInfo(r.query.Get("info"))
 	want.occupied = true
-	writeJSON(w, http.StatusOK, r.app.info([]string{r.r.PathValue("channel")}, want)[0])
+	name := r.r.PathValue("channel")
+	if r.app.cluster == nil {
+		writeJSON(w, http.StatusOK, r.app.info([]string{name}, want)[0])
+		return
+	}
+	channels := []string{name}
+	if answers, ok := r.gather(w, query{Names: channels}); ok {
+		writeJSON(w, http.StatusOK, merge(answers).info(channels, want)[0])
+	}
 }
 
 // channelUsers answers GET /apps/{app}/channels/{channel}/users with the user
 // IDs subscribed to a presence channel.
 func channelUsers(w http.ResponseWriter, r *signedRequest) {
-	ids, failure := r.app.users(r.r.PathValue("channel"))
+	name := r.r.PathValue("channel")
+	var ids []jsontext.Value
+	var failure usersError
+	if r.app.cluster == nil {
+		ids, failure = r.app.users(name)
+	} else {
+		answers, ok := r.gather(w, query{Names: []string{name}})
+		if !ok {
+			return
+		}
+		ids, failure = merge(answers).users(name)
+	}
 	switch failure {
 	case usersNotFound:
 		writeJSON(w, http.StatusNotFound, []byte("{}"))
@@ -288,14 +390,24 @@ func channelUsers(w http.ResponseWriter, r *signedRequest) {
 // connections answers GET /apps/{app}/connections with how many connections
 // are subscribed to a channel.
 func connections(w http.ResponseWriter, r *signedRequest) {
-	b := strconv.AppendInt([]byte(`{"connections":`), r.app.subscribed.Load(), 10)
+	subscribed := r.app.subscribed.Load()
+	if r.app.cluster != nil {
+		answers, ok := r.gather(w, query{Connections: true})
+		if !ok {
+			return
+		}
+		subscribed = total(answers)
+	}
+	b := strconv.AppendInt([]byte(`{"connections":`), subscribed, 10)
 	writeJSON(w, http.StatusOK, append(b, '}'))
 }
 
 // terminateUser answers POST /apps/{app}/users/{user}/terminate_connections
 // by closing every connection of a presence member.
 func terminateUser(w http.ResponseWriter, r *signedRequest) {
-	r.app.terminateUser(r.r.PathValue("user"))
+	if !r.dispatch(w, envelope{Type: "terminate", UserID: r.r.PathValue("user")}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, []byte("{}"))
 }
 

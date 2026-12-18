@@ -35,6 +35,7 @@ import (
 
 	"go.laravel.com/broadcast"
 	"go.laravel.com/config"
+	"go.laravel.com/redis"
 )
 
 const secret = "secret"
@@ -65,14 +66,14 @@ func serve(t *testing.T, settings config.Reverb, tlsConfig *tls.Config, log Log)
 		t.Fatal(err)
 	}
 
-	return serveOn(t, listener, settings, tlsConfig, log)
+	return serveOn(t, listener, settings, tlsConfig, nil, log)
 }
 
-func serveOn(t *testing.T, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, log Log) *testServer {
+func serveOn(t *testing.T, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, scaling redis.Client, log Log) *testServer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- Serve(ctx, listener, settings, tlsConfig, log, nil) }()
+	go func() { served <- Serve(ctx, listener, settings, tlsConfig, scaling, log, nil) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-served; err != nil {
@@ -793,7 +794,9 @@ func TestStoppingSendsEveryConnectionACloseFrame(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	app := config.NewReverbApp("app", "key", secret)
-	go func() { served <- Serve(ctx, listener, config.Reverb{Apps: []config.ReverbApp{app}}, nil, Log{}, nil) }()
+	go func() {
+		served <- Serve(ctx, listener, config.Reverb{Apps: []config.ReverbApp{app}}, nil, nil, Log{}, nil)
+	}()
 	server := &testServer{t: t, addr: listener.Addr().String()}
 	browsers := []*browser{server.browser(), server.browser()}
 	browsers[0].subscribe("orders", nil)
@@ -870,7 +873,7 @@ func TestALaggingConnectionReceivesEveryMessageInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := config.NewReverbApp("app", "key", secret)
-	server := serveOn(t, smallSendBuffers{listener}, config.Reverb{MaxRequestSize: 1 << 20, Apps: []config.ReverbApp{app}}, nil, Log{})
+	server := serveOn(t, smallSendBuffers{listener}, config.Reverb{MaxRequestSize: 1 << 20, Apps: []config.ReverbApp{app}}, nil, nil, Log{})
 	lagging := server.browser()
 	lagging.subscribe("orders", nil)
 

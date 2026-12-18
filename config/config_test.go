@@ -423,6 +423,8 @@ func TestReverbReadsTheServerAndOneApplication(t *testing.T) {
 		"REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM": "all",
 		"REVERB_APP_RATE_LIMITING_ENABLED":     "true",
 		"REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS":   "5",
+		"REVERB_SCALING_ENABLED":               "true",
+		"REVERB_SCALING_CHANNEL":               "chat",
 	})
 
 	app := config.NewReverbApp("app-1", "key", "secret")
@@ -438,6 +440,7 @@ func TestReverbReadsTheServerAndOneApplication(t *testing.T) {
 		MaxRequestSize: 10_000,
 		TLSCertificate: "certs/localhost.pem",
 		Apps:           []config.ReverbApp{app},
+		Scaling:        &config.ReverbScaling{Connection: "default", Channel: "chat"},
 	}
 	if diff := cmp.Diff(want, config.FromEnv(env).Reverb); diff != "" || env.Err() != nil {
 		t.Errorf("Reverb mismatch (-want +got):\n%s\nErr() = %v", diff, env.Err())
@@ -448,6 +451,11 @@ func TestReverbReadsTheServerAndOneApplication(t *testing.T) {
 	env = config.NewEnv(map[string]string{"REVERB_APP_KEY": "key"})
 	if apps := config.FromEnv(env).Reverb.Apps; apps != nil {
 		t.Errorf("Apps = %v, want none without REVERB_APP_ID", apps)
+	}
+	// Scaling stays off until it's enabled, whatever else is set.
+	env = config.NewEnv(map[string]string{"REVERB_SCALING_CONNECTION": "reverb"})
+	if scaling := config.FromEnv(env).Reverb.Scaling; scaling != nil {
+		t.Errorf("Scaling = %+v, want nil without REVERB_SCALING_ENABLED", scaling)
 	}
 	env = config.NewEnv(map[string]string{
 		"REVERB_APP_ID":                        "app",

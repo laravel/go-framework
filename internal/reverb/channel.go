@@ -50,6 +50,10 @@ type subscriber struct {
 	socket string
 	out    *outbox
 	member member
+	// subscribedAt is when a presence subscriber in a cluster subscribed, in
+	// nanoseconds since the Unix epoch. It's compared across machines, so
+	// it's read from the wall clock.
+	subscribedAt int64
 }
 
 // A presenceMember is a user subscribed to a presence channel, with their
@@ -230,25 +234,31 @@ func (c *channel) subscriptionData() []byte {
 		members = c.roster()
 	}
 
-	b := strconv.AppendInt(append(make([]byte, 0, 48+64*len(members)), `{"presence":{"count":`...), int64(len(members)), 10)
+	return presenceData(len(members), func(i int) member { return members[i].sockets[0].member })
+}
+
+// presenceData encodes count members, which at returns by index, as the
+// data of a presence channel's pusher_internal:subscription_succeeded.
+func presenceData(count int, at func(int) member) []byte {
+	b := strconv.AppendInt(append(make([]byte, 0, 48+64*count), `{"presence":{"count":`...), int64(count), 10)
 	b = append(b, `,"ids":[`...)
-	for i, m := range members {
+	for i := range count {
 		if i > 0 {
 			b = append(b, ',')
 		}
-		b = append(b, m.sockets[0].member.id...)
+		b = append(b, at(i).id...)
 	}
 	b = append(b, `],"hash":{`...)
-	for i, m := range members {
+	for i := range count {
 		if i > 0 {
 			b = append(b, ',')
 		}
-		first := m.sockets[0].member
-		b = append(quote(b, first.key), ':')
-		if first.info == nil {
+		m := at(i)
+		b = append(quote(b, m.key), ':')
+		if m.info == nil {
 			b = append(b, "{}"...)
 		} else {
-			b = append(b, first.info...)
+			b = append(b, m.info...)
 		}
 	}
 
@@ -301,22 +311,34 @@ func parseInfo(info string) infoFields {
 
 // info returns the channel's details that want asks for, as a JSON object.
 func (c *channel) info(want infoFields) []byte {
+	var cache []byte
+	if c.cached != nil {
+		cache = c.cached.payload()
+	}
+
+	return describe(want, c.kind, len(c.subscribers), len(c.members), cache)
+}
+
+// describe returns the details that want asks for of a channel of kind with
+// its subscriptions, presence users, and cached event, which is nil when it
+// has none.
+func describe(want infoFields, kind kind, subscriptions, users int, cache []byte) []byte {
 	o := newObject(nil)
 	if want.occupied {
 		o.key("occupied")
-		o.b = strconv.AppendBool(o.b, !c.empty())
+		o.b = strconv.AppendBool(o.b, subscriptions > 0)
 	}
-	if want.userCount && c.kind == kindPresence {
+	if want.userCount && kind == kindPresence {
 		o.key("user_count")
-		o.b = strconv.AppendInt(o.b, int64(len(c.members)), 10)
+		o.b = strconv.AppendInt(o.b, int64(users), 10)
 	}
-	if want.subscriptionCount && c.kind != kindPresence {
+	if want.subscriptionCount && kind != kindPresence {
 		o.key("subscription_count")
-		o.b = strconv.AppendInt(o.b, int64(len(c.subscribers)), 10)
+		o.b = strconv.AppendInt(o.b, int64(subscriptions), 10)
 	}
-	if want.cache && c.cached != nil {
+	if want.cache && cache != nil {
 		o.key("cache")
-		o.b = append(o.b, c.cached.payload()...)
+		o.b = append(o.b, cache...)
 	}
 
 	return o.end()

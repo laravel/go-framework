@@ -1,9 +1,11 @@
 // Package reverb is a Reverb server, which speaks the Pusher protocol that
 // Laravel Echo and pusher-js connect with.
 //
-// The server keeps its connections and channels in memory, in one process.
-// Browsers connect to /app/{key}, and applications publish events through the
-// signed HTTP API under /apps/{id}, as they do with any Reverb server.
+// The server keeps its connections and channels in memory. Several servers
+// may share a Redis pub/sub channel to act as one, each keeping its own
+// connections. Browsers connect to /app/{key}, and applications publish
+// events through the signed HTTP API under /apps/{id}, as they do with any
+// Reverb server.
 package reverb
 
 import (
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/redis"
 )
 
 // closeTimeout is how long connections may take to close once the server
@@ -33,8 +36,25 @@ const logCapacity = 1024
 // tlsConfig isn't nil, until ctx is done. It then sends every connection a
 // close frame and waits a few seconds for them to close. If provided, wrap
 // applies middleware before routing.
-func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, activity Log, wrap func(http.Handler) http.Handler) error {
+//
+// When scaling isn't nil, the server shares its channels with the other
+// servers subscribed to the Redis channel that settings.Scaling names. It
+// returns an error when it can't subscribe, or loses the subscription for
+// good.
+func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, scaling redis.Client, activity Log, wrap func(http.Handler) http.Handler) error {
 	s := newServer(settings, activity)
+	var failed <-chan error
+	if scaling != nil {
+		c, err := newCluster(ctx, s, scaling, settings.Scaling.Channel, activity)
+		if err != nil {
+			_ = listener.Close()
+			return err
+		}
+		s.cluster, failed = c, c.failed
+		for _, a := range s.apps {
+			a.cluster = c
+		}
+	}
 	handler := s.routes(settings)
 	if wrap != nil {
 		handler = wrap(handler)
@@ -62,11 +82,20 @@ func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, t
 		}
 	}()
 
+	var failure error
 	select {
 	case err := <-served:
 		s.open.stop()
+		if s.cluster != nil {
+			// Nothing waits for the connections to close, so the cluster
+			// doesn't either.
+			now, cancel := context.WithCancel(ctx)
+			cancel()
+			s.cluster.close(now)
+		}
 		return err
 	case <-ctx.Done():
+	case failure = <-failed:
 	}
 
 	deadline, cancel := context.WithTimeout(context.Background(), closeTimeout)
@@ -77,8 +106,11 @@ func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, t
 	case <-closed:
 	case <-deadline.Done():
 	}
+	if s.cluster != nil {
+		s.cluster.close(deadline)
+	}
 
-	return nil
+	return failure
 }
 
 // A server holds the state that every request and connection shares.
@@ -86,6 +118,9 @@ type server struct {
 	apps    []*app
 	open    tracker
 	writers *pool
+	// cluster is the cluster the server is part of, or nil when it runs
+	// alone.
+	cluster *cluster
 }
 
 func newServer(settings config.Reverb, activity Log) *server {
@@ -237,10 +272,12 @@ type Activity struct {
 	event      string
 	recipients int
 	err        pusherError
+	// reason explains a failure that isn't an error sent to a connection.
+	reason string
 }
 
 // Failed reports whether the activity is an error the server sent a
-// connection.
+// connection, or a message it couldn't pass between servers.
 func (a Activity) Failed() bool { return a.kind == failed }
 
 func (a Activity) String() string {
@@ -265,6 +302,10 @@ func (a Activity) String() string {
 		return "Connection `" + a.socket + "` sent `" + a.event + "` on `" + a.channel + "` to " + connections(a.recipients) + "."
 	case published:
 		return "Event `" + a.event + "` published on `" + a.channel + "` to " + connections(a.recipients) + "."
+	}
+
+	if a.reason != "" {
+		return a.reason
 	}
 
 	return "Connection `" + a.socket + "` received error " + strconv.Itoa(a.err.code()) + ": " + a.err.message()

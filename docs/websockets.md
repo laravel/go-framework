@@ -14,6 +14,7 @@
 - [Running the server](#running-the-server)
     - [Debugging](#debugging)
     - [Middleware](#middleware)
+- [Scaling](#scaling)
 - [Production](#production)
 
 <a name="introduction"></a>
@@ -271,6 +272,35 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 Reverb runs this middleware on every incoming request, including WebSocket upgrades (`/app/{key}`), the publishing API (`/apps`), and the `/up` health check. It runs once when a WebSocket connection opens rather than on each message. If you want to skip checks on a specific endpoint like `/up`, inspect `r.URL.Path`. Returning a response before calling `next` sends a plain HTTP response without upgrading the connection.
 
 Your application's global, `web`, and `api` middleware don't run here, so Reverb middleware doesn't have a session or a signed-in user. You can still read `config.From(r)` and access your application's [services](services.md). Returning `web.Abort(403)` sends that status code and an empty body. Laravel still reports server errors and panics to your [report hook](errors.md#reporting-errors).
+
+<a name="scaling"></a>
+## Scaling
+
+You may run several `reverb:start` processes behind a load balancer, and they will act as one Reverb server. Each process keeps its own connections, and they pass their messages to each other over a Redis pub/sub channel. Turn scaling on in `.env` on every server:
+
+```ini
+REVERB_SCALING_ENABLED=true
+```
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `REVERB_SCALING_ENABLED` | `false` | Shares connections and channels with the other `reverb:start` processes through Redis. |
+| `REVERB_SCALING_CHANNEL` | `reverb` | Names the Redis pub/sub channel the processes share. |
+| `REVERB_SCALING_CONNECTION` | `default` | Names the [Redis connection](redis.md) that carries their messages. |
+
+Give every process the same `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET`. The load balancer doesn't need sticky sessions: a browser may connect to any process, and your application's broadcasts and HTTP API requests may reach any process too. Point its health check at `GET /up`.
+
+The connection must be a standalone Redis server, not a Redis Cluster, and `reverb:start` refuses to start otherwise. Pub/sub ignores the database number, so when several applications share one Redis server, give each its own `REVERB_SCALING_CHANNEL`.
+
+Every message for browsers goes through Redis, including those for browsers on the process that received the event, so every process delivers a channel's messages in the same order. This costs one Redis round trip, even with a single process. When an event can't be published to Redis, the HTTP API answers with a `503`, and your application's broadcast job tries again. Requests for channel details, such as `GET /apps/{id}/channels`, ask every process and combine their answers.
+
+Some state stays on each process:
+
+- `REVERB_APP_MAX_CONNECTIONS` and rate limits count each process's connections on their own.
+- A cache channel remembers its latest event on each process that has subscribers to it, so the first subscriber on a process receives `pusher:cache_miss` even when another process remembers an event.
+- A new presence subscriber's member list comes from every process, so it may also receive `member_added` for a member already in its list, or an event before its member list.
+
+Redis doesn't keep messages for a subscriber that is reconnecting, so messages published while a process reconnects are lost. A process that can't restore its subscription within 30 seconds stops with an error, so run `reverb:start` under a supervisor that restarts it. When a process crashes, the presence members whose connections it held aren't removed from other browsers' member lists until those browsers reconnect.
 
 <a name="production"></a>
 ## Production

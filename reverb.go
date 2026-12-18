@@ -14,6 +14,7 @@ import (
 
 	"go.laravel.com/console"
 	"go.laravel.com/internal/reverb"
+	"go.laravel.com/redis"
 	"go.laravel.com/web"
 )
 
@@ -62,6 +63,18 @@ func (r *reverbStartCommand) Run(ctx context.Context, c *console.Console) error 
 		}
 	}
 
+	var scaling redis.Client
+	if settings.Scaling != nil {
+		name := settings.Scaling.Connection
+		if server, ok := cfg.Redis.Connections[name]; !ok || len(server.Cluster) > 0 {
+			return fmt.Errorf("no standalone Redis server named `%s` is configured for scaling Reverb; set `REVERB_SCALING_CONNECTION` to one", name)
+		}
+		var err error
+		if scaling, err = r.app.redis.Client(name); err != nil {
+			return err
+		}
+	}
+
 	var tlsConfig *tls.Config
 	if settings.TLSCertificate != "" {
 		var err error
@@ -90,7 +103,7 @@ func (r *reverbStartCommand) Run(ctx context.Context, c *console.Console) error 
 	c.Infof("Reverb running at `%s://%s%s`. Press Ctrl+C to stop.", scheme, listener.Addr(), path)
 
 	served := make(chan error, 1)
-	go func() { served <- reverb.Serve(ctx, listener, settings, tlsConfig, log, r.app.reverbHandler) }()
+	go func() { served <- reverb.Serve(ctx, listener, settings, tlsConfig, scaling, log, r.app.reverbHandler) }()
 	for {
 		select {
 		case err := <-served:

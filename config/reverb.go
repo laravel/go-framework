@@ -42,6 +42,25 @@ type Reverb struct {
 	// for. [FromEnv] reads one application when REVERB_APP_ID is set, and
 	// none otherwise.
 	Apps []ReverbApp
+	// Scaling shares the server's channels with other reverb:start
+	// processes through Redis, so several behind a load balancer act as one
+	// server. Nil, the default, serves from this process alone. [FromEnv]
+	// sets it when REVERB_SCALING_ENABLED is true.
+	Scaling *ReverbScaling
+}
+
+// ReverbScaling holds the Redis pub/sub channel that reverb:start processes
+// share their messages on.
+type ReverbScaling struct {
+	// Connection names the standalone Redis server in [Redis.Connections]
+	// that carries the messages, read from REVERB_SCALING_CONNECTION. It
+	// defaults to default.
+	Connection string
+	// Channel is the pub/sub channel the processes share, read from
+	// REVERB_SCALING_CHANNEL. It defaults to reverb. Pub/sub ignores the
+	// database number, so applications sharing a Redis server each need
+	// their own.
+	Channel string
 }
 
 // ReverbApp holds one application's credentials and the limits on its
@@ -152,6 +171,12 @@ func reverbFromEnv(env *Env) Reverb {
 	}
 	if _, ok := env.Lookup("REVERB_APP_ID"); ok {
 		reverb.Apps = []ReverbApp{reverbAppFromEnv(env)}
+	}
+	if env.Bool("REVERB_SCALING_ENABLED", false) {
+		reverb.Scaling = &ReverbScaling{
+			Connection: env.String("REVERB_SCALING_CONNECTION", "default"),
+			Channel:    env.String("REVERB_SCALING_CHANNEL", "reverb"),
+		}
 	}
 
 	return reverb
