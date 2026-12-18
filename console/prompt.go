@@ -376,6 +376,9 @@ func (c *Console) Select[T comparable](ctx context.Context, question string, ite
 		if at < 0 {
 			return zero, unanswered(question, "a default")
 		}
+		if err := menu.accept([]int{at}); err != nil {
+			return zero, unaccepted(question, err)
+		}
 
 		return items[at].Value, nil
 	}
@@ -461,6 +464,9 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 	if c.Input == nil {
 		if !p.hasValues && !p.hasAnswer {
 			return nil, unanswered(question, "defaults")
+		}
+		if err := menu.accept(starting); err != nil {
+			return nil, unaccepted(question, err)
 		}
 
 		return values(starting), nil
@@ -854,6 +860,12 @@ func unanswered(question, fallback string) error {
 	return fmt.Errorf("the prompt `%s` needs an answer, but nobody can give one: pass the value as an option, or give the prompt %s", question, fallback)
 }
 
+// unaccepted is the error of a prompt whose answer wasn't accepted when
+// nobody is left to give another.
+func unaccepted(question string, err error) error {
+	return fmt.Errorf("the prompt `%s` needs an answer: %w", question, err)
+}
+
 // checksOf returns the prompt's Validate checks, which take a T.
 func checksOf[T any](p *prompt) ([]func(T) error, error) {
 	checks := make([]func(T) error, len(p.validators))
@@ -869,12 +881,13 @@ func checksOf[T any](p *prompt) ([]func(T) error, error) {
 }
 
 // check returns an answer's value, or the message to show when the prompt
-// doesn't accept it.
+// doesn't accept it. An empty answer is the prompt's default, which the
+// prompt checks like an answer that's typed.
 func (p *prompt) check(answer string) (string, error) {
 	if answer == "" && p.fallback != nil {
-		return *p.fallback, nil
+		answer = *p.fallback
 	}
-	if answer == "" && p.required {
+	if strings.TrimSpace(answer) == "" && p.required {
 		return "", notAccepted("An answer is required.")
 	}
 	if p.parse != nil {
@@ -908,8 +921,12 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 		if p.fallback == nil {
 			return "", unanswered(p.question, "a default")
 		}
+		value, err := p.check("")
+		if err != nil {
+			return "", unaccepted(p.question, err)
+		}
 
-		return *p.fallback, nil
+		return value, nil
 	case answerer:
 		answer, err := input.Answer(p.question)
 		if err != nil {
@@ -977,7 +994,7 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 			return value, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("the prompt `%s` needs an answer: %w", p.question, invalid)
+			return "", unaccepted(p.question, invalid)
 		}
 		tone = terminal.Warning
 		if c.marks {
