@@ -1,0 +1,624 @@
+package ai
+
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
+	"math"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// Schema describes a JSON Schema document used for structured output and tool
+// input definitions.
+type Schema struct {
+	Name        string
+	Description string
+	Raw         map[string]any
+}
+
+// SchemaProvider may be implemented by a custom Go type to supply its own JSON
+// Schema instead of using struct-tag reflection.
+type SchemaProvider interface {
+	Schema() Schema
+}
+
+// SchemaOf builds a JSON [Schema] for T from struct tags (`json`,
+// `description`, and `ai`) or by calling [SchemaProvider.Schema].
+//
+// Supported `ai` tag constraints:
+//   - `min=N`, `max=N` (numeric minimum/maximum, or string/slice min/max length)
+//   - `min_len=N`, `max_len=N` (string rune count or slice length)
+//   - `pattern=REGEX` (Go regular expression matched against strings)
+//   - `enum=a|b|c` (allowed string values)
+//   - `required` / `optional`
+func SchemaOf[T any]() (Schema, error) {
+	return schemaForType(reflect.TypeFor[T]())
+}
+
+// MustSchemaOf is like [SchemaOf] and panics on invalid struct tags or regexes.
+func MustSchemaOf[T any]() Schema {
+	s, err := SchemaOf[T]()
+	if err != nil {
+		panic(err)
+	}
+
+	return s
+}
+
+func schemaForType(t reflect.Type) (Schema, error) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Implements(reflect.TypeFor[SchemaProvider]()) {
+		val := reflect.New(t).Elem().Interface().(SchemaProvider)
+		return val.Schema(), nil
+	}
+	if reflect.PointerTo(t).Implements(reflect.TypeFor[SchemaProvider]()) {
+		val := reflect.New(t).Interface().(SchemaProvider)
+		return val.Schema(), nil
+	}
+
+	raw, err := buildSchemaNode(t, map[reflect.Type]bool{})
+	if err != nil {
+		return Schema{}, err
+	}
+	name := sanitizeSchemaName(t.Name())
+	if name == "" {
+		name = "output"
+	}
+
+	return Schema{Name: name, Raw: raw}, nil
+}
+
+func sanitizeSchemaName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+
+	return b.String()
+}
+
+func buildSchemaNode(t reflect.Type, seen map[reflect.Type]bool) (map[string]any, error) {
+	if t.Implements(reflect.TypeFor[SchemaProvider]()) {
+		val := reflect.New(t).Elem().Interface().(SchemaProvider)
+		return cloneMap(val.Schema().Raw), nil
+	}
+	if reflect.PointerTo(t).Implements(reflect.TypeFor[SchemaProvider]()) {
+		val := reflect.New(t).Interface().(SchemaProvider)
+		return cloneMap(val.Schema().Raw), nil
+	}
+
+	switch t.Kind() {
+	case reflect.Pointer:
+		inner, err := buildSchemaNode(t.Elem(), seen)
+		if err != nil {
+			return nil, err
+		}
+		return makeNullable(inner), nil
+	case reflect.String:
+		return map[string]any{"type": "string"}, nil
+	case reflect.Bool:
+		return map[string]any{"type": "boolean"}, nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return map[string]any{"type": "integer"}, nil
+	case reflect.Float32, reflect.Float64:
+		return map[string]any{"type": "number"}, nil
+	case reflect.Slice, reflect.Array:
+		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
+			return map[string]any{"type": "string"}, nil
+		}
+		item, err := buildSchemaNode(t.Elem(), seen)
+		if err != nil {
+			return nil, err
+		}
+		node := map[string]any{
+			"type":  "array",
+			"items": item,
+		}
+		if t.Kind() == reflect.Array {
+			node["minItems"] = t.Len()
+			node["maxItems"] = t.Len()
+		}
+		return node, nil
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return nil, fmt.Errorf("ai: schema map key must be string, got %s", t.Key())
+		}
+		val, err := buildSchemaNode(t.Elem(), seen)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"type":                 "object",
+			"additionalProperties": val,
+		}, nil
+	case reflect.Interface:
+		return map[string]any{}, nil
+	case reflect.Struct:
+		if t.PkgPath() == "time" && t.Name() == "Time" {
+			return map[string]any{"type": "string", "format": "date-time"}, nil
+		}
+		if seen[t] {
+			return map[string]any{"type": "object"}, nil
+		}
+		seen[t] = true
+		defer delete(seen, t)
+
+		props := map[string]any{}
+		required := []string{}
+		if err := collectStructFields(t, props, &required, seen); err != nil {
+			return nil, err
+		}
+		node := map[string]any{
+			"type":                 "object",
+			"properties":           props,
+			"additionalProperties": false,
+		}
+		if len(required) > 0 {
+			node["required"] = required
+		}
+		return node, nil
+	default:
+		return nil, fmt.Errorf("ai: unsupported schema type %s", t)
+	}
+}
+
+func collectStructFields(t reflect.Type, props map[string]any, required *[]string, seen map[reflect.Type]bool) error {
+	for field := range t.Fields() {
+		if !field.IsExported() {
+			continue
+		}
+		if field.Anonymous {
+			ft := field.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct && field.Tag.Get("json") == "" {
+				if err := collectStructFields(ft, props, required, seen); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+
+		name, omitempty, skip := parseJSONTag(field)
+		if skip {
+			continue
+		}
+
+		ft := field.Type
+		optional := ft.Kind() == reflect.Pointer || omitempty
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+
+		node, err := buildSchemaNode(ft, seen)
+		if err != nil {
+			return fmt.Errorf("ai: field %s.%s: %w", t.Name(), field.Name, err)
+		}
+		if desc := field.Tag.Get("description"); desc != "" {
+			node["description"] = desc
+		}
+
+		reqOverride, err := applyAITag(node, ft, field.Tag.Get("ai"))
+		if err != nil {
+			return fmt.Errorf("ai: field %s.%s: %w", t.Name(), field.Name, err)
+		}
+		if reqOverride != nil {
+			optional = !*reqOverride
+		}
+
+		props[name] = node
+		if !optional {
+			*required = append(*required, name)
+		}
+	}
+
+	return nil
+}
+
+func parseJSONTag(field reflect.StructField) (name string, omitempty, skip bool) {
+	tag := field.Tag.Get("json")
+	if tag == "-" {
+		return "", false, true
+	}
+	parts := strings.Split(tag, ",")
+	name = parts[0]
+	if name == "" {
+		name = field.Name
+	}
+	for _, opt := range parts[1:] {
+		if opt == "omitempty" || opt == "omitzero" {
+			omitempty = true
+		}
+	}
+
+	return name, omitempty, false
+}
+
+func applyAITag(node map[string]any, ft reflect.Type, tag string) (*bool, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return nil, nil
+	}
+	var reqOverride *bool
+	for part := range strings.SplitSeq(tag, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key, val, hasVal := strings.Cut(part, "=")
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
+
+		switch key {
+		case "required":
+			v := true
+			reqOverride = &v
+		case "optional":
+			v := false
+			reqOverride = &v
+		case "enum":
+			if !hasVal || val == "" {
+				return nil, fmt.Errorf("invalid ai tag %q: enum needs values separated by |", part)
+			}
+			opts := strings.Split(val, "|")
+			enums := make([]any, len(opts))
+			for i, opt := range opts {
+				enums[i] = opt
+			}
+			node["enum"] = enums
+		case "pattern":
+			if !hasVal || val == "" {
+				return nil, fmt.Errorf("invalid ai tag %q: pattern requires a regex", part)
+			}
+			if _, err := regexp.Compile(val); err != nil {
+				return nil, fmt.Errorf("invalid ai pattern %q: %w", val, err)
+			}
+			node["pattern"] = val
+		case "min":
+			if !hasVal {
+				return nil, fmt.Errorf("invalid ai tag %q: min requires a number", part)
+			}
+			n, err := strconv.ParseFloat(val, 64)
+			if err != nil {
+				return nil, fmt.Errorf("invalid ai min %q: %w", val, err)
+			}
+			switch ft.Kind() {
+			case reflect.String:
+				node["minLength"] = int(n)
+			case reflect.Slice, reflect.Array:
+				node["minItems"] = int(n)
+			default:
+				node["minimum"] = n
+			}
+		case "max":
+			if !hasVal {
+				return nil, fmt.Errorf("invalid ai tag %q: max requires a number", part)
+			}
+			n, err := strconv.ParseFloat(val, 64)
+			if err != nil {
+				return nil, fmt.Errorf("invalid ai max %q: %w", val, err)
+			}
+			switch ft.Kind() {
+			case reflect.String:
+				node["maxLength"] = int(n)
+			case reflect.Slice, reflect.Array:
+				node["maxItems"] = int(n)
+			default:
+				node["maximum"] = n
+			}
+		case "min_len":
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("invalid ai min_len %q", val)
+			}
+			if ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array {
+				node["minItems"] = n
+			} else {
+				node["minLength"] = n
+			}
+		case "max_len":
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("invalid ai max_len %q", val)
+			}
+			if ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array {
+				node["maxItems"] = n
+			} else {
+				node["maxLength"] = n
+			}
+		default:
+			return nil, fmt.Errorf("unknown ai tag option %q", key)
+		}
+	}
+
+	return reqOverride, nil
+}
+
+func makeNullable(node map[string]any) map[string]any {
+	out := cloneMap(node)
+	switch typ := out["type"].(type) {
+	case string:
+		out["type"] = []any{typ, "null"}
+	case []any:
+		if !slices.Contains(typ, any("null")) {
+			out["type"] = append(slices.Clone(typ), "null")
+		}
+	}
+
+	return out
+}
+
+// normalizeStrictSchema ensures every object node sets additionalProperties: false
+// and lists all property keys in required (wrapping optional fields as nullable),
+// matching OpenAI Responses strict JSON Schema rules.
+func normalizeStrictSchema(node map[string]any) map[string]any {
+	out := cloneMap(node)
+	if props, ok := out["properties"].(map[string]any); ok {
+		reqSet := map[string]bool{}
+		if req, ok := out["required"].([]string); ok {
+			for _, k := range req {
+				reqSet[k] = true
+			}
+		} else if reqAny, ok := out["required"].([]any); ok {
+			for _, v := range reqAny {
+				if s, ok := v.(string); ok {
+					reqSet[s] = true
+				}
+			}
+		}
+		newProps := make(map[string]any, len(props))
+		allKeys := make([]string, 0, len(props))
+		for k := range props {
+			allKeys = append(allKeys, k)
+		}
+		slices.Sort(allKeys)
+		for _, k := range allKeys {
+			propMap, ok := props[k].(map[string]any)
+			if !ok {
+				newProps[k] = props[k]
+				continue
+			}
+			norm := normalizeStrictSchema(propMap)
+			if !reqSet[k] {
+				norm = makeNullable(norm)
+			}
+			newProps[k] = norm
+		}
+		out["properties"] = newProps
+		out["required"] = allKeys
+		out["additionalProperties"] = false
+	}
+	if items, ok := out["items"].(map[string]any); ok {
+		out["items"] = normalizeStrictSchema(items)
+	}
+
+	return out
+}
+
+// validateJSONAgainstSchema validates a raw JSON payload against schema
+// constraints before decoding into a Go struct.
+func validateJSONAgainstSchema(raw jsontext.Value, schema Schema) error {
+	if len(schema.Raw) == 0 {
+		return nil
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+
+	return validateNode(value, schema.Raw, "$")
+}
+
+func validateNode(val any, node map[string]any, path string) error {
+	if val == nil {
+		if allowsNull(node) {
+			return nil
+		}
+		if _, hasType := node["type"]; hasType {
+			return fmt.Errorf("%s: expected non-null value", path)
+		}
+		return nil
+	}
+
+	if enums, ok := node["enum"].([]any); ok && len(enums) > 0 {
+		matched := false
+		for _, allowed := range enums {
+			if reflect.DeepEqual(val, allowed) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%s: value %v is not one of the allowed enum values", path, val)
+		}
+	}
+
+	switch v := val.(type) {
+	case string:
+		if !allowsType(node, "string") {
+			return fmt.Errorf("%s: unexpected string", path)
+		}
+		runes := utf8.RuneCountInString(v)
+		if minLen, ok := asInt(node["minLength"]); ok && runes < minLen {
+			return fmt.Errorf("%s: string length %d is below minimum %d", path, runes, minLen)
+		}
+		if maxLen, ok := asInt(node["maxLength"]); ok && runes > maxLen {
+			return fmt.Errorf("%s: string length %d exceeds maximum %d", path, runes, maxLen)
+		}
+		if pat, ok := node["pattern"].(string); ok && pat != "" {
+			re, err := regexp.Compile(pat)
+			if err != nil {
+				return fmt.Errorf("%s: invalid pattern %q: %w", path, pat, err)
+			}
+			if !re.MatchString(v) {
+				return fmt.Errorf("%s: string %q does not match pattern %q", path, v, pat)
+			}
+		}
+	case float64:
+		if allowsType(node, "integer") && !allowsType(node, "number") && math.Trunc(v) != v {
+			return fmt.Errorf("%s: expected integer, got %v", path, v)
+		}
+		if !allowsType(node, "number") && !allowsType(node, "integer") {
+			return fmt.Errorf("%s: unexpected number", path)
+		}
+		if minVal, ok := asFloat(node["minimum"]); ok && v < minVal {
+			return fmt.Errorf("%s: value %v is below minimum %v", path, v, minVal)
+		}
+		if maxVal, ok := asFloat(node["maximum"]); ok && v > maxVal {
+			return fmt.Errorf("%s: value %v exceeds maximum %v", path, v, maxVal)
+		}
+	case bool:
+		if !allowsType(node, "boolean") {
+			return fmt.Errorf("%s: unexpected boolean", path)
+		}
+	case []any:
+		if !allowsType(node, "array") {
+			return fmt.Errorf("%s: unexpected array", path)
+		}
+		if minItems, ok := asInt(node["minItems"]); ok && len(v) < minItems {
+			return fmt.Errorf("%s: array length %d is below minimum %d", path, len(v), minItems)
+		}
+		if maxItems, ok := asInt(node["maxItems"]); ok && len(v) > maxItems {
+			return fmt.Errorf("%s: array length %d exceeds maximum %d", path, len(v), maxItems)
+		}
+		if itemNode, ok := node["items"].(map[string]any); ok {
+			for i, elem := range v {
+				if err := validateNode(elem, itemNode, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+					return err
+				}
+			}
+		}
+	case map[string]any:
+		if !allowsType(node, "object") {
+			return fmt.Errorf("%s: unexpected object", path)
+		}
+		for _, reqKey := range requiredKeys(node) {
+			if _, present := v[reqKey]; !present {
+				return fmt.Errorf("%s.%s: missing required field", path, reqKey)
+			}
+		}
+		props, _ := node["properties"].(map[string]any)
+		for k, fieldVal := range v {
+			if propNode, ok := props[k].(map[string]any); ok {
+				if err := validateNode(fieldVal, propNode, path+"."+k); err != nil {
+					return err
+				}
+			} else if ap, hasAP := node["additionalProperties"].(bool); hasAP && !ap && len(props) > 0 {
+				return fmt.Errorf("%s.%s: unknown field", path, k)
+			}
+		}
+	}
+
+	return nil
+}
+
+func allowsType(node map[string]any, want string) bool {
+	typ, ok := node["type"]
+	if !ok {
+		return true
+	}
+	switch t := typ.(type) {
+	case string:
+		return t == want
+	case []any:
+		for _, item := range t {
+			if s, ok := item.(string); ok && s == want {
+				return true
+			}
+		}
+		return false
+	case []string:
+		return slices.Contains(t, want)
+	default:
+		return true
+	}
+}
+
+func allowsNull(node map[string]any) bool {
+	return allowsType(node, "null")
+}
+
+func requiredKeys(node map[string]any) []string {
+	switch req := node["required"].(type) {
+	case []string:
+		return req
+	case []any:
+		out := make([]string, 0, len(req))
+		for _, item := range req {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func asFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		switch nested := v.(type) {
+		case map[string]any:
+			out[k] = cloneMap(nested)
+		case []any:
+			cp := make([]any, len(nested))
+			for i, elem := range nested {
+				if m, ok := elem.(map[string]any); ok {
+					cp[i] = cloneMap(m)
+				} else {
+					cp[i] = elem
+				}
+			}
+			out[k] = cp
+		case []string:
+			out[k] = slices.Clone(nested)
+		default:
+			out[k] = v
+		}
+	}
+
+	return out
+}

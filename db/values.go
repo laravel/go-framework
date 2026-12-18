@@ -36,6 +36,11 @@ func (d *DB) bound(ctx context.Context, args []any) ([]any, error) {
 	if len(args) == 0 {
 		return nil, nil
 	}
+	resolved, err := resolvePendingVectors(ctx, d.embedder, args)
+	if err != nil {
+		return nil, err
+	}
+	args = resolved
 	var out []any
 	for i, arg := range args {
 		v, changed, err := d.bindArg(ctx, arg)

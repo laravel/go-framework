@@ -330,6 +330,7 @@ type database struct {
 	digits              int
 	statementSavepoints bool
 	encrypter           *crypt.Encrypter
+	embedder            TextEmbedder
 	// preparing is the pool that PrepareContext prepares statements on
 	// outside a transaction, whose connections are a [preparer].
 	preparing *sql.DB
@@ -451,6 +452,13 @@ func (d *DB) Close() error {
 // ciphertext, and scanned columns decrypt into the target field.
 func (d *DB) WithEncrypter(encrypter *crypt.Encrypter) *DB {
 	return d.with(func(c *database) { c.encrypter = encrypter })
+}
+
+// WithEmbedder returns a shallow copy of d that resolves plain text passed to
+// [Embed], [Query.WhereVectorSimilarTo], and [Query.OrderByVectorDistance]
+// through embedder when a query runs.
+func (d *DB) WithEmbedder(embedder TextEmbedder) *DB {
+	return d.with(func(c *database) { c.embedder = embedder })
 }
 
 // Morphs returns the model types registered with [DB.WithMorphs] for resolving
