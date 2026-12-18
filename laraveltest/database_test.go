@@ -706,6 +706,7 @@ func TestRefreshDatabaseMigrationsRunInTheApplicationsContext(t *testing.T) {
 	var url, hashed string
 	cfg := config.Default()
 	cfg.Database.URL = "sqlite::memory:"
+	cfg.Hashing.Rounds = hash.MinRounds
 	options := laravel.Options{
 		Config:   cfg,
 		Drivers:  []db.Driver{sqlite.Driver},
