@@ -275,6 +275,23 @@ func TestDumpShowsOnlyInDebugMode(t *testing.T) {
 	if err != nil || got != "[]" {
 		t.Errorf("outside debug mode, dump rendered %q, %v, want nothing", got, err)
 	}
+
+	// Self-referential maps and slices print their address instead of overflowing the stack.
+	cyclicMap := map[string]any{}
+	cyclicMap["self"] = cyclicMap
+	got, err = render(t, true, `{{dump .}}`, cyclicMap)
+	got = html.UnescapeString(got)
+	if err != nil || !strings.Contains(got, `"self": (map[string]interface {})(0x`) {
+		t.Errorf("dump of cyclic map rendered %q, %v", got, err)
+	}
+
+	cyclicSlice := make([]any, 1)
+	cyclicSlice[0] = cyclicSlice
+	got, err = render(t, true, `{{dump .}}`, cyclicSlice)
+	got = html.UnescapeString(got)
+	if err != nil || !strings.Contains(got, `([]interface {})(0x`) {
+		t.Errorf("dump of cyclic slice rendered %q, %v", got, err)
+	}
 }
 
 func TestExists(t *testing.T) {
