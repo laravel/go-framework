@@ -56,6 +56,10 @@ func TestFormattingFunctions(t *testing.T) {
 		{"date in its default layout", `{{date .}}`, createdAt, "October 5, 2026"},
 		{"date in a layout", `{{. | date "Jan 2, 15:04"}}`, createdAt, "Oct 5, 02:30"},
 		{"date in a location", `{{date "Jan 2, 15:04" "America/Chicago" .}}`, createdAt, "Oct 4, 21:30"},
+		{"date in a nullable column's location", `{{date "Jan 2, 15:04" .Timezone .At}}`, struct {
+			Timezone *string
+			At       time.Time
+		}{new("America/Chicago"), createdAt}, "Oct 4, 21:30"},
 		{"date of a nil time", `[{{date .}}]`, (*time.Time)(nil), "[]"},
 		{"date of a time's pointer", `{{date .}}`, &createdAt, "October 5, 2026"},
 		{"forHumans", `{{forHumans .}}`, time.Now().Add(-3*time.Minute - time.Second), "3 minutes ago"},

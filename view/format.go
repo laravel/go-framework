@@ -38,13 +38,10 @@ func formatDate(args ...any) (string, error) {
 		}
 	}
 	if len(options) > 1 {
-		name, ok := options[1].(string)
-		if !ok || name == "" {
-			return "", fmt.Errorf("%v isn't a location, such as UTC or America/Chicago", options[1])
-		}
+		name := display(options[1])
 		location, err := time.LoadLocation(name)
-		if err != nil {
-			return "", fmt.Errorf("%v isn't a location, such as UTC or America/Chicago", options[1])
+		if err != nil || name == "" {
+			return "", fmt.Errorf("%q isn't a location, such as UTC or America/Chicago", name)
 		}
 		t = t.In(location)
 	}
