@@ -88,6 +88,19 @@ func TestFormattingFunctions(t *testing.T) {
 	}
 }
 
+func TestDateRejectsInvalidLocations(t *testing.T) {
+	createdAt := time.Date(2026, 10, 5, 2, 30, 0, 0, time.UTC)
+	for _, source := range []string{
+		`{{date "Jan 2, 15:04" 123 .}}`,
+		`{{date "Jan 2, 15:04" "" .}}`,
+		`{{date "Jan 2, 15:04" "Mars/Olympus" .}}`,
+	} {
+		if got, err := render(t, false, source, createdAt); err == nil || !strings.Contains(err.Error(), "isn't a location") {
+			t.Errorf("%s rendered %q, %v; want an invalid location error", source, got, err)
+		}
+	}
+}
+
 func TestNowReadsTheApplicationsClock(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
 		Views: fstest.MapFS{"page.html": {Data: []byte(`{{date "2006-01" now}} · {{forHumans now}}`)}},
