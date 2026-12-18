@@ -22,6 +22,7 @@ type SimilaritySearchTool[T any] struct {
 	scopeQuery    func(*db.Query) *db.Query
 	provider      ProviderTarget
 	model         string
+	dimensions    int
 }
 
 // SimilaritySearch builds a [Tool] that searches table by cosine similarity on
@@ -89,6 +90,13 @@ func (s *SimilaritySearchTool[T]) Model(model string) *SimilaritySearchTool[T] {
 	return &cp
 }
 
+// Dimensions overrides the embedding dimensions used for search queries.
+func (s *SimilaritySearchTool[T]) Dimensions(n int) *SimilaritySearchTool[T] {
+	cp := *s
+	cp.dimensions = n
+	return &cp
+}
+
 type similaritySearchInput struct {
 	Query string `json:"query" description:"The natural-language search query to match against stored records."`
 }
@@ -106,6 +114,9 @@ func (s *SimilaritySearchTool[T]) Tool() Tool {
 		}
 		if cfg.model != "" {
 			req = req.Model(cfg.model)
+		}
+		if cfg.dimensions > 0 {
+			req = req.Dimensions(cfg.dimensions)
 		}
 		emb, err := req.Run(ctx)
 		if err != nil {

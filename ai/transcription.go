@@ -3,6 +3,8 @@ package ai
 import (
 	"context"
 	"maps"
+	"math"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -187,11 +189,16 @@ func (p *PendingTranscription) Run(ctx context.Context) (*TranscriptionResponse,
 	var lastErr error
 	for idx, cand := range candidates {
 		model := p.model
+		explicitModel := model != ""
 		if cand.model.tier == modelTierNamed && cand.model.id != "" {
 			model = cand.model.id
+			explicitModel = true
 		}
 		if model == "" {
 			model = cand.provider.DefaultTranscriptionModel()
+		}
+		if p.diarize && !explicitModel && cand.provider.Name() == "openai" && strings.HasPrefix(model, "gpt-transcribe") {
+			model = "gpt-4o-transcribe-diarize"
 		}
 
 		mergedHeaders := maps.Clone(cand.headers)
@@ -269,4 +276,8 @@ func (p *PendingTranscription) Run(ctx context.Context) (*TranscriptionResponse,
 		}, nil
 	}
 	return nil, lastErr
+}
+
+func roundSeconds(v float64) float64 {
+	return math.Round(v*1000) / 1000
 }

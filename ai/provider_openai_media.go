@@ -704,10 +704,10 @@ func transcribeOpenAI(
 			continue
 		}
 		segments = append(segments, TranscriptionSegment{
-			Text:         stringField(seg, "text"),
+			Text:         strings.TrimSpace(stringField(seg, "text")),
 			Speaker:      stringField(seg, "speaker"),
-			StartSeconds: floatField(seg, "start"),
-			EndSeconds:   floatField(seg, "end"),
+			StartSeconds: roundSeconds(floatField(seg, "start")),
+			EndSeconds:   roundSeconds(floatField(seg, "end")),
 		})
 	}
 

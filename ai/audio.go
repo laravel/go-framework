@@ -77,6 +77,12 @@ func (r *AudioResponse) DataURL() string {
 	return mediaDataURL(r.Bytes, r.MimeType)
 }
 
+// Extension returns the file extension (without a leading dot, such as "mp3" or
+// "wav") for the audio's MIME type.
+func (r *AudioResponse) Extension() string {
+	return extensionForMime(r.MimeType)
+}
+
 // Store writes the audio to directory on the default (or [Disk]-selected)
 // storage disk with a generated filename.
 func (r *AudioResponse) Store(ctx context.Context, directory string, opts ...StoreOption) (string, error) {

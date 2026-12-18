@@ -135,8 +135,12 @@ const (
 )
 
 // Provider selects a registered provider by name (such as "anthropic",
-// "openai", "gemini", "laravel-cloud", "xai", or "ollama").
+// "openai", "gemini", "laravel-cloud", "xai", or "ollama"). An empty name
+// returns the zero [ProviderTarget], which uses the configured default provider.
 func Provider(name string) ProviderTarget {
+	if name == "" {
+		return ProviderTarget{}
+	}
 	return ProviderTarget{kind: targetNamed, name: name}
 }
 

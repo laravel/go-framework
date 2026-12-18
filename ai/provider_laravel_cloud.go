@@ -186,6 +186,9 @@ func (p *laravelCloudProvider) GenerateText(ctx context.Context, req TextRequest
 			return TextStep{}, err
 		}
 		step.Provider = p.name
+		if strings.HasPrefix(req.Model, "anthropic/") && step.Model != "" && !strings.HasPrefix(step.Model, "anthropic/") {
+			step.Model = "anthropic/" + step.Model
+		}
 		return step, nil
 	}
 	step, err := p.openResponses.GenerateText(ctx, req)
@@ -193,6 +196,9 @@ func (p *laravelCloudProvider) GenerateText(ctx context.Context, req TextRequest
 		return TextStep{}, err
 	}
 	step.Provider = p.name
+	if prefix, _, hasPrefix := strings.Cut(req.Model, "/"); hasPrefix && step.Model != "" && !strings.Contains(step.Model, "/") {
+		step.Model = prefix + "/" + step.Model
+	}
 	return step, nil
 }
 
@@ -205,9 +211,36 @@ func (p *laravelCloudProvider) StreamText(ctx context.Context, req TextRequest) 
 	if isCloudAnthropicModel(req.Model) {
 		adapted := req
 		adapted.Model = stripAnthropicPrefix(req.Model)
-		return p.anthropic.StreamText(ctx, adapted)
+		inner := p.anthropic.StreamText(ctx, adapted)
+		if !strings.HasPrefix(req.Model, "anthropic/") {
+			return inner
+		}
+		return func(yield func(StreamChunk, error) bool) {
+			for chunk, err := range inner {
+				if err == nil && chunk.Model != "" && !strings.HasPrefix(chunk.Model, "anthropic/") {
+					chunk.Model = "anthropic/" + chunk.Model
+				}
+				if !yield(chunk, err) {
+					return
+				}
+			}
+		}
 	}
-	return p.openResponses.StreamText(ctx, req)
+	inner := p.openResponses.StreamText(ctx, req)
+	prefix, _, hasPrefix := strings.Cut(req.Model, "/")
+	if !hasPrefix {
+		return inner
+	}
+	return func(yield func(StreamChunk, error) bool) {
+		for chunk, err := range inner {
+			if err == nil && chunk.Model != "" && !strings.Contains(chunk.Model, "/") {
+				chunk.Model = prefix + "/" + chunk.Model
+			}
+			if !yield(chunk, err) {
+				return
+			}
+		}
+	}
 }
 
 func normalizeLaravelCloudRoot(u string) string {

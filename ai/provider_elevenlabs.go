@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"go.laravel.com/config"
 )
@@ -159,18 +160,7 @@ func (p *elevenLabsProvider) Transcribe(ctx context.Context, req TranscriptionRe
 	text := stringField(payload, "text")
 	var segments []TranscriptionSegment
 	if req.Diarize {
-		for _, wRaw := range sliceField(payload, "words") {
-			w, ok := wRaw.(map[string]any)
-			if !ok || stringField(w, "type") != "word" {
-				continue
-			}
-			segments = append(segments, TranscriptionSegment{
-				Text:         stringField(w, "text"),
-				Speaker:      stringField(w, "speaker_id"),
-				StartSeconds: floatField(w, "start"),
-				EndSeconds:   floatField(w, "end"),
-			})
-		}
+		segments = mergeElevenLabsWords(sliceField(payload, "words"))
 	}
 
 	var audioSecs *float64
@@ -212,6 +202,68 @@ func splitElevenQueryOptions(opts map[string]any, queryKeys []string) (url.Value
 		}
 	}
 	return query, body
+}
+
+// mergeElevenLabsWords groups consecutive word tokens belonging to the same
+// speaker into phrase-level segments rather than returning one segment per word.
+func mergeElevenLabsWords(words []any) []TranscriptionSegment {
+	var segments []TranscriptionSegment
+	var cur *TranscriptionSegment
+	var buf strings.Builder
+
+	flush := func() {
+		if cur == nil {
+			return
+		}
+		cur.Text = strings.TrimSpace(buf.String())
+		if cur.Text != "" {
+			segments = append(segments, *cur)
+		}
+		cur = nil
+		buf.Reset()
+	}
+
+	for _, wRaw := range words {
+		w, ok := wRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		kind := stringField(w, "type")
+		tok := stringField(w, "text")
+		if kind == "spacing" {
+			if cur != nil && tok != "" {
+				buf.WriteString(tok)
+			}
+			continue
+		}
+		if kind != "word" {
+			continue
+		}
+		speaker := stringField(w, "speaker_id")
+		start := roundSeconds(floatField(w, "start"))
+		end := roundSeconds(floatField(w, "end"))
+
+		if cur != nil && cur.Speaker == speaker {
+			if buf.Len() > 0 && !strings.HasSuffix(buf.String(), " ") {
+				buf.WriteByte(' ')
+			}
+			buf.WriteString(strings.TrimSpace(tok))
+			if end > cur.EndSeconds {
+				cur.EndSeconds = end
+			}
+			continue
+		}
+
+		flush()
+		cur = &TranscriptionSegment{
+			Speaker:      speaker,
+			StartSeconds: start,
+			EndSeconds:   end,
+		}
+		buf.WriteString(strings.TrimSpace(tok))
+	}
+	flush()
+	return segments
 }
 
 func floatField(m map[string]any, key string) float64 {

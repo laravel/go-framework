@@ -103,11 +103,19 @@ package handlers
 
 import (
 	"go.laravel.com/ai"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 )
 
 type SummarizeInput struct {
-	Body string `json:"body" validate:"required"`
+	Body string `json:"body"`
+}
+
+func (f *SummarizeInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Body, rule.Required),
+	)
 }
 
 func Summarize(r *web.Request) *web.Response {
@@ -146,7 +154,7 @@ AI_AUDIO_PROVIDER=openai
 AI_TRANSCRIPTION_PROVIDER=openai
 ```
 
-If `AI_PROVIDER` is unset, Laravel defaults to `anthropic`. Every provider's configuration is also available in Go on `config.AI` inside `config.Config`.
+If `AI_PROVIDER` is unset, Laravel defaults to `anthropic` for text, `openai` for embeddings, audio, and transcriptions, `gemini` for images (`AI_IMAGES_PROVIDER`), and `laravel-cloud` for classification. Every provider's configuration is also available in Go on `config.AI` inside `config.Config`.
 
 <a name="laravel-cloud"></a>
 ### Laravel Cloud
@@ -209,7 +217,7 @@ GEMINI_API_KEY=...
 GEMINI_MODEL=gemini-4-hydrogen
 ```
 
-Optional overrides include `GEMINI_URL` (defaults to `https://generativelanguage.googleapis.com`), `GEMINI_CHEAPEST_MODEL`, `GEMINI_SMARTEST_MODEL`, `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`), `GEMINI_CLASSIFICATION_MODEL` (defaults to `gemini-decision-2`), `GEMINI_IMAGE_MODEL`, `GEMINI_AUDIO_MODEL`, and `GEMINI_TRANSCRIPTION_MODEL`.
+Optional overrides include `GEMINI_URL` (defaults to `https://generativelanguage.googleapis.com`), `GEMINI_CHEAPEST_MODEL`, `GEMINI_SMARTEST_MODEL`, `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`), `GEMINI_EMBEDDING_DIMENSIONS`, `GEMINI_CLASSIFICATION_MODEL` (defaults to `gemini-decision-2`), `GEMINI_IMAGE_MODEL`, `GEMINI_AUDIO_MODEL`, and `GEMINI_TRANSCRIPTION_MODEL`.
 
 <a name="elevenlabs"></a>
 ### ElevenLabs
@@ -427,7 +435,13 @@ Attach images, PDFs, audio clips, or documents to a prompt with `.Attach(...)`. 
 
 ```go
 type ReceiptUpload struct {
-	Receipt *web.Upload `form:"receipt" validate:"required"`
+	Receipt *web.Upload `json:"receipt"`
+}
+
+func (f *ReceiptUpload) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Receipt, rule.Required),
+	)
 }
 
 func AnalyzeReceipt(r *web.Request) *web.Response {
@@ -536,7 +550,13 @@ Call `res.Response()` to turn any `*ai.Response[T]` directly into a JSON `*web.R
 
 ```go
 type AskInput struct {
-	Question string `json:"question" validate:"required"`
+	Question string `json:"question"`
+}
+
+func (f *AskInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Question, rule.Required),
+	)
 }
 
 func Ask(r *web.Request) *web.Response {
@@ -562,11 +582,17 @@ Long answers feel much faster when users see tokens as the model generates them.
 <a name="http-streams"></a>
 ### HTTP streams
 
-Return `stream.Response()` from a handler to stream named Laravel server-sent events (`stream_start`, `text_delta`, `reasoning_delta`, `tool_call`, `tool_progress`, `tool_result`, `tool_approval_request`, `step_finish`, `stream_end`):
+Return `stream.Response()` from a handler to stream named Laravel server-sent events (`stream_start`, `step_start`, `text_start`, `text_delta`, `text_end`, `reasoning_start`, `reasoning_delta`, `reasoning_end`, `tool_input_delta`, `tool_call`, `tool_progress`, `tool_result`, `tool_approval_request`, `citation`, `step_finish`, `stream_end`):
 
 ```go
 type ChatInput struct {
-	Message string `json:"message" validate:"required"`
+	Message string `json:"message"`
+}
+
+func (f *ChatInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Message, rule.Required),
+	)
 }
 
 func Chat(r *web.Request) *web.Response {
@@ -1090,7 +1116,13 @@ For database-backed conversations, start the turn with `.Conversation(...)` or `
 
 ```go
 type StartRefundInput struct {
-	Message string `json:"message" validate:"required"`
+	Message string `json:"message"`
+}
+
+func (f *StartRefundInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Message, rule.Required),
+	)
 }
 
 func StartRefundChat(r *web.Request) *web.Response {
@@ -1110,7 +1142,13 @@ func StartRefundChat(r *web.Request) *web.Response {
 }
 
 type DecideRefundInput struct {
-	Decisions ai.Decisions `json:"decisions" validate:"required"`
+	Decisions ai.Decisions `json:"decisions"`
+}
+
+func (f *DecideRefundInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Decisions, rule.Required),
+	)
 }
 
 func DecideRefund(r *web.Request) *web.Response {
@@ -1262,7 +1300,13 @@ To edit an existing image or guide the style of a new one, attach reference imag
 
 ```go
 type StylePhotoInput struct {
-	Photo *web.Upload `json:"photo" validate:"required"`
+	Photo *web.Upload `json:"photo"`
+}
+
+func (f *StylePhotoInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Photo, rule.Required),
+	)
 }
 
 func StylePhoto(r *web.Request) *web.Response {
@@ -1329,7 +1373,7 @@ custom, err := ai.Image("A minimalist mountain cabin at dusk").
 <a name="storing-images"></a>
 ### Storing images
 
-Every `*ai.ImageResponse` and `ai.GeneratedImage` provides `.Store(ctx, directory, opts...)` and `.StoreAs(ctx, directory, name, opts...)` to write the generated image to your configured [storage disks](filesystem.md). Both methods write to your default disk, or to a named disk when you pass `ai.Disk(name)`:
+Every `*ai.ImageResponse` and `ai.GeneratedImage` provides `.Store(ctx, directory, opts...)` and `.StoreAs(ctx, directory, name, opts...)` to write the generated image to your configured [storage disks](filesystem.md). Both methods write to your default disk, or to a named disk when you pass `ai.Disk(name)`. If `name` omits a file extension, Laravel appends the extension matching the image's MIME type (also available from `.Extension()`):
 
 ```go
 img, err := ai.Image("A vintage travel poster of Lisbon").
@@ -1408,7 +1452,7 @@ OpenAI and ElevenLabs return MP3 audio (`audio/mpeg`) by default. Gemini returns
 <a name="storing-audio"></a>
 ### Storing audio
 
-Store generated audio on your application's [storage disks](filesystem.md) with `.Store(ctx, directory, opts...)` or `.StoreAs(ctx, directory, name, opts...)`. Pass `ai.Disk(...)` to write to a named disk such as `public` or `s3`:
+Store generated audio on your application's [storage disks](filesystem.md) with `.Store(ctx, directory, opts...)` or `.StoreAs(ctx, directory, name, opts...)`. Pass `ai.Disk(...)` to write to a named disk such as `public` or `s3`. If `name` omits a file extension, Laravel appends `.mp3` or `.wav` from the audio's MIME type automatically (or inspect `audio.Extension()`):
 
 ```go
 audio, err := ai.Audio("Thanks for subscribing.").Female().Run(r)
@@ -1435,11 +1479,19 @@ package handlers
 
 import (
 	"go.laravel.com/ai"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 )
 
 type VoiceNoteInput struct {
-	Recording *web.Upload `json:"recording" validate:"required"`
+	Recording *web.Upload `json:"recording"`
+}
+
+func (f *VoiceNoteInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Recording, rule.Required),
+	)
 }
 
 func TranscribeVoiceNote(r *web.Request) *web.Response {
@@ -1500,7 +1552,7 @@ for _, segment := range transcript.Segments {
 }
 ```
 
-Gemini (`gemini-3.5-transcribe`) and ElevenLabs (`scribe_v2`) support speaker diarization on their default models. OpenAI's default `gpt-transcribe` model does not support diarization, so select `gpt-4o-transcribe-diarize` when diarizing with OpenAI:
+Gemini (`gemini-3.5-transcribe`) and ElevenLabs (`scribe_v2`) support speaker diarization on their default models. On OpenAI, calling `.Diarize()` without an explicit `.Model(...)` selects `gpt-4o-transcribe-diarize` automatically because OpenAI's default `gpt-transcribe` model does not support diarization. Speaker identifiers (`segment.Speaker`) reflect each provider's format (such as `"A"`, `"spk:0"`, or `"speaker_0"`):
 
 ```go
 transcript, err := ai.TranscribeUpload(recording).
@@ -1557,7 +1609,7 @@ func StoreDocument(r *web.Request) *web.Response {
 <a name="embedding-multiple-inputs"></a>
 #### Embedding multiple inputs
 
-When you are indexing multiple paragraphs or documents at once, pass strings to `ai.Embeddings`. Laravel sends them together and returns an `*ai.EmbeddingsResponse` whose `Embeddings` slice matches your input order:
+When you are indexing multiple paragraphs or documents at once, pass strings to `ai.Embeddings`. Laravel sends them together and returns an `*ai.EmbeddingsResponse` whose `Embeddings` slice matches your input order (with `CacheHits` reporting how many inputs were served from cache):
 
 ```go
 res, err := ai.Embeddings(
@@ -1708,21 +1760,21 @@ You may store embeddings in a [vector column](schema.md#vector-columns) on Postg
 The column's dimensions must match the vectors your model returns. For example, OpenAI's `text-embedding-3-small` returns 1,536 dimensions by default:
 
 ```go
-// migrations/20260401_create_documents.go
+// database/migrations/20260401_create_documents.go
 package migrations
 
 import (
 	"context"
 
-	"go.laravel.com/db"
+	"go.laravel.com/db/schema"
 )
 
-func Up(ctx context.Context, schema *db.Schema) error {
+func createDocumentsTable(ctx context.Context) error {
 	if err := schema.EnsureVectorExtension(ctx); err != nil {
 		return err
 	}
 
-	return schema.Create(ctx, "documents", func(table *db.Blueprint) {
+	return schema.Create(ctx, "documents", func(table *schema.Blueprint) {
 		table.ID()
 		table.String("title")
 		table.Text("content")
@@ -1732,6 +1784,9 @@ func Up(ctx context.Context, schema *db.Schema) error {
 	})
 }
 ```
+
+> [!NOTE]
+> PostgreSQL `pgvector` HNSW indexes (created by `.Index()`) support at most 2,000 dimensions. Gemini (`gemini-embedding-2`) and Laravel Cloud (`amazon/nova-2-multimodal-embeddings`) default to 3,072 dimensions, and Laravel Cloud accepts `256`, `384`, `1024`, or `3072` dimensions. When indexing with `.Index()` on PostgreSQL, set `LARAVEL_CLOUD_EMBEDDING_DIMENSIONS=1024` (with `table.Vector("embedding", 1024).Index()`) or `GEMINI_EMBEDDING_DIMENSIONS=1536` (with `table.Vector("embedding", 1536).Index()`) so both writes and `ai.SimilarTo` queries use matching dimensions.
 
 Declare the column as `ai.Embedding` (or `db.Vector`) on your struct:
 
@@ -1778,7 +1833,7 @@ If you already hold a vector (`ai.Embedding` or `[]float32`), pass it directly t
 <a name="similarity-search-tool"></a>
 ### Similarity search tool
 
-Because letting an agent search a database table by similarity is a common requirement, Laravel includes a built-in `ai.SimilaritySearch[T]` tool so you do not have to write a custom querying tool yourself. Pass the table name and vector column to `ai.SimilaritySearch[Document]("documents", "embedding")`, and the tool returns matching records to the agent with the vector column stripped from JSON. Use `.Query(...)` to restrict which records the agent may read, such as limiting results to published articles:
+Because letting an agent search a database table by similarity is a common requirement, Laravel includes a built-in `ai.SimilaritySearch[T]` tool (named `"similarity_search"` by default) so you do not have to write a custom querying tool yourself. Pass the table name and vector column to `ai.SimilaritySearch[Document]("documents", "embedding")`, and the tool returns matching records to the agent with the vector column stripped from JSON. Use `.Query(...)` to restrict which records the agent may read, such as limiting results to published articles, and optionally override `.Name(...)`, `.Provider(...)`, `.Model(...)`, or `.Dimensions(...)`:
 
 ```go
 // agents/docs.go
@@ -1922,7 +1977,7 @@ Laravel routes classification calls through `laravel-cloud` (`cloudflare/clef-2`
 <a name="yes-no-decisions"></a>
 ### Yes / no decisions
 
-To ask a yes or no question about text, a file upload, or an attachment, call `ai.Classify` with `.Decide(...)`. Calling `.Run(ctx)` returns `*ai.ClassificationResponse[ai.BooleanAnswer]` whose `Value` gives you `Probability`, `Confidence`, `IsTrue()`, `IsFalse()`, `IsTrueAbove(threshold)`, `IsFalseAbove(threshold)`, and `IsConfident(threshold)`:
+To ask a yes or no question about text, a file upload, or an attachment, call `ai.Classify` with `.Decide(...)`. Calling `.Run(ctx)` returns `*ai.ClassificationResponse[ai.BooleanAnswer]` whose `Result` gives you `Probability`, `Confidence`, `IsTrue()`, `IsFalse()`, `IsTrueAbove(threshold)`, `IsFalseAbove(threshold)`, and `IsConfident(threshold)`:
 
 ```go
 spam, err := ai.Classify(comment.Body).
@@ -1932,7 +1987,7 @@ if err != nil {
 	return web.Fail(err)
 }
 
-if spam.Value.IsTrueAbove(0.85) {
+if spam.Result.IsTrueAbove(0.85) {
 	// Hold the comment for moderation...
 }
 ```
@@ -1951,7 +2006,7 @@ isUrgent, err := ai.Decide(r, "Is this message urgent?", ticket.Body)
 <a name="choosing-an-option"></a>
 ### Choosing an option
 
-To classify input into one of several categories, call `.Choose(...)` on `ai.Classify`. Running it returns `*ai.ClassificationResponse[ai.ChoiceAnswer]` whose `Value` exposes the winning `Choice`, its `Probability`, `Confidence`, `IsConfident(threshold)`, and `ProbabilityOf(key)`:
+To classify input into one of several categories, call `.Choose(...)` on `ai.Classify`. Running it returns `*ai.ClassificationResponse[ai.ChoiceAnswer]` whose `Result` exposes the winning `Choice`, its `Probability`, `Confidence`, `IsConfident(threshold)`, and `ProbabilityOf(key)`:
 
 ```go
 team, err := ai.Classify(ticket.Body).
@@ -1961,9 +2016,9 @@ if err != nil {
 	return web.Fail(err)
 }
 
-// team.Value.Choice                  -> "shipping"
-// team.Value.Probability             -> 0.94
-// prob, ok := team.Value.ProbabilityOf("billing")
+// team.Result.Choice                  -> "shipping"
+// team.Result.Probability             -> 0.94
+// prob, ok := team.Result.ProbabilityOf("billing")
 ```
 
 To classify into a slice of domain structs and receive the winning item back directly, call `ai.ChooseFrom`:
@@ -2002,12 +2057,12 @@ if err != nil {
 	return web.Fail(err)
 }
 
-// clarity.Value.Score        -> 1.24 (probability-weighted position across levels 0..2)
-// clarity.Value.TopLevel()   -> 1, true
-// clarity.Value.TopLabel()   -> "Adequate", true
-// clarity.Value.Normalized() -> 0.62
+// clarity.Result.Score        -> 1.24 (probability-weighted position across levels 0..2)
+// clarity.Result.TopLevel()   -> 1, true
+// clarity.Result.TopLabel()   -> "Adequate", true
+// clarity.Result.Normalized() -> 0.62
 
-if !clarity.Value.MeetsNormalized(0.7) {
+if !clarity.Result.MeetsNormalized(0.7) {
 	// Flag the draft for editing...
 }
 ```
@@ -2076,9 +2131,9 @@ if err != nil {
 	return web.Fail(err)
 }
 
-switch triage.Value.Department.Choice {
+switch triage.Result.Department.Choice {
 case "shipping":
-	if triage.Value.IsUrgent {
+	if triage.Result.IsUrgent {
 		// Page the fulfillment team...
 	}
 case "billing":
@@ -2132,16 +2187,16 @@ direct, err := ai.Classify(ticket.Body).
 
 Laravel dispatches typed [events](events.md) across every AI call so you can log usage, bill customers, or alert on provider failovers without cluttering agent definitions:
 
-- `ai.Prompting`, `ai.Prompted`, and `ai.PromptFailed` fire around each agent or prompt run with agent name, provider, resolved model, total usage, step count, stop reason or error, and duration.
+- `ai.Prompting`, `ai.Prompted`, and `ai.PromptFailed` fire around each agent or prompt run with `Agent`, `Provider`, `Model`, `Usage`, `Steps`, stop reason or `Err`, and `Duration`.
 - `ai.StepStarting` and `ai.StepFinished` fire around every model step.
-- `ai.ToolCalling`, `ai.ToolCalled`, and `ai.ToolFailed` fire around every local tool execution.
+- `ai.ToolCalling`, `ai.ToolCalled`, and `ai.ToolFailed` fire around every local tool execution, carrying `Tool`, `CallID`, and `Duration` (plus `Err` on failure).
 - `ai.ProviderFailed` fires whenever a provider attempt errors, including before failing over to a backup provider.
 - `ai.ApprovalRequested` fires when a turn pauses awaiting human tool approval.
-- `ai.GeneratingImage`, `ai.ImageGenerated`, and `ai.ImageFailed` fire around image generation, carrying provider, model, image count, and `ImageUsage`.
-- `ai.GeneratingAudio`, `ai.AudioGenerated`, and `ai.AudioFailed` fire around audio generation, carrying provider, model, MIME type, byte length, and `Usage`.
-- `ai.GeneratingTranscription`, `ai.TranscriptionGenerated`, and `ai.TranscriptionFailed` fire around transcription, carrying provider, model, segment count, and `TranscriptionUsage`.
-- `ai.GeneratingEmbeddings`, `ai.EmbeddingsGenerated`, and `ai.EmbeddingsFailed` fire around embedding generation, carrying input count, dimensions, `Usage`, cache hits, and cache misses.
-- `ai.Classifying`, `ai.Classified`, and `ai.ClassificationFailed` fire around classification, carrying provider, model, question count, and `Usage`.
+- `ai.GeneratingImage`, `ai.ImageGenerated`, and `ai.ImageFailed` fire around image generation, carrying `Provider`, `Model`, `ImageCount`, and `Usage` (`ImageUsage`).
+- `ai.GeneratingAudio`, `ai.AudioGenerated`, and `ai.AudioFailed` fire around audio generation, carrying `Provider`, `Model`, `MimeType`, `ByteLen`, and `Usage`.
+- `ai.GeneratingTranscription`, `ai.TranscriptionGenerated`, and `ai.TranscriptionFailed` fire around transcription, carrying `Provider`, `Model`, `SegmentCount`, and `Usage` (`TranscriptionUsage`).
+- `ai.GeneratingEmbeddings`, `ai.EmbeddingsGenerated`, and `ai.EmbeddingsFailed` fire around embedding generation, carrying `InputCount`, `Dimensions`, `Usage`, `CacheHits`, and `CacheMisses`.
+- `ai.Classifying`, `ai.Classified`, and `ai.ClassificationFailed` fire around classification, carrying `Provider`, `Model`, `QuestionCount`, and `Usage`.
 
 When OpenTelemetry [tracing](tracing.md) is enabled, Laravel creates `ai.agent.run`, `ai.step`, `ai.tool.execute`, `laravel.ai.image`, `laravel.ai.audio`, `laravel.ai.transcribe`, `ai.embed`, and `laravel.ai.classify` spans tagged with `gen_ai.*` attributes while keeping prompt contents and raw error bodies out of span attributes.
 
@@ -2153,7 +2208,7 @@ Install AI fakes on any `laraveltest.Client` using the `aitest` package to test 
 <a name="testing-agents"></a>
 ### Testing agents
 
-Queue scripted replies with `fake.Respond(...)`, call `fake.PreventStrayPrompts()` so unexpected model requests fail loudly, and assert on what was sent:
+Queue scripted replies with `fake.Respond(...)`, call `fake.PreventStrayPrompts()` so unexpected model requests fail loudly, and assert on what was sent (`AssertPromptedCount` counts individual model steps, so a run that calls a tool once and then answers counts as 2):
 
 ```go
 func TestTicketSummary(t *testing.T) {
@@ -2242,7 +2297,7 @@ func TestPostCoverGeneration(t *testing.T) {
 
 The callback passed to `AssertGenerated` receives an `aitest.RecordedImage`, exposing `Prompt`, `Size`, `Quality`, `Attachments`, `Mask`, `Provider`, and `Model`, along with `Contains(...)`, `IsSquare()`, `IsLandscape()`, and `IsPortrait()`.
 
-When a test needs specific image bytes or wants to reject unexpected calls, queue replies with `.Respond(bytes)`, `.RespondImages(...)`, or `.RespondFunc(...)`, and chain `.PreventStray()`:
+When a test needs specific image bytes or wants to reject any unscripted call (disabling the default 1x1 PNG reply), queue replies with `.Respond(bytes)`, `.RespondImages(...)`, or `.RespondFunc(...)`, and chain `.PreventStray()`:
 
 ```go
 fake := aitest.FakeImages(client).
@@ -2275,7 +2330,7 @@ func TestArticleNarration(t *testing.T) {
 
 The callback passed to `AssertGenerated` receives an `aitest.RecordedAudio`, exposing `Text`, `Voice`, `Instructions`, `Provider`, and `Model`, along with `Contains(...)`, `IsFemale()`, and `IsMale()`.
 
-When a test needs specific audio bytes or wants to reject unexpected calls, queue replies with `.Respond(bytes)`, `.RespondWithMime(bytes, mime)`, or `.RespondFunc(...)`, and chain `.PreventStray()`:
+When a test needs specific audio bytes or wants to reject any unscripted call (disabling the default placeholder reply), queue replies with `.Respond(bytes)`, `.RespondWithMime(bytes, mime)`, or `.RespondFunc(...)`, and chain `.PreventStray()`:
 
 ```go
 fake := aitest.FakeAudio(client).
@@ -2384,7 +2439,7 @@ fake := aitest.FakeClassification(client).RespondFunc(func(req aitest.RecordedCl
 })
 ```
 
-The callback passed to `AssertClassified` receives an `aitest.RecordedClassification`, exposing `Input`, `Questions`, `Provider`, and `Model`, along with `Contains(...)`, `HasQuestion(...)`, and `Question(...)`.
+The callback passed to `AssertClassified` receives an `aitest.RecordedClassification`, exposing `Input`, `Questions` (each an `ai.Question` whose prompt text is on `Instructions`), `Provider`, and `Model`, along with `Contains(...)`, `HasQuestion(...)`, and `Question(...)`. Single-question calls use the keys `"decision"` (`Decide`), `"choice"` (`Choose` and `ChooseFrom`), and `"score"` (`Rate` and `RateScale`).
 
 When a call asks multiple questions (or uses `ai.ClassifyAs[T]`), chain `.Boolean(...)`, `.Choice(...)`, and `.Score(...)` on `aitest.NewClassificationReply()`, and reject unexpected calls with `.PreventStray()`:
 

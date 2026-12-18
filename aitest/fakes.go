@@ -479,11 +479,17 @@ func materializeClassificationReply(questions []ai.Question, val any) (ai.Classi
 		}
 		return out, nil
 	case bool:
+		if len(questions) != 1 || questions[0].Kind != ai.QuestionBoolean {
+			return nil, fmt.Errorf("aitest: bool shorthand requires a single boolean question")
+		}
 		prob := 0.05
 		if v {
 			prob = 0.95
 		}
-		return materializeClassificationReply(questions, prob)
+		ans := ai.NewBooleanAnswer(prob)
+		return ai.ClassificationAnswers{questions[0].Key: {Kind: ai.QuestionBoolean, Boolean: &ans}}, nil
+	case int:
+		return materializeClassificationReply(questions, float64(v))
 	case float64:
 		if len(questions) != 1 {
 			return nil, fmt.Errorf("aitest: shorthand reply requires a single question (got %d)", len(questions))
@@ -494,7 +500,8 @@ func materializeClassificationReply(questions []ai.Question, val any) (ai.Classi
 			ans := ai.NewBooleanAnswer(v)
 			return ai.ClassificationAnswers{q.Key: {Kind: ai.QuestionBoolean, Boolean: &ans}}, nil
 		case ai.QuestionScore:
-			ans := ai.ScoreAnswer{Score: v, Confidence: 0.9, Legend: slices.Clone(q.Levels)}
+			probs := scoreProbabilitiesForValue(v, len(q.Levels))
+			ans := ai.ScoreAnswer{Score: v, Confidence: 0.9, Probabilities: probs, Legend: slices.Clone(q.Levels)}
 			return ai.ClassificationAnswers{q.Key: {Kind: ai.QuestionScore, Score: &ans}}, nil
 		default:
 			return nil, fmt.Errorf("aitest: numeric shorthand does not match %s question %q", q.Kind, q.Key)
@@ -504,6 +511,9 @@ func materializeClassificationReply(questions []ai.Question, val any) (ai.Classi
 			return nil, fmt.Errorf("aitest: string shorthand requires a single choice question")
 		}
 		q := questions[0]
+		if len(q.Options) > 0 && !slices.ContainsFunc(q.Options, func(opt ai.ChoiceOption) bool { return opt.Key == v }) {
+			return nil, fmt.Errorf("aitest: classification reply %q is not a valid option for question %q", v, q.Key)
+		}
 		ans := ai.ChoiceAnswer{
 			Choice:        v,
 			Probability:   0.95,
@@ -514,6 +524,33 @@ func materializeClassificationReply(questions []ai.Question, val any) (ai.Classi
 	default:
 		return nil, fmt.Errorf("aitest: unsupported classification fake reply type %T", val)
 	}
+}
+
+func scoreProbabilitiesForValue(score float64, levelCount int) []float64 {
+	if levelCount <= 0 {
+		return nil
+	}
+	idx := int(math.Round(score))
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= levelCount {
+		idx = levelCount - 1
+	}
+	probs := make([]float64, levelCount)
+	if levelCount == 1 {
+		probs[0] = 1.0
+		return probs
+	}
+	rest := 0.1 / float64(levelCount-1)
+	for i := range probs {
+		if i == idx {
+			probs[i] = 0.9
+		} else {
+			probs[i] = rest
+		}
+	}
+	return probs
 }
 
 func defaultClassificationAnswers(questions []ai.Question) ai.ClassificationAnswers {

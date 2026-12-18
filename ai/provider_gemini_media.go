@@ -17,7 +17,7 @@ func (p *geminiProvider) DefaultEmbeddingModel() string {
 	return "gemini-embedding-2"
 }
 
-func (p *geminiProvider) DefaultEmbeddingDimensions() int { return 0 }
+func (p *geminiProvider) DefaultEmbeddingDimensions() int { return p.cfg.EmbeddingDimensions }
 func (p *geminiProvider) MaxEmbeddingBatchSize() int      { return 100 }
 
 func (p *geminiProvider) DefaultClassificationModel() string {

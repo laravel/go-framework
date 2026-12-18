@@ -139,6 +139,9 @@ type AIGemini struct {
 	// EmbeddingModel is the default embedding model, read from
 	// GEMINI_EMBEDDING_MODEL. Defaults to "gemini-embedding-2".
 	EmbeddingModel string
+	// EmbeddingDimensions optionally sets default embedding dimensions, read
+	// from GEMINI_EMBEDDING_DIMENSIONS.
+	EmbeddingDimensions int
 	// ClassificationModel is the default classification model, read from
 	// GEMINI_CLASSIFICATION_MODEL. Defaults to "gemini-decision-2".
 	ClassificationModel string
@@ -311,6 +314,7 @@ func aiFromEnv(env *Env) AI {
 			CheapestModel:       env.String("GEMINI_CHEAPEST_MODEL", "gemini-3.5-flash-lite"),
 			SmartestModel:       env.String("GEMINI_SMARTEST_MODEL", "gemini-4-carbon"),
 			EmbeddingModel:      env.String("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2"),
+			EmbeddingDimensions: env.Int("GEMINI_EMBEDDING_DIMENSIONS", 0),
 			ClassificationModel: env.String("GEMINI_CLASSIFICATION_MODEL", "gemini-decision-2"),
 			ImageModel:          env.String("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3"),
 			AudioModel:          env.String("GEMINI_AUDIO_MODEL", "gemini-3.8-flash-lite-tts"),

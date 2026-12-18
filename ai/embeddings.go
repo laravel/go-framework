@@ -727,9 +727,12 @@ func (p *PendingEmbeddings) Run(ctx context.Context) (*EmbeddingsResponse, error
 // Stream yields each completed [EmbeddingBatch] as soon as its chunk finishes.
 // When [PendingEmbeddings.Concurrency] is greater than 1, batches may arrive
 // out of order; use [EmbeddingBatch.Offset] to map vectors back to input items.
+// Stream honors embedding caching and dispatches [GeneratingEmbeddings],
+// [EmbeddingsGenerated], and [EmbeddingsFailed] events just like [Run].
 func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch, error] {
 	return func(yield func(EmbeddingBatch, error) bool) {
 		reg := From(ctx)
+		cfg := reg.Config()
 		prov, headers, err := reg.resolveEmbeddingProvider(p.opts.provider)
 		if err != nil {
 			yield(EmbeddingBatch{}, err)
@@ -758,8 +761,85 @@ func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch
 		}
 		maps.Copy(mergedHeaders, p.opts.headers)
 
+		started := time.Now()
+		ctx, span := startSpan(ctx, "ai.embed",
+			attribute.String("gen_ai.system", prov.Name()),
+			attribute.String("gen_ai.request.model", model),
+			attribute.Int("gen_ai.embeddings.dimension.count", dimensions),
+		)
+		dispatchEvent(ctx, GeneratingEmbeddings{
+			Provider:   prov.Name(),
+			Model:      model,
+			InputCount: len(inputs),
+			Dimensions: dimensions,
+		})
+
+		useCache := cfg.EmbeddingsCache
+		if p.opts.cacheOverride != nil {
+			useCache = *p.opts.cacheOverride
+		}
+		cacheTTL := p.opts.cacheTTL
+		if cacheTTL <= 0 {
+			cacheTTL = cfg.EmbeddingsCacheTTL
+			if cacheTTL <= 0 {
+				cacheTTL = 30 * 24 * time.Hour
+			}
+		}
+		cacheStoreName := p.opts.cacheStore
+		if cacheStoreName == "" {
+			cacheStoreName = cfg.EmbeddingsCacheStore
+		}
+
+		var activeCache *cache.Cache
+		if useCache {
+			if fake := reg.EmbeddingFakeHook(); fake != nil && fake.Cache() != nil {
+				activeCache = fake.Cache()
+			} else if cacheStoreName != "" {
+				activeCache = cache.Use(cacheStoreName).Resolve(ctx)
+			} else {
+				activeCache = cache.From(ctx)
+			}
+		}
+
 		chunkSize := effectiveEmbeddingBatchSize(p.opts.batchSize, prov.MaxEmbeddingBatchSize())
 		chunks := splitEmbeddingChunks(inputs, chunkSize)
+
+		// Preload cache hits.
+		individualCache := activeCache != nil && (cfg.EmbeddingsCacheIndividually || len(inputs) == 1)
+		inputKeys := make([]string, len(inputs))
+		cachedVecs := make([]Embedding, len(inputs))
+		cachedMask := make([]bool, len(inputs))
+		totalCacheHits := 0
+		batchCached := false
+
+		if activeCache != nil {
+			if individualCache {
+				for i, in := range inputs {
+					inputKeys[i] = embeddingCacheKey(prov.Name(), model, dimensions, p.opts.purpose, provOpts, in)
+				}
+				uniqueKeys := dedupStrings(inputKeys)
+				if found, cerr := cacheManyEmbeddings(ctx, activeCache, uniqueKeys); cerr == nil {
+					for i, k := range inputKeys {
+						if vec, ok := found[k]; ok {
+							cachedVecs[i] = vec
+							cachedMask[i] = true
+							totalCacheHits++
+						}
+					}
+				}
+			} else {
+				batchKey := embeddingBatchCacheKey(prov.Name(), model, dimensions, p.opts.purpose, provOpts, inputs)
+				if vecs, ok, cerr := cache.Get[[]Embedding](ctx, batchKey); cerr == nil && ok && len(vecs) == len(inputs) {
+					copy(cachedVecs, vecs)
+					for i := range cachedMask {
+						cachedMask[i] = true
+					}
+					totalCacheHits = len(inputs)
+					batchCached = true
+				}
+			}
+		}
+		totalCacheMisses := len(inputs) - totalCacheHits
 
 		type batchResult struct {
 			batch EmbeddingBatch
@@ -777,28 +857,96 @@ func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch
 			wg.Add(1)
 			go func(chunk embeddingChunk) {
 				defer wg.Done()
+
+				chunkVecs := make([]Embedding, len(chunk.inputs))
+				var missRel []int
+				for i := range chunk.inputs {
+					globalIdx := chunk.offset + i
+					if cachedMask[globalIdx] {
+						chunkVecs[i] = slices.Clone(cachedVecs[globalIdx])
+					} else {
+						missRel = append(missRel, i)
+					}
+				}
+
+				if len(missRel) == 0 {
+					select {
+					case resultsCh <- batchResult{batch: EmbeddingBatch{
+						Offset:     chunk.offset,
+						Embeddings: chunkVecs,
+						Provider:   prov.Name(),
+						Model:      model,
+					}}:
+					case <-runCtx.Done():
+					}
+					return
+				}
+
 				select {
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
 				case <-runCtx.Done():
 					return
 				}
-				resp, err := invokeEmbeddingProvider(runCtx, reg, prov, EmbeddingRequest{
+
+				// Deduplicate misses within this chunk when enabled.
+				var uniqueMissInputs []EmbeddingInput
+				var uniqueGroups [][]int
+				if p.opts.deduplicate {
+					indexByKey := map[string]int{}
+					for _, rel := range missRel {
+						globalIdx := chunk.offset + rel
+						k := inputKeys[globalIdx]
+						if k == "" {
+							k = embeddingCacheKey(prov.Name(), model, dimensions, p.opts.purpose, provOpts, chunk.inputs[rel])
+						}
+						if uIdx, ok := indexByKey[k]; ok {
+							uniqueGroups[uIdx] = append(uniqueGroups[uIdx], rel)
+						} else {
+							indexByKey[k] = len(uniqueMissInputs)
+							uniqueMissInputs = append(uniqueMissInputs, chunk.inputs[rel])
+							uniqueGroups = append(uniqueGroups, []int{rel})
+						}
+					}
+				} else {
+					uniqueMissInputs = make([]EmbeddingInput, len(missRel))
+					uniqueGroups = make([][]int, len(missRel))
+					for i, rel := range missRel {
+						uniqueMissInputs[i] = chunk.inputs[rel]
+						uniqueGroups[i] = []int{rel}
+					}
+				}
+
+				resp, callErr := invokeEmbeddingProvider(runCtx, reg, prov, EmbeddingRequest{
 					Model:           model,
-					Inputs:          chunk.inputs,
+					Inputs:          uniqueMissInputs,
 					Dimensions:      dimensions,
 					Purpose:         p.opts.purpose,
 					ProviderOptions: provOpts,
 					Headers:         mergedHeaders,
 					Timeout:         p.opts.timeout,
 				})
-				if err != nil {
+				if callErr != nil {
 					select {
-					case resultsCh <- batchResult{err: err}:
+					case resultsCh <- batchResult{err: callErr}:
 					case <-runCtx.Done():
 					}
 					return
 				}
+
+				toCache := map[string]any{}
+				for uIdx, vec := range resp.Embeddings {
+					for _, rel := range uniqueGroups[uIdx] {
+						chunkVecs[rel] = slices.Clone(vec)
+						if individualCache {
+							toCache[inputKeys[chunk.offset+rel]] = vec
+						}
+					}
+				}
+				if individualCache && len(toCache) > 0 {
+					_ = activeCache.PutMany(runCtx, toCache, cacheTTL)
+				}
+
 				m := resp.Model
 				if m == "" {
 					m = model
@@ -806,7 +954,7 @@ func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch
 				select {
 				case resultsCh <- batchResult{batch: EmbeddingBatch{
 					Offset:     chunk.offset,
-					Embeddings: resp.Embeddings,
+					Embeddings: chunkVecs,
 					Usage:      resp.Usage,
 					Provider:   prov.Name(),
 					Model:      m,
@@ -821,17 +969,66 @@ func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch
 			close(resultsCh)
 		}()
 
+		var totalUsage Usage
+		resolvedModel := model
+		outDims := dimensions
+		var fullResults []Embedding
+		if activeCache != nil && !individualCache && !batchCached {
+			fullResults = make([]Embedding, len(inputs))
+		}
+
 		for item := range resultsCh {
 			if item.err != nil {
 				cancel()
+				endSpan(span, item.err)
+				dispatchEvent(ctx, EmbeddingsFailed{
+					Provider:   prov.Name(),
+					Model:      model,
+					InputCount: len(inputs),
+					Err:        item.err,
+					Duration:   time.Since(started),
+				})
 				yield(EmbeddingBatch{}, item.err)
 				return
 			}
+			totalUsage = totalUsage.Add(item.batch.Usage)
+			if item.batch.Model != "" {
+				resolvedModel = item.batch.Model
+			}
+			if outDims <= 0 && len(item.batch.Embeddings) > 0 {
+				outDims = len(item.batch.Embeddings[0])
+			}
+			if fullResults != nil {
+				for i, vec := range item.batch.Embeddings {
+					fullResults[item.batch.Offset+i] = vec
+				}
+			}
 			if !yield(item.batch, nil) {
 				cancel()
+				endSpan(span, nil)
 				return
 			}
 		}
+
+		if fullResults != nil {
+			batchKey := embeddingBatchCacheKey(prov.Name(), model, dimensions, p.opts.purpose, provOpts, inputs)
+			_ = activeCache.Put(ctx, batchKey, fullResults, cacheTTL)
+		}
+
+		endSpan(span, nil,
+			attribute.Int64("gen_ai.usage.input_tokens", int64(totalUsage.InputTokens)),
+			attribute.Int("gen_ai.embeddings.dimension.count", outDims),
+		)
+		dispatchEvent(ctx, EmbeddingsGenerated{
+			Provider:    prov.Name(),
+			Model:       resolvedModel,
+			InputCount:  len(inputs),
+			Dimensions:  outDims,
+			Usage:       totalUsage,
+			CacheHits:   totalCacheHits,
+			CacheMisses: totalCacheMisses,
+			Duration:    time.Since(started),
+		})
 	}
 }
 

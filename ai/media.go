@@ -43,6 +43,8 @@ func storeMedia(ctx context.Context, data []byte, mimeType, directory, name stri
 	}
 	if name == "" {
 		name = str.Random(40) + "." + extensionForMime(mimeType)
+	} else if path.Ext(name) == "" {
+		name = name + "." + extensionForMime(mimeType)
 	}
 	directory = strings.Trim(directory, "/")
 	target := strings.TrimLeft(name, "/")

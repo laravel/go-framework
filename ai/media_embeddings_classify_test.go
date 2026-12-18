@@ -434,10 +434,171 @@ func TestImagesAudioTranscriptionsFakesStorageAndWireAdapters(t *testing.T) {
 		t.Fatalf("expected xAI mask rejection, got %v", err)
 	}
 
-	// OpenAI gpt-transcribe diarization guard.
-	_, err = ai.Transcribe(ai.FromBytes(elAud.Bytes, "audio/mpeg")).Diarize().Provider(ai.OpenAI("k").BaseURL(srv.URL)).Run(client2.Context())
+	// OpenAI explicit gpt-transcribe diarization guard.
+	_, err = ai.Transcribe(ai.FromBytes(elAud.Bytes, "audio/mpeg")).Model("gpt-transcribe").Diarize().Provider(ai.OpenAI("k").BaseURL(srv.URL)).Run(client2.Context())
 	if err == nil || !strings.Contains(err.Error(), "diarization") {
 		t.Fatalf("expected OpenAI gpt-transcribe diarization error, got %v", err)
+	}
+}
+
+func TestDogfoodRegressions(t *testing.T) {
+	// 1. Stream honors .Cache() and dispatches GeneratingEmbeddings + EmbeddingsGenerated events.
+	var genEvents atomic.Int32
+	var lastHits, lastMisses atomic.Int32
+	var lastTokens atomic.Uint64
+	client := laraveltest.New(t, laravel.Options{
+		Listeners: []laravel.Listener{
+			laravel.Listen(func(_ context.Context, e ai.EmbeddingsGenerated) error {
+				genEvents.Add(1)
+				lastHits.Store(int32(e.CacheHits))
+				lastMisses.Store(int32(e.CacheMisses))
+				lastTokens.Store(e.Usage.TotalTokens())
+				return nil
+			}),
+		},
+	}, laraveltest.FakeDisk())
+	ctx := client.Context()
+
+	embFake := aitest.FakeEmbeddings(client)
+	// First Stream populates cache and fires EmbeddingsGenerated.
+	var streamed int
+	for batch, err := range ai.Embeddings("alpha", "beta", "gamma").Batch(2).Cache().Stream(ctx) {
+		if err != nil {
+			t.Fatalf("Stream first pass: %v", err)
+		}
+		streamed += len(batch.Embeddings)
+	}
+	if streamed != 3 || genEvents.Load() != 1 || lastHits.Load() != 0 || lastMisses.Load() != 3 || lastTokens.Load() == 0 {
+		t.Fatalf("first Stream: count=%d events=%d hits=%d misses=%d tokens=%d",
+			streamed, genEvents.Load(), lastHits.Load(), lastMisses.Load(), lastTokens.Load())
+	}
+	callsAfterFirst := len(embFake.Recorded())
+
+	// Second Stream of the same inputs hits cache (0 provider calls, 0 tokens, 3 hits).
+	var billedTokens uint64
+	for batch, err := range ai.Embeddings("alpha", "beta", "gamma").Batch(2).Cache().Stream(ctx) {
+		if err != nil {
+			t.Fatalf("Stream second pass: %v", err)
+		}
+		billedTokens += batch.Usage.TotalTokens()
+	}
+	if billedTokens != 0 || len(embFake.Recorded()) != callsAfterFirst || genEvents.Load() != 2 || lastHits.Load() != 3 || lastMisses.Load() != 0 {
+		t.Fatalf("second Stream should hit cache: tokens=%d calls=%d->%d events=%d hits=%d",
+			billedTokens, callsAfterFirst, len(embFake.Recorded()), genEvents.Load(), lastHits.Load())
+	}
+
+	// Run after Stream also sees the cache hits written by Stream.
+	runRes, err := ai.Embeddings("alpha", "beta").Cache().Run(ctx)
+	if err != nil || runRes.CacheHits != 2 {
+		t.Fatalf("Run after Stream: hits=%d err=%v", runRes.CacheHits, err)
+	}
+
+	// 2. ai.Image(...).Upload(nil) fails like FromUpload(nil) instead of generating a fresh image.
+	aitest.FakeImages(client)
+	if _, err := ai.Image("paint it").Upload(nil).Run(ctx); err == nil || !strings.Contains(err.Error(), "upload attachment is nil") {
+		t.Fatalf("expected nil upload error, got %v", err)
+	}
+
+	// 3. StoreAs auto-appends MIME extension when omitted & Extension() reports it.
+	audFake := aitest.FakeAudio(client)
+	audFake.RespondWithMime([]byte("RIFF....WAVE"), "audio/wav")
+	aud, err := ai.Audio("hello").Provider(ai.Provider("")).Run(ctx)
+	if err != nil || aud.Extension() != "wav" {
+		t.Fatalf("Audio with empty provider / Extension(): ext=%q err=%v", aud.Extension(), err)
+	}
+	stored, err := aud.StoreAs(ctx, "narrations", "doc-1")
+	if err != nil || stored != "narrations/doc-1.wav" {
+		t.Fatalf("StoreAs auto extension: path=%q err=%v", stored, err)
+	}
+
+	// 4. Classification fake rejects invalid choice keys, rejects bool for Rate, and populates TopLabel for Rate.
+	clsFake := aitest.FakeClassification(client)
+	clsFake.Respond("bogus")
+	if _, err := ai.Classify("hi").Choose("Pick", "billing", "shipping").Run(ctx); err == nil {
+		t.Fatal("expected unknown choice key error")
+	}
+	clsFake.Respond(true)
+	if _, err := ai.Classify("hi").Rate("Clarity?", "Unclear", "Adequate", "Clear").Run(ctx); err == nil {
+		t.Fatal("expected bool shorthand rejection for Rate")
+	}
+	clsFake.Respond(2.0)
+	rateRes, err := ai.Classify("hi").Rate("Clarity?", "Unclear", "Adequate", "Clear").Run(ctx)
+	if err != nil {
+		t.Fatalf("Rate numeric shorthand: %v", err)
+	}
+	if label, ok := rateRes.Result.TopLabel(); !ok || label != "Clear" {
+		t.Fatalf("Rate TopLabel = (%q, %v), want (Clear, true)", label, ok)
+	}
+
+	// 5. Wire regressions: ElevenLabs merges same-speaker words, OpenAI auto-selects diarize model + trims text,
+	// and Laravel Cloud preserves the anthropic/ prefix on res.Model.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/speech-to-text"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"text":"Hello world. Hi there.",
+				"audio_duration_secs":3.5,
+				"words":[
+					{"type":"word","text":"Hello","speaker_id":"speaker_0","start":0.0,"end":0.4},
+					{"type":"spacing","text":" "},
+					{"type":"word","text":"world.","speaker_id":"speaker_0","start":0.4,"end":0.9},
+					{"type":"spacing","text":" "},
+					{"type":"word","text":"Hi","speaker_id":"speaker_1","start":1.2,"end":1.5},
+					{"type":"spacing","text":" "},
+					{"type":"word","text":"there.","speaker_id":"speaker_1","start":1.5,"end":2.0}
+				]
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/audio/transcriptions"):
+			raw, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(raw), "gpt-4o-transcribe-diarize") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"expected auto-selected diarize model"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"text":"Hello there.",
+				"segments":[{"speaker":"A","text":" Hello there. ","start":0.0,"end":3.8500000000000005}]
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/v1/anthropic/v1/messages"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"msg_1",
+				"model":"claude-haiku-5-5",
+				"stop_reason":"end_turn",
+				"content":[{"type":"text","text":"pong"}],
+				"usage":{"input_tokens":5,"output_tokens":1}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client2 := newTestClient(t)
+	elTr, err := ai.Transcribe(ai.FromBytes([]byte("mp3"), "audio/mpeg")).
+		Diarize().
+		Provider(ai.ElevenLabs("k").BaseURL(srv.URL)).
+		Run(client2.Context())
+	if err != nil || len(elTr.Segments) != 2 || elTr.Segments[0].Text != "Hello world." || elTr.Segments[1].Text != "Hi there." {
+		t.Fatalf("ElevenLabs merged segments: %+v err=%v", elTr, err)
+	}
+
+	oaTr, err := ai.Transcribe(ai.FromBytes([]byte("mp3"), "audio/mpeg")).
+		Diarize().
+		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
+		Run(client2.Context())
+	if err != nil || len(oaTr.Segments) != 1 || oaTr.Segments[0].Text != "Hello there." || oaTr.Segments[0].EndSeconds != 3.85 {
+		t.Fatalf("OpenAI auto-diarize & trim/round: %+v err=%v", oaTr, err)
+	}
+
+	cloudRes, err := ai.Prompt("ping").
+		Provider(ai.LaravelCloud("k").BaseURL(srv.URL)).
+		Model(ai.Cheapest).
+		Run(client2.Context())
+	if err != nil || cloudRes.Model != "anthropic/claude-haiku-5-5" {
+		t.Fatalf("Laravel Cloud model prefix preserved: got %q err=%v", cloudRes.Model, err)
 	}
 }
 

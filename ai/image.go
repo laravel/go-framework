@@ -64,6 +64,12 @@ func (g GeneratedImage) DataURL() string {
 	return mediaDataURL(g.Bytes, g.MimeType)
 }
 
+// Extension returns the file extension (without a leading dot, such as "png" or
+// "jpg") for the image's MIME type.
+func (g GeneratedImage) Extension() string {
+	return extensionForMime(g.MimeType)
+}
+
 // Store writes the image to directory on the default (or [Disk]-selected)
 // storage disk with a generated filename.
 func (g GeneratedImage) Store(ctx context.Context, directory string, opts ...StoreOption) (string, error) {
@@ -134,6 +140,15 @@ func (r *ImageResponse) DataURL() string {
 		return ""
 	}
 	return r.Images[0].DataURL()
+}
+
+// Extension returns the file extension (without a leading dot, such as "png" or
+// "jpg") for the first generated image's MIME type.
+func (r *ImageResponse) Extension() string {
+	if len(r.Images) == 0 {
+		return "png"
+	}
+	return r.Images[0].Extension()
 }
 
 // Store saves the first generated image to directory on the default (or
@@ -268,10 +283,9 @@ func (p *PendingImage) Attach(attachments ...Attachment) *PendingImage {
 }
 
 // Upload appends an uploaded image from an HTTP request for editing.
+// Passing a nil upload records an invalid attachment so Run returns an error
+// instead of silently falling back to an unattached image generation.
 func (p *PendingImage) Upload(u *web.Upload) *PendingImage {
-	if u == nil {
-		return p
-	}
 	return p.Attach(FromUpload(u))
 }
 
