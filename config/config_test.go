@@ -102,11 +102,55 @@ func TestDefault(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{Region: "gcp-us-central1"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		AI:      defaultAIConfig(),
 		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
 
 	if diff := cmp.Diff(want, config.Default(), cmp.AllowUnexported(lottery.Lottery{})); diff != "" {
 		t.Errorf("Default() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func defaultAIConfig() config.AI {
+	return config.AI{
+		Default: "anthropic",
+		Anthropic: config.AIAnthropic{
+			BaseURL:       "https://api.anthropic.com",
+			Version:       "2023-06-01",
+			DefaultModel:  "claude-sonnet-5-5",
+			CheapestModel: "claude-haiku-5-5",
+			SmartestModel: "claude-fable-5-2",
+		},
+		OpenAI: config.AIOpenAI{
+			BaseURL:       "https://api.openai.com/v1",
+			DefaultModel:  "gpt-6.2-sol",
+			CheapestModel: "gpt-6-luna",
+			SmartestModel: "gpt-6.3-astra",
+		},
+		Gemini: config.AIGemini{
+			BaseURL:       "https://generativelanguage.googleapis.com",
+			DefaultModel:  "gemini-4-neon",
+			CheapestModel: "gemini-4-hydrogen",
+			SmartestModel: "gemini-4-neon",
+		},
+		LaravelCloud: config.AILaravelCloud{
+			BaseURL:       "https://gateway.laravel.cloud",
+			DefaultModel:  "anthropic/claude-sonnet-5-5",
+			CheapestModel: "anthropic/claude-haiku-5-5",
+			SmartestModel: "anthropic/claude-fable-5-2",
+		},
+		XAI: config.AIXAI{
+			BaseURL:       "https://api.x.ai/v1",
+			DefaultModel:  "grok-4.7",
+			CheapestModel: "grok-4.20-non-reasoning",
+			SmartestModel: "grok-4.7",
+		},
+		Ollama: config.AIOpenAICompatible{
+			BaseURL:       "http://localhost:11434/v1",
+			DefaultModel:  "llama3.2",
+			CheapestModel: "llama3.2",
+			SmartestModel: "llama3.2",
+		},
 	}
 }
 
@@ -394,6 +438,7 @@ func TestFromEnv(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1", EmbeddingModel: "nvidia/nemotron-3-embed-8b"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		AI:      defaultAIConfig(),
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
 		},

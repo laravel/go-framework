@@ -57,6 +57,7 @@ type Config struct {
 	Search      Search
 	Tracing     Tracing
 	Workflow    Workflow
+	AI          AI
 
 	// Cloud holds the endpoints and reporting settings that Laravel Cloud uses
 	// for log lines and errors.
@@ -359,6 +360,7 @@ func FromEnv(env *Env) *Config {
 		Search:      searchFromEnv(env),
 		Tracing:     tracingFromEnv(env),
 		Workflow:    workflowFromEnv(env),
+		AI:          aiFromEnv(env),
 
 		Cloud: cloudFromEnv(env),
 	}

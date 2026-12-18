@@ -36,6 +36,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/ai"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
@@ -257,6 +258,13 @@ type Options struct {
 	// them, and a mailer using a built-in name such as ses replaces the
 	// built-in mailer.
 	Mailers map[string]mail.Transport
+	// AIProviders registers custom [ai.TextProvider] implementations by name.
+	// AI_PROVIDER or ai.Provider(name) can select them, and a built-in name
+	// replaces the built-in provider.
+	AIProviders map[string]ai.TextProvider
+	// AIDrivers registers custom [ai.DriverFactory] constructors by name for
+	// runtime ai.Driver(name, cfg) provider targets.
+	AIDrivers map[string]ai.DriverFactory
 	// SlackActions registers a zero value of each [slack.Action] type handled
 	// by your Slack buttons and menus, such as actions.Refund{}, so
 	// [slack.Interactions] and queue workers can resolve an action by name.
@@ -413,6 +421,7 @@ type App struct {
 	users        map[reflect.Type]any
 	services     []any
 	searcher     *search.Searcher
+	ai           *ai.Registry
 
 	cipher    *crypt.Encrypter
 	cipherErr error
@@ -544,6 +553,20 @@ func New(options Options) (*App, error) {
 		Channels: slices.Concat([]notification.Channel{sms.Channel.OnConnection(cfg.SMS.QueueConnection).OnQueue(cfg.SMS.Queue), slack.Channel}, packages.notificationChannels, options.NotificationChannels),
 		Queue:    app.queueNotification,
 	})
+	aiRegistry := ai.NewRegistry(cfg.AI, cfg.App.BasePath)
+	for name, provider := range packages.aiProviders {
+		aiRegistry.RegisterProvider(name, provider)
+	}
+	for name, provider := range options.AIProviders {
+		aiRegistry.RegisterProvider(name, provider)
+	}
+	for name, driver := range packages.aiDrivers {
+		aiRegistry.RegisterDriver(name, driver)
+	}
+	for name, driver := range options.AIDrivers {
+		aiRegistry.RegisterDriver(name, driver)
+	}
+
 	httpClient := httpclient.New(httpclient.Options{BasePath: cfg.App.BasePath, Logger: logger, UserAgent: "Laravel-Go/" + Version})
 	if options.HTTP != nil {
 		httpClient = options.HTTP(httpClient)
@@ -647,6 +670,7 @@ func New(options Options) (*App, error) {
 		users:        users,
 		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
 		searcher:     searcher,
+		ai:           aiRegistry,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,
