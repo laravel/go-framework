@@ -66,7 +66,8 @@ func Run(options Options) {
 
 // Run parses [os.Args] and executes the requested command. When no command is
 // given, it runs serve until ctx is canceled or the process receives SIGINT or
-// SIGTERM.
+// SIGTERM. An application without serve, as [Options.WithoutCommands] can
+// leave it out, runs list instead.
 //
 // On SIGINT or SIGTERM, Run cancels the command's context so the command can
 // finish in-flight work and return cleanly. A second signal terminates the
@@ -88,8 +89,9 @@ func (a *App) Run(ctx context.Context) error {
 
 // Call runs a command with explicit arguments (such as "migrate", "--force")
 // using c for console I/O and returns the command's error. When args is empty,
-// Call runs serve just as [App.Run] does. Unlike [App.Run], Call does not
-// install signal handlers, so the command stops only when ctx is canceled.
+// Call runs serve, or list without serve, just as [App.Run] does. Unlike
+// [App.Run], Call does not install signal handlers, so the command stops only
+// when ctx is canceled.
 func (a *App) Call(ctx context.Context, c *console.Console, args ...string) error {
 	return a.call(ctx, filepath.Base(os.Args[0]), args, c, false)
 }
@@ -143,8 +145,13 @@ var errInterrupted = console.Exit(130)
 // the signals it traps reach c.Signals.
 func (a *App) call(ctx context.Context, program string, args []string, c *console.Console, listen bool) (err error) {
 	ctx = a.Context(ctx)
-	name, args := commandName(args)
-	command := find(a.commands(program), name)
+	commands := a.commands(program)
+	fallback := "serve"
+	if find(commands, fallback) == nil {
+		fallback = "list"
+	}
+	name, args := commandName(args, fallback)
+	command := find(commands, name)
 	if command == nil {
 		return unknownCommand(program, name)
 	}
@@ -269,8 +276,9 @@ func (a *App) runCommand(ctx context.Context, command Command, c *console.Consol
 // name. The name is the first argument that isn't an option, or help when
 // -h comes first. Before it, only the options every command accepts may
 // come, so args that name no command, or give the command's own option or
-// -- first, run serve.
-func commandName(args []string) (name string, rest []string) {
+// -- first, run fallback, which is serve unless the application leaves it
+// out.
+func commandName(args []string, fallback string) (name string, rest []string) {
 	for i, arg := range args {
 		if isHelp(arg) || !strings.HasPrefix(arg, "-") {
 			if isHelp(arg) {
@@ -284,7 +292,7 @@ func commandName(args []string) (name string, rest []string) {
 		}
 	}
 
-	return "serve", args
+	return fallback, args
 }
 
 // printedKey marks the context of a command's failure report, whose error

@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.4.0...0.x)
 
+### Leaving out Laravel's commands
+
+Console tools and other applications that don't need all of Laravel's commands can [leave them out](docs/console.md#leaving-out-laravels-commands) with `Options.WithoutCommands`. Name a command, such as `serve`, a namespace, such as `queue:*`, or `*` for all of them. `help` and `list` always stay, and without `serve`, running the application with no command runs `list`. Applications that don't set the option keep every command.
+
 ### IPv6 rate limits
 
 Laravel now [limits guest requests](docs/rate-limiting.md) by IPv6 `/64` network and login attempts by login and network. IPv4 limits still apply per address. Use `r.IPNetwork()` for the same behavior in custom limits.

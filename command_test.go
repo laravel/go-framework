@@ -26,6 +26,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/routing"
+	"go.laravel.com/schedule"
 	"go.laravel.com/web"
 )
 
@@ -1614,6 +1615,160 @@ func TestACommandRunsByItsAliases(t *testing.T) {
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
+	}
+}
+
+// greeting returns a command that prints a greeting, as a console tool's
+// only command might.
+func greeting(name string) Command {
+	return &testCommand{name: name, description: "Greet the user", run: func(_ context.Context, c *console.Console) error {
+		c.Line("hello")
+
+		return nil
+	}}
+}
+
+// consoleApp returns an application with options, as a console tool that
+// configures nothing else would build it.
+func consoleApp(t *testing.T, options Options) (*App, error) {
+	t.Helper()
+
+	t.Chdir(t.TempDir())
+	options.Config = config.Default()
+	options.Config.App.Env = config.Testing
+	options.Config.App.BasePath = t.TempDir()
+	options.Env = config.NewEnv(nil)
+	app, err := New(options)
+	if err == nil {
+		t.Cleanup(func() { _ = app.Close() })
+	}
+
+	return app, err
+}
+
+func TestWithoutCommandsLeavesOutEveryOneOfLaravelsCommands(t *testing.T) {
+	app, err := consoleApp(t, Options{Commands: []Command{greeting("greet")}, WithoutCommands: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "\n\nCommands:\n  greet                 Greet the user\n  help                  Display help for a command\n  list                  List the available commands"
+	for _, args := range [][]string{{}, {"list"}, {"help"}, {"--help"}} {
+		if stdout, _, err := runCommand(t, app, args...); err != nil || !strings.HasSuffix(stdout, want+"\n") {
+			t.Errorf("%v printed %q with error %v, want the listing to end with %q", args, stdout, err, want)
+		}
+	}
+
+	if printed, _, err := runCommand(t, app, "greet"); err != nil || printed != "hello\n" {
+		t.Errorf("greet printed %q with error %v", printed, err)
+	}
+	for _, args := range [][]string{{"serve"}, {"migrate"}, {"key:generate"}, {"queue:work"}, {"help", "serve"}} {
+		want := fmt.Sprintf("unknown command `%s`", args[len(args)-1])
+		if _, _, err := runCommand(t, app, args...); !errors.As(err, new(usageError)) || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%v returned %v, want the usage error %q", args, err, want)
+		}
+	}
+
+	// With no serve to run, the command's own options go to list.
+	_, _, err = runCommand(t, app, "--port=8000")
+	if want := "unexpected argument `--port`\n\nUsage: app list [OPTIONS]"; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("--port=8000 returned %v, want an error starting %q", err, want)
+	}
+}
+
+func TestWithoutCommandsLeavesOutNamedCommandsAndNamespaces(t *testing.T) {
+	app, err := consoleApp(t, Options{WithoutCommands: []string{"serve", "key:generate", "migrate", "migrate:*", "queue:*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listing, _, err := runCommand(t, app)
+	if err != nil || !strings.HasPrefix(listing, "Laravel for Go\n") {
+		t.Fatalf("no command printed %q with error %v, want the listing", listing, err)
+	}
+	for _, gone := range []string{" serve ", " key:generate ", " migrate ", " migrate:fresh ", " migrate:status ", " queue:work ", " queue:retry-batch "} {
+		if strings.Contains(listing, gone) {
+			t.Errorf("list shows%sbeside the commands left out:\n%s", gone, listing)
+		}
+	}
+	for _, kept := range []string{" help ", " list ", " route:list ", " db:seed ", " cache:clear ", " schedule:run "} {
+		if !strings.Contains(listing, kept) {
+			t.Errorf("list doesn't show%s, which isn't left out:\n%s", kept, listing)
+		}
+	}
+	if _, _, err := runCommand(t, app, "migrate:status"); err == nil || !strings.HasPrefix(err.Error(), "unknown command `migrate:status`") {
+		t.Errorf("migrate:status returned %v, want an unknown command", err)
+	}
+}
+
+func TestTheApplicationMayNameACommandForOneOfLaravelsLeftOut(t *testing.T) {
+	app, err := consoleApp(t, Options{Commands: []Command{greeting("serve")}, WithoutCommands: []string{"serve"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{{}, {"serve"}} {
+		if printed, _, err := runCommand(t, app, args...); err != nil || printed != "hello\n" {
+			t.Errorf("%v printed %q with error %v, want the application's serve", args, printed, err)
+		}
+	}
+}
+
+func TestWithoutCommandsMistakesStopTheApplication(t *testing.T) {
+	_, err := consoleApp(t, Options{
+		WithoutCommands: []string{"help", "list", "key-generate", "serve:*", "posts:*"},
+		Schedule: func(_ context.Context, s *schedule.Schedule) {
+			s.Command("cache:prune").Daily()
+		},
+	})
+
+	for _, want := range []string{
+		"Options.WithoutCommands has help, which every application keeps",
+		"Options.WithoutCommands has list, which every application keeps",
+		`Options.WithoutCommands has "key-generate", which names none of Laravel's commands`,
+		`Options.WithoutCommands has "serve:*", which names none of Laravel's commands`,
+		`Options.WithoutCommands has "posts:*", which names none of Laravel's commands`,
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
+	}
+
+	_, err = consoleApp(t, Options{
+		WithoutCommands: []string{"cache:*"},
+		Schedule: func(_ context.Context, s *schedule.Schedule) {
+			s.Command("cache:prune").Daily()
+		},
+	})
+	if want := "the application has no command named cache:prune"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("scheduling a command left out returned %v, want an error containing %q", err, want)
+	}
+}
+
+func TestLeavesOutMatchesNamesNamespacesAndEverything(t *testing.T) {
+	tests := []struct {
+		patterns []string
+		name     string
+		want     bool
+	}{
+		{nil, "serve", false},
+		{[]string{"*"}, "serve", true},
+		{[]string{"*"}, "queue:work", true},
+		{[]string{"*"}, "help", false},
+		{[]string{"*"}, "list", false},
+		{[]string{"serve"}, "serve", true},
+		{[]string{"serve"}, "reverb:start", false},
+		{[]string{"queue:*"}, "queue:work", true},
+		{[]string{"queue:*"}, "queues:work", false},
+		{[]string{"migrate:*"}, "migrate", false},
+		{[]string{"migrate:*"}, "migrate:fresh", true},
+		{[]string{"queue:work"}, "queue:workers", false},
+	}
+
+	for _, test := range tests {
+		if got := leavesOut(test.patterns, test.name); got != test.want {
+			t.Errorf("leavesOut(%q, %q) = %v, want %v", test.patterns, test.name, got, test.want)
 		}
 	}
 }

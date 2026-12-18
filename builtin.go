@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -23,10 +24,22 @@ import (
 	"go.laravel.com/web"
 )
 
-// commands returns Laravel's commands and the application's own.
+// commands returns Laravel's commands, without those that
+// [Options.WithoutCommands] leaves out, and the application's own.
 func (a *App) commands(program string) []Command {
 	all := &commandList{program: program}
-	all.commands = append([]Command{
+	builtIn := slices.DeleteFunc(a.builtInCommands(all), func(c Command) bool {
+		return leavesOut(a.withoutCommands, c.Name())
+	})
+	all.commands = append(builtIn, a.ownCommands...)
+
+	return all.commands
+}
+
+// builtInCommands returns every one of Laravel's commands, with help and
+// list describing all.
+func (a *App) builtInCommands(all *commandList) []Command {
+	return slices.Concat([]Command{
 		&helpCommand{all},
 		&listCommand{all},
 		&serveCommand{app: a},
@@ -50,9 +63,40 @@ func (a *App) commands(program string) []Command {
 		&searchFlushCommand{app: a},
 		&searchIndexCommand{app: a},
 		&searchDeleteIndexCommand{app: a},
-	}, slices.Concat(a.queueCommands(), a.scheduleCommands(), workflowCommands(), a.ownCommands)...)
+	}, a.queueCommands(), a.scheduleCommands(), workflowCommands())
+}
 
-	return all.commands
+// leavesOut reports whether the patterns of [Options.WithoutCommands] leave
+// out the built-in command named name. A pattern is a command's name, a
+// namespace followed by :*, such as queue:*, or * for every command. help
+// and list always stay.
+func leavesOut(patterns []string, name string) bool {
+	if name == "help" || name == "list" {
+		return false
+	}
+
+	return slices.ContainsFunc(patterns, func(pattern string) bool {
+		namespace, grouped := strings.CutSuffix(pattern, ":*")
+
+		return pattern == "*" || pattern == name || grouped && strings.HasPrefix(name, namespace+":")
+	})
+}
+
+// checkWithoutCommands returns an error naming each pattern of
+// [Options.WithoutCommands] that leaves none of Laravel's commands out, so a
+// misspelled name doesn't silently keep a command.
+func checkWithoutCommands(patterns []string, builtIn []Command) error {
+	var errs []error
+	for _, pattern := range patterns {
+		switch {
+		case pattern == "help" || pattern == "list":
+			errs = append(errs, fmt.Errorf("laravel: Options.WithoutCommands has %s, which every application keeps", pattern))
+		case !slices.ContainsFunc(builtIn, func(c Command) bool { return leavesOut([]string{pattern}, c.Name()) }):
+			errs = append(errs, fmt.Errorf("laravel: Options.WithoutCommands has %q, which names none of Laravel's commands", pattern))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // A commandList is every command, which help and list describe.
