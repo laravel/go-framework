@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -299,6 +301,84 @@ func TestNoTransactionMigrationsRunOnThePool(t *testing.T) {
 		if diff := cmp.Diff([]bool{true, false}, inTransaction); diff != "" {
 			t.Errorf("InTransaction differs (-want +got):\n%s", diff)
 		}
+	})
+}
+
+func TestMigrateLeavesAMigrationThatSkipsItselfPending(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
+		ctx := conn.Context(t.Context())
+		skip := true
+		var skipped []string
+		// The flights migration writes a row before it skips, so the
+		// rollback has something to undo.
+		flights := func(ctx context.Context) error {
+			if !skip {
+				return createTable("flights")(ctx)
+			}
+			if err := db.Table("users").Insert(ctx, db.Values{"name": "Taylor"}); err != nil {
+				return err
+			}
+
+			return fmt.Errorf("not yet: %w", db.SkipMigration)
+		}
+		backfill := func(ctx context.Context) error {
+			if skip {
+				return db.SkipMigration
+			}
+
+			return nil
+		}
+		migrator := db.Migrator{
+			DB: conn,
+			Migrations: []db.Migration{
+				{Name: "2026_11_10_120000_create_users_table", Run: createTable("users")},
+				{Name: "2026_11_10_130000_create_flights_table", Run: flights},
+				{Name: "2026_11_10_140000_backfill_users", Run: backfill, NoTransaction: true},
+				{Name: "2026_11_10_150000_create_tags_table", Run: createTable("tags")},
+			},
+			Skipped: func(name string) { skipped = append(skipped, name) },
+		}
+		status := func(batches ...int) {
+			t.Helper()
+			statuses, err := migrator.Status(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int
+			for _, status := range statuses {
+				got = append(got, status.Batch)
+			}
+			if diff := cmp.Diff(batches, got); diff != "" {
+				t.Errorf("batches differ (-want +got):\n%s", diff)
+			}
+		}
+
+		for _, want := range []int{2, 0} {
+			if ran, err := migrator.Migrate(t.Context()); err != nil || ran != want {
+				t.Fatalf("Migrate ran %d (%v), want %d", ran, err, want)
+			}
+		}
+		want := []string{"2026_11_10_130000_create_flights_table", "2026_11_10_140000_backfill_users"}
+		if diff := cmp.Diff(slices.Concat(want, want), skipped); diff != "" {
+			t.Errorf("skipped differ (-want +got):\n%s", diff)
+		}
+		if count, err := db.Table("users").On(conn).Count(ctx); err != nil || count != 0 {
+			t.Errorf("%d users (%v), want the skipped migration's insert rolled back", count, err)
+		}
+		status(1, 0, 0, 1)
+
+		// The second Migrate skipped everything, so it used no batch.
+		skip = false
+		if ran, err := migrator.Migrate(t.Context()); err != nil || ran != 2 {
+			t.Fatalf("Migrate ran %d (%v), want 2", ran, err)
+		}
+		status(1, 2, 2, 1)
+
+		skip = true
+		if ran, err := migrator.Fresh(t.Context()); err != nil || ran != 2 {
+			t.Fatalf("Fresh ran %d (%v), want 2", ran, err)
+		}
+		status(1, 0, 0, 1)
 	})
 }
 

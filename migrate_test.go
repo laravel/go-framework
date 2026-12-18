@@ -135,6 +135,48 @@ func TestMigrateFreshDropsTheTablesAndMigratesAgain(t *testing.T) {
 	}
 }
 
+// createPostsTable creates the posts table in production only.
+func createPostsTable(ctx context.Context) error {
+	if config.From(ctx).App.Env != config.Production {
+		return db.SkipMigration
+	}
+
+	return createTable("posts")(ctx)
+}
+
+func TestMigrateSkipsAMigrationThatReturnsSkipMigration(t *testing.T) {
+	dir := t.TempDir()
+	databaseURL := "sqlite:" + filepath.Join(dir, "database.sqlite")
+	migrations := []db.Migration{commandMigrations[0], {Name: commandMigrations[1].Name, Run: createPostsTable}}
+	app := migratingApp(t, dir, databaseURL, config.Local, migrations)
+
+	if _, stderr, err := runCommand(t, app, "migrate"); err != nil || stderr != "Migrating `2026_11_10_120000_create_users_table`...\nMigrating `2026_11_10_130000_create_posts_table`...\nSkipped `2026_11_10_130000_create_posts_table`.\n1 migration ran.\n" {
+		t.Errorf("migrate printed %q with error %v", stderr, err)
+	}
+	if _, stderr, err := runCommand(t, app, "migrate"); err != nil || stderr != "Migrating `2026_11_10_130000_create_posts_table`...\nSkipped `2026_11_10_130000_create_posts_table`.\n" {
+		t.Errorf("the second migrate printed %q with error %v", stderr, err)
+	}
+	stdout, _, err := runCommand(t, app, "migrate:status")
+	want := "" +
+		"Migration                             Batch  Status\n" +
+		"2026_11_10_120000_create_users_table  1      ran\n" +
+		"2026_11_10_130000_create_posts_table         pending\n"
+	if err != nil || stdout != want {
+		t.Errorf("migrate:status printed:\n%s\nwith error %v, want:\n%s", stdout, err, want)
+	}
+	if _, stderr, err := runCommand(t, app, "migrate:fresh"); err != nil || !strings.HasSuffix(stderr, "Skipped `2026_11_10_130000_create_posts_table`.\n1 migration ran.\n") {
+		t.Errorf("migrate:fresh printed %q with error %v", stderr, err)
+	}
+
+	app = migratingApp(t, dir, databaseURL, config.Production, migrations)
+	if _, stderr, err := runCommand(t, app, "migrate", "--force"); err != nil || stderr != "Migrating `2026_11_10_130000_create_posts_table`...\n1 migration ran.\n" {
+		t.Errorf("migrate in production printed %q with error %v", stderr, err)
+	}
+	if stdout, _, err := runCommand(t, app, "migrate:status"); err != nil || !strings.HasSuffix(stdout, "2026_11_10_130000_create_posts_table  2      ran\n") {
+		t.Errorf("migrate:status in production printed:\n%s\nwith error %v", stdout, err)
+	}
+}
+
 func TestMigrateRunsOnTheConnectionThatDatabaseNames(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()

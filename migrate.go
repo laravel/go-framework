@@ -102,6 +102,7 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 	if err != nil {
 		return err
 	}
+	skipped := 0
 	migrator := db.Migrator{
 		DB:         target.conn,
 		Migrations: m.app.migrations,
@@ -109,6 +110,10 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 		Schema:     dump,
 		Loading: func(path string) {
 			c.Step("Loading schema dump `" + path + "`...")
+		},
+		Skipped: func(name string) {
+			skipped++
+			c.Info("Skipped `" + name + "`.")
 		},
 	}
 	if m.schemaOnly {
@@ -127,10 +132,10 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 	case err != nil:
 		return err
 	case m.schemaOnly:
-	case ran == 0:
-		c.Info("No pending migrations found.")
-	default:
+	case ran > 0:
 		c.Successf("%d %s ran.", ran, str.Plural("migration", ran))
+	case skipped == 0:
+		c.Info("No pending migrations found.")
 	}
 	if seed {
 		return m.app.runSeeders(ctx, c, target.conn, seeders)
