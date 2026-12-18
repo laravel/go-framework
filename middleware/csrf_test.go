@@ -32,6 +32,7 @@ func serveCSRF(t *testing.T, protect middleware.ValidateCSRFToken) *webtest.Clie
 		route.Get("/profile", saved)
 		route.Post("/profile", saved)
 		route.Post("/webhooks/stripe", saved)
+		route.Post("/{team}/settings", saved)
 		route.Handle("POST /uploads", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte("uploaded " + r.FormValue("name")))
 		}))
@@ -196,6 +197,8 @@ func TestExceptedPathsSkipTheCheck(t *testing.T) {
 
 	client.Post("/webhooks/stripe", nil).AssertOK()
 	client.Post("/profile", nil).AssertForbidden()
+	client.Post("/webhooks%2Fstripe/settings", nil).AssertForbidden()
+	client.Post("/webhooks%2fstripe/settings", nil).AssertForbidden()
 }
 
 func TestProtectNeedsASession(t *testing.T) {

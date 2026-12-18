@@ -2011,6 +2011,24 @@ func TestPathPatterns(t *testing.T) {
 	}
 }
 
+func TestAnEncodedSlashStaysInItsSegment(t *testing.T) {
+	for _, test := range []struct {
+		path, pattern string
+		want          bool
+	}{
+		{"/admin%2Fusers/7", "admin/*", false},
+		{"/admin%2Fusers/7", "admin%2Fusers/*", true},
+		{"/admin%252Fusers/7", "admin%2Fusers/*", false},
+		{"/admin%252Fusers/7", "admin%252Fusers/*", true},
+		{"/caf%c3%a9/menu", "café/*", true},
+	} {
+		r := web.NewRequest(httptest.NewRequest(http.MethodGet, test.path, nil))
+		if got := r.Is(test.pattern); got != test.want {
+			t.Errorf("%s: Is(%q) = %t, want %t", test.path, test.pattern, got, test.want)
+		}
+	}
+}
+
 func TestAPathPatternTakesLinearTimeOnALongPath(t *testing.T) {
 	// The visitor chooses the path, so a pattern's cost on a long one
 	// mustn't grow faster than its length.

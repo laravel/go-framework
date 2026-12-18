@@ -236,10 +236,18 @@ func (r *Request) RouteIs(patterns ...string) bool {
 
 // Is reports whether the request path matches any pattern in patterns, where
 // "*" matches any sequence of characters including slashes (for example,
-// r.Is("admin/*")).
+// r.Is("admin/*")). As in routing, an encoded slash stays in its segment, so
+// /a%2Fb matches "a%2Fb" and not "a/*".
 func (r *Request) Is(patterns ...string) bool {
-	return matchesAny(patterns, strings.Trim(r.URL.Path, "/"))
+	path := r.URL.Path
+	if strings.Contains(path, "%") || strings.Contains(r.URL.RawPath, "%2F") || strings.Contains(r.URL.RawPath, "%2f") {
+		path, _ = url.PathUnescape(keepEscaped.Replace(r.URL.EscapedPath()))
+	}
+
+	return matchesAny(patterns, strings.Trim(path, "/"))
 }
+
+var keepEscaped = strings.NewReplacer("%25", "%2525", "%2F", "%252F", "%2f", "%252F")
 
 func matchesAny(patterns []string, text string) bool {
 	return slices.ContainsFunc(patterns, func(pattern string) bool {
