@@ -331,15 +331,16 @@ func (s *schema) search(search db.FullText) db.FullText {
 }
 
 // WhereVectorSimilarTo filters models whose vector column has a cosine
-// similarity of at least minSimilarity to embedding and orders them most
-// similar first, as described by [db.Query.WhereVectorSimilarTo].
-func (b *Builder[T]) WhereVectorSimilarTo(column string, embedding db.Vector, minSimilarity float64) *Builder[T] {
+// similarity of at least minSimilarity to embedding (a [db.Vector], []float32,
+// or plain string) and orders them most similar first, as described by
+// [db.Query.WhereVectorSimilarTo].
+func (b *Builder[T]) WhereVectorSimilarTo(column string, embedding any, minSimilarity float64) *Builder[T] {
 	return b.with(b.query.WhereVectorSimilarTo(b.schema.column(column), embedding, minSimilarity))
 }
 
-// OrderByVectorDistance sorts models by cosine distance from embedding,
-// nearest first.
-func (b *Builder[T]) OrderByVectorDistance(column string, embedding db.Vector) *Builder[T] {
+// OrderByVectorDistance sorts models by cosine distance from embedding (a
+// [db.Vector], []float32, or plain string), nearest first.
+func (b *Builder[T]) OrderByVectorDistance(column string, embedding any) *Builder[T] {
 	return b.with(b.query.OrderByVectorDistance(b.schema.column(column), embedding))
 }
 

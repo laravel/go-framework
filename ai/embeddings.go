@@ -29,6 +29,35 @@ import (
 // [db.Query.WhereVectorSimilarTo] and [db.Query.OrderByVectorDistance].
 type Embedding = db.Vector
 
+// NewTextEmbedder returns a [db.TextEmbedder] backed by the AI SDK's configured
+// embeddings provider (with document/query hints and caching). laravel.New
+// attaches it to database connections and search automatically.
+func NewTextEmbedder() db.TextEmbedder {
+	return textEmbedder{}
+}
+
+type textEmbedder struct{}
+
+func (textEmbedder) EmbedTexts(ctx context.Context, texts []string, dimensions int, forQuery bool) ([]db.Vector, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	req := Embeddings(texts...).Cache()
+	if dimensions > 0 {
+		req = req.Dimensions(dimensions)
+	}
+	if forQuery {
+		req = req.ForQuery()
+	} else {
+		req = req.ForDocument()
+	}
+	res, err := req.Run(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return res.Embeddings, nil
+}
+
 // CosineSimilarity computes the cosine similarity between two equal-length
 // embeddings in [-1, 1]. Returns 0 when lengths differ or either vector is zero.
 func CosineSimilarity(a, b Embedding) float64 {

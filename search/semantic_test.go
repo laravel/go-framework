@@ -10,6 +10,8 @@ import (
 	"unicode"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/ai"
+	"go.laravel.com/aitest"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -400,17 +402,59 @@ func TestSemanticSearchesExplainMistakes(t *testing.T) {
 func TestSemanticSearchesNeedAnEmbedder(t *testing.T) {
 	eachVectorDatabase(t, nil, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		ctx := client.Context()
-		want := "needs embeddings, and the application has no embedder; set laravel.Options.SearchEmbedder to a search.Embedder that calls your embedding provider"
-		if _, err := search.Query[note]("pasta").Semantic().Get(ctx); err == nil || !strings.Contains(err.Error(), "a semantic search of `search_test.note` "+want) {
-			t.Errorf("a semantic search without an embedder returned %v, want an error that says to set one", err)
+		want := "no API key configured"
+		if _, err := search.Query[note]("pasta").Semantic().Get(ctx); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a semantic search without an embedder or AI key returned %v, want an error containing %q", err, want)
 		}
 		n := note{Title: "Carbonara", Body: "Eggs.", Category: "dinner"}
 		if err := model.Create(search.Muted(ctx), &n); err != nil {
 			t.Fatal(err)
 		}
-		if err := search.Sync(ctx, n); err == nil || !strings.Contains(err.Error(), "a sync of `search_test.note` "+want) {
-			t.Errorf("syncing a note without an embedder returned %v, want an error that says to set one", err)
+		if err := search.Sync(ctx, n); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("syncing a note without an embedder or AI key returned %v, want an error containing %q", err, want)
 		}
+	})
+}
+
+func TestSemanticSearchUsesAISDKAutomaticallyWithModelDimensions(t *testing.T) {
+	eachVectorDatabase(t, nil, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		fake := aitest.FakeEmbeddings(client)
+		fake.RespondFunc(func(req aitest.RecordedEmbedding) ([]ai.Embedding, error) {
+			out := make([]ai.Embedding, len(req.Inputs))
+			for i, in := range req.Inputs {
+				if strings.Contains(strings.ToLower(in.Text), "pasta") || strings.Contains(strings.ToLower(in.Text), "carbonara") {
+					out[i] = ai.Embedding{1, 0, 0, 0}
+				} else {
+					out[i] = ai.Embedding{0, 1, 0, 0}
+				}
+			}
+			return out, nil
+		})
+
+		pasta := note{Title: "Carbonara", Body: "Eggs and pecorino.", Category: "dinner"}
+		cache := note{Title: "Redis", Body: "In-memory store.", Category: "ops"}
+		if err := model.Create(ctx, &pasta); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Create(ctx, &cache); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := search.Query[note]("pasta recipes").Semantic().MinSimilarity(0.7).Get(ctx)
+		if err != nil {
+			t.Fatalf("semantic search via AI SDK: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Carbonara" {
+			t.Fatalf("got %+v, want [Carbonara]", got)
+		}
+
+		fake.AssertGenerated(func(req aitest.RecordedEmbedding) bool {
+			return req.Dimensions == 4 && req.Purpose == ai.PurposeDocument && req.Contains("Carbonara")
+		})
+		fake.AssertGenerated(func(req aitest.RecordedEmbedding) bool {
+			return req.Dimensions == 4 && req.Purpose == ai.PurposeQuery && req.Contains("pasta recipes")
+		})
 	})
 }
 

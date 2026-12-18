@@ -641,10 +641,15 @@ func TestSimilaritySearchToolAndSimilarToWithPostgres(t *testing.T) {
 
 	embFake := aitest.FakeEmbeddings(client)
 	embFake.RespondFunc(func(rec aitest.RecordedEmbedding) ([]ai.Embedding, error) {
-		if rec.Contains("wine") {
-			return []ai.Embedding{{0.99, 0.1, 0}}, nil
+		out := make([]ai.Embedding, len(rec.Inputs))
+		for i, in := range rec.Inputs {
+			if strings.Contains(strings.ToLower(in.Text), "wine") {
+				out[i] = ai.Embedding{0.99, 0.1, 0}
+			} else {
+				out[i] = ai.Embedding{0, 1, 0}
+			}
 		}
-		return []ai.Embedding{{0, 1, 0}}, nil
+		return out, nil
 	})
 
 	type doc struct {
@@ -689,5 +694,135 @@ func TestSimilaritySearchToolAndSimilarToWithPostgres(t *testing.T) {
 	outJSON := string(res.ToolResults[0].Output)
 	if !strings.Contains(outJSON, "Napa Wine Guide") || strings.Contains(outJSON, "Draft Napa Notes") || strings.Contains(outJSON, `"embedding"`) {
 		t.Fatalf("unexpected similarity_search output (should include published match and strip embedding): %s", outJSON)
+	}
+
+	// 3. Direct db.Embed on Insert and string inputs to WhereVectorSimilarTo / OrderByVectorDistance.
+	callsBefore := len(embFake.Recorded())
+	if err := db.Table(table).Insert(ctx,
+		db.Values{"title": "Sonoma Wine Trail", "published": true, "embedding": db.Embed("Sonoma wine vineyards")},
+		db.Values{"title": "Go Concurrency", "published": true, "embedding": db.Embed("goroutines and channels")},
+	); err != nil {
+		t.Fatalf("Insert with db.Embed: %v", err)
+	}
+	if len(embFake.Recorded()) != callsBefore+1 {
+		t.Fatalf("expected multi-row db.Embed insert to batch into 1 embedding call, got %d", len(embFake.Recorded())-callsBefore)
+	}
+	lastInsertCall := embFake.Recorded()[len(embFake.Recorded())-1]
+	if lastInsertCall.Purpose != ai.PurposeDocument || len(lastInsertCall.Inputs) != 2 {
+		t.Fatalf("expected PurposeDocument batch of 2, got purpose=%q len=%d", lastInsertCall.Purpose, len(lastInsertCall.Inputs))
+	}
+
+	callsBeforeQuery := len(embFake.Recorded())
+	directDocs, err := db.Table(table).
+		WhereEq("published", true).
+		WhereVectorSimilarTo("embedding", "sonoma wine tour", 0.7).
+		Limit(5).
+		Get[doc](ctx)
+	if err != nil {
+		t.Fatalf("WhereVectorSimilarTo(string): %v", err)
+	}
+	if len(directDocs) != 2 {
+		t.Fatalf("expected 2 published wine docs, got %+v", directDocs)
+	}
+	if len(embFake.Recorded()) != callsBeforeQuery+1 {
+		t.Fatalf("expected WhereVectorSimilarTo(string) to deduplicate WHERE+ORDER BY into 1 call, got %d", len(embFake.Recorded())-callsBeforeQuery)
+	}
+	if embFake.Recorded()[len(embFake.Recorded())-1].Purpose != ai.PurposeQuery {
+		t.Fatalf("expected PurposeQuery, got %q", embFake.Recorded()[len(embFake.Recorded())-1].Purpose)
+	}
+
+	orderedDocs, err := db.Table(table).
+		WhereEq("published", true).
+		OrderByVectorDistance("embedding", "sonoma wine tour").
+		Limit(2).
+		Get[doc](ctx)
+	if err != nil || len(orderedDocs) != 2 {
+		t.Fatalf("OrderByVectorDistance(string): %+v err=%v", orderedDocs, err)
+	}
+}
+
+func TestLaravelCloudAndTypeSafeGatewayGuards(t *testing.T) {
+	var hits atomic.Int32
+	var lastPath string
+	var lastBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lastPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &lastBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model":"cloudflare/clef-2",
+			"answers":{"refund":{"type":"noul","noul":0.93}},
+			"usage":{"input_tokens":40,"output_tokens":0}
+		}`))
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	ctx := client.Context()
+	cloud := func() ai.ProviderTarget { return ai.LaravelCloud("lc-gw-key").BaseURL(srv.URL) }
+
+	// 1. Criteria keys are sent as "true" / "false", and both clef and jev models hit /v1/cloudflare/v1/evaluate.
+	for _, model := range []string{"cloudflare/clef-2", "jev-1.14"} {
+		_, err := ai.Classify("I want my money back").
+			BooleanWithCriteria("refund", "Is this a refund request?", "Asks for money back", "General inquiry").
+			Provider(cloud()).
+			Model(model).
+			Run(ctx)
+		if err != nil {
+			t.Fatalf("model %s: %v", model, err)
+		}
+		if lastPath != "/v1/cloudflare/v1/evaluate" {
+			t.Fatalf("model %s hit %q, want /v1/cloudflare/v1/evaluate", model, lastPath)
+		}
+		qs, _ := lastBody["questions"].(map[string]any)
+		refund, _ := qs["refund"].(map[string]any)
+		criteria, _ := refund["criteria"].(map[string]any)
+		if criteria["true"] != "Asks for money back" || criteria["false"] != "General inquiry" {
+			t.Fatalf("unexpected criteria keys: %#v", criteria)
+		}
+	}
+
+	hitsBeforeGuards := hits.Load()
+
+	// 2. Attachment-only classification refused before sending.
+	if _, err := ai.ClassifyAttachment(ai.FromBytes([]byte("png"), "image/png")).
+		Boolean("red", "Is it red?").
+		Provider(cloud()).
+		Run(ctx); err == nil || !strings.Contains(err.Error(), "needs text") {
+		t.Fatalf("expected attachment-only refusal, got %v", err)
+	}
+
+	// 3. GIF and remote URL attachments on Clef refused before sending.
+	if _, err := ai.Classify("A photo").
+		Attach(ai.FromBytes([]byte("gif"), "image/gif")).
+		Boolean("red", "Is it red?").
+		Provider(cloud()).
+		Run(ctx); err == nil || !strings.Contains(err.Error(), "image/gif") {
+		t.Fatalf("expected GIF refusal, got %v", err)
+	}
+	if _, err := ai.Classify("A photo").
+		Attach(ai.FromURL("https://example.com/a.png", "image/png")).
+		Boolean("red", "Is it red?").
+		Provider(cloud()).
+		Run(ctx); err == nil || !strings.Contains(err.Error(), "remote") {
+		t.Fatalf("expected remote URL refusal, got %v", err)
+	}
+
+	// 4. Provider tools refused before sending on both Claude and OpenAI models via Cloud gateway.
+	for _, model := range []string{"anthropic/claude-haiku-5-5", "openai/gpt-6.2-sol"} {
+		if _, err := ai.Prompt("Hi").
+			Provider(cloud()).
+			Model(ai.ModelID(model)).
+			Tools(ai.WebSearch()).
+			Run(ctx); err == nil || !strings.Contains(err.Error(), "provider tools") {
+			t.Fatalf("model %s expected provider tools refusal, got %v", model, err)
+		}
+	}
+
+	if hits.Load() != hitsBeforeGuards {
+		t.Fatalf("expected 0 HTTP requests for refused gateway inputs, got %d", hits.Load()-hitsBeforeGuards)
 	}
 }

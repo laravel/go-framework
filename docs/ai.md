@@ -953,6 +953,8 @@ res, err := ai.Prompt("What changed in Go 1.27?").
 	Run(r)
 ```
 
+The Laravel Cloud Model Gateway does not run provider tools, so `laravel-cloud` refuses them before sending the request.
+
 <a name="tool-choice-and-repair"></a>
 ### Tool choice and repair
 
@@ -1786,7 +1788,7 @@ func createDocumentsTable(ctx context.Context) error {
 ```
 
 > [!NOTE]
-> PostgreSQL `pgvector` HNSW indexes (created by `.Index()`) support at most 2,000 dimensions. Gemini (`gemini-embedding-2`) and Laravel Cloud (`amazon/nova-2-multimodal-embeddings`) default to 3,072 dimensions, and Laravel Cloud accepts `256`, `384`, `1024`, or `3072` dimensions. When indexing with `.Index()` on PostgreSQL, set `LARAVEL_CLOUD_EMBEDDING_DIMENSIONS=1024` (with `table.Vector("embedding", 1024).Index()`) or `GEMINI_EMBEDDING_DIMENSIONS=1536` (with `table.Vector("embedding", 1536).Index()`) so both writes and `ai.SimilarTo` queries use matching dimensions.
+> PostgreSQL `pgvector` HNSW indexes (created by `.Index()`) support at most 2,000 dimensions. Gemini (`gemini-embedding-2`) and Laravel Cloud (`amazon/nova-2-multimodal-embeddings`) default to 3,072 dimensions, and Laravel Cloud accepts `256`, `384`, `1024`, or `3072` dimensions. When indexing with `.Index()` on PostgreSQL, set `LARAVEL_CLOUD_EMBEDDING_DIMENSIONS=1024` (with `table.Vector("embedding", 1024).Index()`) or `GEMINI_EMBEDDING_DIMENSIONS=1536` (with `table.Vector("embedding", 1536).Index()`) so both writes and vector similarity queries use matching dimensions.
 
 Declare the column as `ai.Embedding` (or `db.Vector`) on your struct:
 
@@ -1800,35 +1802,37 @@ type Document struct {
 }
 ```
 
-Pass a query builder and a search phrase to `ai.SimilarTo` to embed and cache the search phrase with query hints and filter rows by cosine similarity:
+When inserting or updating rows, wrap plain text in `db.Embed` so Laravel embeds it automatically (batched across rows when inserting a slice):
 
 ```go
-q, err := ai.SimilarTo(
-	r,
-	db.Table("documents").WhereEq("published", true),
-	"embedding",
-	"best wineries in Napa Valley",
-	0.4,
-)
-if err != nil {
-	return web.Fail(err)
-}
-
-documents, err := q.Limit(10).Get[Document](r)
+err := db.Table("documents").Insert(r, db.Values{
+	"title":     "Napa Valley Guide",
+	"content":   "Napa Valley has great wine.",
+	"published": true,
+	"embedding": db.Embed("Napa Valley has great wine."),
+})
 ```
 
-To sort all rows by closeness without a minimum threshold, call `ai.OrderBySimilarity`:
+Pass a plain search phrase directly to `WhereVectorSimilarTo` on the [query builder](queries.md#vector-similarity) or `model.Query` to embed and cache the phrase with query hints and filter rows by cosine similarity:
 
 ```go
-q, err := ai.OrderBySimilarity(r, db.Table("documents"), "embedding", "best wineries in Napa Valley")
-if err != nil {
-	return web.Fail(err)
-}
-
-documents, err := q.Limit(10).Get[Document](r)
+documents, err := db.Table("documents").
+	WhereEq("published", true).
+	WhereVectorSimilarTo("embedding", "best wineries in Napa Valley", 0.4).
+	Limit(10).
+	Get[Document](r)
 ```
 
-If you already hold a vector (`ai.Embedding` or `[]float32`), pass it directly to `WhereVectorSimilarTo` and `OrderByVectorDistance` on the [query builder](queries.md#vector-similarity). You can also compare two vectors in memory with `ai.CosineSimilarity(a, b)`.
+To sort all rows by closeness without a minimum threshold, pass the phrase directly to `OrderByVectorDistance`:
+
+```go
+documents, err := db.Table("documents").
+	OrderByVectorDistance("embedding", "best wineries in Napa Valley").
+	Limit(10).
+	Get[Document](r)
+```
+
+If you already hold a vector (`ai.Embedding`, `db.Vector`, or `[]float32`), pass it directly to `Insert`, `WhereVectorSimilarTo`, or `OrderByVectorDistance`. You can also use `ai.SimilarTo` and `ai.OrderBySimilarity` when you want to pass `ai.EmbeddingOption` overrides per query, or compare two vectors in memory with `ai.CosineSimilarity(a, b)`.
 
 <a name="similarity-search-tool"></a>
 ### Similarity search tool
@@ -2162,7 +2166,7 @@ review, err := ai.Classify(listing.Description).
 	Run(r)
 ```
 
-Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Google Gemini's decision models accept images, audio, video, and PDF attachments.
+Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Clef 2 accepts PNG, JPEG, and WebP images and needs text or structured data alongside them. Google Gemini's decision models accept images, audio, video, and PDF attachments.
 
 <a name="classification-providers-and-failover"></a>
 ### Classification providers and failover

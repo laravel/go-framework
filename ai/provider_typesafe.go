@@ -117,10 +117,10 @@ func encodeQuestionsMap(questions []Question) map[string]any {
 			if q.TrueDescription != "" || q.FalseDescription != "" {
 				criteria := map[string]any{}
 				if q.TrueDescription != "" {
-					criteria["true_description"] = q.TrueDescription
+					criteria["true"] = q.TrueDescription
 				}
 				if q.FalseDescription != "" {
-					criteria["false_description"] = q.FalseDescription
+					criteria["false"] = q.FalseDescription
 				}
 				entry["criteria"] = criteria
 			}

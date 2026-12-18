@@ -149,11 +149,10 @@ func (p *laravelCloudProvider) Classify(ctx context.Context, req ClassificationR
 	if p.cfg.APIKey == "" {
 		return nil, fmt.Errorf("ai: provider %q has no LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY configured", p.name)
 	}
-	lower := strings.ToLower(req.Model)
-	endpoint := p.root + "/v1/cloudflare/v1/evaluate"
-	if strings.HasPrefix(lower, "typesafe/") || strings.HasPrefix(lower, "jev") {
-		endpoint = p.root + "/v1/typesafe/v1/evaluate"
+	if err := validateLaravelCloudClassification(p.name, req); err != nil {
+		return nil, err
 	}
+	endpoint := p.root + "/v1/cloudflare/v1/evaluate"
 	body, err := encodeEvaluateBody(p.name, req)
 	if err != nil {
 		return nil, err
@@ -176,6 +175,9 @@ func (p *laravelCloudProvider) DefaultModel(model Model) string {
 
 func (p *laravelCloudProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {
 	if err := validateLaravelCloudAttachments(req.Messages); err != nil {
+		return TextStep{}, err
+	}
+	if err := validateLaravelCloudTools(req.Tools); err != nil {
 		return TextStep{}, err
 	}
 	if isCloudAnthropicModel(req.Model) {
@@ -204,6 +206,11 @@ func (p *laravelCloudProvider) GenerateText(ctx context.Context, req TextRequest
 
 func (p *laravelCloudProvider) StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error] {
 	if err := validateLaravelCloudAttachments(req.Messages); err != nil {
+		return func(yield func(StreamChunk, error) bool) {
+			yield(StreamChunk{}, err)
+		}
+	}
+	if err := validateLaravelCloudTools(req.Tools); err != nil {
 		return func(yield func(StreamChunk, error) bool) {
 			yield(StreamChunk{}, err)
 		}
@@ -270,6 +277,44 @@ func validateLaravelCloudAttachments(messages []Message) error {
 					Message:  "the Laravel Cloud AI gateway does not support remote file URLs; attach file contents instead",
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func validateLaravelCloudTools(tools []ToolSpec) error {
+	for _, tool := range tools {
+		switch tool.Kind {
+		case ToolKindWebSearch, ToolKindWebFetch, ToolKindCodeExecution, ToolKindFileSearch:
+			name := tool.Name
+			if name == "" {
+				name = string(tool.Kind)
+			}
+			return fmt.Errorf("ai: the Laravel Cloud AI gateway does not support provider tools such as %q; use your own tools instead", name)
+		}
+	}
+	return nil
+}
+
+func validateLaravelCloudClassification(provider string, req ClassificationRequest) error {
+	state := req.Input.StateValue()
+	if state == nil {
+		return fmt.Errorf("ai: Cloudflare Clef 2 needs text or structured data to classify, not attachments alone")
+	}
+	if s, ok := state.(string); ok && s == "" {
+		return fmt.Errorf("ai: Cloudflare Clef 2 needs text or structured data to classify, not attachments alone")
+	}
+	for _, att := range req.Input.Attachments {
+		if att.Kind == AttachmentURL || (att.URL != "" && att.Data == "") {
+			return &UnsupportedAttachmentError{
+				Provider: provider,
+				Message:  "the Laravel Cloud AI gateway does not support remote file URLs; attach file contents instead",
+			}
+		}
+		switch strings.ToLower(att.MediaType) {
+		case "image/png", "image/jpeg", "image/webp":
+		default:
+			return fmt.Errorf("ai: Cloudflare Clef 2 can't classify %q files; attach PNG, JPEG, or WebP images", att.MediaType)
 		}
 	}
 	return nil

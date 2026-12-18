@@ -491,6 +491,7 @@ func New(options Options) (*App, error) {
 	// mustn't cost the email another listener sends.
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
+	textEmbedder := ai.NewTextEmbedder()
 	searcher, searchErr := search.New(search.Config{
 		Models: options.Searchable,
 		Engine: cfg.Search.Engine,
@@ -500,22 +501,23 @@ func New(options Options) (*App, error) {
 			"turbopuffer": turbopuffer.New(cfg.Search.Turbopuffer),
 			"typesense":   typesense.New(cfg.Search.Typesense),
 		}, packages.searchEngines, options.SearchEngines),
-		Prefix:      cfg.Search.Prefix,
-		Queue:       cfg.Search.Queue,
-		DebounceFor: cfg.Search.DebounceFor,
-		MaxWait:     cfg.Search.MaxWait,
-		Embedder:    options.SearchEmbedder,
+		Prefix:          cfg.Search.Prefix,
+		Queue:           cfg.Search.Queue,
+		DebounceFor:     cfg.Search.DebounceFor,
+		MaxWait:         cfg.Search.MaxWait,
+		Embedder:        options.SearchEmbedder,
+		DefaultEmbedder: textEmbedder,
 	})
 	events := event.New(bind(listeners), event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener())
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
 	baseConn := conn
-	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
+	conn = conn.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	for name, other := range connections {
 		if other == baseConn {
 			connections[name] = conn
 			continue
 		}
-		connections[name] = other.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
+		connections[name] = other.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	}
 	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
 
