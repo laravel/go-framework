@@ -58,3 +58,24 @@ func TestOrdinals(t *testing.T) {
 		}
 	}
 }
+
+func TestOrdinalSmallIntegerTypes(t *testing.T) {
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"int8", number.Ordinal(int8(1)), "1st"},
+		{"int16", number.Ordinal(int16(2)), "2nd"},
+		{"uint8", number.Ordinal(uint8(3)), "3rd"},
+		{"uint16", number.Ordinal(uint16(4)), "4th"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.got != test.want {
+				t.Errorf("got %q, want %q", test.got, test.want)
+			}
+		})
+	}
+}

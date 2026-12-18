@@ -192,7 +192,8 @@ func Percentage[N Number](n N, decimals ...int) string {
 
 // Ordinal formats a whole number with its English ordinal suffix, such as
 // "1st", "2nd", "3rd", "4th", "11th", and "22nd".
-func Ordinal[N ~int | ~int32 | ~int64 | ~uint | ~uint32 | ~uint64](n N) string {
+func Ordinal[N ~int | ~int8 | ~int16 | ~int32 | ~int64 |
+	~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](n N) string {
 	sign, magnitude := signMagnitude(n)
 	suffix := "th"
 	if mod100 := magnitude % 100; mod100 < 11 || mod100 > 13 {
