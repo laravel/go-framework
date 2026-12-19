@@ -392,6 +392,17 @@ func elementOf(t reflect.Type) (embedded, join reflect.StructField, ok bool) {
 	return embedded, join, true
 }
 
+// modelType returns the related model that a join-row element embeds, or t
+// itself for any other type.
+func modelType(t reflect.Type) reflect.Type {
+	if t.Kind() != reflect.Struct || !holdsJoinRow(t) {
+		return t
+	}
+	embedded, _, _ := elementOf(t)
+
+	return embedded.Type
+}
+
 func holdsJoinRow(t reflect.Type) bool {
 	for i := range t.NumField() {
 		if t.Field(i).Tag.Get("model") == "join" {

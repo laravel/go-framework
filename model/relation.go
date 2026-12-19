@@ -1153,7 +1153,9 @@ func (s *schema) joinRelation(t reflect.Type, name []string, method string) *rel
 	if len(name) == 0 && t.Kind() != reflect.Struct {
 		panic(fmt.Sprintf("model: pass a relationship name to %s when using keys of type %s", method, t))
 	}
+	held := modelType(t)
+
 	return s.relationFor(t, name, method, func(r *relation) bool {
-		return r.kind.joined() && r.holds(t)
+		return r.kind.joined() && r.holds(held)
 	})
 }

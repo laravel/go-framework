@@ -197,7 +197,10 @@ func attachMissing[T, K any](ctx context.Context, m *T, operation string, keys [
 	}
 
 	t := reflect.TypeFor[K]()
-	if t.Kind() != reflect.Interface && t != j.related.model && t != reflect.PointerTo(j.related.model) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Interface && modelType(t) != j.related.model {
 		if values != nil {
 			sortKeys(keys)
 		}
@@ -393,7 +396,8 @@ func (r *relation) joinFor(parent, related *schema, key any) join {
 }
 
 // resolveKey extracts the primary key if key is a value or pointer of the
-// join's related model type, returning key unchanged otherwise.
+// join's related model type or of a join-row element that embeds it,
+// returning key unchanged otherwise.
 func (j join) resolveKey(key any, operation string) (any, error) {
 	if key == nil {
 		return key, nil
@@ -401,15 +405,19 @@ func (j join) resolveKey(key any, operation string) (any, error) {
 	v := reflect.ValueOf(key)
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
-			if v.Type().Elem() == j.related.model {
+			if modelType(v.Type().Elem()) == j.related.model {
 				return nil, fmt.Errorf("model: %s needs a persisted %s, got nil", operation, j.related.name)
 			}
 			return key, nil
 		}
 		v = v.Elem()
 	}
-	if v.Type() != j.related.model {
+	if modelType(v.Type()) != j.related.model {
 		return key, nil
+	}
+	if v.Type() != j.related.model {
+		embedded, _, _ := elementOf(v.Type())
+		v = v.FieldByIndex(embedded.Index)
 	}
 	ms := schemaFor(j.related.model)
 	if err := ms.requireID(v, operation); err != nil {

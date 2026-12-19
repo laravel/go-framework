@@ -1259,7 +1259,7 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-To pass a role to a function that takes a `models.Role`, or to a write like `model.Update`, pass `role.Role`.
+To pass a role to a function that takes a `models.Role`, or to a write like `model.Update`, pass `role.Role`. The functions that write join rows, such as `model.Detach` and `model.UpdateJoinRow`, accept the `UserRole` itself.
 
 <a name="querying-join-rows-directly"></a>
 ### Querying join rows directly

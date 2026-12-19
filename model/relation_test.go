@@ -149,6 +149,15 @@ type JoinedComments struct {
 	Taggings []ArticleTag `model:"has_many"`
 }
 
+// TaggedArticle is an article whose only relationship holds join rows, so
+// a write can infer it.
+type TaggedArticle struct {
+	ID       int64        `json:"id"`
+	Taggings []ArticleTag `json:"taggings,omitzero" model:"belongs_to_many,table=article_tag,parent_column=article_id,related_column=tag_id"`
+}
+
+func (TaggedArticle) TableName() string { return "modeltest_articles" }
+
 // ArticleTag is a tag of an article, with its row of article_tag.
 type ArticleTag struct {
 	Tag
@@ -1415,6 +1424,94 @@ func TestAttachMissingAcceptsModelsAndMatchesThemByID(t *testing.T) {
 		linked, err := model.Related[Tag](&b.hello, "tags").OrderBy("name").Pluck[string](ctx, "name")
 		if err != nil || !slices.Equal(linked, []string{"go", "php", "rust"}) {
 			t.Errorf("after AttachMissing, got %v (%v), want go, php and rust", linked, err)
+		}
+	})
+}
+
+func TestJoinTableWritesAcceptJoinRowElements(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		hello, err := model.Query[Article]().With("taggings").Find(ctx, b.hello.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.SortFunc(hello.Taggings, func(a, b ArticleTag) int { return strings.Compare(a.Name, b.Name) })
+		golang, rust := hello.Taggings[0], hello.Taggings[1]
+		tags := func(article *Article) []string {
+			t.Helper()
+			names, err := model.Related[Tag](article, "tags").OrderBy("name").Pluck[string](ctx, "name")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return names
+		}
+
+		if err := model.AttachTo(ctx, &b.second, "taggings", golang, rust); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"go", "rust"}, tags(&b.second)); diff != "" {
+			t.Errorf("after AttachTo, Second's tags differ (-want +got):\n%s", diff)
+		}
+
+		if err := model.UpdateJoinRow(ctx, &b.second, &rust, db.Values{"pinned": true}, "taggings"); err != nil {
+			t.Fatal(err)
+		}
+		pinned := func() []string {
+			t.Helper()
+			names, err := model.Related[Tag](&b.second, "pinned_tags").OrderBy("name").Pluck[string](ctx, "name")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return names
+		}
+		if got := pinned(); !slices.Equal(got, []string{"rust"}) {
+			t.Errorf("after UpdateJoinRow, Second's pinned tags are %v, want rust", got)
+		}
+
+		changes, err := model.AttachMissingTo(ctx, &b.guest, "taggings", golang, rust)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(model.Changes[ArticleTag]{Attached: []ArticleTag{rust}, Detached: []ArticleTag{}, Updated: []ArticleTag{}}, changes); diff != "" {
+			t.Errorf("AttachMissingTo's changes differ (-want +got):\n%s", diff)
+		}
+		if _, err := model.AttachMissingTo(ctx, &b.guest, "taggings", (*ArticleTag)(nil)); err == nil || !strings.Contains(err.Error(), "nil") {
+			t.Errorf("AttachMissingTo with a nil join-row element returned %v, want an error naming nil", err)
+		}
+
+		detached, err := model.DetachFrom(ctx, &b.second, "taggings", golang)
+		if err != nil || detached != 1 {
+			t.Errorf("DetachFrom deleted %d join rows (%v), want 1", detached, err)
+		}
+		// With one relationship that holds the element's model, the name is inferred.
+		detached, err = model.Detach(ctx, &TaggedArticle{ID: b.second.ID}, &rust)
+		if err != nil || detached != 1 {
+			t.Errorf("Detach deleted %d join rows (%v), want 1", detached, err)
+		}
+		if got := tags(&b.second); len(got) != 0 {
+			t.Errorf("after detaching both, Second's tags are %v, want none", got)
+		}
+
+		if err := model.AttachWith(ctx, &b.second, map[*ArticleTag]db.Values{&golang: {"pinned": true}}, "taggings"); err != nil {
+			t.Fatal(err)
+		}
+		if got := pinned(); !slices.Equal(got, []string{"go"}) {
+			t.Errorf("after AttachWith, Second's pinned tags are %v, want go", got)
+		}
+
+		linked, err := model.AttachMissingWith(ctx, &b.second, map[*ArticleTag]db.Values{
+			&golang: {"pinned": false},
+			&rust:   {"pinned": true},
+		}, "taggings")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(model.Changes[*ArticleTag]{Attached: []*ArticleTag{&rust}, Detached: []*ArticleTag{}, Updated: []*ArticleTag{&golang}}, linked); diff != "" {
+			t.Errorf("AttachMissingWith's changes differ (-want +got):\n%s", diff)
+		}
+		if got := pinned(); !slices.Equal(got, []string{"rust"}) {
+			t.Errorf("after AttachMissingWith, Second's pinned tags are %v, want rust", got)
 		}
 	})
 }
