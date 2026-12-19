@@ -48,6 +48,7 @@ func TestDefault(t *testing.T) {
 			HTTPOnly: true,
 			SameSite: http.SameSiteLaxMode,
 		},
+		Auth:     config.Auth{Passwords: config.Passwords{Expire: time.Hour, Throttle: time.Minute}},
 		Database: config.Database{MaxConnections: 10, TimePrecision: time.Microsecond},
 		Cache: config.Cache{
 			Store: "memory", Prefix: "laravel_cache_", Table: "cache", LockTable: "cache_locks",
@@ -296,6 +297,7 @@ func TestFromEnv(t *testing.T) {
 			Secure:        config.SecureNever,
 			SameSite:      http.SameSiteStrictMode,
 		},
+		Auth:     config.Auth{Passwords: config.Passwords{Expire: time.Hour, Throttle: time.Minute}},
 		Database: config.Database{URL: "postgres://orders@db.internal/orders", MaxConnections: 25, Sticky: config.NeverSticky, TimePrecision: time.Millisecond},
 		Cache: config.Cache{
 			Store: "database", Connection: "cache", Prefix: "caf_orders_eu_cache_", Table: "app_cache", LockConnection: "locks", LockTable: "app_cache_locks",

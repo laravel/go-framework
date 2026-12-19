@@ -37,6 +37,7 @@ type Config struct {
 	App      App
 	Server   Server
 	Session  Session
+	Auth     Auth
 	Database Database
 	Cache    Cache
 	Log      Log
@@ -323,6 +324,7 @@ func FromEnv(env *Env) *Config {
 			HTTPOnly:      env.Bool("SESSION_HTTP_ONLY", true),
 			SameSite:      env.Value("SESSION_SAME_SITE", http.SameSiteLaxMode, parseSameSite),
 		},
+		Auth:     defaultAuth(),
 		Database: databaseFromEnv(env, cloud),
 		Cache: Cache{
 			Store:          strings.ToLower(env.String("CACHE_STORE", "memory")),

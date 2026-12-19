@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Preparing your application](#preparing-your-application)
+    - [Link expiration and throttling](#link-expiration-and-throttling)
 - [Routing](#routing)
 - [Sending reset links](#sending-reset-links)
 - [Resetting the password](#resetting-the-password)
@@ -33,6 +34,20 @@ Reset emails are [queued](mail.md#queueing-mail) so the response doesn't wait fo
 Laravel keeps reset tokens in your default [cache](cache.md) store. When you run more than one server, use a store that every server shares, such as `database` or `redis`, not `memory`.
 
 Reset links start with the request's host. In production, Laravel answers only requests for the host in your `APP_URL` and its subdomains, so a forged `Host` header can't point a link at another site. If you serve other domains too, add them to your [trusted hosts](middleware.md#trusting-hosts).
+
+<a name="link-expiration-and-throttling"></a>
+### Link expiration and throttling
+
+By default, a reset link works for 60 minutes, and a user must wait 60 seconds before requesting another. To change either, set `Expire` or `Throttle` in your options' [`Configure` function](configuration.md#changing-laravels-configuration) in `bootstrap/app.go`:
+
+```go
+Configure: func(cfg *config.Config, env *config.Env) {
+	cfg.Auth.Passwords.Expire = 15 * time.Minute
+	cfg.Auth.Passwords.Throttle = 2 * time.Minute
+},
+```
+
+Set `Throttle` to `0` to let users request links without waiting. The application refuses to start if `Expire` is shorter than one minute or `Throttle` is longer than `Expire`.
 
 <a name="routing"></a>
 ## Routing
@@ -105,7 +120,7 @@ func SendResetLink(r *web.Request) *web.Response {
 
 The handler flashes its status with `inertia.Flash` before it redirects, so the forgot password page receives the message in its `flash` field. To learn more, check out the Inertia guide's section on [flash data](inertia.md#flash-data).
 
-When no user matches the email, `SendResetLink` sends nothing and returns `nil`, so the response never reveals whether an account exists. Keep your status message identical in both cases. If the user requests another link within 60 seconds, `SendResetLink` skips sending; otherwise, the new link replaces the previous one.
+When no user matches the email, `SendResetLink` sends nothing and returns `nil`, so the response never reveals whether an account exists. Keep your status message identical in both cases. If the user requests another link within the [throttle period](#link-expiration-and-throttling), `SendResetLink` skips sending; otherwise, the new link replaces the previous one.
 
 <a name="resetting-the-password"></a>
 ## Resetting the password
@@ -167,7 +182,7 @@ func ResetPassword(r *web.Request) *web.Response {
 
 Make the email field read-only, with `autocomplete="username"`, so a password manager saves the new password for that account.
 
-`ResetPassword` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes. If a reset token is invalid or expired, `ResetPassword` returns a validation error on the `email` field with the message "This password reset token is invalid.", so display errors for that field. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
+`ResetPassword` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes [by default](#link-expiration-and-throttling). If a reset token is invalid or expired, `ResetPassword` returns a validation error on the `email` field with the message "This password reset token is invalid.", so display errors for that field. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
 
 <a name="logging-the-user-in-after-a-reset"></a>
 ### Logging the user in after a reset
@@ -228,7 +243,7 @@ laravel vendor:publish auth reset-password
 
 The command copies Laravel's view to `resources/views/vendor/auth/reset-password.html`. Edit that file to fit your brand, and Laravel renders your copy whenever it sends a reset email. The view receives `.URL` for the reset link and `.Minutes` for the expiration window.
 
-To change the subject, or to send a [mailable](mail.md#writing-mailables) of your own, such as a `mails.ResetPassword` email that greets the user by name, call `auth.SendResetLinkWith` in place of `SendResetLink`. It generates a reset token and passes the user and their reset link to your function, so you can queue the email. Like `SendResetLink`, it calls your function only when the email belongs to a user who hasn't requested a link within the last minute:
+To change the subject, or to send a [mailable](mail.md#writing-mailables) of your own, such as a `mails.ResetPassword` email that greets the user by name, call `auth.SendResetLinkWith` in place of `SendResetLink`. It generates a reset token and passes the user and their reset link to your function, so you can queue the email. Like `SendResetLink`, it calls your function only when the email belongs to a user who hasn't requested a link within the [throttle period](#link-expiration-and-throttling):
 
 ```go
 err := auth.SendResetLinkWith(
@@ -239,6 +254,8 @@ err := auth.SendResetLinkWith(
 	},
 )
 ```
+
+If you send the built-in `auth.ResetPasswordEmail` from your function after changing `cfg.Auth.Passwords.Expire`, set its `Expire` field to `config.From(ctx).Auth.Passwords.Expire`. Otherwise, the email says that the link expires in 60 minutes.
 
 Because a reset link allows changing the user's password, keep it out of your logs and unencrypted storage. Queue the email with `mail.To(..).Queue(..)`, which encrypts queued mail, rather than placing the link in a plain [queued job](queues.md).
 

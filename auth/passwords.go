@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"time"
 
 	"go.laravel.com/cache"
+	"go.laravel.com/config"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/mail"
@@ -14,8 +16,12 @@ import (
 )
 
 const (
-	resetLifetime = time.Hour
-	resendWindow  = time.Minute
+	// defaultResetExpire is how long [ResetPasswordEmail] says its link lasts
+	// when [ResetPasswordEmail.Expire] is not set.
+	defaultResetExpire = time.Hour
+	// spentLifetime is how long the cache keeps the empty entry that replaces
+	// a used token.
+	spentLifetime = time.Minute
 	invalidReset  = "This password reset token is invalid."
 )
 
@@ -28,7 +34,7 @@ type resetEntry struct {
 
 // SendResetLink queues a [ResetPasswordEmail] to the user matching email,
 // containing a link to the route named "password.reset" that expires after 60
-// minutes:
+// minutes by default:
 //
 //	err := auth.SendResetLink[models.User](r, form.Email)
 //
@@ -38,9 +44,12 @@ type resetEntry struct {
 //
 // If no account matches email, SendResetLink does nothing and returns nil so
 // responses do not disclose whether an account exists. Repeat requests within
-// one minute of the previous link are ignored. After one minute, a new link
-// replaces the old one. If queuing fails, the token is removed from the cache
-// so the user can retry immediately.
+// one minute of the previous link are ignored by default. After that, a new
+// link replaces the old one. If queuing fails, the token is removed from the
+// cache so the user can retry immediately.
+//
+// Set Expire and Throttle on [config.Passwords] to change how long links last
+// and how long users wait between them.
 //
 // Tokens are stored in the application's cache, so multiple servers sharing a
 // cache validate each other's links. To customize the email, use
@@ -50,7 +59,7 @@ func SendResetLink[U Authenticatable, P interface {
 	mail.Recipient
 }](r *web.Request, email string) error {
 	return SendResetLinkWith(r, email, func(ctx context.Context, user *U, link string) error {
-		return mail.To(P(user)).Queue(ctx, ResetPasswordEmail{URL: link})
+		return mail.To(P(user)).Queue(ctx, ResetPasswordEmail{URL: link, Expire: config.From(ctx).Auth.Passwords.Expire})
 	})
 }
 
@@ -62,8 +71,8 @@ func SendResetLink[U Authenticatable, P interface {
 //		return mail.To(user).Send(ctx, mails.ResetPassword{Link: link})
 //	})
 //
-// It skips unknown accounts and enforces the same one-minute resend cooldown
-// as [SendResetLink]. If send returns an error, the token is removed from the
+// It skips unknown accounts and enforces the same resend throttle as
+// [SendResetLink]. If send returns an error, the token is removed from the
 // cache.
 func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send func(ctx context.Context, user *U, link string) error) error {
 	ctx := r.Context()
@@ -76,12 +85,13 @@ func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send fun
 		return err
 	}
 
+	passwords := config.From(ctx).Auth.Passwords
 	key := resetKey(user)
 	entry, ok, err := cache.Get[resetEntry](ctx, key)
 	if err != nil {
 		return err
 	}
-	if ok && scope.Now(ctx).Sub(time.UnixMilli(entry.Created)) < resendWindow {
+	if ok && scope.Now(ctx).Sub(time.UnixMilli(entry.Created)) < passwords.Throttle {
 		return nil
 	}
 
@@ -90,7 +100,7 @@ func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send fun
 	if err != nil {
 		return err
 	}
-	if err := cache.Put(ctx, key, resetEntry{Signature: a.signer.sign(token + "\n" + email), Created: scope.Now(ctx).UnixMilli()}, resetLifetime); err != nil {
+	if err := cache.Put(ctx, key, resetEntry{Signature: a.signer.sign(token + "\n" + email), Created: scope.Now(ctx).UnixMilli()}, passwords.Expire); err != nil {
 		return err
 	}
 
@@ -112,12 +122,16 @@ func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send fun
 type ResetPasswordEmail struct {
 	// URL is the password reset link shown in the email.
 	URL string
+	// Expire is how long the email says the link remains valid, in whole
+	// minutes. It defaults to 60 minutes. [SendResetLink] sets it from
+	// [config.Passwords]. Setting it does not change when the link expires.
+	Expire time.Duration
 }
 
 // Build constructs the password reset [mail.Message] with the subject "Reset
 // your password".
 func (m ResetPasswordEmail) Build() mail.Message {
-	return mail.Message{Subject: "Reset your password", View: "auth::reset-password", Data: linkEmail{URL: m.URL, Minutes: int(resetLifetime.Minutes())}}
+	return mail.Message{Subject: "Reset your password", View: "auth::reset-password", Data: linkEmail{URL: m.URL, Minutes: int(cmp.Or(m.Expire, defaultResetExpire).Minutes())}}
 }
 
 // ValidateResetToken checks whether email and token match an active password
@@ -160,7 +174,7 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 
 	// Of the requests that checked the token, only the one that spends it
 	// goes on.
-	spent, err := cache.CompareAndSwap(ctx, resetKey(user), entry, resetEntry{}, resendWindow)
+	spent, err := cache.CompareAndSwap(ctx, resetKey(user), entry, resetEntry{}, spentLifetime)
 	if err != nil {
 		return nil, err
 	}
