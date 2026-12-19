@@ -227,7 +227,7 @@ func (b Breadcrumbs) MarshalJSON() ([]byte, error) {
 		Type     string `json:"@type"`
 		Position int    `json:"position"`
 		Name     string `json:"name"`
-		Item     string `json:"item"`
+		Item     string `json:"item,omitzero"`
 	}
 	items := make([]item, len(b))
 	for i, crumb := range b {

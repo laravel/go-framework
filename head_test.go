@@ -417,3 +417,32 @@ func TestMetaOpenGraphImageReplacesTheImages(t *testing.T) {
 		}
 	}
 }
+
+func TestBreadcrumbsOmitEmptyURL(t *testing.T) {
+	ctx := head.NewContext(context.Background(), head.Config{}, head.Page{Name: "Laravel", Root: "https://example.com"})
+	head.Merge(ctx, head.Head{Schemas: []head.Schema{
+		jsonld.Breadcrumbs{
+			{Name: "Home", URL: "https://example.com"},
+			{Name: "Shop", URL: "https://example.com/shop"},
+			{Name: "Running shoes"},
+		},
+	}})
+
+	out, err := head.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://example.com"},{"@type":"ListItem","position":2,"name":"Shop","item":"https://example.com/shop"},{"@type":"ListItem","position":3,"name":"Running shoes"}]}</script>`
+	if !strings.Contains(out, want) {
+		t.Errorf("missing %s in:\n%s", want, out)
+	}
+
+	emptyNameCtx := head.NewContext(context.Background(), head.Config{}, head.Page{Name: "Laravel", Root: "https://example.com"})
+	head.Merge(emptyNameCtx, head.Head{Schemas: []head.Schema{
+		jsonld.Breadcrumbs{{URL: "https://example.com"}},
+	}})
+	if _, err := head.Render(emptyNameCtx); err == nil {
+		t.Fatal("expected error for breadcrumb with empty Name, got nil")
+	}
+}
