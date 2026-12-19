@@ -518,7 +518,8 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 			return err
 		}
 
-		return q.dispatchChain(ctx, rest, "", 0)
+		_, err := q.dispatchChain(ctx, rest, "", 0)
+		return err
 	}
 
 	store := q.shared.cfg.Batches
@@ -549,7 +550,7 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 		return err
 	}
 	for _, m := range append(addedMembers, rest) {
-		if err := q.dispatchChain(ctx, m, p.Batch, 0); err != nil {
+		if _, err := q.dispatchChain(ctx, m, p.Batch, 0); err != nil {
 			return err
 		}
 	}

@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.4.0...0.x)
 
+### Unique job dispatch results
+
+`queue.Dispatch`, `queue.Bulk`, and `Chain.Dispatch` now return an empty `queue.JobID` when a unique job is skipped because another dispatch already holds its lock.
+
 ### IPv6 rate limits
 
 Laravel now [limits guest requests](docs/rate-limiting.md) by IPv6 `/64` network and login attempts by login and network. IPv4 limits still apply per address. Use `r.IPNetwork()` for the same behavior in custom limits.
