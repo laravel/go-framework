@@ -658,6 +658,7 @@ func firstOrCreate[T any](ctx context.Context, operation string, attributes, val
 	// On PostgreSQL a failed statement ends the transaction it's in, so
 	// inside one the insert runs in a savepoint. A Creating hook runs in a
 	// transaction with the insert.
+	var insertConflict bool
 	insert := func(ctx context.Context) error {
 		v := reflect.ValueOf(&m).Elem()
 		row, err := s.creating(ctx, v, row)
@@ -665,6 +666,7 @@ func firstOrCreate[T any](ctx context.Context, operation string, attributes, val
 			return err
 		}
 		if err := s.insert(ctx, v, row); err != nil {
+			insertConflict = db.IsUniqueViolation(err)
 			return err
 		}
 
@@ -675,7 +677,7 @@ func firstOrCreate[T any](ctx context.Context, operation string, attributes, val
 	} else {
 		err = insert(ctx)
 	}
-	if db.IsUniqueViolation(err) {
+	if insertConflict {
 		// MySQL's plain reads in a transaction see the rows as of its first
 		// read, so only a locking read sees the row another request committed.
 		if existing, findErr := query.SharedLock().First(ctx); findErr == nil {

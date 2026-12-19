@@ -927,6 +927,27 @@ func TestFirstOrCreateFindsOrCreates(t *testing.T) {
 	})
 }
 
+func TestFirstOrCreateAndUpdateOrCreateReturnUniqueViolationsFromCreatedListeners(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		var listenerErr error
+		ctx := withEvents(conn.Context(t.Context()), []event.Listener{
+			event.Listen(func(ctx context.Context, _ model.Created[Follow]) error {
+				listenerErr = model.Create(ctx, &Post{Title: "Duplicate", Slug: "hello"})
+				return listenerErr
+			}),
+		})
+
+		_, _, err := model.FirstOrCreate[Follow](ctx, db.Values{"user_id": 1, "followed_id": 2}, nil)
+		if !db.IsUniqueViolation(listenerErr) || !errors.Is(err, listenerErr) {
+			t.Errorf("FirstOrCreate returned %v, want the listener's unique violation %v", err, listenerErr)
+		}
+		_, _, err = model.UpdateOrCreate[Follow](ctx, db.Values{"user_id": 1, "followed_id": 3}, db.Values{"created_at": published})
+		if !db.IsUniqueViolation(listenerErr) || !errors.Is(err, listenerErr) {
+			t.Errorf("UpdateOrCreate returned %v, want the listener's unique violation %v", err, listenerErr)
+		}
+	})
+}
+
 func TestFirstOrCreateKeepsTheTransactionUsableAfterAUniqueViolation(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
