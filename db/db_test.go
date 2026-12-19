@@ -480,6 +480,39 @@ func TestTheBuilderFiltersOrdersAndAggregates(t *testing.T) {
 	})
 }
 
+func TestChunkByIDFiltersEveryQueryOfAUnion(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn).Select("id", "title")
+		popular := posts.Where("title", "=", "Popular")
+		others := posts.Where("title", "<>", "Popular")
+
+		for _, c := range []struct {
+			name string
+			seq  iter.Seq2[[]Post, error]
+			want []string
+		}{
+			{"union", popular.Union(others).ChunkByID[Post](ctx, 1, "id"), []string{"Hello", "Popular", "Draft"}},
+			{"union all descending", popular.UnionAll(others).ChunkByIDDesc[Post](ctx, 2, "id"), []string{"Draft", "Popular", "Hello"}},
+			{"limited member", popular.Union(posts.OrderBy("votes").Limit(2)).ChunkByID[Post](ctx, 1, "dbtest_posts.id"), []string{"Hello", "Popular"}},
+		} {
+			var got []string
+			for page, err := range c.seq {
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, postTitles(page)...)
+				if len(got) > len(c.want) {
+					break
+				}
+			}
+			if diff := cmp.Diff(c.want, got); diff != "" {
+				t.Errorf("%s titles differ (-want +got):\n%s", c.name, diff)
+			}
+		}
+	})
+}
+
 func TestFindAndChunkingKeepTheQuerysOrWhere(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

@@ -293,7 +293,8 @@ func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 		for i, u := range c.unions {
 			member := u.query
 			if member.hasLimit || member.offset > 0 {
-				member = TableSub(member, "laravel_cursor")
+				// Keep qualified page keys such as posts.id in scope.
+				member = TableSub(member, member.alias())
 			}
 			c.unions[i].query = everyQuery(member, add)
 		}

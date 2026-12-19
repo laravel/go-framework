@@ -1027,7 +1027,6 @@ func (q *Query) ChunkByIDDescFunc[T any](ctx context.Context, size int, key stri
 
 func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc bool, get func(context.Context, *Query) ([]T, error)) iter.Seq2[[]T, error] {
 	return func(yield func([]T, error) bool) {
-		base := q.grouped()
 		column := q.qualify(key)
 		after := ">"
 		if desc {
@@ -1036,12 +1035,14 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 		types := keyTypes(q, reflect.TypeFor[T](), []string{column})
 		var last any
 		for n := range pageSizes(size, q.limit, q.hasLimit) {
-			page := base.clone()
+			page := q.clone()
 			page.orders = nil
 			page = page.Limit(n).orderBy(column, desc)
 			if last != nil {
 				// The key condition already skips the rows before this page.
-				page = page.Offset(0).Where(column, after, last)
+				page = everyQuery(page.Offset(0), func(g *Query) *Query {
+					return g.Where(column, after, last)
+				})
 			}
 			keys := &pageKeys{columns: []string{column}, types: types}
 			page.keys = keys
