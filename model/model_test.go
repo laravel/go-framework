@@ -546,6 +546,31 @@ func TestUpdateWritesTheNamedColumnsAndReadsThemBack(t *testing.T) {
 	})
 }
 
+func TestUpdateKeepsExplicitUpdatedAt(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		post := find(t, conn, "hello")
+		imported := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+
+		if err := model.Update(ctx, &post, db.Values{"title": "Imported", "updated_at": imported}); err != nil {
+			t.Fatal(err)
+		}
+		if post.UpdatedAt == nil || !post.UpdatedAt.Equal(imported) {
+			t.Fatalf("UpdatedAt = %v, want %v", post.UpdatedAt, imported)
+		}
+
+		if err := model.Update(ctx, &post, db.Values{"votes": post.Votes + 1, "updated_at": imported}); err != nil {
+			t.Fatal(err)
+		}
+		if post.UpdatedAt == nil || !post.UpdatedAt.Equal(imported) {
+			t.Errorf("in-memory UpdatedAt = %v, want %v", post.UpdatedAt, imported)
+		}
+		if stored := find(t, conn, "hello"); stored.UpdatedAt == nil || !stored.UpdatedAt.Equal(imported) {
+			t.Errorf("stored UpdatedAt = %v, want %v", stored.UpdatedAt, imported)
+		}
+	})
+}
+
 func TestUpdateWritesOnlyTheColumnsThatChange(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		var heard []string
