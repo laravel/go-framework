@@ -1867,3 +1867,80 @@ func TestQueueClearAsksInProductionUnlessForced(t *testing.T) {
 		AssertErrorOutputMissing("production").
 		AssertErrorOutputContains("queue connection `unknown` isn't defined")
 }
+
+func TestQueueFailedFiltersByQueueAndPrintsJSON(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		client := laraveltest.New(t, queueOptions(cfg))
+
+		// When no failed jobs exist, --json prints [].
+		client.Command("queue:failed --json").
+			AssertSuccessful().
+			AssertOutputContains("[]").
+			AssertErrorOutputMissing("No failed jobs found.")
+
+		ctx := client.Context()
+		defaultID, err := queue.Dispatch(ctx, retriedJob{Key: noteKey(t), Fail: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		emailsID, err := queue.OnQueue("emails").Dispatch(ctx, retriedJob{Key: noteKey(t), Fail: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --queue=default,emails --stop-when-empty").AssertSuccessful()
+
+		res := client.Command("queue:failed --json").AssertSuccessful()
+		var rows []struct {
+			ID         queue.JobID `json:"id"`
+			Connection string      `json:"connection"`
+			Queue      string      `json:"queue"`
+			Job        string      `json:"job"`
+			Error      string      `json:"error"`
+			FailedAt   time.Time   `json:"failed_at"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &rows); err != nil {
+			t.Fatalf("queue:failed --json didn't decode: %v\noutput:\n%s", err, res.Stdout)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("queue:failed --json returned %d rows, want 2: %+v", len(rows), rows)
+		}
+		for _, row := range rows {
+			if row.Connection != "database" || row.Error != "the service timed out" || row.FailedAt.IsZero() || !strings.HasSuffix(row.Job, ".retriedJob") {
+				t.Errorf("unexpected failed job JSON row: %+v", row)
+			}
+		}
+
+		// --queue filters both table and --json output.
+		client.Command("queue:failed --queue=emails").
+			AssertSuccessful().
+			AssertOutputContains(string(emailsID)).
+			AssertOutputMissing(string(defaultID))
+
+		filtered := client.Command("queue:failed --queue=emails --json").
+			AssertSuccessful().
+			AssertOutputContains(string(emailsID)).
+			AssertOutputMissing(string(defaultID))
+		var onlyEmails []struct {
+			ID    queue.JobID `json:"id"`
+			Queue string      `json:"queue"`
+		}
+		if err := json.Unmarshal([]byte(filtered.Stdout), &onlyEmails); err != nil {
+			t.Fatalf("filtered queue:failed --json didn't decode: %v", err)
+		}
+		if len(onlyEmails) != 1 || onlyEmails[0].ID != emailsID || onlyEmails[0].Queue != "emails" {
+			t.Errorf("filtered queue:failed --json = %+v, want single job %s on emails", onlyEmails, emailsID)
+		}
+
+		client.Command("queue:failed --queue=missing --json").
+			AssertSuccessful().
+			AssertOutputContains("[]")
+
+		cfg.Queue.Failed.Discard = true
+		discarding := laraveltest.New(t, queueOptions(cfg))
+		discarding.Command("queue:failed --json").
+			AssertExitCode(1).
+			AssertErrorOutputContains("failed jobs aren't kept; ")
+	})
+}

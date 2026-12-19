@@ -477,20 +477,57 @@ const failedNotKept = "Failed jobs aren't kept. The application has no database,
 
 var errFailedNotKept = errors.New("failed jobs aren't kept; the application has no database, or `config.Queue.Failed.Discard` is set")
 
-type queueFailedCommand struct{}
+type queueFailedCommand struct {
+	queue  string
+	asJSON bool
+}
 
 func (*queueFailedCommand) Name() string        { return "queue:failed" }
 func (*queueFailedCommand) Description() string { return "List failed queue jobs" }
 
+func (q *queueFailedCommand) Flags(flags *flag.FlagSet) {
+	flags.StringVar(&q.queue, "queue", "", "Only include jobs that failed on this `queue`")
+	flags.BoolVar(&q.asJSON, "json", false, "Print the failed jobs as JSON")
+}
+
 func (q *queueFailedCommand) Run(ctx context.Context, c *console.Console) error {
 	failed := queue.From(ctx).Failed()
 	if failed == nil {
+		if q.asJSON {
+			return errFailedNotKept
+		}
 		c.Warn(failedNotKept)
 		return nil
 	}
 	jobs, err := failed.All(ctx)
 	if err != nil {
 		return err
+	}
+	if q.queue != "" {
+		jobs = slices.DeleteFunc(jobs, func(job queue.FailedJob) bool { return job.Queue != q.queue })
+	}
+	if q.asJSON {
+		type row struct {
+			ID         queue.JobID `json:"id"`
+			Connection string      `json:"connection"`
+			Queue      string      `json:"queue"`
+			Job        string      `json:"job"`
+			Error      string      `json:"error"`
+			FailedAt   time.Time   `json:"failed_at"`
+		}
+		rows := make([]row, len(jobs))
+		for i, job := range jobs {
+			rows[i] = row{
+				ID:         job.ID,
+				Connection: job.Connection,
+				Queue:      job.Queue,
+				Job:        job.Name(),
+				Error:      job.Error,
+				FailedAt:   job.FailedAt,
+			}
+		}
+
+		return printJSON(c, rows)
 	}
 	if len(jobs) == 0 {
 		c.Info("No failed jobs found.")

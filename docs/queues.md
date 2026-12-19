@@ -1331,10 +1331,11 @@ if ok {
 <a name="failed-jobs"></a>
 ## Failed jobs
 
-Things don't always go as planned. When a job fails permanently, Laravel records it in the `failed_jobs` table. Run `queue:failed` to inspect failed jobs, ordered with the most recent first:
+Things don't always go as planned. When a job fails permanently, Laravel records it in the `failed_jobs` table. Run `queue:failed` to inspect failed jobs, ordered with the most recent first, or pass `--queue` or `--json` to filter by queue or print JSON:
 
 ```shell
 laravel queue:failed
+laravel queue:failed --queue=emails --json
 ```
 
 To retry a failed job, pass its ID to `queue:retry`, or pass `all` to retry every failed job. Retried jobs are pushed back onto their original connection and queue with a fresh attempt count:
