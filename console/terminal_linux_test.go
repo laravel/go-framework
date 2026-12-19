@@ -33,6 +33,7 @@ type screen struct {
 func openScreen(t *testing.T) *screen {
 	t.Helper()
 	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLORTERM", "")
 	t.Setenv("NO_COLOR", "1")
 
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
