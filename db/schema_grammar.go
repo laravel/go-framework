@@ -229,7 +229,8 @@ func (b *Blueprint) changeSQL(c *Column) ([]string, error) {
 	}
 
 	// An enum's check can't follow the type in alter column, so the check
-	// that PostgreSQL named for the column is replaced instead.
+	// that PostgreSQL named for the column is replaced instead. A check the
+	// application gave the same name stays.
 	columnType := b.columnType(c)
 	check := b.quote(b.table + "_" + c.name + "_check")
 	if c.kind == enumColumn {
@@ -241,7 +242,10 @@ func (b *Blueprint) changeSQL(c *Column) ([]string, error) {
 	if c.using != "" {
 		kind += " using " + c.using
 	}
-	changes := []string{alter + kind, "drop constraint if exists " + check}
+	changes := []string{alter + kind}
+	if c.enumChecked {
+		changes = append(changes, "drop constraint if exists "+check)
+	}
 	if c.kind == enumColumn {
 		changes = append(changes, "add constraint "+check+" "+b.enumCheck(c))
 	}

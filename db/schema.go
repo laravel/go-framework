@@ -75,6 +75,11 @@ func (s *SchemaBuilder) Alter(ctx context.Context, table string, define func(tab
 
 	var statements []string
 	for _, command := range b.commands {
+		if command.kind == changeColumn && s.db.dialect == Postgres {
+			if command.column.enumChecked, err = s.hasEnumCheck(ctx, table, command.column.name); err != nil {
+				return err
+			}
+		}
 		more, err := b.alterSQL(command)
 		if err != nil {
 			return err
@@ -83,6 +88,24 @@ func (s *SchemaBuilder) Alter(ctx context.Context, table string, define func(tab
 	}
 
 	return s.run(ctx, statements)
+}
+
+// hasEnumCheck reports whether the column has the check that PostgreSQL names
+// for an enum column, {table}_{column}_check, and that matches that column
+// alone against an array literal, = ANY (ARRAY[...]) or
+// = ANY ((ARRAY[...])::text[]), or against '...' for a single value, with
+// the column cast to text on a varchar column and uncast on a text or char
+// column. A check the application gave that name, such as
+// products_price_check for price >= 0 or posts_tag_check for
+// tag = any (allowed_tags), isn't one.
+func (s *SchemaBuilder) hasEnumCheck(ctx context.Context, table, column string) (bool, error) {
+	return s.exists(ctx, `select count(*) from pg_constraint, quote_ident(?) as col
+		where conrelid = to_regclass(?) and contype = 'c' and conname = ?
+		and array_length(conkey, 1) = 1 and pg_get_constraintdef(oid) ^@ any (array[
+			'CHECK (((' || col || ')::text = ANY ((ARRAY[', 'CHECK (((' || col || ')::text = ANY (ARRAY[',
+			'CHECK (((' || col || ')::text = ''', 'CHECK ((' || col || ' = ANY ((ARRAY[',
+			'CHECK ((' || col || ' = ANY (ARRAY[', 'CHECK ((' || col || ' = '''])`,
+		column, s.db.quote(table), table+"_"+column+"_check")
 }
 
 func (s *SchemaBuilder) blueprint(table string, creating bool, define func(table *Blueprint)) (*Blueprint, error) {
