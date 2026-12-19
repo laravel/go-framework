@@ -153,3 +153,29 @@ func TestCommitRejectedClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestAbortsTransactionClassification(t *testing.T) {
+	classifier, ok := mysql.Driver.(interface{ AbortsTransaction(error) bool })
+	if !ok {
+		t.Fatal("mysql.Driver does not implement AbortsTransaction")
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"deadlock", &driverpkg.MySQLError{Number: 1213}, true},
+		{"lock table full", &driverpkg.MySQLError{Number: 1206}, true},
+		{"record changed", &driverpkg.MySQLError{Number: 1020}, true},
+		{"lock wait timeout", &driverpkg.MySQLError{Number: 1205}, false},
+		{"nowait", &driverpkg.MySQLError{Number: 3572}, false},
+		{"duplicate key", &driverpkg.MySQLError{Number: 1062}, false},
+		{"lost connection", &driverpkg.MySQLError{Number: 2013}, false},
+		{"plain error", errors.New("eof"), false},
+	} {
+		if got := classifier.AbortsTransaction(tc.err); got != tc.want {
+			t.Errorf("%s: AbortsTransaction = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

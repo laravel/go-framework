@@ -689,6 +689,7 @@ func (d *DB) execHeld(ctx context.Context, release func(), query string, args ..
 	d.guard(ctx)
 	result, err := d.tx.ExecContext(ctx, query, args...)
 	d.recordWrite(ctx, query, err)
+	d.recordAbort(query, err)
 	release()
 
 	return result, d.finish(ctx, query, start, err)
@@ -763,6 +764,7 @@ func (d *DB) rows(ctx context.Context, kind holdKind, query string, args ...any)
 	d.guard(ctx)
 	sqlRows, err := d.tx.QueryContext(ctx, query, args...)
 	if err != nil {
+		d.recordAbort(query, err)
 		release()
 		return nil, d.finish(ctx, query, start, err)
 	}
@@ -803,6 +805,7 @@ func (r *rows) closeWith(failed error) error {
 	rowErr := cmp.Or(r.Rows.Err(), failed)
 	err := r.Rows.Close()
 	if r.release != nil {
+		r.db.recordAbort(r.sql, cmp.Or(rowErr, err))
 		r.release()
 		r.release = nil
 	}
