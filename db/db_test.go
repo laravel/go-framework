@@ -343,6 +343,98 @@ func TestLimitPerLimitsEachGroupOfRows(t *testing.T) {
 	})
 }
 
+func TestLimitPerReadsJSONAndExpressionColumns(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_limit_per_json", func(table *db.Blueprint) {
+			table.ID()
+			table.Integer("group_id")
+			table.Integer("votes")
+			table.JSON("options")
+		})
+		items := db.Table("dbtest_limit_per_json").On(conn)
+		if err := items.Insert(ctx,
+			db.Values{"group_id": 1, "votes": 10, "options": `{"language": "go"}`},
+			db.Values{"group_id": 1, "votes": 50, "options": `{"language": "rust"}`},
+			db.Values{"group_id": 2, "votes": 30, "options": `{"language": "python"}`},
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		languages, err := items.OrderByDesc("votes").Limit(1).LimitPer("group_id").Pluck[string](ctx, "options->language")
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(languages)
+		if diff := cmp.Diff([]string{"python", "rust"}, languages); diff != "" {
+			t.Errorf("Pluck JSON differs (-want +got):\n%s", diff)
+		}
+
+		lang, err := items.Where("group_id", "=", 2).OrderByDesc("votes").Limit(1).LimitPer("group_id").Value[string](ctx, "options->language")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lang != "python" {
+			t.Errorf("Value JSON = %q, want python", lang)
+		}
+
+		posts := db.Table("dbtest_posts").On(conn)
+		lowered, err := posts.SelectRaw("lower(dbtest_posts.title) as title").OrderByDesc("votes").Limit(1).LimitPer("published_at").Get[string](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(lowered)
+		if diff := cmp.Diff([]string{"draft", "popular"}, lowered); diff != "" {
+			t.Errorf("aliased SelectRaw differs (-want +got):\n%s", diff)
+		}
+
+		if count, err := posts.SelectRaw("lower(dbtest_posts.title)").OrderByDesc("votes").Limit(1).LimitPer("published_at").Count(ctx); err != nil || count != 2 {
+			t.Errorf("unaliased SelectRaw Count = (%d, %v), want 2", count, err)
+		}
+
+		maxVotes, err := posts.Select("max(dbtest_posts.votes)").GroupBy("published_at").OrderBy("published_at").Limit(1).LimitPer("published_at").Get[int64](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(maxVotes)
+		if diff := cmp.Diff([]int64{99, 500}, maxVotes); diff != "" {
+			t.Errorf("unaliased aggregate differs (-want +got):\n%s", diff)
+		}
+
+		castSQL, _, err := posts.SelectRaw("cast(dbtest_posts.votes as char)").OrderBy("id").Limit(1).LimitPer("user_id").ToSQL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(castSQL, "select char)") {
+			t.Errorf("ToSQL selected an internal cast type as an alias: %s", castSQL)
+		}
+
+		// Multi-column SelectRaw with a trailing alias must keep all selected columns.
+		multi, err := posts.SelectRaw("dbtest_posts.id, lower(dbtest_posts.title) as title").OrderByDesc("votes").Limit(1).LimitPer("published_at").Get[post](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(multi) != 2 || multi[0].ID == 0 || multi[1].ID == 0 {
+			t.Errorf("multi-column SelectRaw dropped id: %+v", multi)
+		}
+
+		// Unspaced operator expressions must not be sliced at their table prefix.
+		if count, err := posts.SelectRaw("dbtest_posts.votes+1").OrderByDesc("votes").Limit(1).LimitPer("published_at").Count(ctx); err != nil || count != 2 {
+			t.Errorf("unspaced expression SelectRaw Count = (%d, %v), want 2", count, err)
+		}
+
+		// Commas inside function arguments do not prevent reading an outer alias.
+		coalesced, err := posts.SelectRaw("coalesce(dbtest_posts.title, 'none') as title").OrderByDesc("votes").Limit(1).LimitPer("published_at").Get[string](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(coalesced)
+		if diff := cmp.Diff([]string{"Draft", "Popular"}, coalesced); diff != "" {
+			t.Errorf("coalesce SelectRaw differs (-want +got):\n%s", diff)
+		}
+	})
+}
+
 type post struct {
 	ID    int64
 	Title string
