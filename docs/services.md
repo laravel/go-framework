@@ -369,6 +369,6 @@ Every test that calls `tests.New(t)` builds its own application with a fresh `*s
 
 1. **Supply test environment variables.** Pass `laraveltest.Env` to `tests.New` when a test needs specific settings read by `services.New`, such as `laraveltest.Env(map[string]string{"BILLING_CURRENCY": "eur"})`.
 2. **Replace a field on `services.From(client.Context())`.** Before sending requests, assign a fake implementation or a client pointed at an `httptest.Server` directly onto the test application's `Services` struct, such as `services.From(client.Context()).Geocoder = &fakeGeocoder{}`. Nothing needs to be restored when the test ends.
-3. **Fake HTTP requests with `httpclienttest`.** If a service sends its requests through Laravel's `httpclient` package, fake the outgoing HTTP calls with `httpclienttest.New(t, client)` without replacing the service at all.
+3. **Fake HTTP requests with `httpclienttest`.** If a service sends its requests through Laravel's `httpclient` package, fake the outgoing HTTP calls with `httpclienttest.New(client)` without replacing the service at all.
 
 To see full examples of swapping services and faking HTTP responses in tests, check out the testing guide's section on [replacing dependencies](testing.md#replacing-dependencies) and the HTTP client guide's section on [testing](http-client.md#testing).
