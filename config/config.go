@@ -126,6 +126,13 @@ type App struct {
 	// SignedURLIgnore lists query parameters that signed URL verification
 	// ignores, read from the comma-separated APP_SIGNED_URL_IGNORE.
 	SignedURLIgnore []string
+	// TrustedProxies lists IP addresses and CIDR networks whose X-Forwarded-*
+	// headers Laravel trusts, read from the comma-separated TRUSTED_PROXIES. "*"
+	// trusts the calling proxy. It is the default for
+	// [go.laravel.com.Middleware.Proxies]. It lives here rather than in
+	// os.Getenv calls because the Middleware callback runs before .env is
+	// exported to the process environment.
+	TrustedProxies []string
 	// BasePath is the application's root directory, read from APP_BASE_PATH.
 	// Relative paths such as public and storage resolve against it.
 	BasePath string
@@ -304,6 +311,7 @@ func FromEnv(env *Env) *Config {
 			PreviousKeys:    env.List("APP_PREVIOUS_KEYS"),
 			Cipher:          env.Value("APP_CIPHER", crypt.AES256CBC, parseCipher),
 			SignedURLIgnore: env.List("APP_SIGNED_URL_IGNORE"),
+			TrustedProxies:  env.List("TRUSTED_PROXIES"),
 			BasePath:        env.String("APP_BASE_PATH", "."),
 			Cloud:           cloud,
 		},

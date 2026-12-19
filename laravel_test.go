@@ -326,6 +326,15 @@ func TestProxiesAreTrustedOnlyWhenListed(t *testing.T) {
 	cloud.App.Cloud = true
 	onCloud := laraveltest.New(t, laravel.Options{Routes: scheme, Config: cloud}).WithHeader("X-Forwarded-Proto", "https")
 	onCloud.Get("/scheme").AssertSee("https://")
+
+	fromEnv := laraveltest.New(t, laravel.Options{Routes: scheme}, laraveltest.Env(map[string]string{"TRUSTED_PROXIES": "192.0.2.0/24"})).WithHeader("X-Forwarded-Proto", "https")
+	fromEnv.Get("/scheme").AssertSee("https://")
+
+	listedOnCloud := laraveltest.Config()
+	listedOnCloud.App.Cloud = true
+	listedOnCloud.App.TrustedProxies = []string{"10.0.0.0/8"}
+	notListed := laraveltest.New(t, laravel.Options{Routes: scheme, Config: listedOnCloud}).WithHeader("X-Forwarded-Proto", "https")
+	notListed.Get("/scheme").AssertSee("http://")
 }
 
 func TestPublicFilesAreServedWhenNoRouteMatches(t *testing.T) {
