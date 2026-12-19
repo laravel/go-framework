@@ -12,6 +12,7 @@ import (
 	"html/template"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -463,6 +464,21 @@ type ssrPage struct {
 // in the browser instead.
 const ssrTimeout = 5 * time.Second
 
+// ssrClient keeps a connection to the SSR server for every page rendering at
+// once, so the next renders reuse them. [http.DefaultClient] keeps two per
+// host: under load every other render dialed a new connection, and the closed
+// ones waiting in TIME_WAIT ran out of local ports. Idle connections still
+// close after the transport's IdleConnTimeout.
+var ssrClient = newSSRClient()
+
+func newSSRClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 0
+	transport.MaxIdleConnsPerHost = math.MaxInt
+
+	return &http.Client{Transport: transport}
+}
+
 func postPage(ctx context.Context, url string, encoded []byte) (*ssrPage, error) {
 	ctx, cancel := context.WithTimeout(ctx, ssrTimeout)
 	defer cancel()
@@ -473,7 +489,7 @@ func postPage(ctx context.Context, url string, encoded []byte) (*ssrPage, error)
 	}
 	request.Header.Set("Content-Type", "application/json")
 
-	reply, err := http.DefaultClient.Do(request)
+	reply, err := ssrClient.Do(request)
 	if err != nil {
 		return nil, err
 	}
