@@ -464,7 +464,8 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 			alloc.written.stream = &alloc.body
 		}
 		hr.Body = &alloc.body
-		hr.Body = newLimitedBody(hr, st.limits)
+		st.body = newLimitedBody(hr, st.limits)
+		hr.Body = st.body
 	}
 
 	r := &alloc.req

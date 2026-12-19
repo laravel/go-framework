@@ -473,6 +473,17 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	}
 
 	limits := *r.state.limits
+	// Only the form reader may read a multipart body past Limits.Body.
+	streaming := func(form bool) {
+		if r.state.body != nil {
+			r.state.body.form = form
+		}
+		if lb, ok := r.Body.(*limitedBody); ok {
+			lb.form = form
+		}
+	}
+	streaming(true)
+	defer streaming(false)
 	reader := multipart.NewReader(r.Body, boundary)
 	values := url.Values{}
 	files := map[jsontext.Pointer][]*Upload{}
@@ -691,9 +702,7 @@ type limitedBody struct {
 }
 
 func newLimitedBody(hr *http.Request, limits *Limits) *limitedBody {
-	mediaType, _, _ := mime.ParseMediaType(hr.Header.Get("Content-Type"))
-
-	return &limitedBody{body: hr.Body, limits: limits, form: mediaType == "multipart/form-data"}
+	return &limitedBody{body: hr.Body, limits: limits}
 }
 
 func (b *limitedBody) limit() int64 {
@@ -757,7 +766,11 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		// The bytes past the limit are withheld, so a parser that buffers
 		// its reads can't finish the body before it sees the error.
 		n -= int(min(b.read-limit, int64(n)))
-		b.err = postTooLarge(fmt.Sprintf("the request body is larger than its %s limit (Limits.Body or Limits.Uploads)", size(limit)))
+		name := "Limits.Body"
+		if b.form {
+			name = "Limits.Uploads"
+		}
+		b.err = postTooLarge(fmt.Sprintf("the request body is larger than its %s limit (%s)", size(limit), name))
 
 		return n, b.err
 	}

@@ -53,6 +53,7 @@ type state struct {
 	host         string
 	root         string
 	limits       *Limits
+	body         *limitedBody
 	plainCookies []string
 	captured     *Captured
 	cancel       context.CancelFunc

@@ -1,9 +1,14 @@
 package routing_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -139,4 +144,54 @@ func TestATimeoutCoversTheRoutesMiddleware(t *testing.T) {
 	if err := <-stopped; err == nil {
 		t.Error("the request's context wasn't canceled at the deadline")
 	}
+}
+
+func TestAMultipartBodyIsHeldToTheUploadLimitOnlyWhileReadAsAForm(t *testing.T) {
+	limits := web.Limits{Body: 100, Uploads: 10_000}
+	readsRest := func(r *web.Request) *web.Response {
+		rest, err := io.ReadAll(r.Body)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text(strconv.Itoa(len(rest)))
+	}
+	wrapsBody := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		r.Body = io.NopCloser(r.Body)
+
+		return next(r)
+	})
+	client := serve(t, func(route *routing.Router) {
+		route.Limits(limits).Handle("POST /standard", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
+			fmt.Fprint(w, len(raw))
+		}))
+		route.Post("/rest", readsRest).Limits(limits)
+		route.Middleware(wrapsBody).Post("/wrapped", say("stored")).Limits(limits)
+	})
+
+	client.PostBody("/standard", "multipart/form-data; boundary=x", bytes.Repeat([]byte("x"), 1000)).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+	client.PostBody("/standard", "multipart/form-data; boundary=x", bytes.Repeat([]byte("x"), 100)).
+		AssertOK().
+		AssertSee("100")
+
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	if err := writer.WriteField("note", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	form.Write(bytes.Repeat([]byte("x"), 1000))
+	client.PostBody("/rest", writer.FormDataContentType(), form.Bytes()).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	client.Upload("/wrapped", nil, webtest.File{Field: "photo", Name: "photo.png", Content: bytes.Repeat([]byte("x"), 5000)}).
+		AssertOK()
 }
