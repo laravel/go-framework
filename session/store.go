@@ -44,8 +44,8 @@ type Write struct {
 	Existing bool
 	// IP is the client's IP address as resolved by trusted proxies.
 	IP string
-	// UserAgent is the request's User-Agent header, truncated to 500
-	// characters.
+	// UserAgent is the request's User-Agent header as valid UTF-8, truncated
+	// to 500 characters.
 	UserAgent string
 	// UserID is the signed-in user's ID stored at [UserIDKey], or "" for a
 	// guest.
