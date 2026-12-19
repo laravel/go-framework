@@ -1032,7 +1032,7 @@ DB_READ_HOSTS=reader-1.db.internal,reader-2.db.internal
 
 Every URL on a connection must use the same database driver, so you can't pair a PostgreSQL writer with MySQL replicas. For a named connection, set the `WriteURL` and `ReadHosts` fields of its `config.Connection` instead.
 
-A select outside a transaction reads from a replica, unless it locks rows with `LockForUpdate` or `SharedLock`. Every other statement, and every query in a transaction, uses the primary: `DB_WRITE_URL` when it's set, and `DATABASE_URL` otherwise. Raw queries, the query builder, and models all follow these rules.
+A select outside a transaction reads from a replica, unless it locks rows with `LockForUpdate` or `SharedLock`. Every other statement, and every query in a transaction, uses the primary: `DB_WRITE_URL` when it's set, and `DATABASE_URL` otherwise. Raw queries, the query builder, and models all follow these rules. The `Unique` and `Exists` validation rules always read from the primary, so a replica that hasn't caught up can't accept an email address that another request just registered.
 
 Replicas can lag briefly behind the primary. So once a request, queued job, or console command writes to a connection, its later reads on that connection use the primary, and it always reads its own writes. If you'd rather keep those reads on the replicas, set `DB_STICKY` to `false`, or set the `Sticky` field of a named connection's `config.Connection` to `config.NeverSticky`. To force a single query onto the primary (for example, one that reads a row another request wrote a moment ago), pass `db.Writer(r)` as the context:
 

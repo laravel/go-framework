@@ -341,6 +341,39 @@ func TestModelUniqueAndExistsQueryTheRequestsDatabase(t *testing.T) {
 	})
 }
 
+func TestUniqueAndExistsReadFromTheWriterWhenReplicasLag(t *testing.T) {
+	replicaURL := "sqlite://" + filepath.Join(t.TempDir(), "replica.sqlite")
+	replica, err := db.Open(db.Config{URL: replicaURL}, sqlite.Driver)
+	must(t, err)
+	t.Cleanup(func() { _ = replica.Close() })
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:", ReadHosts: []string{replicaURL}}, sqlite.Driver)
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	createFeatureTables(t, replica)
+	createFeatureTables(t, conn)
+
+	// Another request claimed the email and archived the team on the writer.
+	_, err = conn.Exec(t.Context(), "update apptest_users set email = 'jess@laravel.com' where id = 2")
+	must(t, err)
+	_, err = conn.Exec(t.Context(), "update apptest_teams set archived_at = '2026-01-01' where id = 1")
+	must(t, err)
+
+	for _, form := range []any{
+		&joinActiveTeam{Email: "jess@laravel.com", TeamID: 1},
+		&joinModelTeam{Email: "jess@laravel.com", TeamID: 1},
+	} {
+		ctx := db.TrackWrites(conn.Context(t.Context()))
+		failed, err := validation.Validator{}.Validate(ctx, validation.Input{Target: form})
+		must(t, err)
+		if len(failed.Messages("email")) == 0 || len(failed.Messages("team_id")) == 0 {
+			t.Errorf("%T: got %v, want errors for the taken email and archived team", form, failed)
+		}
+		if found, err := db.Table("apptest_users").Where("email", "=", "jess@laravel.com").Exists(ctx); err != nil || found {
+			t.Errorf("%T: ordinary read after validation = (%t, %v), want the replica's result", form, found, err)
+		}
+	}
+}
+
 type coercedRecord struct {
 	ID       int64
 	Code     int64

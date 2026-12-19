@@ -14,6 +14,10 @@ Laravel now retries reads and writes once on a new connection if the database co
 
 Laravel also recognizes failover messages from PlanetScale and Vitess when the server returns a generic error code. MySQL errors about `--secure-file-priv` no longer trigger a retry.
 
+### Fixed
+
+* The `Unique` and `Exists` validation rules in `model` and `validation/rule` now read from the primary on connections with read replicas. A replica that hadn't caught up could accept an email address another request just registered, or a team another request just archived. [#730](https://github.com/laravel/go-framework/pull/730)
+
 ## [v0.4.0](https://github.com/laravel/go-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs
