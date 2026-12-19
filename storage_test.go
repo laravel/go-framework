@@ -115,8 +115,17 @@ func TestUploadsAreStoredOnDisks(t *testing.T) {
 func TestPrivateFilesNeedATemporaryURL(t *testing.T) {
 	client := storageApp(t)
 	client.Disk("local").Put(context.Background(), "invoices/1.pdf", []byte("%PDF-1.7"))
+	client.Disk("public").Put(context.Background(), "private/local/invoices/1.pdf", []byte("public"))
 
-	client.Get("/storage/private/local/invoices/1.pdf").AssertNotFound()
+	for _, path := range []string{
+		"/storage/private/local/invoices/1.pdf",
+		"/storage/%70rivate/local/invoices/1.pdf",
+		"/storage/private%2Flocal/invoices/1.pdf",
+		"/storage/./private/local/invoices/1.pdf",
+		"/storage/%2E/private/local/invoices/1.pdf",
+	} {
+		client.Get(path).AssertNotFound()
+	}
 
 	link := client.Get("/api/invoice/temporary").AssertOK().Body
 	if !strings.HasPrefix(link, "http://example.com/storage/private/local/invoices/1.pdf?expires=") {
@@ -136,6 +145,25 @@ func TestPrivateFilesNeedATemporaryURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.Get(link).AssertOK().AssertSee("%PDF-1.7 March")
+}
+
+func TestParentMountCannotIssueURLsForANestedDisk(t *testing.T) {
+	ctx := storageApp(t).Context()
+	public := storage.Use("public")
+	if _, err := public.TemporaryURL(ctx, "private/local/invoices/1.pdf", time.Minute); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("TemporaryURL beneath the local mount = %v, want errors.ErrUnsupported", err)
+	}
+	if _, err := public.TemporaryUploadURL(ctx, "private/local/invoices/1.pdf", time.Minute); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("TemporaryUploadURL beneath the local mount = %v, want errors.ErrUnsupported", err)
+	}
+	for _, path := range []string{"private/local/invoices/1.pdf", "private/local"} {
+		if _, err := public.URL(ctx, path); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("URL(%q) = %v, want errors.ErrUnsupported", path, err)
+		}
+	}
+	if link, err := public.URL(ctx, "private/local-other/1.pdf"); err != nil || link != "http://localhost/storage/private/local-other/1.pdf" {
+		t.Errorf("URL beside the local mount = %q, %v", link, err)
+	}
 }
 
 func TestTemporaryURLSignsDownloadHeaders(t *testing.T) {

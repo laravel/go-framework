@@ -87,8 +87,8 @@ func TestRouteListPrintsATable(t *testing.T) {
 		"GET|HEAD      /up                                               health check\n" +
 		"GET|HEAD      /users/{user}                     users.show      go.laravel.com.show\n" +
 		"POST          /api/orders                                       go.laravel.com.show\n" +
-		"GET|HEAD|PUT  /storage/private/local/{path...}  storage.local   go.laravel.com.mountedDisk.serve\n" +
-		"GET|HEAD|PUT  /storage/{path...}                storage.public  go.laravel.com.mountedDisk.serve\n" +
+		"GET|HEAD|PUT  /storage/private/local/{path...}  storage.local   go.laravel.com.mountedDisks.serve\n" +
+		"GET|HEAD|PUT  /storage/{path...}                storage.public  go.laravel.com.mountedDisks.serve\n" +
 		"GET|HEAD      /api/{fallback...}                                go.laravel.com.notFound\n"
 	if stdout != want {
 		t.Errorf("route:list printed:\n%s\nwant:\n%s", stdout, want)

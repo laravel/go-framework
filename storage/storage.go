@@ -486,8 +486,8 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 
 	switch store := store.(type) {
 	case *local:
-		if !store.public || !d.serves(store) {
-			return "", fmt.Errorf("storage: the %s disk has no public URLs: %w", d.label(), errors.ErrUnsupported)
+		if !store.public || !d.serves(store, path) {
+			return "", fmt.Errorf("storage: the %s disk has no public URL for %s: %w", d.label(), path, errors.ErrUnsupported)
 		}
 
 		return d.urls.To(store.mount + "/" + escapePath(path)), nil
@@ -637,8 +637,8 @@ type SignedRequest struct {
 func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime time.Duration, method string, query url.Values, header http.Header) (SignedRequest, error) {
 	switch store := store.(type) {
 	case *local:
-		if !d.serves(store) {
-			return SignedRequest{}, fmt.Errorf("storage: the %s disk has no mount, so it can't have temporary URLs: %w", d.label(), errors.ErrUnsupported)
+		if !d.serves(store, path) {
+			return SignedRequest{}, fmt.Errorf("storage: the %s disk doesn't serve %s, so it can't have a temporary URL for it: %w", d.label(), path, errors.ErrUnsupported)
 		}
 		if method == http.MethodPut {
 			query.Set("operation", "upload")
@@ -660,19 +660,22 @@ func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime tim
 	return SignedRequest{}, fmt.Errorf("storage: the %s disk can't have temporary URLs: %w", d.label(), errors.ErrUnsupported)
 }
 
-// serves reports whether the application serves store's files at its
-// mount, which only its named disks are.
-func (d *Disk) serves(store *local) bool {
+// serves reports whether store is a named disk whose mount serves path,
+// with no other disk mounted deeper.
+func (d *Disk) serves(store *local, path string) bool {
 	if store.mount == "" || d.urls == nil {
 		return false
 	}
+	named := false
+	target := store.mount + "/" + path + "/"
 	for _, opened := range d.disks.named {
-		if opened == store {
-			return true
+		if other, ok := opened.(*local); ok && len(other.mount) > len(store.mount) && strings.HasPrefix(target, other.mount+"/") {
+			return false
 		}
+		named = named || opened == store
 	}
 
-	return false
+	return named
 }
 
 func (d *Disk) label() string {
