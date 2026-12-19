@@ -862,7 +862,11 @@ func (d *DB) finish(ctx context.Context, query string, start time.Time, err erro
 	}
 	if d.logger != nil && !querylog.IsQuiet(ctx) && d.logger.Enabled(spanCtx, slog.LevelDebug) {
 		elapsed := float64(time.Since(start).Microseconds()) / 1000
-		d.logger.DebugContext(spanCtx, "query", "sql", telemetry.SQL{Text: query, DoubleQuotedStrings: d.dialect.doubleQuotedStrings()}, "duration_ms", elapsed, "dialect", d.dialect.String())
+		args := []any{"sql", telemetry.SQL{Text: query, DoubleQuotedStrings: d.dialect.doubleQuotedStrings()}, "duration_ms", elapsed, "dialect", d.dialect.String()}
+		if wrapped != nil {
+			args = append(args, "error", wrapped)
+		}
+		d.logger.DebugContext(spanCtx, "query", args...)
 	}
 	if span != nil {
 		if queryErr, ok := wrapped.(*QueryError); ok && queryErr.Code != "" {
