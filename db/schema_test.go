@@ -545,7 +545,7 @@ func TestSQLiteRebuildsFailWhenTheyLeaveOrphans(t *testing.T) {
 func TestConstrainedFindsTheTableFromTheColumnsName(t *testing.T) {
 	conn := open(t, "sqlite::memory:")
 	ctx := conn.Context(t.Context())
-	for table, column := range map[string]string{"analyses": "analysis_id", "staff": "staff_id", "salespeople": "salesperson_id"} {
+	for table, column := range map[string]string{"analyses": "analysis_id", "staff": "staff_id", "salespeople": "salesperson_id", "feedback": "feedback_id", "caches": "cache_id"} {
 		create(t, conn, table, func(table *db.Blueprint) { table.ID() })
 		create(t, conn, "schematest_"+table+"_notes", func(table *db.Blueprint) {
 			table.ForeignID(column).Constrained()

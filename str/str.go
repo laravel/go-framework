@@ -145,7 +145,19 @@ func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var pluralizer = sync.OnceValue(pluralize.NewClient)
+// pluralizer is a go-pluralize client with fixes for forms it gets wrong,
+// such as "cach" for caches and "feedbacks", which would break default table
+// names and resource route parameters.
+var pluralizer = sync.OnceValue(func() *pluralize.Client {
+	client := pluralize.NewClient()
+	for _, word := range []string{"feedback", "furniture", "money"} {
+		client.AddUncountableRule(word)
+	}
+	client.AddIrregularRule("cache", "caches")
+	client.AddSingularRule("(syllab)uses$", "$1us")
+
+	return client
+})
 
 // Plural returns the English plural form of word, such as "categories" for
 // "category" or "children" for "child". Words that are already plural,
