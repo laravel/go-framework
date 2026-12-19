@@ -213,6 +213,8 @@ Laravel runs each callback in registration order with the same context values, e
 
 For HTTP requests, finish callbacks run before the response is sent. If you don't want a callback to delay the response, run it as [background work](#background-work) instead.
 
+Callbacks run outside any [database transaction](database.md#transactions) that the request, command, or job began. A job that `queue.DispatchSync` runs inside a transaction runs its callbacks in that transaction, so their writes commit or roll back with the job's other writes.
+
 <a name="deduplicating-callbacks"></a>
 ### Deduplicating callbacks
 

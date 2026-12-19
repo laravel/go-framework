@@ -39,7 +39,7 @@ type finishContext struct {
 
 func (c *finishContext) Value(k any) any {
 	if k == (finishKey{}) {
-		return c.finisher
+		return c
 	}
 
 	return c.Context.Value(k)
@@ -59,11 +59,22 @@ func WithFinisher(ctx context.Context, f *Finisher) context.Context {
 	return &finishContext{Context: ctx, finisher: f}
 }
 
+// Began returns the context that ctx's unit of work began from, as
+// [WithFinish] or [WithFinisher] received it, or nil when ctx has no finish
+// lifecycle.
+func Began(ctx context.Context) context.Context {
+	if unit, _ := ctx.Value(finishKey{}).(*finishContext); unit != nil {
+		return unit.Context
+	}
+
+	return nil
+}
+
 // OnFinish registers fn to run when ctx's unit of work finishes. values holds
-// the context values captured at registration (without cancellation or inner
-// transactions). OnFinish panics if fn is nil, if ctx carries no application
-// scope or no owned finish lifecycle, or if the unit of work has already
-// finished.
+// the context values captured at registration (without cancellation or the
+// transactions the unit began). OnFinish panics if fn is nil, if ctx carries
+// no application scope or no owned finish lifecycle, or if the unit of work
+// has already finished.
 func OnFinish(ctx context.Context, function string, values context.Context, fn func(context.Context) error) {
 	registerFinish(ctx, function, false, nil, values, fn)
 }
@@ -82,10 +93,11 @@ func registerFinish(ctx context.Context, function string, hasKey bool, entryKey 
 	if ctx.Value(key{}) == nil {
 		missing(function)
 	}
-	f, _ := ctx.Value(finishKey{}).(*Finisher)
-	if f == nil {
+	unit, _ := ctx.Value(finishKey{}).(*finishContext)
+	if unit == nil {
 		panic(fmt.Sprintf("%s needs a unit of work owned by Laravel (a request, command, job, scheduled task, tick, background task, or client.Context() in a test); contexts from app.Context() have no finish lifecycle", function))
 	}
+	f := unit.finisher
 
 	f.mu.Lock()
 	defer f.mu.Unlock()

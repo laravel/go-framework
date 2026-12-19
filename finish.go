@@ -24,10 +24,13 @@ import (
 //
 // Each callback receives a context that carries the values present when
 // OnFinish was called (such as log values and the authenticated user) outside
-// any inner database transaction, while keeping the unit of work's live
-// cancellation and deadline. If fn returns an error or panics, Laravel reports
-// it and continues running the remaining callbacks without changing the HTTP
-// response or command exit code.
+// any database transaction that the unit of work began, while keeping the unit
+// of work's live cancellation and deadline. A unit of work that began inside a
+// transaction, such as a job that queue.DispatchSync runs inside one, runs its
+// callbacks in that transaction, so their writes commit or roll back with it.
+// If fn returns an error or panics, Laravel reports it and continues running
+// the remaining callbacks without changing the HTTP response or command exit
+// code.
 //
 // OnFinish panics if fn is nil, if ctx does not carry an application scope, if
 // ctx was created with [App.Context] outside a framework entry point, or if
@@ -55,10 +58,22 @@ func OnFinishFor[K comparable](ctx context.Context, key K, fn func(ctx context.C
 	scope.OnFinishFor(ctx, "laravel.OnFinishFor", key, finishValues(ctx), fn)
 }
 
+// finishValues returns ctx's values for a finish callback: without its
+// cancellation, and outside the transactions that ctx's unit of work began.
+// The transaction that the unit began in, if any, is still open when the unit
+// finishes, so the callback stays in it, as the unit's other writes do: outside
+// it, the callback would wait on the transaction's locks.
 func finishValues(ctx context.Context) context.Context {
 	if ctx == nil {
 		return nil
 	}
+	values := db.Outside(ctx)
+	if began := scope.Began(ctx); began != nil && db.InTransaction(began) {
+		// ctx is in that transaction, or in a savepoint the unit began in it.
+		if tx := db.From(began); tx.Within(ctx) == db.From(ctx) {
+			values = tx.Context(ctx)
+		}
+	}
 
-	return context.WithoutCancel(db.Outside(ctx))
+	return context.WithoutCancel(values)
 }
