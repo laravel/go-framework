@@ -98,7 +98,7 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-Paginated model queries eager-load any relationships passed to [`With`](model-relationships.md#eager-loading), as `Get` does. If you want to transform each model before returning the paginator, such as into a smaller response struct, call `Map`. It returns a new paginator with each item replaced by what your function returns, and keeps the page numbers and links:
+Paginated model queries eager-load any relationships passed to [`With`](model-relationships.md#eager-loading), as `Get` does. If you want to expose only selected fields, call `Map` and return the resulting paginator as JSON. For example, replace `return web.JSON(posts)` in the handler above with:
 
 ```go
 type PostSummary struct {
@@ -109,7 +109,10 @@ type PostSummary struct {
 summaries := posts.Map(func(post models.Post) PostSummary {
 	return PostSummary{ID: post.ID, Title: post.Title}
 })
+return web.JSON(summaries)
 ```
+
+Each item in `data` now contains only `id` and `title`. Pagination fields such as `current_page` and `total` stay alongside `data` at the top level, and the pagination links are preserved.
 
 <a name="cursor-pagination"></a>
 ### Cursor pagination
