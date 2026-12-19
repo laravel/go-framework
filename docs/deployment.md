@@ -65,6 +65,8 @@ DATABASE_URL=postgres://app:secret@db.internal/example
 
 Use a different key in production than on your machine. On [Laravel Cloud](#deploying-to-laravel-cloud), Cloud generates a separate key for each environment. On your own servers, generate one with `./app key:generate --show`. As your application grows, the [configuration guide](configuration.md) shows you how to add settings of your own and read them anywhere in your code.
 
+If your application sends email, set [`MAIL_MAILER`](mail.md#mailers) as well. The default `log` mailer doesn't send anything: it writes each email's recipients, subject, and plain-text body, links included, to your application's logs.
+
 > [!WARNING]
 > Always set `APP_DEBUG` to `false` in production. With debug mode on, a server error's page shows the error's message, and a panic's stack, to anyone who visits it.
 
