@@ -500,6 +500,37 @@ func TestStreamsTimeOutOnlyWhileWaiting(t *testing.T) {
 	}
 }
 
+func TestStreamsDoNotTimeOutBetweenReads(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "first")
+		w.(http.Flusher).Flush()
+		io.WriteString(w, "second")
+	}))
+	t.Cleanup(server.Close)
+
+	res, err := httpclient.New(httpclient.Options{}).Timeout(200*time.Millisecond).Stream(t.Context(), http.MethodGet, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	// The caller is busy before its first read and between reads.
+	time.Sleep(400 * time.Millisecond)
+	first := make([]byte, len("first"))
+	if _, err := io.ReadFull(res.Body, first); err != nil {
+		t.Fatalf("the first read failed: %v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	rest, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("reading the rest failed: %v", err)
+	}
+
+	if body := string(first) + string(rest); body != "firstsecond" {
+		t.Errorf("body = %q, want %q", body, "firstsecond")
+	}
+}
+
 func TestFailedStreamsKeepTheStartOfTheirBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

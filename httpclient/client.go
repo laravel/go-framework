@@ -350,8 +350,9 @@ func (c *Client) Attach(field string, file Attachment) *Client {
 
 // Timeout returns a [Client] whose requests time out after waiting this long
 // for the entire response, replacing the 30-second default. Pass 0 for no
-// limit. For [Client.Stream] responses, Timeout limits the idle wait between
-// body reads rather than the total download duration.
+// limit. For [Client.Stream] responses, Timeout limits each wait for more of
+// the body rather than the total download duration, and the time you take
+// between reads doesn't count.
 func (c *Client) Timeout(timeout time.Duration) *Client {
 	return c.with(func(c *Client) { c.timeout = timeout })
 }
