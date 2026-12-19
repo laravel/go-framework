@@ -536,3 +536,30 @@ func TestBackOnlyFollowsReferersOnTheApplicationsOrigin(t *testing.T) {
 	proxied.WithHeader("Referer", "http://example.com/settings").Get("/theme/dark").
 		AssertHeader("Location", "https://app.example.com/")
 }
+
+func TestJSONResponsesReplaceTextThatIsNotUTF8(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		search := r.URL.Query().Get("search")
+		switch r.URL.Path {
+		case "/stream":
+			return web.StreamJSON(func(yield func(string, error) bool) {
+				yield(search, nil)
+			})
+		case "/events":
+			return web.EventStream{
+				Events: func(yield func(web.Event) bool) {
+					yield(web.Event{Data: map[string]string{"search": search}})
+				},
+				WithoutEndEvent: true,
+			}.Response()
+		}
+
+		return web.JSON(map[string]any{"search": search})
+	})
+
+	c.Get("/?search=caf%E9").AssertOK().AssertJSON(map[string]any{"search": "caf\uFFFD"})
+	if diff := cmp.Diff("event: update\ndata: {\"search\":\"caf\uFFFD\"}\n\n", c.Get("/events?search=caf%E9").Body); diff != "" {
+		t.Errorf("events differ (-want +got):\n%s", diff)
+	}
+	c.Get("/stream?search=caf%E9").AssertOK().AssertJSON([]string{"caf\uFFFD"})
+}

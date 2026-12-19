@@ -94,7 +94,7 @@ func (s JSONStream[T]) Response() *Response {
 			if err != nil {
 				return err
 			}
-			encoded, err := json.Marshal(item, modelstate.JSON)
+			encoded, err := json.Marshal(item, modelstate.JSON, lenient)
 			if err != nil {
 				return fmt.Errorf("web: encoding a JSON stream's item: %w", err)
 			}
@@ -385,7 +385,7 @@ func (e Event) encode(r *Request) (string, error) {
 		}
 		data = string(html)
 	default:
-		encoded, err := json.Marshal(value, modelstate.JSON)
+		encoded, err := json.Marshal(value, modelstate.JSON, lenient)
 		if err != nil {
 			return "", fmt.Errorf("web: encoding an event's data: %w", err)
 		}
