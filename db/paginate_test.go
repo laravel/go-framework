@@ -524,7 +524,9 @@ func TestCursorPaginateReadsOnlyThePageDeepInTheOrderOnPostgres(t *testing.T) {
 			table.String("note")
 			table.Index("placed_at", "id")
 		})
-		if _, err := conn.Exec(ctx, "insert into dbtest_cursor_orders (placed_at, note) select cast(? as timestamp) + n * interval '1 minute', 'note' from generate_series(1, 10000) as n", published); err != nil {
+		// A batch of orders shares its timestamp. The scan must also use the
+		// ID to skip orders in the same batch before the cursor.
+		if _, err := conn.Exec(ctx, "insert into dbtest_cursor_orders (placed_at, note) select cast(? as timestamp) + (n / 1000) * interval '1 minute', 'note' from generate_series(1, 10000) as n", published); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := conn.Exec(ctx, "analyze dbtest_cursor_orders"); err != nil {
@@ -537,7 +539,7 @@ func TestCursorPaginateReadsOnlyThePageDeepInTheOrderOnPostgres(t *testing.T) {
 			Note     string
 		}
 		// The cursor stands halfway down the newest-first order, past 5,000 rows.
-		cursor := pagination.Cursor{Values: map[string]any{"placed_at": published.Add(5000 * time.Minute), "id": int64(5000)}}
+		cursor := pagination.Cursor{Values: map[string]any{"placed_at": published.Add(5 * time.Minute), "id": int64(5000)}}
 		err := db.Transaction(ctx, func(ctx context.Context) error {
 			page, err := db.Table("dbtest_cursor_orders").Latest("placed_at").OrderByDesc("id").CursorPaginate[Order](ctx, pagination.Page{Size: 10, Cursor: cursor})
 			if err != nil {
@@ -552,9 +554,9 @@ func TestCursorPaginateReadsOnlyThePageDeepInTheOrderOnPostgres(t *testing.T) {
 				return err
 			}
 			// The page's 10 rows, the row that shows another page follows, and
-			// the cursor's own row, where the scan starts.
+			// at most the cursor row itself.
 			if len(read) != 1 || read[0] > 12 {
-				t.Errorf("reading a page of 10 read %v rows, want 12 rather than the 5,000 before the cursor", read)
+				t.Errorf("reading a page of 10 read %v rows, want at most 12", read)
 			}
 			return nil
 		})

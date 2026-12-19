@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"go.laravel.com/pagination"
@@ -236,7 +237,8 @@ func fits(value any, t reflect.Type) bool {
 // PostgreSQL, a failed query aborts the transaction it's in, so the query
 // runs in a savepoint there, and the transaction carries on when it fails.
 func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pagination.Cursor, size int, get func(context.Context, *Query) ([]T, error)) ([]T, [][]any, error) {
-	page := q.cursorPage(orders, cursor, !cursor.IsZero() && cursor.Before, size)
+	conn := q.conn(ctx)
+	page := q.cursorPage(conn.dialect, orders, cursor, !cursor.IsZero() && cursor.Before, size)
 	columns := make([]string, len(orders))
 	for i, o := range orders {
 		columns[i] = o.column
@@ -246,7 +248,6 @@ func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pag
 
 	var rows []T
 	var err error
-	conn := q.conn(ctx)
 	if cursor.IsZero() || conn.tx == nil || conn.dialect != Postgres || conn.guarded() {
 		rows, err = get(ctx, page)
 	} else {
@@ -266,10 +267,10 @@ func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pag
 
 // cursorPage returns q limited to one row more than a page, past cursor in
 // the order, or before it when backwards, which reads the order reversed.
-func (q *Query) cursorPage(orders []order, cursor pagination.Cursor, backwards bool, size int) *Query {
+func (q *Query) cursorPage(dialect Dialect, orders []order, cursor pagination.Cursor, backwards bool, size int) *Query {
 	page := q.grouped().clone()
 	if !cursor.IsZero() {
-		page = everyQuery(q, func(g *Query) *Query { return past(g, orders, cursor.Values, backwards) })
+		page = everyQuery(q, func(g *Query) *Query { return past(g, dialect, orders, cursor.Values, backwards) })
 	}
 
 	page.orders = nil
@@ -302,13 +303,11 @@ func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 	return c
 }
 
-// past adds the condition that a row comes past values in the order: past
-// the first column's value, or equal to it and past the rest. PostgreSQL
-// can't start an index scan from that or, so it would read and discard
-// every row before the cursor. The condition also bounds the first column
-// on its own, as in a <= ? and (a < ? or (a = ? and id < ?)), which matches
-// the same rows and lets the scan start at the cursor.
-func past(q *Query, orders []order, values map[string]any, backwards bool) *Query {
+// past keeps rows beyond the cursor. PostgreSQL can start an index scan
+// at a row comparison, but an OR over the same columns leaves it scanning
+// earlier rows. When directions differ, bound the first column and use
+// the remaining columns to break ties.
+func past(q *Query, dialect Dialect, orders []order, values map[string]any, backwards bool) *Query {
 	o := orders[0]
 	operator := ">"
 	if o.desc != backwards {
@@ -318,10 +317,22 @@ func past(q *Query, orders []order, values map[string]any, backwards bool) *Quer
 		return q.Where(o.column, operator, values[o.column])
 	}
 
+	if dialect == Postgres && !slices.ContainsFunc(orders, func(other order) bool {
+		return other.desc != o.desc || strings.Contains(other.column, "->")
+	}) {
+		columns := make([]string, len(orders))
+		args := make([]any, len(orders))
+		for i, o := range orders {
+			columns[i], args[i] = o.column, values[o.column]
+		}
+
+		return q.WhereRaw("("+quoteAll(dialect, columns)+") "+operator+" ("+placeholders(len(args))+")", args...)
+	}
+
 	return q.Where(o.column, operator+"=", values[o.column]).WhereGroup(func(g *Query) *Query {
 		return g.Where(o.column, operator, values[o.column]).OrWhereGroup(func(g *Query) *Query {
 			return g.Where(o.column, "=", values[o.column]).WhereGroup(func(g *Query) *Query {
-				return past(g, orders[1:], values, backwards)
+				return past(g, dialect, orders[1:], values, backwards)
 			})
 		})
 	})
