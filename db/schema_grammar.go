@@ -402,7 +402,12 @@ func (b *Blueprint) columnSQL(c *Column) string {
 		if c.charset != "" {
 			sql += " character set " + c.charset
 		}
-		sql += b.collate(c) + b.generatedSQL(c) + nullability(c, !c.generated())
+		// MariaDB rejects null and not null on a generated column, which
+		// allows NULL anyway.
+		sql += b.collate(c) + b.generatedSQL(c)
+		if !c.generated() {
+			sql += nullability(c, true)
+		}
 		if hasDefault {
 			sql += " default " + defaultValue
 		}
