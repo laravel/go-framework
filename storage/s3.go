@@ -32,6 +32,7 @@ var defaultS3Client = newS3Client(0)
 func newS3Client(connectTimeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
 	if connectTimeout > 0 {
 		dialer := &net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}
 		transport.DialContext = dialer.DialContext
