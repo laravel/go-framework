@@ -3,10 +3,12 @@ package web
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 )
@@ -37,6 +39,38 @@ func (r *Request) Background(work func(ctx context.Context) error) {
 	r.state.kernel.background(r.Context(), work, func(ctx context.Context, err error) {
 		req.WithContext(ctx).Report(err)
 	})
+}
+
+// finishAbandoned returns what a handler that Within answered without calls
+// once it ends: it starts the finish callbacks of r's request, which Within held
+// for the handler, and then the handler's own cleanup. They start as background
+// work, keeping r's values without its cancellation or transaction. Nothing
+// tracks the handler while it runs, so shutdown doesn't wait for it.
+func (k *Kernel) finishAbandoned(r *Request, own *cleanup) func() {
+	finisher, cleanup := r.state.finisher, r.state.cleanup
+	method, path := r.Method, r.URL.Path
+	// A test's transaction is also the request's, and the test goes on while
+	// the callbacks run, so they take turns in it.
+	ctx := db.Concurrent(context.WithoutCancel(db.Outside(r.Context())))
+	run := func(ctx context.Context) {
+		// The server logs a panic in the kernel, except for the one that
+		// aborts a response, but here it would end the process.
+		defer func() {
+			if value := recover(); value != nil && value != http.ErrAbortHandler {
+				err := &PanicError{Value: value, Stack: callsite.Stack()}
+				k.logger().ErrorContext(ctx, err.Error(), "method", method, "path", path, "stack", string(err.Stack))
+			}
+		}()
+		finisher.Release(ctx, func() { own.moveInto(cleanup) })
+	}
+
+	return func() {
+		if start := k.Background; start != nil {
+			start(ctx, run)
+		} else {
+			go run(ctx)
+		}
+	}
 }
 
 // background runs work in a goroutine once ctx's transaction commits, keeping

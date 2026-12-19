@@ -79,12 +79,46 @@ type pipeline struct {
 	failure error
 }
 
-// cleanup is what runs once the response has been sent. A handler that
-// outlives its deadline may still add to it while the kernel runs it.
+// cleanup is what runs once the response has been sent. A handler under a
+// deadline has its own, which moves into the request's once the handler
+// answers, so a handler that outlives its deadline keeps what it still needs.
 type cleanup struct {
 	mu       sync.Mutex
 	finished bool
 	funcs    []func()
+	// into is the cleanup that c moved into.
+	into *cleanup
+}
+
+// add registers funcs, and reports false if the cleanup has already run, so
+// the caller runs them.
+func (c *cleanup) add(funcs ...func()) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.into != nil {
+		return c.into.add(funcs...)
+	}
+	if !c.finished {
+		c.funcs = append(c.funcs, funcs...)
+	}
+
+	return !c.finished
+}
+
+// moveInto registers in into what is registered in c, now and from here on.
+// What is there now runs at once if into has already run.
+func (c *cleanup) moveInto(into *cleanup) {
+	c.mu.Lock()
+	funcs := c.funcs
+	c.funcs, c.into = nil, into
+	added := into.add(funcs...)
+	c.mu.Unlock()
+
+	if !added {
+		for _, clean := range funcs {
+			clean()
+		}
+	}
 }
 
 // finish runs the registered cleanup. Cleanup registered afterward runs at
@@ -720,22 +754,15 @@ func (r *Request) SetLimits(limits Limits) {
 // whether the request succeeded or failed, and are excluded from the logged
 // request duration. The request context is canceled before callbacks run, and
 // a callback registered after the response has already finished runs
-// immediately.
+// immediately. Callbacks registered by a handler that outlives its route's
+// timeout run once it has returned (see [Handler.Within]).
 //
 // Use AfterResponse for quick post-response cleanup such as deleting a
 // temporary download file. To run context-aware cleanup or flush buffered
 // changes before the response is sent, use laravel.OnFinish or
 // laravel.OnFinishFor.
 func (r *Request) AfterResponse(clean func()) {
-	c := r.state.cleanup
-	c.mu.Lock()
-	finished := c.finished
-	if !finished {
-		c.funcs = append(c.funcs, clean)
-	}
-	c.mu.Unlock()
-
-	if finished {
+	if !r.state.cleanup.add(clean) {
 		clean()
 	}
 }

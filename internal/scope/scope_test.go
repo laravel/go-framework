@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 
@@ -67,4 +68,55 @@ func TestFinisherConcurrentRegistration(t *testing.T) {
 	if count != 20 {
 		t.Errorf("ran %d callbacks, want 20 (16 unkeyed + 4 deduplicated keys)", count)
 	}
+}
+
+func TestAHeldFinisherRunsItsCallbacksOnceTheLastHoldEnds(t *testing.T) {
+	var ran []string
+	after := func(name string) func() { return func() { ran = append(ran, name) } }
+	register := func(ctx context.Context, name string) {
+		scope.OnFinish(ctx, "test.OnFinish", ctx, func(context.Context) error {
+			ran = append(ran, name)
+			return nil
+		})
+	}
+
+	// Two handlers past their deadlines, one inside the other.
+	ctx, finish := scope.WithFinish(scope.With(t.Context(), logged{}))
+	finish.Hold()
+	finish.Hold()
+	finish.Close(ctx)
+	register(ctx, "first")
+	finish.Drain(ctx)
+	finish.Release(ctx, after("after outer"))
+	register(ctx, "second")
+	finish.Close(ctx)
+	if len(ran) != 0 {
+		t.Fatalf("ran %v while held, want nothing", ran)
+	}
+	finish.Release(ctx, after("after inner"))
+	finish.Close(ctx)
+	if want := []string{"first", "second", "after outer", "after inner"}; !slices.Equal(ran, want) {
+		t.Errorf("ran %v once the last hold ended, want %v", ran, want)
+	}
+
+	// A hold that ends before Close leaves the callbacks to Close.
+	ran = nil
+	other, otherFinish := scope.WithFinish(scope.With(t.Context(), logged{}))
+	register(other, "early")
+	otherFinish.Hold()
+	otherFinish.Release(other, after("after"))
+	if want := []string{"after"}; !slices.Equal(ran, want) {
+		t.Fatalf("ran %v before Close, want %v", ran, want)
+	}
+	otherFinish.Close(other)
+	if want := []string{"after", "early"}; !slices.Equal(ran, want) {
+		t.Errorf("ran %v on Close, want %v", ran, want)
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("OnFinish after the last hold ended didn't panic")
+		}
+	}()
+	register(ctx, "late")
 }

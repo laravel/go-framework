@@ -30,6 +30,12 @@ type Finisher struct {
 	mu      sync.Mutex
 	entries []finishEntry
 	keys    map[any]int
+	// holds counts the work f is held open for, and held records that Close
+	// left the callbacks to the Release that ends the last hold. released
+	// is what that Release runs after them.
+	holds    int
+	held     bool
+	released []func()
 }
 
 type finishContext struct {
@@ -111,30 +117,82 @@ func registerFinish(ctx context.Context, function string, hasKey bool, entryKey 
 
 // Drain runs all pending finish callbacks in registration order, including
 // callbacks registered while earlier ones run, while leaving f open for later
-// registrations (such as from a streamed response producer).
+// registrations (such as from a streamed response producer). While f is held,
+// Drain runs nothing.
 func (f *Finisher) Drain(ctx context.Context) {
-	f.drain(ctx, false)
+	if f.state.Load() != finishEmpty {
+		f.drain(ctx, false)
+	}
 }
 
 // Close runs all pending finish callbacks in registration order and closes f
-// so later registrations panic. Calling Close more than once is a no-op.
+// so later registrations panic. Calling Close more than once is a no-op. While
+// f is held, the last [Finisher.Release] runs the callbacks and closes f
+// instead.
 func (f *Finisher) Close(ctx context.Context) {
-	f.drain(ctx, true)
-}
-
-func (f *Finisher) drain(ctx context.Context, closeAfter bool) {
-	if closeAfter {
-		if state := f.state.Load(); state == finishClosed {
-			return
-		} else if state == finishEmpty && f.state.CompareAndSwap(finishEmpty, finishClosed) {
-			return
-		}
-	} else if f.state.Load() == finishEmpty {
+	if state := f.state.Load(); state == finishClosed {
+		return
+	} else if state == finishEmpty && f.state.CompareAndSwap(finishEmpty, finishClosed) {
 		return
 	}
 
+	f.mu.Lock()
+	f.held = f.held || f.holds > 0
+	held := f.held
+	f.mu.Unlock()
+	if !held {
+		f.drain(ctx, true)
+	}
+}
+
+// Hold keeps f open for work that may outlast its unit of work's owner, such
+// as a handler still running past its timeout: the work can still register
+// callbacks, and none run until it calls [Finisher.Release].
+func (f *Finisher) Hold() {
+	f.mu.Lock()
+	f.holds++
+	// Close and Drain return at once for an empty f, without locking.
+	f.state.CompareAndSwap(finishEmpty, finishActive)
+	f.mu.Unlock()
+}
+
+// Release ends a [Finisher.Hold]. The Release that ends the last one runs the
+// pending callbacks with ctx and closes f, if Close left that to it, and then
+// runs after and the functions that earlier Releases passed, even if a
+// callback's error report panics.
+func (f *Finisher) Release(ctx context.Context, after func()) {
+	f.mu.Lock()
+	f.holds--
+	f.released = append(f.released, after)
+	if f.holds > 0 {
+		f.mu.Unlock()
+		return
+	}
+	released := f.released
+	f.released = nil
+	held := f.held
+	f.mu.Unlock()
+
+	defer func() {
+		for _, fn := range released {
+			fn()
+		}
+	}()
+	if held {
+		// Nothing closes f again after a panic, as the owner's deferred
+		// Close does.
+		defer f.drain(ctx, true)
+		f.drain(ctx, true)
+	}
+}
+
+func (f *Finisher) drain(ctx context.Context, closeAfter bool) {
 	for {
 		f.mu.Lock()
+		if f.holds > 0 {
+			f.mu.Unlock()
+			return
+		}
 		if len(f.entries) == 0 {
 			if closeAfter {
 				f.state.Store(finishClosed)

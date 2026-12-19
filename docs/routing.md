@@ -812,7 +812,7 @@ exports := route.Prefix("/exports").Timeout(5 * time.Minute)
 The timeout covers the route's middleware and handler, but not sending the response, so a [streamed response](responses.md#streamed-responses) or a large download may keep going past it.
 
 > [!WARNING]
-> At the deadline, Laravel answers the visitor and cancels the [request's context](context.md#when-a-request-ends), but it can't stop your handler. Pass `r` to every query and HTTP call, so their work stops too.
+> At the deadline, Laravel answers the visitor and cancels the [request's context](context.md#when-a-request-ends), but it can't stop your handler. Pass `r` to every query and HTTP call, so their work stops too. The request's [finish callbacks](context.md#callbacks-after-a-timeout) and the `r.AfterResponse` functions that your handler registered wait for it to return, so they never run if it doesn't.
 
 <a name="cors"></a>
 ## CORS

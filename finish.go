@@ -18,9 +18,13 @@ import (
 // Callbacks run in registration order even when the unit of work fails or
 // panics. For HTTP requests, callbacks run before the response is sent (and
 // callbacks registered inside a streamed response producer run once the stream
-// finishes). To run quick cleanup after an HTTP response has already been
-// flushed, use [web.Request.AfterResponse]; to run slow work without delaying
-// the response, call [Background] or [web.Request.Background].
+// finishes). When a route times out, they wait for its handler to return
+// rather than run alongside it, and then start as background work that keeps
+// the request's values but not its cancellation. Nothing waits for such a
+// handler, not even shutdown, so one that never returns never runs them (see
+// [web.Handler.Within]). To run quick cleanup after an HTTP response has
+// already been flushed, use [web.Request.AfterResponse]; to run slow work
+// without delaying the response, call [Background] or [web.Request.Background].
 //
 // Each callback receives a context that carries the values present when
 // OnFinish was called (such as log values and the authenticated user) outside

@@ -9,6 +9,7 @@
     - [Keyed values](#keyed-values)
 - [Finish callbacks](#finish-callbacks)
     - [Deduplicating callbacks](#deduplicating-callbacks)
+    - [Callbacks after a timeout](#callbacks-after-a-timeout)
 - [When a request ends](#when-a-request-ends)
 - [Running work after the response](#running-work-after-the-response)
 - [Background work](#background-work)
@@ -227,6 +228,13 @@ laravel.OnFinishFor(ctx, "bulk-ops", func(ctx context.Context) error {
 ```
 
 Calling `laravel.OnFinishFor` again with the same key replaces the earlier pending callback in place. Any comparable Go value works as a key, so packages may use an unexported struct type to avoid colliding with other callers.
+
+<a name="callbacks-after-a-timeout"></a>
+### Callbacks after a timeout
+
+When a request outlasts its route's [timeout](routing.md#timeouts), Laravel answers with a `503` right away and runs the request's finish callbacks, including those that middleware registered, once your handler returns, never alongside it. They then start as background work: they keep the request's values but not its cancellation, so their queries still run. The `r.AfterResponse` functions that the handler registered, such as the removal of its uploaded files, run after them. Files that global middleware read are removed at the `503`, as the route's timeout doesn't cover it.
+
+Nothing waits for your handler itself, not even the server's shutdown. A handler that never returns never runs its callbacks, and one that is cut off at the shutdown deadline may lose them when the process exits. In a test, they may run after the test client has returned, so the assertions that follow may not see what they did or the errors they reported.
 
 <a name="when-a-request-ends"></a>
 ## When a request ends
