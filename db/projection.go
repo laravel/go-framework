@@ -120,6 +120,51 @@ func (q *Query) unionIndex(column string) int {
 	return -1
 }
 
+// unionColumns maps paging columns to the same positions in a union
+// member's select list. Whole-table selections have no known positions,
+// but the same base table can read its own columns under another alias.
+func (q *Query) unionColumns(member *Query, columns []string) []string {
+	mapped := slices.Clone(columns)
+	positions := len(q.columns) == len(member.columns) && !q.unnamedItems() && !member.unnamedItems() &&
+		!slices.ContainsFunc(q.columns, selected.wildcard) && !slices.ContainsFunc(member.columns, selected.wildcard)
+	for i, column := range columns {
+		if index := selectedIndex(q.columns, column); positions && index >= 0 {
+			if source := member.columns[index].source(); source != "" {
+				mapped[i] = source
+			}
+			continue
+		}
+		if q.from == nil && member.from == nil && q.tableName() == member.tableName() && qualifier(column) == q.alias() &&
+			len(q.columns) <= 1 && len(member.columns) <= 1 && q.covers(column) {
+			if local := member.alias() + "." + withoutTable(column); member.covers(local) {
+				mapped[i] = local
+			}
+		}
+	}
+
+	return mapped
+}
+
+// unionOrderColumn names a paging key in the union's output. Unknown
+// projections keep their own order, including a raw column's collation.
+func (q *Query) unionOrderColumn(column string, key int) string {
+	if strings.Contains(column, "->") || q.unnamedItems() || slices.ContainsFunc(q.columns, selected.wildcard) {
+		return column
+	}
+	index := selectedIndex(q.columns, column)
+	if index < 0 || q.columns[index].output() == "" {
+		return column
+	}
+	name := q.columns[index].output()
+	for i, item := range q.columns {
+		if i != index && strings.EqualFold(item.output(), name) {
+			return keyName(key)
+		}
+	}
+
+	return name
+}
+
 // covers reports whether the query reads column through a whole table,
 // as posts.* reads posts.votes, so selecting the column again leaves its
 // rows the same.

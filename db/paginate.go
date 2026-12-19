@@ -236,12 +236,12 @@ func fits(value any, t reflect.Type) bool {
 // PostgreSQL, a failed query aborts the transaction it's in, so the query
 // runs in a savepoint there, and the transaction carries on when it fails.
 func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pagination.Cursor, size int, get func(context.Context, *Query) ([]T, error)) ([]T, [][]any, error) {
-	page := q.cursorPage(orders, cursor, !cursor.IsZero() && cursor.Before, size)
 	columns := make([]string, len(orders))
 	for i, o := range orders {
 		columns[i] = o.column
 	}
 	keys := &pageKeys{columns: columns, types: keyTypes(q, reflect.TypeFor[T](), columns)}
+	page := q.cursorPage(orders, columns, cursor, !cursor.IsZero() && cursor.Before, size)
 	page.keys = keys
 
 	var rows []T
@@ -266,36 +266,53 @@ func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pag
 
 // cursorPage returns q limited to one row more than a page, past cursor in
 // the order, or before it when backwards, which reads the order reversed.
-func (q *Query) cursorPage(orders []order, cursor pagination.Cursor, backwards bool, size int) *Query {
-	page := q.grouped().clone()
+func (q *Query) cursorPage(orders []order, columns []string, cursor pagination.Cursor, backwards bool, size int) *Query {
+	var add func(*Query, []string) *Query
 	if !cursor.IsZero() {
-		page = everyQuery(q, func(g *Query) *Query { return past(g, orders, cursor.Values, backwards) })
+		add = func(g *Query, columns []string) *Query { return past(g, orders, columns, cursor.Values, backwards) }
 	}
+	page := everyQuery(q, columns, add)
 
 	page.orders = nil
-	for _, o := range orders {
-		page = page.orderBy(o.column, o.desc != backwards)
+	for i, o := range orders {
+		column := o.column
+		if len(page.unions) > 0 {
+			column = q.unionOrderColumn(column, i)
+		}
+		page = page.orderBy(column, o.desc != backwards)
 	}
 	page.offset = 0
 
 	return page.Limit(size + 1)
 }
 
-// everyQuery returns q with the conditions that add adds, in parentheses,
-// on q and on each query of its unions, nested ones too, since the order
-// a cursor follows applies to every row of a union. A query's own limit
-// picks its rows before the cursor leaves some out, so such a query is read
-// as a subquery.
-func everyQuery(q *Query, add func(g *Query) *Query) *Query {
-	c := q.grouped().WhereGroup(add)
+// everyQuery returns q with its paging keys and the conditions that add
+// adds on q and on each query of its unions, nested ones too, since the
+// order a cursor follows applies to every row of a union.
+// A query's own limit picks its rows before the cursor leaves some out,
+// so such a query reads its keys before being read as a subquery.
+func everyQuery(q *Query, columns []string, add func(*Query, []string) *Query) *Query {
+	c := q.grouped().clone()
+	c.keys = &pageKeys{columns: columns}
+	if add != nil {
+		c = add(c, columns)
+	}
 	if len(c.unions) > 0 {
 		c.unions = slices.Clone(c.unions)
 		for i, u := range c.unions {
 			member := u.query
-			if member.hasLimit || member.offset > 0 {
-				member = TableSub(member, "laravel_cursor")
+			mapped := q.unionColumns(member, columns)
+			if (member.hasLimit || member.offset > 0) && add != nil {
+				member = TableSub(everyQuery(member, mapped, nil), "laravel_cursor")
+				mapped = slices.Clone(mapped)
+				for i := range mapped {
+					mapped[i] = keyName(i)
+				}
+				member.keys = &pageKeys{columns: mapped, projected: true}
+				c.unions[i].query = add(member, mapped)
+			} else {
+				c.unions[i].query = everyQuery(member, mapped, add)
 			}
-			c.unions[i].query = everyQuery(member, add)
 		}
 	}
 
@@ -308,20 +325,20 @@ func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 // every row before the cursor. The condition also bounds the first column
 // on its own, as in a <= ? and (a < ? or (a = ? and id < ?)), which matches
 // the same rows and lets the scan start at the cursor.
-func past(q *Query, orders []order, values map[string]any, backwards bool) *Query {
-	o := orders[0]
+func past(q *Query, orders []order, columns []string, values map[string]any, backwards bool) *Query {
+	o, column := orders[0], columns[0]
 	operator := ">"
 	if o.desc != backwards {
 		operator = "<"
 	}
 	if len(orders) == 1 {
-		return q.Where(o.column, operator, values[o.column])
+		return q.Where(column, operator, values[o.column])
 	}
 
-	return q.Where(o.column, operator+"=", values[o.column]).WhereGroup(func(g *Query) *Query {
-		return g.Where(o.column, operator, values[o.column]).OrWhereGroup(func(g *Query) *Query {
-			return g.Where(o.column, "=", values[o.column]).WhereGroup(func(g *Query) *Query {
-				return past(g, orders[1:], values, backwards)
+	return q.Where(column, operator+"=", values[o.column]).WhereGroup(func(g *Query) *Query {
+		return g.Where(column, operator, values[o.column]).OrWhereGroup(func(g *Query) *Query {
+			return g.Where(column, "=", values[o.column]).WhereGroup(func(g *Query) *Query {
+				return past(g, orders[1:], columns[1:], values, backwards)
 			})
 		})
 	})

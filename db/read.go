@@ -78,7 +78,7 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 	for _, u := range q.unions {
 		// Each query of the union reads the page's keys, so every row holds them.
 		query := u.query
-		if q.keys != nil {
+		if q.keys != nil && query.keys == nil {
 			query = query.clone()
 			query.keys = q.keys
 		}
@@ -247,7 +247,7 @@ func (q *Query) writeBody(sb *strings.Builder, args []any, conn *DB) ([]any, err
 			}
 		}
 	}
-	if q.keys != nil {
+	if q.keys != nil && !q.keys.projected {
 		keys, err := q.keys.keySQL(d)
 		if err != nil {
 			return nil, err
