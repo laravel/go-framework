@@ -66,7 +66,7 @@ The `storage` directory holds the files your application writes, and Git ignores
 
 In production, you'll usually store uploads in object storage instead, so every server sees the same files and they survive a redeploy. [Laravel Cloud Object Storage](filesystem.md#laravel-cloud-object-storage) works out of the box with nothing to install, and you can also use any [S3-compatible disk](filesystem.md#s3-compatible-disks) by filling in the `AWS_*` variables in your `.env` file.
 
-`storage/logs/` holds the files of the `daily` [log channel](logging.md#channels). New applications log to standard error and also write warnings and errors to a file for each day here.
+`storage/logs/` holds the files of the `daily` [log channel](logging.md#channels). New applications log only to standard error, so this directory stays empty until you [add the `daily` channel](logging.md#channels) to `LOG_CHANNEL`.
 
 <a name="the-tests-directory"></a>
 ### The `tests` directory
