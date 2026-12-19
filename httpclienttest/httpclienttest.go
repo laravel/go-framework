@@ -266,17 +266,29 @@ func (f *Fake) AssertNothingSent() {
 	}
 }
 
+// describe lists each request's method and URL, followed by its body or the
+// fields and files of its multipart form.
 func describe(sent []*Request) string {
 	if len(sent) == 0 {
 		return "  (nothing)"
 	}
 
-	var lines []string
-	for _, req := range sent {
-		lines = append(lines, "  "+req.Method+" "+req.URL)
-	}
+	return fake.Describe(len(sent), func(i int) string {
+		req := sent[i]
+		line := req.Method + " " + req.URL
+		body := string(req.Body)
+		if req.fields != nil {
+			body = req.fields.Encode()
+			for _, file := range req.Files {
+				body += fmt.Sprintf(" file %s=%q", file.Field, file.Name)
+			}
+		}
+		if body = strings.TrimSpace(body); body != "" {
+			line += " " + body
+		}
 
-	return strings.Join(lines, "\n")
+		return line
+	})
 }
 
 // compile returns a pattern that matches anywhere in a URL, where *

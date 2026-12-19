@@ -3,8 +3,10 @@ package queuetest_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
@@ -163,3 +165,21 @@ func TestBatchedJobAssertions(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedMatchesShowEachJobAndItsRouting(t *testing.T) {
+	failing := &recorder{TB: t}
+	fake := queuetest.New(laraveltest.New(failing, laravel.Options{}))
+	fake.Record(queue.Pushed{Job: processOrder{ID: 7}, Connection: "redis", Queue: "low", Delay: time.Minute})
+
+	fake.AssertPushed(func(queuetest.Job[processOrder]) bool { return false })
+
+	want := []string{
+		"queuetest: expected a queuetest_test.processOrder that matches, but none of the 1 dispatched matches. Dispatched:\n" +
+			"  queuetest_test.processOrder {\"ID\":7} on connection \"redis\" on queue \"low\" delayed 1m0s",
+	}
+	if !slices.Equal(failing.failures, want) {
+		t.Errorf("the failures are %q, want %q", failing.failures, want)
+	}
+}
+
+type processOrder struct{ ID int }

@@ -139,7 +139,7 @@ func (r *Fake) AssertPushed[T any](match ...func(Job[T]) bool) {
 	switch {
 	case len(matching(pushed, match)) > 0:
 	case len(match) > 0 && len(pushed) > 0:
-		r.t.Errorf("queuetest: expected a %s that matches, but none of the %d dispatched matches", name[T](), len(pushed))
+		r.t.Errorf("queuetest: expected a %s that matches, but none of the %d dispatched matches. Dispatched:\n%s", name[T](), len(pushed), listJobs(pushed))
 	default:
 		r.t.Errorf("queuetest: expected a %s to be dispatched, but it wasn't. Dispatched: %s", name[T](), r.names())
 	}
@@ -270,7 +270,7 @@ func (r *Fake) AssertBatchedJob[T any](match ...func(T) bool) {
 	switch {
 	case len(matching(batched, match)) > 0:
 	case len(match) > 0 && len(batched) > 0:
-		r.t.Errorf("queuetest: expected a %s that matches, but none of the %d batched matches", name[T](), len(batched))
+		r.t.Errorf("queuetest: expected a %s that matches, but none of the %d batched matches. Batched:\n%s", name[T](), len(batched), values(batched))
 	default:
 		r.t.Errorf("queuetest: expected a %s to be batched, but it wasn't. Batched: %s", name[T](), r.batchedNames())
 	}
@@ -340,8 +340,34 @@ func jobName(job any) string {
 	return fmt.Sprintf("%T", job)
 }
 
+// listJobs lists jobs with their fields and routing, to show why none of them
+// matched.
+func listJobs[T any](jobs []Job[T]) string {
+	return fake.Describe(len(jobs), func(i int) string {
+		job := jobs[i]
+		line := fake.Value(job.Job)
+		if job.Connection != "" {
+			line += fmt.Sprintf(" on connection %q", job.Connection)
+		}
+		if job.Queue != "" {
+			line += fmt.Sprintf(" on queue %q", job.Queue)
+		}
+		if job.Delay != 0 {
+			line += fmt.Sprintf(" delayed %s", job.Delay)
+		}
+
+		return line
+	})
+}
+
+func values[T any](jobs []T) string {
+	return fake.Describe(len(jobs), func(i int) string {
+		return fake.Value(jobs[i])
+	})
+}
+
 func matching[T any](items []T, match []func(T) bool) []T {
-	return slices.DeleteFunc(items, func(item T) bool {
+	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
 		return slices.ContainsFunc(match, func(m func(T) bool) bool { return !m(item) })
 	})
 }
