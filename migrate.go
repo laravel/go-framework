@@ -142,7 +142,8 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 type migrateStatusCommand struct {
 	app *App
 
-	database string
+	database        string
+	pending, asJSON bool
 }
 
 func (*migrateStatusCommand) Name() string        { return "migrate:status" }
@@ -150,10 +151,12 @@ func (*migrateStatusCommand) Description() string { return "List migrations and 
 
 func (m *migrateStatusCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&m.database, "database", "", "Read the connection with this `name`, instead of the default database")
+	flags.BoolVar(&m.pending, "pending", false, "Only list pending migrations")
+	flags.BoolVar(&m.asJSON, "json", false, "Print the migrations as JSON")
 }
 
 func (m *migrateStatusCommand) Run(ctx context.Context, c *console.Console) error {
-	return m.app.migrationStatus(ctx, c, m.database)
+	return m.app.migrationStatus(ctx, c, m.database, m.pending, m.asJSON)
 }
 
 type schemaDumpCommand struct {
@@ -407,7 +410,7 @@ func databaseName(databaseURL string) string {
 
 // migrationStatus lists each migration and whether it has run, then warns
 // about migration files that the application doesn't list.
-func (a *App) migrationStatus(ctx context.Context, c *console.Console, database string) error {
+func (a *App) migrationStatus(ctx context.Context, c *console.Console, database string, pending, asJSON bool) error {
 	target, err := a.migrationTarget(database)
 	if err != nil {
 		return err
@@ -439,8 +442,19 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 		}
 	}
 
-	rows := make([][]string, len(statuses))
-	for i, status := range statuses {
+	type jsonRow struct {
+		Migration string `json:"migration"`
+		Batch     *int   `json:"batch"`
+		Status    string `json:"status"`
+		Pending   bool   `json:"pending"`
+	}
+
+	jsonRows := []jsonRow{}
+	rows := make([][]string, 0, len(statuses))
+	for _, status := range statuses {
+		if pending && status.Batch > 0 {
+			continue
+		}
 		batch, label, tone := "", "ran", console.Success
 		switch {
 		case status.Batch > 0 && !status.Registered:
@@ -450,25 +464,40 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 		case status.Batch == 0:
 			label, tone = "pending", console.Warning
 		}
+		var batchNum *int
 		if status.Batch > 0 {
 			batch = strconv.Itoa(status.Batch)
+			n := status.Batch
+			batchNum = &n
 		}
-		rows[i] = []string{status.Name, batch, c.Paint(tone, label)}
+		jsonRows = append(jsonRows, jsonRow{
+			Migration: status.Name,
+			Batch:     batchNum,
+			Status:    label,
+			Pending:   status.Batch == 0,
+		})
+		rows = append(rows, []string{status.Name, batch, c.Paint(tone, label)})
+	}
+
+	if asJSON {
+		return printJSON(c, jsonRows)
 	}
 
 	if len(rows) > 0 {
 		table(c, []string{"Migration", "Batch", "Status"}, rows)
-		if squashed > 0 {
+		if !pending && squashed > 0 {
 			// A blank line sets the squashed count apart from the table. It
 			// goes where the message goes, so -q drops both.
 			io.WriteString(c.Stderr(), "\n")
 		}
 	}
 	switch {
-	case squashed == 1:
+	case !pending && squashed == 1:
 		c.Info("1 migration is squashed into the schema dump.")
-	case squashed > 1:
+	case !pending && squashed > 1:
 		c.Info(strconv.Itoa(squashed) + " migrations are squashed into the schema dump.")
+	case len(rows) == 0 && pending:
+		c.Info("No pending migrations found.")
 	case len(rows) == 0:
 		c.Info("No migrations found.")
 	}
