@@ -2,6 +2,7 @@ package sms_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -334,4 +335,68 @@ func TestDeliveringAQueuedTextUsesTheInstalledFake(t *testing.T) {
 	texts.AssertSent(func(message sms.Message) bool {
 		return message.To == "+15555550123" && message.Text == "Your order shipped."
 	})
+}
+
+type recordingSender struct{ sent []sms.Message }
+
+func (r *recordingSender) Send(_ context.Context, message sms.Message) error {
+	r.sent = append(r.sent, message)
+
+	return nil
+}
+
+func TestNewRegistersTheApplicationsSendersAndTheyReplaceLaravelsOfTheSameName(t *testing.T) {
+	gateway, log := &recordingSender{}, &recordingSender{}
+	texter, err := sms.New(sms.Options{
+		Config:  config.SMS{Sender: "gateway", From: "+15555550100"},
+		Senders: map[string]sms.Sender{"gateway": gateway, "log": log},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := texter.To("+15555550123").Send(t.Context(), "default"); err != nil {
+		t.Fatal(err)
+	}
+	if err := texter.Use("log").To("+15555550123").Send(t.Context(), "log"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gateway.sent) != 1 || gateway.sent[0].Text != "default" || gateway.sent[0].From != "+15555550100" {
+		t.Errorf("the gateway sent %+v, want the default text from SMS_FROM", gateway.sent)
+	}
+	if len(log.sent) != 1 || log.sent[0].Text != "log" {
+		t.Errorf("the replaced log sender sent %+v, want the log text", log.sent)
+	}
+}
+
+func TestNewRejectsASenderThatIsntRegisteredOrIsNil(t *testing.T) {
+	if _, err := sms.New(sms.Options{Config: config.SMS{Sender: "gateway"}}); err == nil || !strings.Contains(err.Error(), `"gateway", which isn't a sender`) {
+		t.Errorf("New returned %v, want an error that gateway isn't a sender", err)
+	}
+	if _, err := sms.New(sms.Options{Senders: map[string]sms.Sender{"gateway": nil}}); err == nil || !strings.Contains(err.Error(), "gateway is nil") {
+		t.Errorf("New returned %v, want an error that the gateway sender is nil", err)
+	}
+}
+
+func TestARegisteredSMSSenderSendsTextsAndNotifications(t *testing.T) {
+	gateway := &recordingSender{}
+	cfg := laraveltest.Config()
+	cfg.SMS.Sender = "gateway"
+	cfg.SMS.From = "+15555550100"
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Register: func(app *laravel.Registrar) error {
+		app.SMSSender("gateway", gateway)
+
+		return nil
+	}})
+	ctx := client.Context()
+
+	if err := sms.To("+15555550123").Send(ctx, "sent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := notification.Send(ctx, page{sms.Text{Body: "notified", Sender: "gateway"}}, customer{Phone: "+15555550123"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(gateway.sent) != 2 || gateway.sent[0].Text != "sent" || gateway.sent[1].Text != "notified" {
+		t.Errorf("the gateway sent %+v, want the text and the notification", gateway.sent)
+	}
 }

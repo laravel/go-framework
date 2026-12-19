@@ -79,6 +79,11 @@ type Options struct {
 	// "telnyx" sender, and one [Telnyx] sender for each entry in
 	// Config.Senders.
 	Config config.SMS
+	// Senders registers the application's own senders by name, such as a
+	// gateway the framework doesn't ship. SMS_SENDER and [Texter.Use] can
+	// select them, and a sender named like a built-in or configured sender
+	// replaces it.
+	Senders map[string]Sender
 	// Queue enqueues messages from [Texter.Queue]. Nil causes Queue to return
 	// an error.
 	Queue QueueFunc
@@ -119,7 +124,8 @@ type app struct {
 }
 
 // New constructs a [Texter] configured with options. It returns an error if
-// options.Config.Sender names a sender that is not registered.
+// options.Config.Sender names a sender that is not registered, or if a sender
+// in options.Senders is nil.
 func New(options Options) (*Texter, error) {
 	cfg := options.Config
 	logger := cmp.Or(options.Logger, slog.Default())
@@ -129,6 +135,12 @@ func New(options Options) (*Texter, error) {
 	}
 	for name, settings := range cfg.Senders {
 		senders[name] = Telnyx{Settings: settings}
+	}
+	for name, sender := range options.Senders {
+		if sender == nil {
+			return nil, fmt.Errorf("sms: the sender %s is nil: give it an sms.Sender value", name)
+		}
+		senders[name] = sender
 	}
 	t := &Texter{
 		app:  &app{config: cfg, senders: senders, queue: options.Queue, logger: logger},
