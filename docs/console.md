@@ -6,6 +6,7 @@
     - [Exit status](#exit-status)
     - [Isolatable commands](#isolatable-commands)
 - [Registering commands](#registering-commands)
+    - [Leaving out Laravel's commands](#leaving-out-laravels-commands)
 - [Writing output](#writing-output)
     - [Styled text](#styled-text)
     - [Quiet and verbose output](#quiet-and-verbose-output)
@@ -28,7 +29,7 @@
 
 Not every task in your application begins with an HTTP request. You may need to import a CSV file every night, delete stale drafts, or fix a few rows in production. Console commands handle these tasks from your application's own binary, with full access to your configuration, services, and models.
 
-Running your application's binary with no command serves your application. Passing a command name runs that command instead. While you develop, run commands through the [Laravel CLI](installation.md#installing-the-laravel-cli), which builds your application and then runs the command you name:
+Running your application's binary with no command serves your application, or lists its commands if you [leave out](#leaving-out-laravels-commands) `serve`. Passing a command name runs that command instead. While you develop, run commands through the [Laravel CLI](installation.md#installing-the-laravel-cli), which builds your application and then runs the command you name:
 
 ```shell
 laravel serve                 # serve the application
@@ -282,9 +283,33 @@ The `list` command shows your commands beside Laravel's, grouped by the prefix b
 func (*PublishPosts) Aliases() []string { return []string{"publish"} }
 ```
 
-[Packages](packages.md#commands) may add commands too. If one of your commands has the same name as a package's command, your command replaces the package's. If it has the same name or alias as one of Laravel's commands, or as another of your own, the application refuses to start, and the error names the duplicate command.
+[Packages](packages.md#commands) may add commands too. If one of your commands has the same name as a package's command, your command replaces the package's. If it has the same name or alias as one of Laravel's commands that you haven't [left out](#leaving-out-laravels-commands), or as another of your own, the application refuses to start, and the error names the duplicate command.
 
 To run console commands on a recurring schedule, configure them in the [task scheduler](scheduling.md).
+
+<a name="leaving-out-laravels-commands"></a>
+### Leaving out Laravel's commands
+
+Laravel adds its own commands to every application, such as `serve`, `migrate`, and `queue:work`. A console tool that has no routes, database, or queue has no use for them. List the ones your application doesn't need in the `WithoutCommands` option, and they disappear from `list` and `help` and can't run:
+
+```go
+func Options() laravel.Options {
+	return laravel.Options{
+		Commands:        commands.All,
+		WithoutCommands: []string{"serve", "key:generate", "migrate", "migrate:*", "queue:*"},
+	}
+}
+```
+
+Each entry is the name of one of Laravel's commands, or a namespace followed by `:*` to leave out every command in it. `migrate:*` leaves out `migrate:fresh` and `migrate:status` but not `migrate` itself. To leave out all of Laravel's commands, use `*`:
+
+```go
+WithoutCommands: []string{"*"},
+```
+
+`help` and `list` always stay, so your application can still describe its commands. Without `serve`, running your application's binary with no command runs `list`. Once you leave one of Laravel's commands out, your own commands and [packages](packages.md#commands) may use its name, and the [task scheduler](scheduling.md) can't run it.
+
+If an entry names none of Laravel's commands, such as a misspelled `key-generate`, the application refuses to start, and the error names the entry.
 
 <a name="writing-output"></a>
 ## Writing output

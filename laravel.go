@@ -217,6 +217,18 @@ type Options struct {
 	// like migrate. A command with the same name as a package command replaces
 	// it.
 	Commands []Command
+	// WithoutCommands leaves out Laravel's own commands that the application
+	// doesn't need, such as a console tool that has no use for serve or
+	// migrate. Each entry is a command's name, such as key:generate, a
+	// namespace followed by :*, such as queue:*, or * for all of them. help
+	// and list always stay. Left-out commands don't appear in list or help
+	// and can't run or be scheduled, and the application or a package may
+	// use their names for commands of its own. With serve left out, running
+	// the application with no command runs list. An entry that names none of
+	// Laravel's commands causes [New] to return an error.
+	//
+	//	WithoutCommands: []string{"*"},
+	WithoutCommands []string
 	// DB overrides the application's default database handle, which
 	// [App.Close] closes. When nil, [New] opens the database configured by
 	// DATABASE_URL. laraveltest.RefreshDatabase sets this to the test's
@@ -426,6 +438,8 @@ type App struct {
 	seeders     []Seeder
 	drivers     []db.Driver
 	ownCommands []Command
+	// withoutCommands are the patterns of Options.WithoutCommands.
+	withoutCommands []string
 	// viewNamespaces are the views of Laravel and its packages, which
 	// vendor:publish copies.
 	viewNamespaces map[string]fs.FS
@@ -513,8 +527,12 @@ func New(options Options) (*App, error) {
 	router := newRouter(cfg, m, packages, options)
 	public := cfg.App.PublicPath()
 
-	// app has no commands of its own yet, so these are Laravel's.
+	// app has no commands of its own yet, so these are Laravel's, without
+	// those the application leaves out.
+	withoutCommands := slices.Clone(options.WithoutCommands)
+	app.withoutCommands = withoutCommands
 	ownCommands, commandsErr := checkCommands(packages.commands, options.Commands, app.commands(""))
+	commandsErr = errors.Join(checkWithoutCommands(withoutCommands, app.builtInCommands(nil)), commandsErr)
 
 	health := options.Routes.Health
 	if health != "" {
@@ -658,6 +676,8 @@ func New(options Options) (*App, error) {
 		drivers:        options.Drivers,
 		viewNamespaces: namespaces,
 		ownCommands:    ownCommands,
+
+		withoutCommands: withoutCommands,
 
 		stop: sync.OnceFunc(func() { close(stop) }),
 		logs: logs,
