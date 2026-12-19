@@ -17,6 +17,7 @@ package cache
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -505,12 +506,23 @@ func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created 
 		if err != nil || current != created {
 			return err
 		}
+		old, err := c.ops().Get(ctx, c.prefix+key, nil)
+		if err != nil || old == nil {
+			return err
+		}
 		value, err := fn(ctx)
 		if err != nil {
 			return err
 		}
 
-		return c.putFlexible(ctx, key, value, stale)
+		// Swapping keeps a value that was forgotten or replaced while fn
+		// ran, rather than putting back what fn computed before.
+		swapped, err := c.CompareAndSwap(ctx, key, jsontext.Value(old), value, stale)
+		if err != nil || !swapped {
+			return err
+		}
+
+		return c.Put(ctx, flexibleCreated(key), scope.Now(ctx).UnixMilli(), stale)
 	})
 	if err != nil {
 		scope.Logger(ctx).ErrorContext(telemetry.LoggingError(ctx, err), fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
