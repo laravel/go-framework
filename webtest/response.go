@@ -739,13 +739,14 @@ func (res *Response) AssertHeaderPresent(key string) *Response {
 	return res
 }
 
-// AssertHeaderContains fails the test unless header key's value contains text
-// (such as "charset=utf-8" in Content-Type), and returns res for chaining.
+// AssertHeaderContains fails the test unless one of the values of header key
+// contains text (such as "charset=utf-8" in Content-Type), and returns res for chaining.
 func (res *Response) AssertHeaderContains(key, text string) *Response {
 	res.t.Helper()
 
-	if got := res.Header.Get(key); !strings.Contains(got, text) {
-		res.fail("header %s is %q, want it to contain %q", key, got, text)
+	values := res.Header.Values(key)
+	if !slices.ContainsFunc(values, func(value string) bool { return strings.Contains(value, text) }) {
+		res.fail("header %s is %q, want it to contain %q", key, values, text)
 	}
 
 	return res
