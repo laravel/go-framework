@@ -68,6 +68,10 @@ func (s *Socket) Send(line []byte) error {
 }
 
 func (s *Socket) write(line []byte) error {
+	if s.conn != nil && peerClosed(s.conn) {
+		_ = s.conn.Close()
+		s.conn = nil
+	}
 	reused := s.conn != nil
 	if !reused {
 		conn, err := Dial(s.address)

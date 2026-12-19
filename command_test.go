@@ -937,6 +937,7 @@ func TestCacheClearEmptiesTheCache(t *testing.T) {
 }
 
 func TestACommandsContextEndsWhenTheProcessIsToldToStop(t *testing.T) {
+	requireSignals(t)
 	for _, test := range []struct {
 		name string
 		// finish is what the command returns once its context ends.
@@ -967,9 +968,7 @@ func TestACommandsContextEndsWhenTheProcessIsToldToStop(t *testing.T) {
 				done <- err
 			}()
 			<-started
-			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-				t.Fatal(err)
-			}
+			sendSignal(t, syscall.SIGINT)
 
 			select {
 			case err := <-done:
@@ -1457,6 +1456,7 @@ func (p *pruneCommand) Run(ctx context.Context, c *console.Console) error {
 }
 
 func TestATrappedSignalReachesTheCommandInPlaceOfEndingItsContext(t *testing.T) {
+	requireSignals(t)
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
 			pages := make(chan struct{})
@@ -1475,9 +1475,7 @@ func TestATrappedSignalReachesTheCommandInPlaceOfEndingItsContext(t *testing.T) 
 				done <- ran{stderr, err}
 			}()
 			<-pages
-			if err := syscall.Kill(os.Getpid(), sig); err != nil {
-				t.Fatal(err)
-			}
+			sendSignal(t, sig)
 			go func() {
 				for range pages {
 				}
@@ -1507,6 +1505,7 @@ func TestACommandsFailureIsReportedButNotLoggedTwiceOnTheTerminal(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = terminal.Close() })
 	stdout := os.Stdout
 	os.Stdout = terminal
 	t.Cleanup(func() { os.Stdout = stdout })

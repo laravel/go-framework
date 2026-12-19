@@ -27,6 +27,11 @@ import (
 	"go.laravel.com/mailtest"
 )
 
+func init() {
+	// Windows with Excel installed maps .csv to application/vnd.ms-excel in the registry.
+	_ = mime.AddExtensionType(".csv", "text/csv; charset=utf-8")
+}
+
 // part is a MIME part as a mail client reads it.
 type part struct {
 	contentType, disposition, contentID, body string

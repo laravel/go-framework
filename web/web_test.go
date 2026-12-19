@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,11 @@ import (
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 )
+
+func init() {
+	// Windows with Excel installed maps .csv to application/vnd.ms-excel in the registry.
+	_ = mime.AddExtensionType(".csv", "text/csv; charset=utf-8")
+}
 
 // kernel returns a kernel that runs handler and logs to the returned buffer.
 func kernel(handler web.Handler) (*web.Kernel, *bytes.Buffer) {

@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -116,7 +115,7 @@ func (e *ConnectionError) TraceSummary() (string, string) {
 	switch {
 	case e.timeout || errors.Is(e.Err, context.DeadlineExceeded):
 		return "timeout", "timeout"
-	case errors.Is(e.Err, syscall.ECONNREFUSED):
+	case isConnRefused(e.Err):
 		return "connection_refused", "connection_refused"
 	case isError[*net.DNSError](e.Err):
 		return "dns", "dns"

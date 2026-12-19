@@ -146,8 +146,9 @@ type FileStore struct {
 	lifetime time.Duration
 
 	// mu holds a write's check that the session is stored together with
-	// its rename, so a Destroy can't land between them.
-	mu sync.Mutex
+	// its rename, so a Destroy can't land between them, and prevents
+	// concurrent reads from colliding with renames or removals on Windows.
+	mu sync.RWMutex
 }
 
 // NewFileStore returns a [FileStore] that writes session files in dir,
@@ -164,6 +165,9 @@ func (f *FileStore) Read(ctx context.Context, id string) ([]byte, error) {
 	if err != nil {
 		return nil, nil
 	}
+
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 
 	// An open file stays readable when another request destroys the
 	// session, so the expiry check and the read see the same file.

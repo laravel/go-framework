@@ -1022,6 +1022,7 @@ func TestAWorkerToldToStopAsItReservesAJobRunsTheJob(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = app.Close() })
 		key := noteKey(t)
 		if _, err := queue.Dispatch(app.Context(t.Context()), noteJob{Key: key, Note: "ran"}); err != nil {
 			t.Fatal(err)

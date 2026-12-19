@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -534,8 +535,12 @@ func TestTasksStartTracesOfTheirOwnWithoutARunSpan(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
 	output := filepath.Join(t.TempDir(), "traceparent")
 	s := newSchedule(nil, nil, nil)
+	shellCmd := `printf %s "$TRACEPARENT"`
+	if runtime.GOOS == "windows" {
+		shellCmd = `echo %TRACEPARENT%`
+	}
 	s.Call("prune", func(context.Context) error { return nil }).EveryMinute()
-	s.Shell(`printf %s "$TRACEPARENT"`).EveryMinute().SendOutputTo(output)
+	s.Shell(shellCmd).EveryMinute().SendOutputTo(output)
 
 	// schedule:work is long-running, so its runs have the tracer but no span.
 	if _, err := s.Run(telemetry.WithTracer(t.Context(), provider.Tracer("test")), nil); err != nil {
@@ -548,7 +553,7 @@ func TestTasksStartTracesOfTheirOwnWithoutARunSpan(t *testing.T) {
 		switch spans[i].Name {
 		case "prune":
 			prune = &spans[i]
-		case `printf %s "$TRACEPARENT"`:
+		case shellCmd:
 			shell = &spans[i]
 		}
 	}
@@ -562,7 +567,7 @@ func TestTasksStartTracesOfTheirOwnWithoutARunSpan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "00-" + shell.SpanContext.TraceID().String() + "-" + shell.SpanContext.SpanID().String() + "-01"; string(got) != want {
+	if want := "00-" + shell.SpanContext.TraceID().String() + "-" + shell.SpanContext.SpanID().String() + "-01"; strings.TrimSpace(string(got)) != want {
 		t.Errorf("the shell task saw TRACEPARENT %q, want its span's %q", got, want)
 	}
 }

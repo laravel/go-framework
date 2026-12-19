@@ -62,11 +62,18 @@ func app(t *testing.T) *laraveltest.Client {
 	}}})
 }
 
+// deployerDir returns the absolute path used by deployer.
+func deployerDir() string {
+	dir, _ := filepath.Abs("/srv/app")
+
+	return dir
+}
+
 // deployer returns a client of an application at /srv/app, whose processes
 // a test runs with the process package's functions.
 func deployer(t testing.TB) *laraveltest.Client {
 	cfg := laraveltest.Config()
-	cfg.App.BasePath = "/srv/app"
+	cfg.App.BasePath = deployerDir()
 
 	return laraveltest.New(t, laravel.Options{Config: cfg})
 }
@@ -146,7 +153,7 @@ func TestTheFirstMatchingPatternAnswers(t *testing.T) {
 
 	fake.AssertRan("convert 'my photo.png' thumbnail.png")
 	fake.AssertRanWhere(func(cmd *process.Command) bool {
-		return cmd.Program == "convert" && slices.Equal(cmd.Args, []string{"my photo.png", "thumbnail.png"}) && cmd.Dir == "/srv/app"
+		return cmd.Program == "convert" && slices.Equal(cmd.Args, []string{"my photo.png", "thumbnail.png"}) && cmd.Dir == deployerDir()
 	})
 }
 
@@ -227,7 +234,7 @@ func TestFakedFailures(t *testing.T) {
 
 	var start *process.StartError
 	_, err = process.Start(client.Context(), "convert", "photo.png", "thumbnail.png")
-	if !errors.As(err, &start) || !errors.Is(err, exec.ErrNotFound) || start.Dir != "/srv/app" {
+	if !errors.As(err, &start) || !errors.Is(err, exec.ErrNotFound) || start.Dir != deployerDir() {
 		t.Errorf("got %v", err)
 	}
 	fake.AssertRan("convert photo.png thumbnail.png")

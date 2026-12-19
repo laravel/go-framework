@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -307,6 +308,8 @@ func TestMakeMigrationWritesTheFileAndListsIt(t *testing.T) {
 }
 
 func TestCtrlCStopsAPromptThatNobodyAnswers(t *testing.T) {
+	requireSignals(t)
+
 	dir := t.TempDir()
 	app := migratingApp(t, dir, "sqlite:"+filepath.Join(dir, "database.sqlite"), config.Production, commandMigrations)
 
@@ -330,9 +333,7 @@ func TestCtrlCStopsAPromptThatNobodyAnswers(t *testing.T) {
 		printed = append(printed, chunk[:n]...)
 	}
 	go io.Copy(io.Discard, read)
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
+	sendSignal(t, syscall.SIGINT)
 
 	select {
 	case err := <-done:
@@ -388,6 +389,11 @@ func eachNewDatabase(t *testing.T, test func(t *testing.T, databaseURL string)) 
 
 func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 	eachNewDatabase(t, func(t *testing.T, databaseURL string) {
+		if strings.HasPrefix(databaseURL, "sqlite:") {
+			if _, err := exec.LookPath("sqlite3"); err != nil {
+				t.Skip("sqlite3 isn't installed")
+			}
+		}
 		dir := t.TempDir()
 		migrations := filepath.Join(dir, "database", "migrations")
 		if err := os.MkdirAll(migrations, 0o755); err != nil {
