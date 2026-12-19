@@ -288,10 +288,18 @@ func (s *SchemaBuilder) ForeignKeys(ctx context.Context, table string) ([]Foreig
 			"order by kc.constraint_name", table)
 	default:
 		// SQLite numbers a table's foreign keys from the last one declared.
+		// An omitted target column list refers to the parent's primary key.
 		rows, err = s.db.Select[fkRow](ctx, `select '' as name, group_concat("from", ',') as columns, 'main' as foreign_schema,
-			"table" as foreign_table, group_concat("to", ',') as foreign_columns, lower(on_update) as on_update, lower(on_delete) as on_delete
-			from (select * from pragma_foreign_key_list(?) order by id desc, seq)
-			group by id, "table", on_update, on_delete order by id desc`, table)
+			"table" as foreign_table, coalesce(group_concat("to", ','), (
+				select group_concat(name, ',') from (
+					select name from pragma_table_xinfo(f."table", (
+						select t.schema from pragma_table_list(?) t
+						join pragma_database_list d on d.name = t.schema order by t.schema <> 'temp', d.seq limit 1
+					)) where pk > 0 order by pk
+				)
+			), '') as foreign_columns, lower(on_update) as on_update, lower(on_delete) as on_delete
+			from (select * from pragma_foreign_key_list(?) order by id desc, seq) f
+			group by id, "table", on_update, on_delete order by id desc`, table, table)
 	}
 	if err != nil {
 		return nil, err
