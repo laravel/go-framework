@@ -129,7 +129,8 @@ func Root() string {
 // Export copies variables loaded from .env into the process environment so
 // libraries that call [os.Getenv] directly can read them. It leaves variables
 // already present in the process environment unchanged, and returns an error
-// if [os.Setenv] fails.
+// if [os.Setenv] fails. An [Env] from [NewEnv] holds no .env variables, so
+// Export leaves the process environment unchanged.
 func (e *Env) Export() error {
 	for name, value := range e.dotenv {
 		if _, set := os.LookupEnv(name); set {

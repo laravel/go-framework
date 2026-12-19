@@ -589,6 +589,18 @@ func TestExportKeepsVariablesTheProcessAlreadySet(t *testing.T) {
 	}
 }
 
+func TestExportLeavesTheProcessEnvironmentWithoutADotenv(t *testing.T) {
+	t.Setenv("LARAVEL_TEST_MAPPED", "")
+	os.Unsetenv("LARAVEL_TEST_MAPPED")
+
+	if err := config.NewEnv(map[string]string{"LARAVEL_TEST_MAPPED": "map"}).Export(); err != nil {
+		t.Fatal(err)
+	}
+	if got, set := os.LookupEnv("LARAVEL_TEST_MAPPED"); set {
+		t.Errorf("LARAVEL_TEST_MAPPED = %q, want it unset", got)
+	}
+}
+
 func TestReadEnvWithoutDotenv(t *testing.T) {
 	if err := config.ReadEnv(t.TempDir()).Err(); err != nil {
 		t.Errorf("ReadEnv without a .env: %v", err)
