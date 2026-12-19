@@ -28,6 +28,7 @@ import (
 	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
+	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -698,6 +699,31 @@ func TestRefreshDatabaseMigrationsCanReadConfigFromContext(t *testing.T) {
 	laraveltest.New(t, options, laraveltest.RefreshDatabase)
 	if appName == "" {
 		t.Error("migration did not receive config from ctx")
+	}
+}
+
+func TestRefreshDatabaseMigrationsRunInTheApplicationsContext(t *testing.T) {
+	var url, hashed string
+	cfg := config.Default()
+	cfg.Database.URL = "sqlite::memory:"
+	cfg.Hashing.Rounds = hash.MinRounds
+	options := laravel.Options{
+		Config:   cfg,
+		Drivers:  []db.Driver{sqlite.Driver},
+		Services: laravel.BuildServices(newServices),
+		Migrations: []db.Migration{{Name: "001_read_services", Run: func(ctx context.Context) error {
+			url = servicesFrom(ctx).Alerts.URL
+			var err error
+			hashed, err = hash.Make(ctx, "secret")
+			return err
+		}}},
+	}
+	laraveltest.New(t, options, laraveltest.RefreshDatabase, laraveltest.Env(map[string]string{"ALERTS_URL": "https://hooks.example.com/ops"}))
+	if url != "https://hooks.example.com/ops" {
+		t.Errorf("the migration read the alerts URL %q, want the test environment's", url)
+	}
+	if hashed == "" {
+		t.Error("the migration hashed no password with the application's hasher")
 	}
 }
 
