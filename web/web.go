@@ -185,9 +185,9 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 			// net/http sees the handler finish, which drops the implicit
 			// Content-Length of short responses (and of HEAD responses).
 			stream := res.stream
-			res.stream = func(w http.ResponseWriter, req *Request) {
+			res.stream = func(w http.ResponseWriter, req *Request, status int) {
 				defer cancel(nil)
-				stream(w, req)
+				stream(w, req, status)
 			}
 		}
 		r.state.pipeline = frame.state.pipeline

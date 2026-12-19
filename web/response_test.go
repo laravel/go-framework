@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,6 +74,69 @@ func (b *closeRecorder) Close() error {
 	b.closed = true
 
 	return nil
+}
+
+func TestWithBodyKeepsTheStatusForStreamsAndFiles(t *testing.T) {
+	page := filepath.Join(t.TempDir(), "maintenance.html")
+	if err := os.WriteFile(page, []byte("Back soon"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	unavailable := web.Handler(func(*web.Request) *web.Response {
+		return web.Abort(http.StatusServiceUnavailable).WithHeader("Retry-After", "60")
+	})
+	c := client(t, unavailable.Through(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		if r.URL.Path == "/file" {
+			return next(r).WithBody(web.File(page))
+		}
+
+		return next(r).WithBody(web.Stream(func(w io.Writer) error {
+			_, err := io.WriteString(w, "Back soon")
+			return err
+		}))
+	})))
+
+	for _, path := range []string{"/file", "/stream"} {
+		c.Get(path).AssertStatus(http.StatusServiceUnavailable).AssertHeader("Retry-After", "60").AssertSee("Back soon")
+		c.Head(path).AssertStatus(http.StatusServiceUnavailable).AssertDontSee("Back soon")
+	}
+	c.WithHeader("Range", "bytes=0-3").Get("/file").AssertStatus(http.StatusServiceUnavailable).AssertSee("Back soon")
+	c.WithHeader("If-None-Match", "*").Get("/file").AssertStatus(http.StatusServiceUnavailable).AssertSee("Back soon")
+
+	// Successful files still use the request's preconditions and byte ranges.
+	file := func(status int) *webtest.Client {
+		return client(t, func(*web.Request) *web.Response {
+			return web.Text("original").WithBody(web.File(page)).WithStatus(status)
+		})
+	}
+	ok := file(http.StatusNonAuthoritativeInfo)
+	ok.WithHeader("If-Match", `"old"`).Get("/").AssertStatus(http.StatusPreconditionFailed)
+	ok.WithHeader("If-None-Match", "*").Get("/").AssertStatus(http.StatusNotModified)
+	file(http.StatusPartialContent).WithHeader("Range", "bytes=0-3").Get("/").
+		AssertStatus(http.StatusPartialContent).AssertHeader("Content-Range", "bytes 0-3/9").AssertSee("Back")
+
+	file(http.StatusNoContent).Get("/").AssertNoContent()
+	if got := file(http.StatusResetContent).Get("/").AssertStatus(http.StatusResetContent).Body; got != "" {
+		t.Errorf("want an empty 205 response, got %q", got)
+	}
+}
+
+func TestWithBodyClosesSuppressedReaders(t *testing.T) {
+	for _, path := range []string{"/attachment", "/proxy"} {
+		source := strings.NewReader("report")
+		body := &closeRecorder{Reader: source}
+		c := client(t, func(r *web.Request) *web.Response {
+			if r.URL.Path == "/proxy" {
+				return web.NoContent().WithBody(web.Proxy(&http.Response{StatusCode: http.StatusOK, Body: body}))
+			}
+			return web.NoContent().WithBody(web.Attachment("report.txt", body))
+		})
+
+		c.Get(path).AssertNoContent()
+		if !body.closed || source.Len() != len("report") {
+			t.Errorf("%s: expected the body to be closed without reading it", path)
+		}
+	}
 }
 
 func TestAProxiedResponsePassesOnItsStatusHeadersAndBody(t *testing.T) {

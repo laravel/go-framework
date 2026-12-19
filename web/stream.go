@@ -37,16 +37,25 @@ import (
 // Because the session is saved before streaming begins, make any session
 // changes in the handler rather than inside produce.
 func Stream(produce func(w io.Writer) error) *Response {
-	return streamed("text/plain; charset=utf-8", func(w *flusher, _ *Request) error { return produce(w) })
+	return streamed("text/plain; charset=utf-8", nil, func(w *flusher, _ *Request) error { return produce(w) })
+}
+
+func streamReader(content io.Reader) *Response {
+	closer, _ := content.(io.Closer)
+	return streamed("", closer, func(w *flusher, _ *Request) error {
+		_, err := io.Copy(w, content)
+
+		return err
+	})
 }
 
 // streamed returns a response whose body produce makes as it is sent. It
 // tells proxies such as nginx to pass each chunk on as it comes.
-func streamed(contentType string, produce func(w *flusher, r *Request) error) *Response {
+func streamed(contentType string, closer io.Closer, produce func(w *flusher, r *Request) error) *Response {
 	res := newResponse(contentType, nil)
 	res.Header.Set("X-Accel-Buffering", "no")
-	res.stream = func(w http.ResponseWriter, r *Request) {
-		r.state.kernel.produce(w, r, res.status(), produce)
+	res.stream = func(w http.ResponseWriter, r *Request, status int) {
+		r.state.kernel.produce(w, r, status, closer, produce)
 	}
 
 	return res
@@ -143,10 +152,23 @@ func (f *flusher) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// writeBodylessStatus finishes streams and files whose status forbids content.
+func writeBodylessStatus(w http.ResponseWriter, status int) bool {
+	if bodyAllowed(status) && status != http.StatusResetContent {
+		return false
+	}
+	if status == http.StatusResetContent || status == http.StatusNoContent {
+		w.Header().Del("Content-Length")
+	}
+	w.WriteHeader(status)
+
+	return true
+}
+
 // produce sends a body that is made as it's sent. A failure part way can't
 // become an error page, since the status has gone out, so it is reported
 // and the connection is cut.
-func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce func(w *flusher, r *Request) error) {
+func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, closer io.Closer, produce func(w *flusher, r *Request) error) {
 	defer func() {
 		if value := recover(); value != nil {
 			k.report(r, recovered(value), 0)
@@ -154,8 +176,15 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 		}
 	}()
 
+	// A reader already belongs to the response even when the producer is skipped.
+	if closer != nil {
+		defer closer.Close()
+	}
+	if writeBodylessStatus(w, status) {
+		return
+	}
 	w.WriteHeader(status)
-	if !bodyAllowed(status) || r.Method == http.MethodHead {
+	if r.Method == http.MethodHead {
 		return
 	}
 
@@ -249,7 +278,7 @@ func StreamEvents(produce func(send func(Event) error) error) *Response {
 
 // Response builds the server-sent events [*Response] for s.
 func (s EventStream) Response() *Response {
-	res := streamed("text/event-stream", s.send)
+	res := streamed("text/event-stream", nil, s.send)
 	res.Header.Set("Cache-Control", "no-cache")
 
 	return res

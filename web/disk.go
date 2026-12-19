@@ -56,8 +56,8 @@ func diskResponse(disk *storage.Disk, file, kind, name string) *Response {
 		}
 		res.Header.Set("X-Content-Type-Options", "nosniff")
 		res.Header.Set("Content-Security-Policy", "sandbox; default-src 'none'")
-		res.stream = func(w http.ResponseWriter, r *Request) {
-			serveContent(w, r, name, opened.LastModified, opened)
+		res.stream = func(w http.ResponseWriter, r *Request, status int) {
+			serveContent(w, r, status, name, opened.LastModified, opened)
 		}
 
 		return nil

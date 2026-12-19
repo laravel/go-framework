@@ -37,7 +37,7 @@ type Response struct {
 	// and streams written directly to the connection.
 	Body []byte
 
-	stream  func(w http.ResponseWriter, r *Request)
+	stream  func(w http.ResponseWriter, r *Request, status int)
 	request *Request
 	cookies []*http.Cookie
 	pending []func(r *Request, res *Response) error
@@ -398,12 +398,13 @@ func (res *Response) write(w http.ResponseWriter, r *Request) {
 		http.SetCookie(w, r.finishCookie(cookie))
 	}
 
+	// WithBody can move a stream to a response with a different status.
+	status := res.status()
 	if res.stream != nil {
-		res.stream(w, cmp.Or(res.request, r))
+		res.stream(w, cmp.Or(res.request, r), status)
 		return
 	}
 
-	status := res.status()
 	if bodyAllowed(status) {
 		header.Set("Content-Length", strconv.Itoa(len(res.Body)))
 	}
@@ -456,13 +457,15 @@ func fileResponse(path, kind, name string) *Response {
 			return &Error{Status: http.StatusNotFound, Err: err}
 		}
 
-		res.stream = func(w http.ResponseWriter, r *Request) { serveFile(w, r, path) }
+		res.stream = func(w http.ResponseWriter, r *Request, status int) {
+			serveFile(w, r, path, status)
+		}
 
 		return nil
 	})
 }
 
-func serveFile(w http.ResponseWriter, r *Request, path string) {
+func serveFile(w http.ResponseWriter, r *Request, path string, status int) {
 	file, err := os.Open(path)
 	if err != nil {
 		http.Error(w, reason.Phrase(http.StatusNotFound), http.StatusNotFound)
@@ -476,15 +479,38 @@ func serveFile(w http.ResponseWriter, r *Request, path string) {
 		return
 	}
 
-	serveContent(w, r, filepath.Base(path), info.ModTime(), file)
+	serveContent(w, r, status, filepath.Base(path), info.ModTime(), file)
+}
+
+// fileStatusWriter lets ServeContent set the file headers before sending
+// the response's status, leaving errors from ServeContent intact.
+type fileStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w fileStatusWriter) WriteHeader(code int) {
+	if code == http.StatusOK {
+		code = w.status
+	}
+	w.ResponseWriter.WriteHeader(code)
 }
 
 // serveContent sends content, answering range and conditional requests.
-func serveContent(w http.ResponseWriter, r *Request, name string, modified time.Time, content io.ReadSeeker) {
+func serveContent(w http.ResponseWriter, r *Request, status int, name string, modified time.Time, content io.ReadSeeker) {
+	if writeBodylessStatus(w, status) {
+		return
+	}
+
+	errorPage := status >= http.StatusBadRequest
+	if errorPage {
+		w = fileStatusWriter{w, status}
+	}
+
 	request := r.Request
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		// Range and conditional headers describe a GET. On a POST that
-		// answers with a file, they would turn the file into a 412.
+	if errorPage || r.Method != http.MethodGet && r.Method != http.MethodHead {
+		// A range or validator for the requested resource must not turn
+		// an error page into a 206 or 304, or a POST's file into a 412.
 		request = r.Request.Clone(r.Context())
 		for _, name := range []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
 			request.Header.Del(name)
@@ -501,14 +527,7 @@ func serveContent(w http.ResponseWriter, r *Request, name string, modified time.
 //
 // For a file on disk, prefer [Download], which also supports Range requests.
 func Attachment(name string, content io.Reader) *Response {
-	return StreamDownload(name, func(w io.Writer) error {
-		if closer, ok := content.(io.Closer); ok {
-			defer closer.Close()
-		}
-		_, err := io.Copy(w, content)
-
-		return err
-	})
+	return streamReader(content).asDownload(name)
 }
 
 // StreamDownload streams generated content as a browser download named name,
@@ -525,9 +544,13 @@ func Attachment(name string, content io.Reader) *Response {
 // Streaming lifecycle and error handling match [Stream]. Content-Type is
 // inferred from name's extension unless set explicitly.
 func StreamDownload(name string, produce func(w io.Writer) error) *Response {
+	return Stream(produce).asDownload(name)
+}
+
+func (res *Response) asDownload(name string) *Response {
 	contentType := cmp.Or(mime.TypeByExtension(filepath.Ext(name)), "application/octet-stream")
 
-	return Stream(produce).
+	return res.
 		WithHeader("Content-Type", contentType).
 		WithHeader("Content-Disposition", disposition.Format("attachment", name))
 }

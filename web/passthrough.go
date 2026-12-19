@@ -1,7 +1,6 @@
 package web
 
 import (
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,14 +35,8 @@ var strippedProxyHeaders = [...]string{
 // Set-Cookie so upstream cookies cannot be set on your domain. You can chain
 // status or header changes on the returned [*Response] before returning it.
 func Proxy(res *http.Response) *Response {
-	out := Stream(func(w io.Writer) error {
-		defer res.Body.Close()
-		_, err := io.Copy(w, res.Body)
-
-		return err
-	})
+	out := streamReader(res.Body)
 	out.Status = res.StatusCode
-	out.Header.Del("Content-Type")
 	for key, values := range res.Header {
 		out.Header[key] = slices.Clone(values)
 	}
