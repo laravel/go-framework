@@ -518,7 +518,15 @@ func TestHasFiltersByRelatedModels(t *testing.T) {
 		popular := func(q *model.Builder[Article]) *model.Builder[Article] { return q.Where("votes", ">", 20) }
 		unapproved := func(q *model.Builder[Comment]) *model.Builder[Comment] { return q.Where("approved", "=", false) }
 
-		authors, err := model.Query[User]().WithRequiredWhere("articles", popular).Get(ctx)
+		latest := func(q *model.Builder[Article]) *model.Builder[Article] { return q.OrderByDesc("id").Limit(1) }
+		authors, err := model.Query[User]().WithRequiredWhere("articles", latest).OrderBy("id").Get(ctx)
+		if err != nil || len(authors) != 2 ||
+			!slices.Equal(names(authors[0].Articles, articleTitle), []string{"Second"}) ||
+			!slices.Equal(names(authors[1].Articles, articleTitle), []string{"Guest"}) {
+			t.Fatalf("WithRequiredWhere returned %+v (%v), want each author's latest article", authors, err)
+		}
+
+		authors, err = model.Query[User]().WithRequiredWhere("articles", popular).Get(ctx)
 		if err != nil || len(authors) != 1 || authors[0].Name != "Taylor" || !slices.Equal(names(authors[0].Articles, articleTitle), []string{"Second"}) {
 			t.Fatalf("WithRequiredWhere returned %+v (%v), want only Taylor with Second", authors, err)
 		}
@@ -541,6 +549,8 @@ func TestHasFiltersByRelatedModels(t *testing.T) {
 			"with other where":          {model.Query[User]().Has("articles").Where("name", "<>", "Taylor"), []string{"Abigail"}},
 			"where doesn't have":        {model.Query[User]().DoesntHaveWhere("articles", popular), []string{"Abigail", "Nuno"}},
 			"nested where doesn't have": {model.Query[User]().DoesntHaveWhere("articles.comments", unapproved), []string{"Abigail", "Nuno"}},
+			"without a latest article":  {model.Query[User]().DoesntHaveWhere("articles", latest), []string{"Nuno"}},
+			"count a limited article":   {model.Query[User]().HasCountWhere("articles", ">=", 1, latest), []string{"Abigail", "Taylor"}},
 			"has two or more":           {model.Query[User]().HasCount("articles", ">=", 2), []string{"Taylor"}},
 			"has fewer than two":        {model.Query[User]().HasCount("articles", "<", 2), []string{"Abigail", "Nuno"}},
 			"has none":                  {model.Query[User]().HasCount("articles", "=", 0), []string{"Nuno"}},
@@ -548,6 +558,9 @@ func TestHasFiltersByRelatedModels(t *testing.T) {
 			"where has one":             {model.Query[User]().HasCountWhere("articles", "=", 1, popular), []string{"Taylor"}},
 			"where has none":            {model.Query[User]().HasCountWhere("articles", "<=", 0, popular), []string{"Abigail", "Nuno"}},
 			"nested has three":          {model.Query[User]().HasCount("articles.comments", ">=", 3), []string{"Taylor"}},
+			"after the first article": {model.Query[User]().HasWhere("articles", func(q *model.Builder[Article]) *model.Builder[Article] {
+				return q.Offset(1)
+			}), []string{"Taylor"}},
 		} {
 			if diff := cmp.Diff(c.want, users(c.query)); diff != "" {
 				t.Errorf("%s: users differ (-want +got):\n%s", name, diff)

@@ -302,6 +302,21 @@ func TableSub(sub *Query, alias string) *Query {
 	return &Query{table: alias, from: subquery(sub, alias)}
 }
 
+// CorrelatedSubquery wraps sub like [TableSub], but applies its limit and
+// offset after the outer query matches the rows to their parent.
+func CorrelatedSubquery(sub *Query, alias string) *Query {
+	if !sub.hasLimit && sub.offset == 0 {
+		return TableSub(sub, alias)
+	}
+
+	inner := sub.clone()
+	inner.limit, inner.hasLimit, inner.offset = 0, false, 0
+	outer := TableSub(inner, alias)
+	outer.limit, outer.hasLimit, outer.offset = sub.limit, sub.hasLimit, sub.offset
+
+	return outer
+}
+
 // subquery returns the fragment for a subquery under alias, as in
 // (select ...) as "alias".
 func subquery(sub *Query, alias string) fragment {

@@ -732,7 +732,7 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 // rows with a null local key out of EXISTS and in NOT EXISTS, and lets
 // PostgreSQL plan a semi-join or anti-join instead of an unhashable SubPlan.
 func existsSubquery(local string, sub *db.Query) *db.Query {
-	return db.TableSub(sub, "laravel_exists").
+	return db.CorrelatedSubquery(sub, "laravel_exists").
 		SelectRaw("1").
 		WhereColumn("laravel_exists.laravel_key", "=", local)
 }
