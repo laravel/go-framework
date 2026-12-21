@@ -98,6 +98,46 @@ type toolDefinition struct {
 func (t toolDefinition) Spec() ToolSpec          { return t.spec }
 func (t toolDefinition) toolDef() toolDefinition { return t }
 
+func (t toolDefinition) validate(rawArgs jsontext.Value) error {
+	if len(rawArgs) == 0 {
+		rawArgs = jsontext.Value("{}")
+	}
+	if len(t.spec.Schema.Raw) > 0 {
+		if err := validateJSONAgainstSchema(rawArgs, t.spec.Schema); err != nil {
+			return err
+		}
+	}
+	if t.validateArgs != nil {
+		return t.validateArgs(rawArgs)
+	}
+	return nil
+}
+
+func (t toolDefinition) run(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
+	if len(rawArgs) == 0 {
+		rawArgs = jsontext.Value("{}")
+	}
+	if len(t.spec.Schema.Raw) > 0 {
+		if err := validateJSONAgainstSchema(rawArgs, t.spec.Schema); err != nil {
+			return nil, fmt.Errorf("invalid tool arguments: %w", err)
+		}
+	}
+	return t.execute(ctx, rawArgs)
+}
+
+func overrideToolSchema(spec ToolSpec, schema Schema) Schema {
+	if len(schema.Raw) == 0 {
+		schema.Raw = cloneMap(NoInput.Raw)
+	}
+	if schema.Name == "" {
+		schema.Name = spec.Name
+	}
+	if schema.Description == "" {
+		schema.Description = spec.Description
+	}
+	return schema
+}
+
 // FunctionTool is a typed local [Tool] created by [Function].
 type FunctionTool[In any] struct {
 	def toolDefinition
@@ -148,7 +188,7 @@ func (t FunctionTool[In]) Timeout(d time.Duration) FunctionTool[In] {
 
 // WithSchema overrides the generated input JSON schema on the tool.
 func (t FunctionTool[In]) WithSchema(schema Schema) FunctionTool[In] {
-	t.def.spec.Schema = schema
+	t.def.spec.Schema = overrideToolSchema(t.def.spec, schema)
 	return t
 }
 
@@ -187,7 +227,7 @@ func (t DynamicTool) Timeout(d time.Duration) DynamicTool {
 
 // WithSchema overrides the input JSON schema on the tool.
 func (t DynamicTool) WithSchema(schema Schema) DynamicTool {
-	t.def.spec.Schema = schema
+	t.def.spec.Schema = overrideToolSchema(t.def.spec, schema)
 	return t
 }
 
@@ -215,22 +255,10 @@ func Function[In any, Out any](name, description string, fn func(ctx context.Con
 			},
 			isExecutable: true,
 			validateArgs: func(rawArgs jsontext.Value) error {
-				if len(rawArgs) == 0 {
-					rawArgs = jsontext.Value("{}")
-				}
-				if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
-					return err
-				}
 				var in In
 				return json.Unmarshal(rawArgs, &in)
 			},
 			execute: func(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
-				if len(rawArgs) == 0 {
-					rawArgs = jsontext.Value("{}")
-				}
-				if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
-					return nil, fmt.Errorf("invalid tool arguments: %w", err)
-				}
 				var in In
 				if err := json.Unmarshal(rawArgs, &in); err != nil {
 					return nil, fmt.Errorf("decoding tool arguments: %w", err)
@@ -277,19 +305,7 @@ func Dynamic(name, description string, schema Schema, fn func(ctx context.Contex
 				Schema:      schema,
 			},
 			isExecutable: true,
-			validateArgs: func(rawArgs jsontext.Value) error {
-				if len(rawArgs) == 0 {
-					rawArgs = jsontext.Value("{}")
-				}
-				return validateJSONAgainstSchema(rawArgs, schema)
-			},
 			execute: func(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
-				if len(rawArgs) == 0 {
-					rawArgs = jsontext.Value("{}")
-				}
-				if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
-					return nil, fmt.Errorf("invalid tool arguments: %w", err)
-				}
 				out, err := fn(ctx, rawArgs)
 				if err != nil {
 					return nil, err

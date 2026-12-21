@@ -1212,10 +1212,8 @@ func validateOrRepairToolCall(
 		if !tool.isExecutable {
 			return tool, nil
 		}
-		if tool.validateArgs != nil {
-			if err := tool.validateArgs(call.Arguments); err != nil {
-				return tool, err
-			}
+		if err := tool.validate(call.Arguments); err != nil {
+			return tool, err
 		}
 		return tool, nil
 	}
@@ -1441,7 +1439,7 @@ func executeLocalTools(
 					err = fmt.Errorf("tool %q panicked: %v", tc.Name, rec)
 				}
 			}()
-			out, execErr := tool.execute(tCtx, tc.Arguments)
+			out, execErr := tool.run(tCtx, tc.Arguments)
 			if execErr != nil {
 				return ToolResult{}, execErr
 			}

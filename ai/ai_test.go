@@ -1242,3 +1242,62 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 		t.Fatalf("Rate reply failed: %+v %v", rtRes, err)
 	}
 }
+
+func TestToolWithSchemaUpdatesValidation(t *testing.T) {
+	client := newTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+
+	// FunctionTool.WithSchema: override strict struct tag (min_len=5) with relaxed schema (minLength=2).
+	type codeIn struct {
+		Code string `json:"code" ai:"min_len=5"`
+	}
+	var gotCode string
+	fnTool := ai.Function("check_code", "Check code", func(_ context.Context, in codeIn) (string, error) {
+		gotCode = in.Code
+		return "ok:" + in.Code, nil
+	}).WithSchema(ai.Schema{
+		Raw: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"code": map[string]any{"type": "string", "minLength": 2},
+			},
+			"required": []string{"code"},
+		},
+	})
+
+	fake.Respond(
+		aitest.Call("check_code", map[string]any{"code": "AB"}),
+		aitest.Text("done"),
+	)
+	res, err := ai.Prompt("Check AB").Tools(fnTool).Run(client.Context())
+	if err != nil || gotCode != "AB" || res.ToolResults[0].IsError {
+		t.Fatalf("FunctionTool.WithSchema did not apply relaxed validation: err=%v gotCode=%q results=%+v", err, gotCode, res.ToolResults)
+	}
+
+	// DynamicTool.WithSchema: tightening schema must reject inputs that violate the new schema.
+	var dynCalled bool
+	dynTool := ai.Dynamic("dyn_code", "Dynamic code", ai.NoInput, func(_ context.Context, _ jsontext.Value) (any, error) {
+		dynCalled = true
+		return "ok", nil
+	}).WithSchema(ai.Schema{
+		Raw: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"code": map[string]any{"type": "string", "minLength": 4},
+			},
+			"required": []string{"code"},
+		},
+	})
+
+	fake.Respond(
+		aitest.Call("dyn_code", map[string]any{"code": "AB"}),
+		aitest.Text("rejected"),
+	)
+	res2, err := ai.Prompt("Run dyn").Tools(dynTool).Run(client.Context())
+	if err != nil {
+		t.Fatalf("DynamicTool.WithSchema run failed: %v", err)
+	}
+	if dynCalled || len(res2.ToolResults) != 1 || !res2.ToolResults[0].IsError {
+		t.Fatalf("DynamicTool.WithSchema should have rejected short code: called=%v results=%+v", dynCalled, res2.ToolResults)
+	}
+}
