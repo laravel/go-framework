@@ -224,17 +224,17 @@ To set the `lang` attribute of your page's `<html>` tag, use the `htmlLang` func
 
 Every incoming request starts in your configured `APP_LOCALE`. To serve a visitor in a different language, call `lang.WithLocale` before your handler runs, and pass on the context it returns. The locale you choose applies only to the current request, so concurrent requests never interfere with one another.
 
-A common approach is to negotiate the language from the browser's `Accept-Language` header using `r.PreferredLocale()`. This method matches the header against `APP_LOCALE` and the translation files in your `lang` directory, so a browser requesting `es-MX` automatically matches `lang/es.json`. You can apply it to every request by creating a middleware in `middleware/localize.go`:
+A common approach is to negotiate the language from the browser's `Accept-Language` header using `r.PreferredLocale()`. This method matches the header against `APP_LOCALE` and the translation files in your `lang` directory, so a browser requesting `es-MX` automatically matches `lang/es.json`. You can apply it to every request by creating a middleware in `locales/locales.go`:
 
 ```go
-package middleware
+package locales
 
 import (
 	"go.laravel.com/lang"
 	"go.laravel.com/web"
 )
 
-func Localize(r *web.Request, next web.Next) *web.Response {
+func Negotiate(r *web.Request, next web.Next) *web.Response {
 	return next(r.WithContext(lang.WithLocale(r, r.PreferredLocale())))
 }
 ```
@@ -243,7 +243,7 @@ Then append it to the global middleware in `bootstrap/app.go`, so it runs on eve
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.Global.Append(web.MiddlewareFunc(middleware.Localize))
+	m.Global.Append(web.MiddlewareFunc(locales.Negotiate))
 },
 ```
 
