@@ -393,11 +393,7 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 	refund := ai.Function("refund", "Refund an order", func(_ context.Context, in refundIn) (map[string]any, error) {
 		executed = append(executed, in)
 		return map[string]any{"refunded": in.Amount}, nil
-	}).NeedsApprovalWhen(func(_ context.Context, call ai.ToolCall) (bool, error) {
-		var in refundIn
-		if err := json.Unmarshal(call.Arguments, &in); err != nil {
-			return true, nil
-		}
+	}).NeedsApprovalWhen(func(_ context.Context, in refundIn) (bool, error) {
 		return in.Amount >= 100, nil
 	})
 

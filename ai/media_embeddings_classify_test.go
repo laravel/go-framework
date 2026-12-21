@@ -681,8 +681,7 @@ func TestSimilaritySearchToolAndSimilarToWithPostgres(t *testing.T) {
 	searchTool := ai.SimilaritySearch[doc](table, "embedding").
 		MinSimilarity(0.7).
 		Limit(5).
-		Query(func(q *db.Query) *db.Query { return q.WhereEq("published", true) }).
-		Tool()
+		Query(func(q *db.Query) *db.Query { return q.WhereEq("published", true) })
 
 	res, err := ai.Prompt("Find articles about wine").Tools(searchTool).Run(ctx)
 	if err != nil {

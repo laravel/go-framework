@@ -823,9 +823,12 @@ func runProviderStep[T any](
 		candidates = candidates[:1]
 	}
 
-	toolSpecs := make([]ToolSpec, len(ps.Tools))
-	for i, t := range ps.Tools {
-		toolSpecs[i] = t.Spec()
+	toolSpecs := make([]ToolSpec, 0, len(ps.Tools))
+	for _, t := range ps.Tools {
+		if t == nil {
+			continue
+		}
+		toolSpecs = append(toolSpecs, t.Spec())
 	}
 
 	var lastErr error
@@ -1172,10 +1175,14 @@ func assignStringOutput[T any](text string) T {
 	return out
 }
 
-func indexTools(tools []Tool) map[string]Tool {
-	idx := make(map[string]Tool, len(tools))
+func indexTools(tools []Tool) map[string]toolDefinition {
+	idx := make(map[string]toolDefinition, len(tools))
 	for _, t := range tools {
-		idx[t.Name()] = t
+		if t == nil {
+			continue
+		}
+		def := t.toolDef()
+		idx[def.spec.Name] = def
 	}
 	return idx
 }
@@ -1183,7 +1190,7 @@ func indexTools(tools []Tool) map[string]Tool {
 func validateOrRepairToolCall(
 	ctx context.Context,
 	tc ToolCall,
-	toolIndex map[string]Tool,
+	toolIndex map[string]toolDefinition,
 	tools []Tool,
 	stepNum int,
 	repair ToolCallRepairFn,
@@ -1197,10 +1204,10 @@ func validateOrRepairToolCall(
 		tc.Arguments = jsontext.Value("{}")
 	}
 
-	validate := func(call ToolCall) (Tool, error) {
+	validate := func(call ToolCall) (toolDefinition, error) {
 		tool, ok := toolIndex[call.Name]
 		if !ok {
-			return Tool{}, &NoSuchToolError{Name: call.Name}
+			return toolDefinition{}, &NoSuchToolError{Name: call.Name}
 		}
 		if !tool.isExecutable {
 			return tool, nil
@@ -1219,9 +1226,12 @@ func validateOrRepairToolCall(
 	}
 
 	if repair != nil {
-		specs := make([]ToolSpec, len(tools))
-		for i, t := range tools {
-			specs[i] = t.Spec()
+		specs := make([]ToolSpec, 0, len(tools))
+		for _, t := range tools {
+			if t == nil {
+				continue
+			}
+			specs = append(specs, t.Spec())
 		}
 		fixed, repErr := repair(ctx, ToolRepairContext{
 			Call:           tc,
@@ -1252,7 +1262,10 @@ func validateOrRepairToolCall(
 		}
 		names := make([]string, 0, len(tools))
 		for _, t := range tools {
-			if n := t.Name(); n != "" {
+			if t == nil {
+				continue
+			}
+			if n := t.Spec().Name; n != "" {
 				names = append(names, n)
 			}
 		}
@@ -1280,7 +1293,7 @@ func validateOrRepairToolCall(
 	return tc, &res, false, nil
 }
 
-func checkNeedsApproval(ctx context.Context, tool Tool, call ToolCall) (bool, error) {
+func checkNeedsApproval(ctx context.Context, tool toolDefinition, call ToolCall) (bool, error) {
 	if tool.approval.Required {
 		return true, nil
 	}
@@ -1360,7 +1373,7 @@ func executeLocalTools(
 	invocationID string,
 	stepNum int,
 	calls []ToolCall,
-	toolIndex map[string]Tool,
+	toolIndex map[string]toolDefinition,
 	mws []Middleware,
 	concurrency int,
 	onToolStart []ToolStartHookFn,

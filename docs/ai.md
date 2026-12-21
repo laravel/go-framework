@@ -29,6 +29,7 @@
     - [Consuming streams in Go](#consuming-streams-in-go)
     - [Broadcasting streams](#broadcasting-streams)
 - [Storing conversations](#storing-conversations)
+    - [Managing conversations](#managing-conversations)
     - [Limiting loaded messages](#limiting-loaded-messages)
     - [Pruning old conversations](#pruning-old-conversations)
     - [Attaching metadata](#attaching-metadata)
@@ -51,7 +52,6 @@
     - [Preparing steps and stop conditions](#preparing-steps-and-stop-conditions)
     - [Pruning messages](#pruning-messages)
     - [Step middleware](#step-middleware)
-    - [Steering active runs](#steering-active-runs)
 - [Tool approvals](#tool-approvals)
     - [Requiring approval](#requiring-approval)
     - [Inspecting and resuming approvals](#inspecting-and-resuming-approvals)
@@ -95,49 +95,21 @@
 <a name="introduction"></a>
 ## Introduction
 
-The Laravel for Go AI SDK gives your application one Go API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, TypeSafe, Ollama, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to browsers, generate and edit images, synthesize and transcribe audio, create vector embeddings, and classify content through one consistent interface.
+The `go.laravel.com/ai` package provides a unified, expressive API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, TypeSafe, Ollama, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to browsers, generate and edit images, synthesize and transcribe audio, create vector embeddings, and classify content through one consistent interface.
 
-For a quick one-off request, call `ai.Prompt` with a prompt string and run it against the request context:
+For a quick one-off request, call `ai.Prompt` with a prompt string and run it against a `context.Context` (such as a `*web.Request`, job context, or command context):
 
 ```go
-// handlers/support.go
-package handlers
+res, err := ai
+    Prompt("Summarize this changelog in two bullets.").
+    Run(ctx)
 
-import (
-	"go.laravel.com/ai"
-	"go.laravel.com/validation"
-	"go.laravel.com/validation/rule"
-	"go.laravel.com/web"
-)
-
-type SummarizeInput struct {
-	Body string `json:"body"`
+if err != nil {
+	return err
 }
 
-func (f *SummarizeInput) Rules() validation.Rules {
-	return validation.For(f,
-		rule.Field(&f.Body, rule.Required),
-	)
-}
-
-func Summarize(r *web.Request) *web.Response {
-	in, err := r.Validate[SummarizeInput]()
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	res, err := ai.Prompt("Summarize this ticket in one sentence: " + in.Body).
-		Instructions("You are a concise support assistant.").
-		Model(ai.Cheapest).
-		Run(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	return web.JSON(map[string]string{
-		"summary": res.Text,
-	})
-}
+// res.Text                -> the model's reply
+// res.Usage.TotalTokens() -> total tokens used
 ```
 
 When an AI feature grows beyond a single prompt, define a reusable agent value with `ai.Agent`, attach tools, require structured output with `.Output[T]()`, stream tokens directly to browsers, or persist multi-turn conversations in your database. Reusable agents and tools typically live in an `agents/` package alongside your `handlers/` and `models/` packages.
@@ -277,40 +249,56 @@ You may also configure `OLLAMA_API_KEY`, `OLLAMA_CHEAPEST_MODEL`, and `OLLAMA_SM
 
 Rather than hardcoding model identifiers across your codebase, pass one of three portable model tiers to `.Model(...)`: `ai.Cheapest`, `ai.Balanced`, or `ai.Smartest`. When you omit `.Model(...)`, Laravel uses the provider's balanced default.
 
-| Provider | `ai.Cheapest` | `ai.Balanced` (default) | `ai.Smartest` |
+<div style="overflow-x: auto; white-space: nowrap;">
+
+| Provider | Cheapest | Balanced | Smartest |
 | --- | --- | --- | --- |
-| `laravel-cloud` | `anthropic/claude-haiku-5-5` | `anthropic/claude-sonnet-5-5` | `anthropic/claude-fable-5-2` |
-| `anthropic` | `claude-haiku-5-5` | `claude-sonnet-5-5` | `claude-fable-5-2` |
-| `openai` | `gpt-6-luna` | `gpt-6.2-sol` | `gpt-6.3-astra` |
-| `gemini` | `gemini-3.5-flash-lite` | `gemini-4-hydrogen` | `gemini-4-carbon` |
-| `xai` | `grok-4.20-non-reasoning` | `grok-4.7` | `grok-4.7` |
-| `ollama` | `llama3.2` | `llama3.2` | `llama3.2` |
+| Laravel Cloud | `anthropic/claude-haiku-5-5` | `anthropic/claude-sonnet-5-5` | `anthropic/claude-fable-5-2` |
+| Anthropic | `claude-haiku-5-5` | `claude-sonnet-5-5` | `claude-fable-5-2` |
+| OpenAI | `gpt-6-luna` | `gpt-6.2-sol` | `gpt-6.3-astra` |
+| Gemini | `gemini-3.5-flash-lite` | `gemini-4-hydrogen` | `gemini-4-carbon` |
+| xAI | `grok-4.20-non-reasoning` | `grok-4.7` | `grok-4.7` |
+| Ollama | `llama3.2` | `llama3.2` | `llama3.2` |
+
+</div>
 
 Providers that support [images](#images), [audio](#audio), or [transcriptions](#transcriptions) define default media models:
 
+<div style="overflow-x: auto; white-space: nowrap;">
+
 | Provider | Images | Audio | Transcriptions |
 | --- | --- | --- | --- |
-| `openai` | `gpt-image-2.6-flare` | `gpt-4o-mini-tts` | `gpt-transcribe` |
-| `gemini` | `gemini-nano-banana-3` | `gemini-3.8-flash-lite-tts` | `gemini-3.5-transcribe` |
-| `eleven` | - | `eleven_multilingual_v2` | `scribe_v2` |
-| `xai` | `grok-imagine-image-2.0` | - | - |
+| OpenAI | `gpt-image-2.6-flare` | `gpt-4o-mini-tts` | `gpt-transcribe` |
+| Gemini | `gemini-nano-banana-3` | `gemini-3.8-flash-lite-tts` | `gemini-3.5-transcribe` |
+| ElevenLabs | - | `eleven_multilingual_v2` | `scribe_v2` |
+| xAI | `grok-imagine-image-2.0` | - | - |
+
+</div>
 
 Providers that support [embeddings](#embeddings) define a default embedding model:
 
+<div style="overflow-x: auto; white-space: nowrap;">
+
 | Provider | Model |
 | --- | --- |
-| `laravel-cloud` | `amazon/nova-2-multimodal-embeddings` |
-| `openai` | `text-embedding-3-small` |
-| `gemini` | `gemini-embedding-2` |
-| `ollama` | `nomic-embed-text` |
+| Laravel Cloud | `amazon/nova-2-multimodal-embeddings` |
+| OpenAI | `text-embedding-3-small` |
+| Gemini | `gemini-embedding-2` |
+| Ollama | `nomic-embed-text` |
+
+</div>
 
 Providers that support [classification](#classification) define a default decision model:
 
+<div style="overflow-x: auto; white-space: nowrap;">
+
 | Provider | Model |
 | --- | --- |
-| `laravel-cloud` | `cloudflare/clef-2` |
-| `typesafe` | `jev-1.14` |
-| `gemini` | `gemini-decision-2` |
+| Laravel Cloud | `cloudflare/clef-2` |
+| TypeSafe | `jev-1.14` |
+| Gemini | `gemini-decision-2` |
+
+</div>
 
 When you need a concrete model identifier instead of a tier, pass `ai.ModelID`:
 
@@ -382,7 +370,9 @@ laravel.Options{
 }
 ```
 
-Once registered, select it with `AI_PROVIDER=bedrock` or `ai.Provider("bedrock")`. If your provider needs per-request runtime configuration, register a factory in `Options.AIDrivers` (or `Registrar.AIDriver`) and select it with `ai.Driver("bedrock", map[string]any{"region": tenant.Region})`. For one-off inline providers, wrap any `ai.TextProvider` with `ai.Custom(provider)`, or wrap any `ai.EmbeddingProvider`, `ai.ClassificationProvider`, `ai.ImageProvider`, `ai.AudioProvider`, or `ai.TranscriptionProvider` with `ai.CustomService(name, provider)`.
+Once registered, select it with `AI_PROVIDER=bedrock` or `ai.Provider("bedrock")`. If your provider needs per-request runtime configuration, register a factory in `Options.AIDrivers` (or `Registrar.AIDriver`) and select it with `ai.Driver("bedrock", map[string]any{"region": tenant.Region})`.
+
+For one-off inline providers, wrap any `ai.TextProvider` with `ai.Custom(provider)`, or wrap any `ai.EmbeddingProvider`, `ai.ClassificationProvider`, `ai.ImageProvider`, `ai.AudioProvider`, or `ai.TranscriptionProvider` with `ai.CustomService(name, provider)`.
 
 <a name="prompts"></a>
 ## Prompts
@@ -431,53 +421,56 @@ res, err := ai.Prompt("What else should I pack?").
 <a name="attachments"></a>
 ### Attachments
 
-Attach images, PDFs, audio clips, or documents to a prompt with `.Attach(...)`. File paths, storage disks, and multipart uploads resolve lazily when the request executes so building a prompt does no disk I/O:
+To send images, PDFs, audio clips, or other documents alongside a prompt, pass an attachment to `.Attach(...)`.
+
+Use `ai.FromBytes` when you already have the file's contents in memory, or `ai.FromURL` to reference a remote image or document by URL:
 
 ```go
-type ReceiptUpload struct {
-	Receipt *web.Upload `json:"receipt"`
-}
+res, err := ai.Prompt("Extract the invoice total from this PDF.").
+	Attach(ai.FromBytes(pdfBytes, "application/pdf")).
+	Run(ctx)
 
-func (f *ReceiptUpload) Rules() validation.Rules {
-	return validation.For(f,
-		rule.Field(&f.Receipt, rule.Required),
-	)
-}
-
-func AnalyzeReceipt(r *web.Request) *web.Response {
-	in, err := r.Validate[ReceiptUpload]()
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	res, err := ai.Prompt("List every line item and the total.").
-		Attach(ai.FromUpload(in.Receipt)).
-		Run(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	return res.Response()
-}
+description, err := ai.Prompt("Describe what is shown in this screenshot.").
+	Attach(ai.FromURL("https://example.com/screen.png", "image/png")).
+	Run(ctx)
 ```
 
-Laravel includes constructors for every common attachment source:
+To attach a file from your default [storage disk](filesystem.md), a named storage disk, or a local path relative to your application's base path, use `ai.FromStorage`, `ai.FromDisk`, or `ai.FromPath`. Each infers the MIME type and filename from the path and reads the file lazily when the prompt runs:
 
-- `ai.FromUpload(upload)` reads a `*web.Upload` from a multipart form request.
-- `ai.FromStorage(path)` reads from the default filesystem disk, and `ai.FromDisk(disk, path)` reads from a named disk.
-- `ai.FromPath(path)` reads from a local file path (relative paths resolve against your application's base path).
-- `ai.FromBytes(data, mediaType)` wraps raw bytes already in memory.
-- `ai.FromURL(url, mediaType)` references a remote URL on providers that accept URLs.
+```go
+res, err := ai.Prompt("Summarize the line items on this invoice.").
+	Attach(ai.FromStorage("invoices/2026-04.pdf")).
+	Run(ctx)
 
-Call `.Name("invoice.pdf")` or `.ContentType("application/pdf")` on any attachment when the filename or MIME type is not clear from the path.
+report := ai.FromDisk("s3", "reports/q1.pdf")
+terms := ai.FromPath("resources/terms.pdf")
+```
+
+To attach a `*web.Upload` from a multipart form request, wrap it with `ai.FromUpload`:
+
+```go
+res, err := ai.Prompt("List every line item and the total.").
+	Attach(ai.FromUpload(in.Receipt)).
+	Run(r)
+```
+
+When you need to customize the display filename or override the inferred MIME type on any attachment, chain `.Name(...)` and `.ContentType(...)`:
+
+```go
+invoice := ai.FromStorage("exports/42.bin").
+	Name("invoice-42.pdf").
+	ContentType("application/pdf")
+```
 
 <a name="agents"></a>
 ## Agents
 
-An agent packages instructions, a model tier, tools, middleware, and an optional structured output type into one reusable Go value that your handlers, jobs, commands, and workflows share.
+While one-off prompts are great for quick generations, most AI features outgrow a single prompt call. When you want to package reusable instructions, tools, model configuration, middleware, or structured output so they can be shared across handlers, jobs, commands, and workflows, define a reusable agent value with `ai.Agent`. Think of an agent as a focused assistant (such as a support coach, billing specialist, or documentation helper) that you configure once and invoke wherever your application needs it.
 
 <a name="defining-agents"></a>
 ### Defining agents
+
+By convention, place your agents in an `agents/` package alongside your `handlers/` and `models/` packages, keeping tools next to the agent that uses them or in a shared `tools/` package.
 
 Create a named agent with `ai.Agent(name)`. Because `ai.Definition[T]` is immutable, you can define agents as package-level values or return them from ordinary Go functions that accept domain inputs:
 
@@ -502,10 +495,16 @@ func SupportCoachFor(plan string) ai.Definition[string] {
 <a name="invoking-agents"></a>
 ### Invoking agents
 
-Call `.Prompt(text)` on an agent definition to create a per-turn `ai.Pending[T]`, override any per-request options if needed, and call `.Run(ctx)`:
+Call `.Prompt(text)` on an agent definition to create a per-turn `ai.Pending[T]`, override any per-request options or include [attachments](#attachments) if needed, and call `.Run(ctx)`:
 
 ```go
-res, err := agents.SupportCoach.Prompt("Draft a reply explaining our refund window.").
+res, err := agents.SupportCoach.
+	Prompt("Draft a reply explaining our refund window.").
+	Run(r)
+
+res, err = agents.SupportCoach.
+	Prompt("Review the line items on this invoice.").
+	Attach(ai.FromStorage("invoices/2026-04.pdf")).
 	Run(r)
 ```
 
@@ -532,21 +531,35 @@ res.ConversationID   // Persisted conversation ID when Remember / ForUser is use
 <a name="token-usage-and-steps"></a>
 #### Token usage and steps
 
-`res.Usage` sums token counts across every step in the turn, and `res.Steps` contains the individual `ai.Step` records with per-step usage, tool calls, finish reason, and duration:
+Every response aggregates token counts across all steps in `res.Usage`. `InputTokens` holds the total prompt tokens sent to the model (including cached reads and cache writes), `OutputTokens` holds the total completion tokens generated (including reasoning tokens), and `TotalTokens()` returns their sum:
 
 ```go
-total := res.Usage.TotalTokens()
-uncached := res.Usage.UncachedInputTokens()
-cached := res.Usage.CacheReadTokens
-reasoning := res.Usage.ReasoningTokens
+slog.InfoContext(r, "Agent run completed",
+	"provider", res.Provider,
+	"model", res.Model,
+	"input_tokens", res.Usage.InputTokens,
+	"output_tokens", res.Usage.OutputTokens,
+	"total_tokens", res.Usage.TotalTokens(),
+	"steps", len(res.Steps),
+	"stopped_by", res.StoppedBy,
+)
 ```
 
-Laravel normalizes provider token accounting so `res.Usage.InputTokens` always represents total input tokens (including cached reads and cache writes on Anthropic) and `res.Usage.OutputTokens` includes reasoning tokens consistently across providers.
+When a provider reports [prompt caching](#prompt-caching) or reasoning usage, `CacheReadTokens`, `CacheWriteTokens`, and `ReasoningTokens` hold those counts. Call `UncachedInputTokens()` when you need the number of input tokens that were neither read from nor written to cache:
+
+```go
+cached := res.Usage.CacheReadTokens
+uncached := res.Usage.UncachedInputTokens()
+```
+
+`res.Steps` records every completed model turn in order, while `res.StoppedBy` tells you why the loop ended (for example, `ai.StoppedNatural`, `ai.StoppedMaxSteps`, or `ai.StoppedAwaitingApproval`).
 
 <a name="returning-responses-from-handlers"></a>
 #### Returning responses from handlers
 
-Call `res.Response()` to turn any `*ai.Response[T]` directly into a JSON `*web.Response`. If the turn paused for human tool approval, `res.Response()` automatically returns the `awaiting_approval` payload with `pending_approvals` and `approval_token`:
+You can format and return `res.Output` or `res.Text` in any response your handler needs (such as `web.JSON`, `web.Text`, or an Inertia page). When you want a ready-made JSON response, call `res.Response()` to turn any `*ai.Response[T]` directly into a `*web.Response`.
+
+If the turn paused for human tool approval, `res.Response()` automatically returns the `awaiting_approval` payload with `pending_approvals` and `approval_token`:
 
 ```go
 type AskInput struct {
@@ -574,6 +587,8 @@ func Ask(r *web.Request) *web.Response {
 }
 ```
 
+Calling `Run(r)` waits for the full generation to finish before sending a single HTTP response. To stream tokens to the browser as they arrive, call `.Stream(r)` instead as shown in [HTTP streams](#http-streams).
+
 <a name="prompt-caching"></a>
 ### Prompt caching
 
@@ -598,7 +613,7 @@ Long answers feel much faster when users see tokens as the model generates them.
 <a name="http-streams"></a>
 ### HTTP streams
 
-Return `stream.Response()` from a handler to stream named Laravel server-sent events (`stream_start`, `step_start`, `text_start`, `text_delta`, `text_end`, `reasoning_start`, `reasoning_delta`, `reasoning_end`, `tool_input_delta`, `tool_call`, `tool_progress`, `tool_result`, `tool_approval_request`, `citation`, `step_finish`, `stream_end`):
+Return `stream.Response()` from a handler to stream server-sent events to the browser:
 
 ```go
 type ChatInput struct {
@@ -623,10 +638,26 @@ func Chat(r *web.Request) *web.Response {
 }
 ```
 
-If your frontend uses the Vercel AI SDK (`useChat` or `useCompletion`) or an AG-UI client, call `.Vercel()` or `.AGUI()` instead of `.Response()`:
+By default, Laravel emits named SSE events (`stream_start`, `text_delta`, `tool_call`, `tool_progress`, `tool_result`, `step_finish`, `stream_end`) with JSON payloads:
+
+```text
+event: stream_start
+data: {"type":"stream_start","invocation_id":"...","agent":"support-coach"}
+
+event: text_delta
+data: {"type":"text_delta","delta":"Hello"}
+
+event: text_delta
+data: {"type":"text_delta","delta":", world!"}
+
+event: stream_end
+data: {"type":"stream_end","provider":"anthropic","model":"claude-sonnet-5-5"}
+```
+
+To integrate with an existing frontend chat library without writing a custom SSE parser, switch the wire format to the [Vercel AI SDK stream protocol](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) with `.Vercel()` (compatible with `useChat` and `useCompletion`) or the [Agent User Interaction (AG-UI) protocol](https://docs.ag-ui.com) with `.AGUI()` (compatible with AG-UI clients like CopilotKit):
 
 ```go
-// Vercel AI SDK UI Message Stream Protocol v1 (sets x-vercel-ai-ui-message-stream: v1)
+// Vercel AI SDK stream protocol (sets x-vercel-ai-ui-message-stream: v1)
 func ChatVercel(r *web.Request) *web.Response {
 	in, err := r.Validate[ChatInput]()
 	if err != nil {
@@ -638,7 +669,7 @@ func ChatVercel(r *web.Request) *web.Response {
 		Vercel()
 }
 
-// AG-UI protocol (RUN_STARTED, TEXT_MESSAGE_*, TOOL_CALL_*, RUN_FINISHED)
+// Agent User Interaction (AG-UI) protocol
 func ChatAGUI(r *web.Request) *web.Response {
 	in, err := r.Validate[ChatInput]()
 	if err != nil {
@@ -651,7 +682,7 @@ func ChatAGUI(r *web.Request) *web.Response {
 }
 ```
 
-Attach `.OnFinish(...)` to run side effects such as billing once the stream completes, and `.OnAbort(...)` to detect when a client disconnects early. `OnAbort` receives a non-canceled copy of the application context so logging and database writes still succeed:
+When a browser disconnects mid-stream, Laravel cancels the upstream provider request immediately so you stop paying for unused tokens. Attach `.OnFinish(...)` to run side effects such as billing once the stream completes, and `.OnAbort(...)` to detect early disconnects. `OnAbort` receives a non-canceled copy of the application context so logging and database writes still succeed:
 
 ```go
 return agents.SupportCoach.Prompt(in.Message).
@@ -699,6 +730,14 @@ for ev, err := range stream.Events() {
 }
 ```
 
+A stream yields the following `ai.StreamEventKind` values:
+
+- **Lifecycle**: `StreamEventStart`, `StreamEventStepStart`, `StreamEventStepFinish`, `StreamEventFinish`
+- **Text**: `StreamEventTextStart`, `StreamEventTextDelta`, `StreamEventTextEnd`
+- **Reasoning**: `StreamEventReasoningStart`, `StreamEventReasoningDelta`, `StreamEventReasoningEnd`
+- **Tools**: `StreamEventToolInputDelta`, `StreamEventToolCall`, `StreamEventToolProgress`, `StreamEventToolResult`, `StreamEventApprovalRequest`
+- **Provider metadata**: `StreamEventCitation`
+
 If you only need the final response after draining the stream, call `res, err := stream.Finish()`.
 
 <a name="broadcasting-streams"></a>
@@ -719,10 +758,19 @@ To learn more about channels and WebSockets, check out the [Broadcasting](broadc
 <a name="storing-conversations"></a>
 ## Storing conversations
 
-Multi-turn chats need history across HTTP requests. Register Laravel's conversation migration and call `.ForUser(...)` on the first turn, then `.Continue(conversationID, owner)` on every follow-up turn:
+By default, agent calls are stateless and don't write anything to your database. To persist multi-turn chat history across HTTP requests, register Laravel's `ai.CreateTables` migration to create the `agent_conversations` and `agent_conversation_messages` tables:
 
 ```go
-// Start a new conversation owned by the signed-in user.
+// database/migrations/migrations.go
+var All = []db.Migration{
+	{Name: "2026_01_01_000000_create_ai_tables", Run: ai.CreateTables},
+}
+```
+
+Next, scope the first turn to an owner with `.ForUser(...)` and pass the returned `ConversationID` to `.Continue(conversationID, owner)` on every follow-up turn:
+
+```go
+// Start a new conversation owned by the signed-in user...
 first, err := agents.SupportCoach.Prompt("My invoice #1042 looks wrong.").
 	ForUser(ai.OwnerFromContext(r)).
 	ConversationTitle("Invoice #1042").
@@ -731,7 +779,7 @@ if err != nil {
 	return web.Fail(err)
 }
 
-// Continue the same conversation on a later request.
+// Continue the same conversation on a later request...
 second, err := agents.SupportCoach.Prompt("Can you refund the duplicate charge?").
 	Continue(first.ConversationID, ai.OwnerFromContext(r)).
 	Run(r)
@@ -747,13 +795,31 @@ res, err := agents.SupportCoach.Prompt(in.Message).
 
 When you pass an `ai.Owner` (`ai.OwnerFromContext(r)`, `ai.OwnerFor(user.ID)`, or `ai.OwnerForUser(user)`), Laravel enforces ownership on every read, continuation, and deletion. If another user passes someone else's `ConversationID`, Laravel returns `*ai.ConversationNotFoundError`, which `web.Fail` renders as a `404 Not Found` response without leaking whether the conversation exists.
 
-Manage stored conversations with `ai.Conversations()`:
+Laravel saves each message as soon as its step finishes rather than waiting until the entire turn completes. If a multi-step run fails partway through or the client disconnects, the user's prompt and any completed tool calls remain in the database.
+
+<a name="managing-conversations"></a>
+### Managing conversations
+
+Use `ai.Conversations()` to list, inspect, or delete stored conversations from your handlers or jobs. For example, to render a user's conversation sidebar or load the history of an open chat:
 
 ```go
-convs, err := ai.Conversations().ListFor(r, ai.OwnerFromContext(r), 20)
-msgs, err := ai.Conversations().Messages(r, convID, ai.OwnerFromContext(r))
-err = ai.Conversations().Delete(r, convID, ai.OwnerFromContext(r))
+owner := ai.OwnerFromContext(r)
+
+// List the user's 20 most recently updated conversations...
+convs, err := ai.Conversations().ListFor(r, owner, 20)
+
+// Load one conversation and its messages...
+conv, err := ai.Conversations().Find(r, convID, owner)
+msgs, err := ai.Conversations().Messages(r, convID, owner)
+
+// Or load only the 50 most recent messages...
+recent, err := ai.Conversations().RecentMessages(r, convID, 50, owner)
+
+// Delete a conversation and all of its messages...
+err = ai.Conversations().Delete(r, convID, owner)
 ```
+
+The `owner` argument on `Find`, `Messages`, `RecentMessages`, and `Delete` is optional. Passing an `ai.Owner` enforces ownership and returns `*ai.ConversationNotFoundError` (`404 Not Found`) if another user owns the conversation; omitting it lets admin tools or background jobs look up or delete a conversation by ID alone.
 
 <a name="limiting-loaded-messages"></a>
 ### Limiting loaded messages
@@ -777,7 +843,7 @@ res, err := SupportCoach.Prompt("What did we decide?").
 Call `ai.PruneConversations(ctx, olderThan)` from a scheduled task to remove inactive conversations and their messages:
 
 ```go
-// Delete conversations untouched for more than 30 days.
+// Delete conversations untouched for more than 30 days...
 deleted, err := ai.PruneConversations(ctx, 30*24*time.Hour)
 ```
 
@@ -796,14 +862,37 @@ res, err := agents.SupportCoach.Prompt(question).
 <a name="database-tables"></a>
 ### Database tables
 
-Register `ai.CreateTables` in your application's migration list to create the `agent_conversations` and `agent_conversation_messages` tables. Laravel persists messages after each step so partial progress survives mid-run errors, recording `completed`, `awaiting_approval`, or `failed` in the `status` column:
+The `ai.CreateTables` migration creates two tables that you can also query directly (for example, to render a user's conversation sidebar, inspect token usage, or find turns awaiting approval).
 
-```go
-// database/migrations/migrations.go
-var All = []db.Migration{
-	{Name: "2026_01_01_000000_create_ai_tables", Run: ai.CreateTables},
-}
-```
+**`agent_conversations`** (indexed on `(user_id, updated_at)` and `(updated_at)`):
+
+| Column | Description |
+| --- | --- |
+| `id` | UUIDv7 string primary key |
+| `user_id` | Nullable owner ID string |
+| `agent` | Name of the agent that owns the conversation |
+| `title` | Title derived from the opening prompt or `.ConversationTitle(...)` |
+| `pending_state` | Nullable JSON state for turns paused awaiting tool approval |
+| `created_at`, `updated_at` | Timestamps |
+
+**`agent_conversation_messages`** (indexed on `(conversation_id, created_at)` and `(user_id)`):
+
+| Column | Description |
+| --- | --- |
+| `id` | UUIDv7 string primary key |
+| `conversation_id` | Links to `agent_conversations.id` |
+| `user_id` | Nullable owner ID string |
+| `agent` | Name of the agent that handled the turn |
+| `role` | `"system"`, `"user"`, `"assistant"`, or `"tool"` |
+| `status` | `"completed"`, `"awaiting_approval"`, or `"failed"` |
+| `content` | Plain text content for display or search |
+| `parts` | Serialized message parts JSON for replay |
+| `attachments` | Nullable JSON attachments sent on the message |
+| `tool_calls` | Nullable JSON tool calls requested on the turn |
+| `tool_results` | Nullable JSON tool results returned on the turn |
+| `usage` | Nullable JSON token counts on assistant turns |
+| `meta` | Nullable JSON with provider metadata and custom `.Meta(...)` fields |
+| `created_at` | Timestamp |
 
 <a name="structured-output"></a>
 ## Structured output
@@ -827,7 +916,7 @@ if err != nil {
 	return web.Fail(err)
 }
 
-// res.Output has type TicketTriage.
+// res.Output has type TicketTriage...
 priority := res.Output.Priority
 ```
 
@@ -886,7 +975,9 @@ type OrderSummary struct {
 
 var LookupOrder = ai.Function("lookup_order", "Look up an order's current status and total.",
 	func(ctx context.Context, in OrderLookup) (OrderSummary, error) {
-		order, err := db.Table("orders").WhereEq("id", in.OrderID).First[OrderSummary](ctx)
+		order, err := db.Table("orders").
+			WhereEq("id", in.OrderID).
+			First[OrderSummary](ctx)
 		if err != nil {
 			return OrderSummary{}, err
 		}
@@ -902,26 +993,44 @@ var OrderAgent = ai.Agent("order-assistant").
 <a name="accessing-services-and-the-database"></a>
 #### Accessing services and the database
 
-Every tool handler receives the active `context.Context` from `Run(ctx)` or `Stream(ctx)`. That means `services.From(ctx)`, `db` queries (including any open `db.Transaction`), `cache`, `storage`, and `auth.ID(ctx)` work inside tool handlers the same way they work inside HTTP handlers. When an agent runs outside an HTTP request, such as inside a queued job or workflow step, attach the user to the step context with `auth.WithUser(ctx, &user)` if your tools read `auth.ID(ctx)`.
+Every tool handler receives the active `context.Context` from `Run(ctx)` or `Stream(ctx)`. That means `services.From(ctx)`, `db` queries (including any open `db.Transaction`), `cache`, `storage`, and `auth.ID(ctx)` work inside tool handlers the same way they work inside HTTP handlers.
+
+When an agent runs outside an HTTP request, such as inside a queued job or workflow step, attach the user to the context with `auth.WithUser` before running the agent if your tools read `auth.ID(ctx)`:
+
+```go
+ctx = auth.WithUser(ctx, &user)
+
+res, err := OrderAgent.Prompt("Summarize my recent orders.").Run(ctx)
+```
 
 <a name="tool-context"></a>
 #### Tool context
 
-Inside a tool handler, call `ai.ToolContextFrom(ctx)` to read the current `CallID`, `ToolName`, `InvocationID`, and `StepNumber`. For long-running tools in a streaming run, call `ai.Progress(ctx, data)` to emit live preliminary updates to the client:
+Inside a tool handler, call `ai.ToolContextFrom(ctx)` to read the current `CallID`, `ToolName`, `InvocationID`, and `StepNumber` for logging or correlation. For long-running tools in a streaming run, call `ai.Progress(ctx, data)` to emit live preliminary updates to the client:
 
 ```go
 var RunReport = ai.Function("run_report", "Generate a quarterly sales report.",
 	func(ctx context.Context, in ReportInput) (ReportResult, error) {
+		tc := ai.ToolContextFrom(ctx)
+		slog.InfoContext(ctx, "Building sales report",
+			"invocation_id", tc.InvocationID,
+			"call_id", tc.CallID,
+			"step", tc.StepNumber,
+		)
+
 		_ = ai.Progress(ctx, map[string]any{"stage": "querying", "percent": 25})
 		rows, err := loadSalesRows(ctx, in.Quarter)
 		if err != nil {
 			return ReportResult{}, err
 		}
+
 		_ = ai.Progress(ctx, map[string]any{"stage": "summarizing", "percent": 80})
 		return summarizeSales(rows), nil
 	},
 )
 ```
+
+Progress updates are streamed live to your client while the tool is still running and are never sent to the AI provider, so they work identically with every provider. On Laravel's default SSE stream, each update arrives as a `tool_progress` event; on `.Vercel()` streams, it emits a `tool-output-available` chunk with `preliminary: true`; and on `.AGUI()` streams, it emits a `CUSTOM` event (`name: "tool_progress"`). When the agent runs without streaming (for example, in a queued job or with `.Run(ctx)`), `ai.Progress` is a silent no-op.
 
 <a name="concurrency-and-errors"></a>
 ### Concurrency and errors
@@ -939,16 +1048,25 @@ Set a per-tool deadline with `.Timeout(10 * time.Second)` on any `ai.Tool`. If a
 <a name="sub-agents"></a>
 ### Sub-agents
 
-Compose specialized agents by exposing one `ai.Definition[T]` as a tool on a coordinator agent with `ai.AgentTool`:
+Complex workflows often work better when split across focused specialists rather than stuffing every instruction and tool into a single prompt. With `ai.AgentTool`, you can expose any `ai.Definition[T]` as a tool that a coordinator agent can delegate work to.
+
+When the parent model decides to delegate, it invokes the sub-agent tool with a prompt string. The sub-agent runs with its own model, instructions, and tools, and returns its final output back to the parent agent (automatically serialized to JSON if the sub-agent uses [structured output](#structured-output)):
 
 ```go
 var BillingSpecialist = ai.Agent("billing-specialist").
-	Instructions("Investigate billing discrepancies.").
+	Instructions("Investigate billing discrepancies, refunds, and invoice history.").
 	Tools(LookupInvoice, LookupRefunds)
 
 var FrontDesk = ai.Agent("front-desk").
-	Instructions("Delegate billing questions to the billing specialist.").
-	Tools(ai.AgentTool("ask_billing", "Ask the billing specialist a question.", BillingSpecialist))
+	Instructions("Help customers with general questions and delegate billing issues.").
+	Tools(
+		LookupOrder,
+		ai.AgentTool(
+			"ask_billing",
+			"Investigate billing discrepancies, refunds, and invoice history.",
+			BillingSpecialist,
+		),
+	)
 ```
 
 <a name="dynamic-and-provider-tools"></a>
@@ -957,7 +1075,7 @@ var FrontDesk = ai.Agent("front-desk").
 <a name="dynamic-tools"></a>
 #### Dynamic tools
 
-When a tool's schema is only known at runtime, such as tools loaded from an MCP server or user plugins, create it with `ai.Dynamic`:
+When a tool's schema is only known at runtime, such as tools loaded from an MCP server or database-defined webhooks, create it with `ai.Dynamic` and attach it to any agent or prompt:
 
 ```go
 mcpTool := ai.Dynamic("query_crm", "Search CRM contacts.", runtimeSchema,
@@ -965,9 +1083,11 @@ mcpTool := ai.Dynamic("query_crm", "Search CRM contacts.", runtimeSchema,
 		return callRemoteMCP(ctx, "query_crm", args)
 	},
 )
-```
 
-When a tool must run in the browser or mobile client instead of on your server, define it with `ai.Client(name, description, schema)`. For tools that take no inputs, pass `ai.NoInput` (or a zero `ai.Schema{}`). When the model invokes a client tool, the loop stops with `ai.StoppedToolWithoutExecute` and returns the pending calls in `res.ToolCalls`.
+res, err := ai.Prompt("Find open deals for Acme Corp.").
+	Tools(mcpTool).
+	Run(r)
+```
 
 <a name="provider-tools"></a>
 #### Provider tools
@@ -990,7 +1110,19 @@ The Laravel Cloud Model Gateway does not run provider tools, so `laravel-cloud` 
 <a name="tool-choice-and-repair"></a>
 ### Tool choice and repair
 
-Control whether the model must call a tool on a step with `.ToolChoice(...)`: `ai.ToolChoiceAuto`, `ai.ToolChoiceRequired`, `ai.ToolChoiceNone`, or `ai.ToolChoiceNamed("lookup_order")`.
+To force the model to call a tool, pass `ai.ToolChoiceRequired` or `ai.ToolChoiceNamed("...")` to `.ToolChoice(...)` (or `ai.ToolChoiceNone` to disable tools for a prompt):
+
+```go
+// Require the model to call at least one tool...
+res, err := OrderAgent.Prompt("Check order #42").
+	ToolChoice(ai.ToolChoiceRequired).
+	Run(r)
+
+// Or require a specific tool by name...
+res, err = OrderAgent.Prompt("Check order #42").
+	ToolChoice(ai.ToolChoiceNamed("lookup_order")).
+	Run(r)
+```
 
 If a model hallucinates a misspelled tool name or malformed arguments, register `.RepairToolCall(...)` to inspect the failure and return a corrected `*ai.ToolCall`. By default, an unfixed unknown tool name fails the run with `*ai.NoSuchToolError`; enable `.RepairUnknownTools(true)` to send the list of available tools back to the model as a tool error result so it can retry on the next step (which also increases the default step budget by 1):
 
@@ -1035,12 +1167,44 @@ var Analyst = ai.Agent("analyst").
 	StopWhen(ai.TokenBudgetExceeds(50_000))
 ```
 
-Built-in stop conditions include `ai.StepCountIs(n)`, `ai.HasToolCall(name)`, `ai.TokenBudgetExceeds(tokens)`, `ai.FinishReasonIs(reason)`, `ai.AnyStop(...)`, and `ai.AllStop(...)`. If the loop reaches `.MaxSteps(n)` without finishing naturally or matching a stop condition, `Run` returns `*ai.TooManyStepsError`.
+Built-in stop conditions include `ai.StepCountIs(n)`, `ai.HasToolCall(name)`, `ai.TokenBudgetExceeds(tokens)`, `ai.FinishReasonIs(reason)`, `ai.AnyStop(...)`, and `ai.AllStop(...)`.
+
+You can also attach `.PrepareStep(...)` and `.StopWhen(...)` to a single prompt call, and inspect `res.StoppedBy` afterwards to see why the loop ended:
+
+```go
+res, err := Analyst.Prompt("Summarize Q3 churn drivers.").
+	PrepareStep(func(ctx context.Context, step *ai.PendingStep) error {
+		step.MaxOutputTokens = 1024
+		return nil
+	}).
+	StopWhen(ai.AnyStop(
+		ai.StepCountIs(6),
+		ai.HasToolCall("finish"),
+		ai.TokenBudgetExceeds(25_000),
+	)).
+	Run(r)
+if err != nil {
+	return err
+}
+
+switch res.StoppedBy {
+case ai.StoppedNatural:
+	// The model finished normally...
+case ai.StoppedMaxSteps, ai.StoppedCondition:
+	// Hit a step limit or stop condition...
+case ai.StoppedMiddleware:
+	// Halted by step middleware...
+case ai.StoppedAwaitingApproval:
+	// Paused waiting for tool approval...
+}
+```
+
+If the loop reaches `.MaxSteps(n)` without finishing naturally or matching a stop condition, `Run` returns `*ai.TooManyStepsError`.
 
 <a name="pruning-messages"></a>
 ### Pruning messages
 
-Long tool loops can accumulate large tool outputs. Call `ai.PruneMessages` inside `PrepareStep` to keep the conversation window compact while always preserving system messages and avoiding orphaned tool result turns:
+Long tool loops can accumulate large tool outputs and reasoning blocks that inflate token costs or crowd the context window. Call `ai.PruneMessages` inside `PrepareStep` to keep the in-memory messages sent to the provider compact while always preserving system messages and avoiding orphaned tool result turns. This never deletes messages from a persisted [conversation](#storing-conversations):
 
 ```go
 PrepareStep(func(ctx context.Context, step *ai.PendingStep) error {
@@ -1078,21 +1242,7 @@ var AuditMiddleware = ai.Middleware{
 var SupportAgent = ai.Agent("support").Use(AuditMiddleware)
 ```
 
-Returning `ai.StopStep()` on `outcome.Action` ends the loop cleanly after the current step with `ai.StoppedMiddleware`.
-
-<a name="steering-active-runs"></a>
-### Steering active runs
-
-To inject fresh user guidance into an active multi-step run before the next model turn starts, attach a thread-safe `*ai.Steering` queue with `.Steering(s)` (or a callback with `.SteeringFunc(fn)`) and call `s.Push(...)` from another goroutine:
-
-```go
-steer := ai.NewSteering()
-
-// Another goroutine may call steer.Push("Focus only on Q4 numbers.") while tools run.
-res, err := Analyst.Prompt("Analyze annual revenue.").
-	Steering(steer).
-	Run(ctx)
-```
+Returning `ai.StopStep()` on `outcome.Action` ends the loop cleanly after the current step with `ai.StoppedMiddleware`. Use `PrepareStep` and `StopWhen` for rules specific to one agent; reach for `ai.Middleware` when you need to wrap provider or tool calls, cache responses, or reuse one policy across multiple agents.
 
 <a name="tool-approvals"></a>
 ## Tool approvals
@@ -1102,7 +1252,24 @@ Some tools carry real-world consequences, such as issuing refunds, deleting reco
 <a name="requiring-approval"></a>
 ### Requiring approval
 
-Call `.NeedsApproval()` to always require approval, or `.NeedsApprovalWhen(fn)` to decide dynamically from the tool's arguments:
+Call `.NeedsApproval()` to always require human confirmation before a tool executes:
+
+```go
+type DeleteFileInput struct {
+	Path string `json:"path"`
+}
+
+var DeleteFile = ai.Function("delete_file", "Delete a file from storage.",
+	func(ctx context.Context, in DeleteFileInput) (string, error) {
+		if err := storage.Delete(ctx, in.Path); err != nil {
+			return "", err
+		}
+		return "Deleted " + in.Path, nil
+	},
+).NeedsApproval()
+```
+
+When blanket approval is too strict, call `.NeedsApprovalWhen(fn)` to decide dynamically from the tool's arguments:
 
 ```go
 type RefundInput struct {
@@ -1114,11 +1281,7 @@ var IssueRefund = ai.Function("issue_refund", "Issue a refund for an order.",
 	func(ctx context.Context, in RefundInput) (map[string]any, error) {
 		return processRefund(ctx, in.OrderID, in.Amount)
 	},
-).NeedsApprovalWhen(func(ctx context.Context, call ai.ToolCall) (bool, error) {
-	var in RefundInput
-	if err := json.Unmarshal(call.Arguments, &in); err != nil {
-		return true, nil
-	}
+).NeedsApprovalWhen(func(ctx context.Context, in RefundInput) (bool, error) {
 	return in.Amount >= 100, nil
 })
 ```
@@ -1128,7 +1291,22 @@ Laravel re-evaluates approval predicates after `RepairToolCall` runs, so repaire
 <a name="inspecting-and-resuming-approvals"></a>
 ### Inspecting and resuming approvals
 
-When one or more tools require approval, `Run` returns a response with `res.AwaitingApproval() == true`, `res.StoppedBy == ai.StoppedAwaitingApproval`, the list of `res.PendingApprovals`, and a sealed `res.ApprovalToken` encrypted and authenticated with `APP_KEY` so clients cannot tamper with pending tool arguments or history. If the turn is backed by a database conversation (`ForUser`, `Continue`, `Conversation`, or `Remember`), Laravel saves the pending state on the conversation row and expects you to resume via `Resume(conversationID, decisions, owner)`.
+When one or more tools require approval, `Run` returns a response with `res.AwaitingApproval() == true`, `res.StoppedBy == ai.StoppedAwaitingApproval`, the list of `res.PendingApprovals`, and a sealed `res.ApprovalToken` encrypted and authenticated with `APP_KEY` so clients cannot tamper with pending tool arguments or history. If the turn is backed by a database conversation (`ForUser`, `Continue`, `Conversation`, or `Remember`), Laravel saves the pending state on the conversation row and expects you to resume via `Resume(conversationID, decisions, owner)`:
+
+```go
+res, err := BillingAgent.Prompt("Refund $120 on order #99.").
+	ForUser(ai.OwnerFromContext(r)).
+	Run(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+if res.AwaitingApproval() {
+	for _, approval := range res.PendingApprovals {
+		// approval.CallID, approval.ToolName, approval.Arguments...
+	}
+}
+```
 
 Build decisions with `ai.Approve(callID)`, `ai.ApproveWith(callID, editedArgs)`, `ai.Deny(callID, reason)`, and `ai.AlwaysApprove(callID)`, or bind `ai.Decisions` directly from request JSON (accepting a single decision object or an array of `ai.ApprovalDecision`):
 
@@ -1144,10 +1322,12 @@ decisions = ai.AlwaysApprove(callID)
 
 Laravel validates the entire `Decisions` set against every pending call before executing any approved tool. If a call ID is missing, unknown, or the token was tampered with, Laravel returns `*ai.ApprovalMismatchError` (HTTP `409 Conflict`) without executing a single tool.
 
+During [streaming](#streaming), a pause emits a `tool_approval_request` event on Laravel's default SSE stream, native tool approval parts on `.Vercel()` streams, and interrupts on `.AGUI()` streams.
+
 <a name="complete-approval-flow"></a>
 ### Complete approval flow
 
-For database-backed conversations, start the turn with `.Conversation(...)` or `.ForUser(...)` and resume it on a second HTTP route with `agent.Resume(conversationID, decisions, owner)`:
+For database-backed conversations, the approval flow spans two HTTP handlers. First, start the conversation with `.ForUser(...)` or `.Conversation(...)`. When a tool requires approval, `res.Response()` returns the conversation ID along with the list of pending tool calls so your frontend can prompt the user:
 
 ```go
 type StartRefundInput struct {
@@ -1175,7 +1355,11 @@ func StartRefundChat(r *web.Request) *web.Response {
 
 	return res.Response()
 }
+```
 
+Next, add a second route that accepts the user's decisions for the paused conversation. Because `ai.Decisions` implements JSON unmarshaling, you can validate it directly from the request body and pass it to `agent.Resume(conversationID, decisions, owner)` to execute approved tools and continue the agent loop:
+
+```go
 type DecideRefundInput struct {
 	Decisions ai.Decisions `json:"decisions"`
 }
@@ -1193,7 +1377,12 @@ func DecideRefund(r *web.Request) *web.Response {
 	}
 
 	convID := ai.ConversationID(r.PathValue("conversation"))
-	res, err := BillingAgent.Resume(convID, in.Decisions, ai.OwnerFromContext(r)).Run(r)
+
+	res, err := BillingAgent.Resume(
+		convID,
+		in.Decisions,
+		ai.OwnerFromContext(r),
+	).Run(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -1202,72 +1391,72 @@ func DecideRefund(r *web.Request) *web.Response {
 }
 ```
 
-For stateless flows without conversation tables, bind `approval_token` directly into an `ai.ApprovalToken` field (or call `ai.ParseApprovalToken(raw)`) and resume with `agent.ContinueWith(token, decisions).Run(r)`.
+When `res.Response()` returns `awaiting_approval`, your frontend renders the pending calls and posts the user's choices back to the decision endpoint:
+
+```json
+{
+	"decisions": [
+		{
+			"call_id": "call_abc",
+			"action": "approve"
+		},
+		{
+			"call_id": "call_def",
+			"action": "deny",
+			"reason": "Order is past the 30-day refund window."
+		}
+	]
+}
+```
+
+For stateless flows without conversation tables, bind `approval_token` into an `ai.ApprovalToken` field (or call `ai.ParseApprovalToken(raw)`) and resume with `agent.ContinueWith(token, decisions).Run(r)`:
+
+```go
+res, err := BillingAgent.ContinueWith(in.ApprovalToken, in.Decisions).Run(r)
+```
 
 <a name="combining-approvals-with-workflows"></a>
 ### Combining approvals with workflows
 
-Approval pauses work naturally inside durable [Workflows](workflows.md). Run the initial agent call inside a workflow step, suspend the workflow with `run.WaitFor(...)` while waiting for a manager's decision over hours or days, and resume the agent from `ApprovalToken` in the next step. If your tools read `auth.ID(ctx)`, store `UserID` on the workflow struct and attach the user in each step with `auth.WithUser`:
+Approval pauses work naturally inside durable [Workflows](workflows.md). Run the initial agent call inside a workflow step, suspend the workflow with `run.WaitFor(...)` while waiting for a manager's decision over hours or days, and resume the agent from `ApprovalToken` in the next step. Because `ai.Decisions` serializes cleanly as JSON, you can pass it directly through a `workflow.Token[ai.Decisions]`:
 
 ```go
-type ApprovalDecision struct {
-	Approved bool   `json:"approved"`
-	Reason   string `json:"reason,omitempty"`
-}
-
-func RefundSignal(orderID string) workflow.Token[ApprovalDecision] {
-	return workflow.Token[ApprovalDecision]("refund-approval:" + orderID)
-}
-
 type ProposeResult struct {
-	Text   string           `json:"text"`
-	Token  ai.ApprovalToken `json:"token"`
-	CallID string           `json:"call_id"`
+	Text  string           `json:"text"`
+	Token ai.ApprovalToken `json:"token"`
+}
+
+func RefundSignal(orderID string) workflow.Token[ai.Decisions] {
+	return workflow.Token[ai.Decisions]("refund-approval:" + orderID)
 }
 
 type RefundWorkflow struct {
 	OrderID string `json:"order_id"`
-	UserID  int64  `json:"user_id"`
 }
 
 func (w RefundWorkflow) Handle(run *workflow.Run) (string, error) {
 	proposed, err := run.Step("propose", func(ctx context.Context) (ProposeResult, error) {
-		user, err := model.Find[models.User](ctx, w.UserID)
-		if err != nil {
-			return ProposeResult{}, err
-		}
-		ctx = auth.WithUser(ctx, &user)
-
 		res, err := BillingAgent.Prompt("Review and refund order " + w.OrderID).Run(ctx)
 		if err != nil {
 			return ProposeResult{}, err
 		}
-		callID := ""
-		if len(res.PendingApprovals) > 0 {
-			callID = res.PendingApprovals[0].CallID
+		if res.AwaitingApproval() {
+			if err := notifyManager(ctx, w.OrderID, res.PendingApprovals); err != nil {
+				return ProposeResult{}, err
+			}
 		}
-		return ProposeResult{Text: res.Text, Token: res.ApprovalToken, CallID: callID}, nil
+		return ProposeResult{Text: res.Text, Token: res.ApprovalToken}, nil
 	})
 	if err != nil || proposed.Token.IsZero() {
 		return proposed.Text, err
 	}
 
-	decision, err := run.WaitFor(RefundSignal(w.OrderID))
+	decisions, err := run.WaitFor(RefundSignal(w.OrderID))
 	if err != nil {
 		return "", err
 	}
 
 	return run.Step("complete", func(ctx context.Context) (string, error) {
-		user, err := model.Find[models.User](ctx, w.UserID)
-		if err != nil {
-			return "", err
-		}
-		ctx = auth.WithUser(ctx, &user)
-
-		decisions := ai.Deny(proposed.CallID, decision.Reason)
-		if decision.Approved {
-			decisions = ai.Approve(proposed.CallID)
-		}
 		res, err := BillingAgent.ContinueWith(proposed.Token, decisions).Run(ctx)
 		if err != nil {
 			return "", err
@@ -1276,6 +1465,27 @@ func (w RefundWorkflow) Handle(run *workflow.Run) (string, error) {
 	})
 }
 ```
+
+When a manager approves or denies the refund in your application, deliver their decision to the waiting workflow with `workflow.Resume`:
+
+```go
+func ApproveRefund(r *web.Request) *web.Response {
+	user := auth.User[models.User](r)
+	if user == nil || !user.IsManager {
+		return web.Abort(http.StatusForbidden)
+	}
+
+	signal := RefundSignal(r.PathValue("order"))
+	_, err := workflow.Resume(r, signal, ai.Approve(r.FormValue("call_id")))
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.RedirectBack(r)
+}
+```
+
+Because a wait token is an identifier rather than a secret, protect the approval route with [authorization](authorization.md) or a [signed URL](urls.md#signed-urls). Once `workflow.Resume` delivers the decision, Laravel wakes the workflow, replays the stored `"propose"` result without calling the model again, and runs `"complete"` to finish the agent turn. If your tools read `auth.ID(ctx)`, store the user's ID on the workflow struct and attach it inside each step with `auth.WithUser`.
 
 <a name="images"></a>
 ## Images
@@ -1331,36 +1541,18 @@ dataURL := img.DataURL()
 <a name="editing-images"></a>
 #### Editing images
 
-To edit an existing image or guide the style of a new one, attach reference images with `.Attach(...)` or `.Upload(file)`. You may pass any `ai.Attachment` from storage, a local path, a URL, raw bytes, or an uploaded file from `*web.Request`. When editing with OpenAI, you may also pass a transparency mask with `.Mask(...)`:
+To edit an existing image or guide the style of a new one, attach reference images with `.Attach(...)` or `.Upload(file)`. You may pass any `ai.Attachment` from storage, a local path, a URL, raw bytes, or an uploaded `*web.Upload` file from a request:
 
 ```go
-type StylePhotoInput struct {
-	Photo *web.Upload `json:"photo"`
-}
+styled, err := ai.Image("Make this photo look like an oil painting.").
+	Upload(in.Photo).
+	Landscape().
+	Run(r)
+```
 
-func (f *StylePhotoInput) Rules() validation.Rules {
-	return validation.For(f,
-		rule.Field(&f.Photo, rule.Required),
-	)
-}
+When editing with OpenAI, you may also pass a transparency mask with `.Mask(...)` to restrict changes to a specific region:
 
-func StylePhoto(r *web.Request) *web.Response {
-	in, err := r.Validate[StylePhotoInput]()
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	styled, err := ai.Image("Make this photo look like an oil painting.").
-		Upload(in.Photo).
-		Landscape().
-		Run(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	return styled.Response()
-}
-
+```go
 edited, err := ai.Image("Replace the background with a mountain lake.").
 	Attach(ai.FromStorage("products/mug.png")).
 	Mask(ai.FromStorage("products/mug-mask.png")).
@@ -1423,7 +1615,12 @@ if err != nil {
 	return web.Fail(err)
 }
 
-publicPath, err := img.StoreAs(r, "posters", "lisbon.png", ai.Disk("public"))
+publicPath, err := img.StoreAs(
+	r,
+	"posters",
+	"lisbon.png",
+	ai.Disk("public"),
+)
 ```
 
 Because image generation can take several seconds, consider dispatching it from a [queued job](queues.md) rather than blocking an HTTP request.
@@ -1500,7 +1697,12 @@ if err != nil {
 	return web.Fail(err)
 }
 
-publicPath, err := audio.StoreAs(r, "announcements", "welcome.mp3", ai.Disk("public"))
+publicPath, err := audio.StoreAs(
+	r,
+	"announcements",
+	"welcome.mp3",
+	ai.Disk("public"),
+)
 ```
 
 <a name="transcriptions"></a>
@@ -1706,7 +1908,7 @@ res, err := ai.Embed("Summarize quarterly revenue trends.").
 <a name="openai-compatible-embedding-endpoints"></a>
 #### OpenAI-compatible endpoints
 
-For OpenAI-compatible endpoints such as LM Studio, vLLM, Mistral, or OpenRouter, configure an embedding model on `ai.OpenAICompatible` or through `config.AIOpenAICompatible`. If you leave `EmbeddingDimensions` unset and omit `.Dimensions(...)`, Laravel omits the `dimensions` parameter so the endpoint uses the model's native dimensions:
+For OpenAI-compatible endpoints such as LM Studio, vLLM, Mistral, or OpenRouter, pass `ai.OpenAICompatible(...)` with your `.Model(...)` (or configure `config.AI.Ollama` via `config.AIOpenAICompatible`). If you leave `EmbeddingDimensions` unset and omit `.Dimensions(...)`, Laravel omits the `dimensions` parameter so the endpoint uses the model's native dimensions:
 
 ```go
 res, err := ai.Embed("Index this product description.").
@@ -1744,12 +1946,10 @@ if err != nil {
 }
 
 // Later, find matching photos using plain text...
-q, err := ai.SimilarTo(r, db.Table("photos"), "embedding", "Grapevines at sunset", 0.5)
-if err != nil {
-	return web.Fail(err)
-}
-
-photos, err := q.Limit(10).Get[Photo](r)
+photos, err := db.Table("photos").
+	WhereVectorSimilarTo("embedding", "Grapevines at sunset", 0.5).
+	Limit(10).
+	Get[Photo](r)
 ```
 
 You can also mix text and media files in a single batch by chaining `.Input(...)` for each attachment. Laravel returns a separate vector for each item in the order you supplied it:
@@ -1865,12 +2065,14 @@ documents, err := db.Table("documents").
 	Get[Document](r)
 ```
 
-If you already hold a vector (`ai.Embedding`, `db.Vector`, or `[]float32`), pass it directly to `Insert`, `WhereVectorSimilarTo`, or `OrderByVectorDistance`. You can also use `ai.SimilarTo` and `ai.OrderBySimilarity` when you want to pass `ai.EmbeddingOption` overrides per query, or compare two vectors in memory with `ai.CosineSimilarity(a, b)`.
+If you already hold a vector (`ai.Embedding`, `db.Vector`, or `[]float32`), pass it directly to `Insert`, `WhereVectorSimilarTo`, or `OrderByVectorDistance`.
 
 <a name="similarity-search-tool"></a>
 ### Similarity search tool
 
-Because letting an agent search a database table by similarity is a common requirement, Laravel includes a built-in `ai.SimilaritySearch[T]` tool (named `"similarity_search"` by default) so you do not have to write a custom querying tool yourself. Pass the table name and vector column to `ai.SimilaritySearch[Document]("documents", "embedding")`, and the tool returns matching records to the agent with the vector column stripped from JSON. Use `.Query(...)` to restrict which records the agent may read, such as limiting results to published articles, and optionally override `.Name(...)`, `.Provider(...)`, `.Model(...)`, or `.Dimensions(...)`:
+Because letting an agent search a database table by similarity is a common requirement, Laravel includes a built-in `ai.SimilaritySearch[T]` tool (named `"similarity_search"` by default) so you do not have to write a custom querying tool yourself. Pass the table name and vector column to `ai.SimilaritySearch[Document]("documents", "embedding")`, and the tool returns matching records to the agent with the vector column stripped from JSON.
+
+Use `.Query(...)` to restrict which records the agent may read, such as limiting results to published articles, and optionally override `.Name(...)`, `.Provider(...)`, `.Model(...)`, or `.Dimensions(...)`:
 
 ```go
 // agents/docs.go
@@ -1891,8 +2093,7 @@ var DocsAgent = ai.Agent("docs").
 			Query(func(q *db.Query) *db.Query {
 				return q.WhereEq("published", true)
 			}).
-			Description("Search published documentation articles.").
-			Tool(),
+			Description("Search published documentation articles."),
 	)
 ```
 
@@ -1903,18 +2104,11 @@ search := ai.SimilaritySearchUsing(
 	"search_docs",
 	"Find published articles to recommend.",
 	func(ctx context.Context, query string) ([]string, error) {
-		q, err := ai.SimilarTo(
-			ctx,
-			db.Table("documents").WhereEq("published", true),
-			"embedding",
-			query,
-			0.5,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		return q.Limit(5).Pluck[string](ctx, "title")
+		return db.Table("documents").
+			WhereEq("published", true).
+			WhereVectorSimilarTo("embedding", query, 0.5).
+			Limit(5).
+			Pluck[string](ctx, "title")
 	},
 )
 
@@ -2265,6 +2459,8 @@ func TestTicketSummary(t *testing.T) {
 }
 ```
 
+For custom assertions, pass a predicate to `fake.AssertPrompted(fn)` or `fake.AssertNotPrompted(fn)`. Each callback receives an `aitest.RecordedRequest` exposing `Agent`, `Provider`, `Request`, and `LastUserText()`. You can also verify that no prompts ran at all with `fake.AssertNothingPrompted()`.
+
 For structured-output agents, pass a Go struct to `aitest.Structured(value)`:
 
 ```go
@@ -2307,7 +2503,16 @@ res, err := ai.Prompt("Hello").
 	Run(client.Context())
 ```
 
-For dynamic responses based on the incoming request, register a callback with `fake.RespondFunc(func(req aitest.RecordedRequest) (aitest.Reply, error) { ... })`.
+To compute replies dynamically from the incoming request, register a callback with `fake.RespondFunc`:
+
+```go
+fake.RespondFunc(func(req aitest.RecordedRequest) (aitest.Reply, error) {
+	if strings.Contains(req.LastUserText(), "refund") {
+		return aitest.Text("Please contact billing for refunds."), nil
+	}
+	return aitest.Text("How can I help?"), nil
+})
+```
 
 <a name="testing-images"></a>
 ### Testing images
@@ -2424,7 +2629,7 @@ You can also assert that no transcriptions ran with `fake.AssertNothingGenerated
 <a name="testing-embeddings"></a>
 ### Testing embeddings
 
-Call `aitest.FakeEmbeddings(client)` to intercept `ai.Embed`, `ai.Embeddings`, and `ai.SimilarTo` calls in your tests. The fake returns deterministic vectors matching the requested dimensions and uses its own in-memory cache so your tests never reach a live provider:
+Call `aitest.FakeEmbeddings(client)` to intercept `ai.Embed`, `ai.Embeddings`, and vector similarity queries in your tests. The fake returns deterministic vectors matching the requested dimensions and uses its own in-memory cache so your tests never reach a live provider:
 
 ```go
 func TestPublishingArticleGeneratesEmbedding(t *testing.T) {

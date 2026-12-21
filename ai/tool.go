@@ -75,7 +75,17 @@ type ApprovalPolicy struct {
 }
 
 // Tool is a capability that an agent can expose to a model.
-type Tool struct {
+//
+// Built-in constructors such as [Function], [Dynamic], [Client], [AgentTool],
+// [SimilaritySearch], [SimilaritySearchUsing], [WebSearch], [WebFetch],
+// [CodeExecution], and [FileSearch] all return values that satisfy Tool.
+type Tool interface {
+	// Spec returns the wire-level [ToolSpec] sent to providers.
+	Spec() ToolSpec
+	toolDef() toolDefinition
+}
+
+type toolDefinition struct {
 	spec          ToolSpec
 	approval      ApprovalPolicy
 	timeout       time.Duration
@@ -85,34 +95,99 @@ type Tool struct {
 	hostedOptions map[string]any
 }
 
+func (t toolDefinition) Spec() ToolSpec          { return t.spec }
+func (t toolDefinition) toolDef() toolDefinition { return t }
+
+// FunctionTool is a typed local [Tool] created by [Function].
+type FunctionTool[In any] struct {
+	def toolDefinition
+}
+
 // Name returns the tool's name.
-func (t Tool) Name() string { return t.spec.Name }
+func (t FunctionTool[In]) Name() string { return t.def.spec.Name }
 
 // Spec returns the wire-level [ToolSpec] sent to providers.
-func (t Tool) Spec() ToolSpec { return t.spec }
+func (t FunctionTool[In]) Spec() ToolSpec { return t.def.spec }
+
+func (t FunctionTool[In]) toolDef() toolDefinition { return t.def }
 
 // NeedsApproval marks the tool as always requiring human approval before execution.
-func (t Tool) NeedsApproval() Tool {
-	t.approval = ApprovalPolicy{Required: true}
+func (t FunctionTool[In]) NeedsApproval() FunctionTool[In] {
+	t.def.approval = ApprovalPolicy{Required: true}
+	return t
+}
+
+// NeedsApprovalWhen runs check on the decoded (and possibly repaired) tool
+// arguments to decide dynamically whether human approval is required.
+func (t FunctionTool[In]) NeedsApprovalWhen(check func(ctx context.Context, in In) (bool, error)) FunctionTool[In] {
+	if check == nil {
+		t.def.approval = ApprovalPolicy{}
+		return t
+	}
+	t.def.approval = ApprovalPolicy{
+		Check: func(ctx context.Context, call ToolCall) (bool, error) {
+			rawArgs := call.Arguments
+			if len(rawArgs) == 0 {
+				rawArgs = jsontext.Value("{}")
+			}
+			var in In
+			if err := json.Unmarshal(rawArgs, &in); err != nil {
+				return false, fmt.Errorf("decoding tool arguments for approval check: %w", err)
+			}
+			return check(ctx, in)
+		},
+	}
+	return t
+}
+
+// Timeout overrides the execution deadline for this tool.
+func (t FunctionTool[In]) Timeout(d time.Duration) FunctionTool[In] {
+	t.def.timeout = d
+	return t
+}
+
+// WithSchema overrides the generated input JSON schema on the tool.
+func (t FunctionTool[In]) WithSchema(schema Schema) FunctionTool[In] {
+	t.def.spec.Schema = schema
+	return t
+}
+
+// DynamicTool is a local [Tool] backed by a runtime schema and raw JSON
+// arguments, created by [Dynamic], [AgentTool], or [SimilaritySearchUsing].
+type DynamicTool struct {
+	def toolDefinition
+}
+
+// Name returns the tool's name.
+func (t DynamicTool) Name() string { return t.def.spec.Name }
+
+// Spec returns the wire-level [ToolSpec] sent to providers.
+func (t DynamicTool) Spec() ToolSpec { return t.def.spec }
+
+func (t DynamicTool) toolDef() toolDefinition { return t.def }
+
+// NeedsApproval marks the tool as always requiring human approval before execution.
+func (t DynamicTool) NeedsApproval() DynamicTool {
+	t.def.approval = ApprovalPolicy{Required: true}
 	return t
 }
 
 // NeedsApprovalWhen runs check on the (possibly repaired) tool arguments to
 // decide dynamically whether human approval is required.
-func (t Tool) NeedsApprovalWhen(check func(ctx context.Context, call ToolCall) (bool, error)) Tool {
-	t.approval = ApprovalPolicy{Check: check}
+func (t DynamicTool) NeedsApprovalWhen(check func(ctx context.Context, call ToolCall) (bool, error)) DynamicTool {
+	t.def.approval = ApprovalPolicy{Check: check}
 	return t
 }
 
 // Timeout overrides the execution deadline for this tool.
-func (t Tool) Timeout(d time.Duration) Tool {
-	t.timeout = d
+func (t DynamicTool) Timeout(d time.Duration) DynamicTool {
+	t.def.timeout = d
 	return t
 }
 
-// WithSchema overrides the generated input JSON schema on the tool.
-func (t Tool) WithSchema(schema Schema) Tool {
-	t.spec.Schema = schema
+// WithSchema overrides the input JSON schema on the tool.
+func (t DynamicTool) WithSchema(schema Schema) DynamicTool {
+	t.def.spec.Schema = schema
 	return t
 }
 
@@ -122,7 +197,7 @@ func (t Tool) WithSchema(schema Schema) Tool {
 // Tool handlers receive the active [context.Context], so `services.From(ctx)`,
 // `db` queries (including open transactions), `cache`, and `ai.Progress(ctx, ...)`
 // work naturally inside the handler.
-func Function[In any, Out any](name, description string, fn func(ctx context.Context, in In) (Out, error)) Tool {
+func Function[In any, Out any](name, description string, fn func(ctx context.Context, in In) (Out, error)) FunctionTool[In] {
 	schema, err := SchemaOf[In]()
 	if err != nil {
 		panic(fmt.Sprintf("ai.Function(%q): %v", name, err))
@@ -130,44 +205,46 @@ func Function[In any, Out any](name, description string, fn func(ctx context.Con
 	schema.Name = name
 	schema.Description = description
 
-	return Tool{
-		spec: ToolSpec{
-			Kind:        ToolKindFunction,
-			Name:        name,
-			Description: description,
-			Schema:      schema,
-		},
-		isExecutable: true,
-		validateArgs: func(rawArgs jsontext.Value) error {
-			if len(rawArgs) == 0 {
-				rawArgs = jsontext.Value("{}")
-			}
-			if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
-				return err
-			}
-			var in In
-			return json.Unmarshal(rawArgs, &in)
-		},
-		execute: func(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
-			if len(rawArgs) == 0 {
-				rawArgs = jsontext.Value("{}")
-			}
-			if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
-				return nil, fmt.Errorf("invalid tool arguments: %w", err)
-			}
-			var in In
-			if err := json.Unmarshal(rawArgs, &in); err != nil {
-				return nil, fmt.Errorf("decoding tool arguments: %w", err)
-			}
-			out, err := fn(ctx, in)
-			if err != nil {
-				return nil, err
-			}
-			raw, err := json.Marshal(out)
-			if err != nil {
-				return nil, fmt.Errorf("encoding tool result: %w", err)
-			}
-			return jsontext.Value(raw), nil
+	return FunctionTool[In]{
+		def: toolDefinition{
+			spec: ToolSpec{
+				Kind:        ToolKindFunction,
+				Name:        name,
+				Description: description,
+				Schema:      schema,
+			},
+			isExecutable: true,
+			validateArgs: func(rawArgs jsontext.Value) error {
+				if len(rawArgs) == 0 {
+					rawArgs = jsontext.Value("{}")
+				}
+				if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
+					return err
+				}
+				var in In
+				return json.Unmarshal(rawArgs, &in)
+			},
+			execute: func(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
+				if len(rawArgs) == 0 {
+					rawArgs = jsontext.Value("{}")
+				}
+				if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
+					return nil, fmt.Errorf("invalid tool arguments: %w", err)
+				}
+				var in In
+				if err := json.Unmarshal(rawArgs, &in); err != nil {
+					return nil, fmt.Errorf("decoding tool arguments: %w", err)
+				}
+				out, err := fn(ctx, in)
+				if err != nil {
+					return nil, err
+				}
+				raw, err := json.Marshal(out)
+				if err != nil {
+					return nil, fmt.Errorf("encoding tool result: %w", err)
+				}
+				return jsontext.Value(raw), nil
+			},
 		},
 	}
 }
@@ -184,46 +261,48 @@ var NoInput = Schema{
 
 // Dynamic creates a local [Tool] backed by an explicit runtime [Schema] and
 // raw JSON input/output, useful for MCP servers or user-defined tools.
-func Dynamic(name, description string, schema Schema, fn func(ctx context.Context, args jsontext.Value) (any, error)) Tool {
+func Dynamic(name, description string, schema Schema, fn func(ctx context.Context, args jsontext.Value) (any, error)) DynamicTool {
 	if len(schema.Raw) == 0 {
 		schema = Schema{Raw: cloneMap(NoInput.Raw)}
 	}
 	schema.Name = name
 	schema.Description = description
 
-	return Tool{
-		spec: ToolSpec{
-			Kind:        ToolKindFunction,
-			Name:        name,
-			Description: description,
-			Schema:      schema,
-		},
-		isExecutable: true,
-		validateArgs: func(rawArgs jsontext.Value) error {
-			if len(rawArgs) == 0 {
-				rawArgs = jsontext.Value("{}")
-			}
-			return validateJSONAgainstSchema(rawArgs, schema)
-		},
-		execute: func(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
-			if len(rawArgs) == 0 {
-				rawArgs = jsontext.Value("{}")
-			}
-			if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
-				return nil, fmt.Errorf("invalid tool arguments: %w", err)
-			}
-			out, err := fn(ctx, rawArgs)
-			if err != nil {
-				return nil, err
-			}
-			if raw, ok := out.(jsontext.Value); ok {
-				return raw, nil
-			}
-			b, err := json.Marshal(out)
-			if err != nil {
-				return nil, fmt.Errorf("encoding tool result: %w", err)
-			}
-			return jsontext.Value(b), nil
+	return DynamicTool{
+		def: toolDefinition{
+			spec: ToolSpec{
+				Kind:        ToolKindFunction,
+				Name:        name,
+				Description: description,
+				Schema:      schema,
+			},
+			isExecutable: true,
+			validateArgs: func(rawArgs jsontext.Value) error {
+				if len(rawArgs) == 0 {
+					rawArgs = jsontext.Value("{}")
+				}
+				return validateJSONAgainstSchema(rawArgs, schema)
+			},
+			execute: func(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
+				if len(rawArgs) == 0 {
+					rawArgs = jsontext.Value("{}")
+				}
+				if err := validateJSONAgainstSchema(rawArgs, schema); err != nil {
+					return nil, fmt.Errorf("invalid tool arguments: %w", err)
+				}
+				out, err := fn(ctx, rawArgs)
+				if err != nil {
+					return nil, err
+				}
+				if raw, ok := out.(jsontext.Value); ok {
+					return raw, nil
+				}
+				b, err := json.Marshal(out)
+				if err != nil {
+					return nil, fmt.Errorf("encoding tool result: %w", err)
+				}
+				return jsontext.Value(b), nil
+			},
 		},
 	}
 }
@@ -239,7 +318,7 @@ func Client(name, description string, schema Schema) Tool {
 	schema.Name = name
 	schema.Description = description
 
-	return Tool{
+	return toolDefinition{
 		spec: ToolSpec{
 			Kind:        ToolKindClient,
 			Name:        name,
@@ -256,14 +335,16 @@ type agentToolInput struct {
 
 // AgentTool exposes a reusable [Definition] as a callable tool for a parent
 // agent.
-func AgentTool[T any](name, description string, def Definition[T]) Tool {
-	return Function(name, description, func(ctx context.Context, in agentToolInput) (any, error) {
-		res, err := def.Prompt(in.Prompt).Run(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return res.Output, nil
-	})
+func AgentTool[T any](name, description string, def Definition[T]) DynamicTool {
+	return DynamicTool{
+		def: Function(name, description, func(ctx context.Context, in agentToolInput) (any, error) {
+			res, err := def.Prompt(in.Prompt).Run(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return res.Output, nil
+		}).toolDef(),
+	}
 }
 
 // WebSearchOption configures a provider-hosted web search tool.
@@ -313,7 +394,7 @@ func WebSearch(opts ...WebSearchOption) Tool {
 			opt(cfg)
 		}
 	}
-	return Tool{
+	return toolDefinition{
 		spec: ToolSpec{
 			Kind:   ToolKindWebSearch,
 			Name:   "web_search",
@@ -331,7 +412,7 @@ func WebFetch(opts ...WebSearchOption) Tool {
 			opt(cfg)
 		}
 	}
-	return Tool{
+	return toolDefinition{
 		spec: ToolSpec{
 			Kind:   ToolKindWebFetch,
 			Name:   "web_fetch",
@@ -343,7 +424,7 @@ func WebFetch(opts ...WebSearchOption) Tool {
 
 // CodeExecution enables the provider's native sandboxed code execution tool.
 func CodeExecution() Tool {
-	return Tool{
+	return toolDefinition{
 		spec: ToolSpec{
 			Kind: ToolKindCodeExecution,
 			Name: "code_execution",
@@ -356,7 +437,7 @@ func FileSearch(vectorStoreIDs ...string) Tool {
 	cfg := map[string]any{
 		"vector_store_ids": slices.Clone(vectorStoreIDs),
 	}
-	return Tool{
+	return toolDefinition{
 		spec: ToolSpec{
 			Kind:   ToolKindFileSearch,
 			Name:   "file_search",

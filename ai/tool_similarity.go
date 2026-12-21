@@ -101,7 +101,17 @@ type similaritySearchInput struct {
 	Query string `json:"query" description:"The natural-language search query to match against stored records."`
 }
 
+// Spec returns the wire-level [ToolSpec] sent to providers.
+func (s *SimilaritySearchTool[T]) Spec() ToolSpec {
+	return s.toolDef().spec
+}
+
+func (s *SimilaritySearchTool[T]) toolDef() toolDefinition {
+	return s.Tool().toolDef()
+}
+
 // Tool materializes the configured similarity search as an agent [Tool].
+// Since *SimilaritySearchTool already satisfies [Tool], calling Tool is optional.
 func (s *SimilaritySearchTool[T]) Tool() Tool {
 	cfg := *s
 	return Function(cfg.name, cfg.description, func(ctx context.Context, in similaritySearchInput) (any, error) {
@@ -139,10 +149,12 @@ func (s *SimilaritySearchTool[T]) Tool() Tool {
 
 // SimilaritySearchUsing builds a custom search [Tool] backed by an application
 // closure that receives the model's query string.
-func SimilaritySearchUsing[R any](name, description string, fn func(ctx context.Context, query string) (R, error)) Tool {
-	return Function(name, description, func(ctx context.Context, in similaritySearchInput) (R, error) {
-		return fn(ctx, in.Query)
-	})
+func SimilaritySearchUsing[R any](name, description string, fn func(ctx context.Context, query string) (R, error)) DynamicTool {
+	return DynamicTool{
+		def: Function(name, description, func(ctx context.Context, in similaritySearchInput) (R, error) {
+			return fn(ctx, in.Query)
+		}).toolDef(),
+	}
 }
 
 // SimilarTo embeds text as a cached search query (via [Embed] with [ForQuery]
