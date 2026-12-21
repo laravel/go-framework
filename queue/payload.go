@@ -35,6 +35,9 @@ type payload struct {
 	// restores.
 	Context       jsontext.Value `json:"context,omitempty"`
 	HiddenContext jsontext.Value `json:"hidden_context,omitempty"`
+	// Locale is the language chosen with lang.WithLocale where the job was
+	// dispatched, which each attempt runs in, or "" for the application's.
+	Locale string `json:"locale,omitempty"`
 }
 
 // encoded is a job ready to store: its name and its JSON.
@@ -96,10 +99,11 @@ func newPayload(ctx context.Context, job encoded) *payload {
 	}
 }
 
-// marshal records ctx's trace context and log values into p and encodes p as
-// JSON.
+// marshal records ctx's trace context, log values, and language into p and
+// encodes p as JSON.
 func (p *payload) marshal(ctx context.Context) ([]byte, error) {
 	p.Trace = telemetry.Carrier(ctx)
+	p.Locale = values.Locale(ctx)
 
 	var err error
 	p.Context, p.HiddenContext, err = values.Encode(ctx)
@@ -110,10 +114,11 @@ func (p *payload) marshal(ctx context.Context) ([]byte, error) {
 	return p.encode()
 }
 
-// restore returns ctx with the log values that the job was dispatched
-// with, in place of ctx's own, and the job's name and ID on each log line.
+// restore returns ctx with the log values and language that the job was
+// dispatched with, in place of ctx's own, and the job's name and ID on each
+// log line.
 func (p *payload) restore(ctx context.Context) (context.Context, error) {
-	ctx, err := values.Restore(ctx, p.Context, p.HiddenContext)
+	ctx, err := values.Restore(ctx, p.Context, p.HiddenContext, p.Locale)
 	if err != nil {
 		return ctx, fmt.Errorf("queue: the context of the job %s couldn't be read: %w", p.Job, err)
 	}

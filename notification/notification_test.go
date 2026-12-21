@@ -89,7 +89,7 @@ type invoicePaid struct {
 	id int
 }
 
-func (n invoicePaid) Messages(u *user) (notification.Messages, error) {
+func (n invoicePaid) Messages(_ context.Context, u *user) (notification.Messages, error) {
 	if u.name == "" {
 		return notification.Messages{}, errors.New("the user has no name")
 	}
@@ -182,7 +182,7 @@ func TestAProviderFailureStopsTheSendAndKeepsWhatWasSent(t *testing.T) {
 
 type deployed struct{}
 
-func (deployed) Messages(notification.Routes) (notification.Messages, error) {
+func (deployed) Messages(context.Context, notification.Routes) (notification.Messages, error) {
 	return notification.Messages{
 		Mail:     mail.Message{Subject: "Deployed", Text: "Deployed."},
 		Channels: []any{chatMessage{Text: "Deployed"}},
@@ -223,7 +223,7 @@ func TestNewRejectsChannelsThatShareANameOrMessageType(t *testing.T) {
 
 type pager struct{}
 
-func (pager) Messages(*user) (notification.Messages, error) {
+func (pager) Messages(context.Context, *user) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{struct{ Page string }{"up"}}}, nil
 }
 

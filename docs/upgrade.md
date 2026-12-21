@@ -6,6 +6,25 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="unreleased"></a>
+## Unreleased
+
+<a name="mailables-and-notifications-receive-the-context"></a>
+### Mailables and notifications receive the context
+
+A mailable's `Build` method and a notification's `Messages` method now take a `context.Context` first, so they can [translate their text](localization.md#queued-jobs-and-emails) and build URLs. Add the argument to each one:
+
+| Before | After |
+| --- | --- |
+| `func (m OrderShipped) Build() mail.Message` | `func (m OrderShipped) Build(ctx context.Context) mail.Message` |
+| `func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error)` | `func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error)` |
+
+If a test calls `Build` or `Messages` itself, pass `client.Context()`.
+
+### `Input.Mismatches` takes the context
+
+If you call `Mismatches` on a `validation.Input` yourself, pass the context whose language the messages should use: `input.Mismatches(ctx)`.
+
 <a name="v0-4-0"></a>
 ## v0.4.0
 

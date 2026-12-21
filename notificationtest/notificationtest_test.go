@@ -31,13 +31,13 @@ type invoicePaid struct {
 	Invoice int
 }
 
-func (n invoicePaid) Messages(*user) (notification.Messages, error) {
+func (n invoicePaid) Messages(context.Context, *user) (notification.Messages, error) {
 	return notification.Messages{Mail: mail.Message{Subject: fmt.Sprintf("Invoice #%d is paid", n.Invoice), Text: "Thanks."}}, nil
 }
 
 type invoiceOverdue struct{}
 
-func (invoiceOverdue) Messages(*user) (notification.Messages, error) {
+func (invoiceOverdue) Messages(context.Context, *user) (notification.Messages, error) {
 	return notification.Messages{Mail: mail.Message{Subject: "Invoice overdue", Text: "Please pay."}}, nil
 }
 
@@ -167,14 +167,14 @@ type chatPost struct {
 // unqueueableChat posts data that JSON can't encode, so it can't be queued.
 type unqueueableChat struct{}
 
-func (unqueueableChat) Messages(*chatRoom) (notification.Messages, error) {
+func (unqueueableChat) Messages(context.Context, *chatRoom) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{chatPost{Data: map[string]any{"ch": make(chan int)}}}}, nil
 }
 
 // unqueueableMail attaches a file from an fs.FS, which can't be queued.
 type unqueueableMail struct{}
 
-func (unqueueableMail) Messages(*chatRoom) (notification.Messages, error) {
+func (unqueueableMail) Messages(context.Context, *chatRoom) (notification.Messages, error) {
 	report := mail.AttachFS(fstest.MapFS{"report.csv": {Data: []byte("id\n1\n")}}, "report.csv")
 
 	return notification.Messages{Mail: mail.Message{Subject: "Report", Text: "Attached.", Attachments: []mail.Attachment{report}}}, nil

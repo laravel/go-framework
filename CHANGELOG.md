@@ -2,6 +2,23 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.4.0...0.x)
 
+### Localization
+
+Laravel can now [show your application in other languages](docs/localization.md). Write translations in JSON files such as `lang/es.json`, register them with the `Translations` option, and retrieve them with `lang.Get` and `lang.Choice`, or with `__` and `transChoice` in views:
+
+```go
+greeting := lang.Get(r, "Welcome back, :name!", "name", user.Name)
+comments := lang.Choice(r, count, ":count comment", ":count comments")
+```
+
+* Answer each visitor in their language with `lang.WithLocale` and `r.PreferredLocale()`, which reads the `Accept-Language` header. Queued jobs, workflows, and background work keep the language of the code that started them.
+* Send an email or notification in another language with `Locale`, or give your `User` model a `PreferredLocale` method.
+* Run `laravel lang:publish es` to translate Laravel's own messages, including validation errors, failed logins, pagination links, and password reset emails.
+* Set the default and fallback languages with `APP_LOCALE` and `APP_FALLBACK_LOCALE`.
+* Packages add translations with `app.Translations`.
+
+This release changes the signatures of `Mailable.Build` and `Notification.Messages`, which now receive a `ctx`. The [upgrade guide](docs/upgrade.md#mailables-and-notifications-receive-the-context) shows what to change.
+
 ### IPv6 rate limits
 
 Laravel now [limits guest requests](docs/rate-limiting.md) by IPv6 `/64` network and login attempts by login and network. IPv4 limits still apply per address. Use `r.IPNetwork()` for the same behavior in custom limits.

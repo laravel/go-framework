@@ -703,7 +703,7 @@ func TestJSONLogLinesCarryTheTraceAndSpanIDs(t *testing.T) {
 
 type tracedMail struct{}
 
-func (tracedMail) Build() mail.Message {
+func (tracedMail) Build(context.Context) mail.Message {
 	return mail.Message{Subject: "Hello", Text: "Hi there"}
 }
 

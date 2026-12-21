@@ -886,7 +886,7 @@ func (p registerTestPackage) Register(app *laravel.Registrar) error {
 
 type registerTestMail struct{}
 
-func (registerTestMail) Build() mail.Message {
+func (registerTestMail) Build(context.Context) mail.Message {
 	return mail.Message{Subject: "Hello", Text: "World"}
 }
 

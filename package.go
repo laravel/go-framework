@@ -18,6 +18,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/feature"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/views"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -65,6 +66,7 @@ type Registrar struct {
 	seeders        []Seeder
 	assets         map[string]fs.FS
 	views          map[string]fs.FS
+	translations   []*translations.Files
 	commands       []Command
 	channels       []func(channel *routing.Channels)
 	features       []feature.Definition
@@ -265,6 +267,39 @@ func (r *Registrar) Views(namespace string, files fs.FS) {
 		return
 	}
 	r.namespace("views", r.views, namespace, files)
+}
+
+// Translations registers the package's translation files alongside
+// [Options.Translations], from an fs.FS with files such as es.json at its
+// root:
+//
+//	//go:embed lang/*.json
+//	var files embed.FS
+//
+//	func (q *Quotes) Register(app *laravel.Registrar) error {
+//		translations, err := fs.Sub(files, "lang")
+//		if err != nil {
+//			return err
+//		}
+//		app.Translations(translations)
+//
+//		return nil
+//	}
+//
+// The application's own translation of the same text replaces the package's. A
+// file that isn't valid, or an fs.FS with no translation files at its root,
+// causes [New] to return an error.
+func (r *Registrar) Translations(files fs.FS) {
+	if files == nil {
+		r.problems = append(r.problems, errors.New("the translations have no files: give them an fs.FS, such as an embed.FS"))
+		return
+	}
+	read, err := translations.Read(files)
+	if err != nil {
+		r.problems = append(r.problems, err)
+		return
+	}
+	r.translations = append(r.translations, read)
 }
 
 // Commands registers CLI [Command] implementations alongside

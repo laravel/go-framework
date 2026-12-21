@@ -52,6 +52,7 @@ import (
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/socialdrivers"
 	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/version"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
@@ -135,6 +136,13 @@ type Options struct {
 	// mail components. When [config.App.Debug] is true, Laravel reads views
 	// from resources/views on disk so template edits appear without a restart.
 	Views fs.FS
+	// Translations supplies the application's translation files from lang
+	// (typically embedded as lang.Files), such as es.json, which package
+	// [go.laravel.com/lang] reads. They replace the packages' translations of
+	// the same text. When [config.App.Debug] is true, Laravel reads them from
+	// lang on disk so edits appear without a restart. A file that isn't valid
+	// causes [New] to return an error that names it.
+	Translations fs.FS
 	// ViewFuncs returns custom template functions made available to every
 	// view. The closure receives a context that carries each render's scope
 	// when the returned functions are called; read from ctx inside the
@@ -426,7 +434,9 @@ type App struct {
 	cipher    *crypt.Encrypter
 	cipherErr error
 	urls      *urls.Generator
-	vite      *vite.Vite
+	// translations are the application's text in other languages.
+	translations *translations.Set
+	vite         *vite.Vite
 	// clock is the application's clock, which a test may stop.
 	clock scope.Clock
 
@@ -547,6 +557,7 @@ func New(options Options) (*App, error) {
 	workflows, workflowsErr := newWorkflows(built, packages, options)
 	namespaces := viewNamespaces(packages.views)
 	appViews, viewsErr := newViews(cfg, namespaces, packages.viewFuncs, options)
+	translated, translationsErr := newTranslations(cfg, logger, packages.translations, options)
 	mailer, mailErr := newMailer(cfg, logger, disks, app, packages.mailers, appViews, options)
 	texter, smsErr := sms.New(sms.Options{Config: cfg.SMS, Queue: app.queueSMS, Logger: logger})
 	bot, slackErr := slack.New(slack.Options{Actions: slices.Concat(packages.slackActions, options.SlackActions), Queue: app.queueSlackAction, Logger: logger})
@@ -600,6 +611,7 @@ func New(options Options) (*App, error) {
 		broadcastErr,
 		storageErr,
 		viewsErr,
+		translationsErr,
 		mailErr,
 		smsErr,
 		slackErr,
@@ -677,6 +689,8 @@ func New(options Options) (*App, error) {
 		cipher:    encrypter,
 		cipherErr: encrypterErr,
 		vite:      assets,
+
+		translations: translated,
 
 		migrations:     slices.Concat(packages.migrations, options.Migrations),
 		schema:         options.Schema,

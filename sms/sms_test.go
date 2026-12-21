@@ -2,6 +2,7 @@ package sms_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -230,7 +231,7 @@ type page struct {
 	text sms.Text
 }
 
-func (n page) Messages(customer) (notification.Messages, error) {
+func (n page) Messages(context.Context, customer) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{n.text}}, nil
 }
 
@@ -238,7 +239,7 @@ type orderShipped struct {
 	Order int
 }
 
-func (n orderShipped) Messages(customer) (notification.Messages, error) {
+func (n orderShipped) Messages(context.Context, customer) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{sms.Text{Body: fmt.Sprintf("Order #%d has shipped.", n.Order)}}}, nil
 }
 
@@ -273,7 +274,7 @@ func TestTheNotificationFakeRecordsTexts(t *testing.T) {
 
 type emptyText struct{}
 
-func (emptyText) Messages(customer) (notification.Messages, error) {
+func (emptyText) Messages(context.Context, customer) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{sms.Text{}}}, nil
 }
 

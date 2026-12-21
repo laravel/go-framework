@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/mail"
@@ -76,6 +77,9 @@ func (a Address) check(role string) error {
 //	func (u User) MailAddress() mail.Address {
 //		return mail.Address{Name: u.Name, Email: u.Email}
 //	}
+//
+// To write to a recipient in the language it prefers, also implement
+// [go.laravel.com/lang.Localized].
 type Recipient interface {
 	MailAddress() Address
 }
@@ -136,7 +140,7 @@ type Message struct {
 }
 
 // Build returns m so [Message] implements [Mailable].
-func (m Message) Build() Message {
+func (m Message) Build(context.Context) Message {
 	return m
 }
 

@@ -1,3 +1,3 @@
 {{template "mail::subcopy" (render "auth::link-subcopy-text" .)}}
 
-{{define "auth::link-subcopy-text"}}If the button doesn't work, paste this URL into your browser: <a href="{{.}}">{{.}}</a>{{end}}
+{{define "auth::link-subcopy-text"}}{{__ "If the button doesn't work, paste this URL into your browser:"}} <a href="{{.}}">{{.}}</a>{{end}}

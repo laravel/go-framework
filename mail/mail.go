@@ -9,9 +9,9 @@
 //		Order models.Order
 //	}
 //
-//	func (m OrderShipped) Build() mail.Message {
+//	func (m OrderShipped) Build(ctx context.Context) mail.Message {
 //		return mail.Message{
-//			Subject: "Your order has shipped",
+//			Subject: lang.Get(ctx, "Your order has shipped"),
 //			View:    "mails.order-shipped",
 //			Data:    m.Order,
 //		}
@@ -45,13 +45,17 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/viewrequest"
 )
 
 // Mailable defines a reusable email type whose Build method returns a
 // [Message]. [Message] itself implements Mailable for one-off emails.
 type Mailable interface {
-	Build() Message
+	// Build returns the email's content. Laravel calls it with the context
+	// that the email's views render in, whose language is the recipient's (see
+	// [Mailer.Locale]) and whose URLs start at APP_URL.
+	Build(ctx context.Context) Message
 }
 
 // Transport delivers a rendered [*Email] to an email provider or local sink.
@@ -71,9 +75,9 @@ type Options struct {
 	// Views renders HTML and text email templates. Nil causes messages with a
 	// View or TextView to return an error during render.
 	Views Views
-	// ViewContext prepares the context passed to email templates so generated
-	// URLs use APP_URL even when rendering during an HTTP request. Nil passes
-	// ctx unchanged.
+	// ViewContext prepares the context passed to mailables and their templates
+	// so generated URLs use APP_URL even when rendering during an HTTP request.
+	// Nil passes ctx unchanged.
 	ViewContext func(ctx context.Context) context.Context
 	// Disks opens named storage disks for attachments created with
 	// [AttachDisk]. Nil causes disk attachments to fail.
@@ -102,7 +106,7 @@ type Views interface {
 // [New].
 //
 // Builder methods such as [Mailer.To], [Mailer.CC], [Mailer.BCC],
-// [Mailer.Use], [Mailer.OnConnection], [Mailer.OnQueue], and [Mailer.Delay]
+// [Mailer.Use], [Mailer.Locale], [Mailer.OnConnection], [Mailer.OnQueue], and [Mailer.Delay]
 // return a modified copy without mutating the receiver, so a mailer can be
 // shared safely across goroutines.
 type Mailer struct {
@@ -113,7 +117,11 @@ type Mailer struct {
 	name string
 
 	to, cc, bcc []Address
-	placement   placement
+	// preferred holds the language that each recipient in to prefers, or "".
+	preferred []string
+	// locale is the language that [Mailer.Locale] chose, or "".
+	locale    string
+	placement placement
 }
 
 // app is what every mailer of an application shares.
@@ -224,6 +232,14 @@ func Use(name string) *Mailer {
 	return new(Mailer).Use(name)
 }
 
+// Locale returns an unbound [Mailer] that writes its emails in the language
+// locale, for a [Mailable] that defines its own recipients:
+//
+//	err := mail.Locale("es").Queue(ctx, mails.InvoicePaid{User: user, Number: 42})
+func Locale(locale string) *Mailer {
+	return new(Mailer).Locale(locale)
+}
+
 // Send renders and delivers a [Mailable] that defines its own recipients in
 // To, CC, or BCC using the application's default mailer:
 //
@@ -285,10 +301,16 @@ func (m *Mailer) checkName() {
 	}
 }
 
-// To returns a copy of m with recipients appended to its To list.
+// To returns a copy of m with recipients appended to its To list. A recipient
+// with a PreferredLocale() string method, as [go.laravel.com/lang.Localized]
+// describes, receives the email in that language. An email to several
+// recipients is in their language only when they all prefer the same one.
 func (m *Mailer) To(recipients ...Recipient) *Mailer {
 	c := m.clone()
 	c.to = appendAddresses(c.to, recipients)
+	for _, recipient := range recipients {
+		c.preferred = append(c.preferred, translations.Preferred(recipient))
+	}
 
 	return c
 }
@@ -309,9 +331,39 @@ func (m *Mailer) BCC(recipients ...Recipient) *Mailer {
 	return c
 }
 
+// Locale returns a copy of m that writes its emails in the language locale,
+// whichever language the recipients prefer:
+//
+//	err := mail.To(customer).Locale("es").Queue(r, mails.OrderShipped{Order: order})
+//
+// Without a call to Locale, or with an empty locale, an email is in the
+// language that its To recipients prefer, or else in the sender's. The
+// language covers the mailable's Build method and its views, while the request
+// or job that sends the email keeps its own.
+func (m *Mailer) Locale(locale string) *Mailer {
+	c := m.clone()
+	c.locale = locale
+
+	return c
+}
+
+// localize returns ctx in the language that m writes its emails in.
+func (m *Mailer) localize(ctx context.Context) context.Context {
+	locale := m.locale
+	if locale == "" && len(m.preferred) > 0 {
+		locale = m.preferred[0]
+		if slices.ContainsFunc(m.preferred, func(other string) bool { return other != locale }) {
+			locale = ""
+		}
+	}
+
+	return translations.WithLocale(ctx, locale)
+}
+
 func (m *Mailer) clone() *Mailer {
 	c := *m
 	c.to, c.cc, c.bcc = slices.Clip(c.to), slices.Clip(c.cc), slices.Clip(c.bcc)
+	c.preferred = slices.Clip(c.preferred)
 
 	return &c
 }
@@ -334,6 +386,7 @@ func appendAddresses(addresses []Address, recipients []Recipient) []Address {
 // scope.
 func (m *Mailer) Send(ctx context.Context, mailable Mailable) error {
 	m = m.bind(ctx, "mail.Mailer.Send")
+	ctx = m.localize(ctx)
 	email, err := m.Render(ctx, mailable)
 	if err != nil {
 		return err
@@ -353,7 +406,8 @@ func (m *Mailer) Render(ctx context.Context, mailable Mailable) (email *Email, e
 	ctx, span := startRender(ctx, id, name)
 	defer func() { endSpan(span, err) }()
 
-	message := mailable.Build()
+	ctx = m.viewContext(m.localize(ctx))
+	message := mailable.Build(ctx)
 	email = &Email{
 		ID:           id,
 		Mailable:     mailable,
@@ -425,14 +479,20 @@ func (m *Mailer) bodies(ctx context.Context, message Message, email *Email) (err
 	return nil
 }
 
+// viewContext returns the context that a mailable builds and renders in.
+func (m *Mailer) viewContext(ctx context.Context) context.Context {
+	if m.app.viewCtx == nil {
+		return ctx
+	}
+
+	return m.app.viewCtx(ctx)
+}
+
 // render renders the message's views: its HTML view, or for the text body,
 // its text view, or else its HTML view's markup for the text version.
 func (m *Mailer) render(ctx context.Context, message Message, text bool) (string, error) {
 	if m.app.views == nil {
 		return "", errors.New("mail: the mailer has no views, so it can't render the email's view: set mail.Options.Views")
-	}
-	if m.app.viewCtx != nil {
-		ctx = m.app.viewCtx(ctx)
 	}
 	// A mail view renders for no request, even when the caller has one.
 	ctx = viewrequest.With(ctx, nil)

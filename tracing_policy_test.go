@@ -69,7 +69,7 @@ var markers = []string{markerEmail, markerPhone, markerSubject, markerBody, mark
 
 type leakMail struct{}
 
-func (leakMail) Build() mail.Message {
+func (leakMail) Build(context.Context) mail.Message {
 	return mail.Message{Subject: markerSubject, HTML: "<p>" + markerBody + "</p>", Text: markerBody}
 }
 
@@ -79,7 +79,7 @@ func (t slackPolicyTarget) SlackRoute() slack.Route { return slack.Route{Webhook
 
 type slackPolicyNotice struct{}
 
-func (slackPolicyNotice) Messages(slackPolicyTarget) (notification.Messages, error) {
+func (slackPolicyNotice) Messages(context.Context, slackPolicyTarget) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{slack.Message{Text: "Hi"}}}, nil
 }
 

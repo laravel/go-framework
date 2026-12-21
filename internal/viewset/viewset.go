@@ -29,10 +29,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"text/template/parse"
-	"time"
 
 	texttemplate "text/template"
 
+	"go.laravel.com/internal/reload"
 	"go.laravel.com/internal/viewrequest"
 )
 
@@ -194,7 +194,7 @@ func (s *Set) load() (*compiled, error) {
 	if !s.options.Reload {
 		return c, nil
 	}
-	stamp := fingerprint(s.options.App)
+	stamp := reload.Fingerprint(s.options.App)
 	if c != nil && stamp == c.stamp {
 		return c, c.err
 	}
@@ -209,26 +209,6 @@ func (s *Set) load() (*compiled, error) {
 	s.current.Store(c)
 
 	return c, c.err
-}
-
-// fingerprint describes the files of fsys, so a change to one changes it.
-func fingerprint(fsys fs.FS) string {
-	if fsys == nil {
-		return ""
-	}
-	var stamp strings.Builder
-	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return nil
-		}
-		if info, err := entry.Info(); err == nil {
-			fmt.Fprintf(&stamp, "%s %d %s\n", name, info.Size(), info.ModTime().Format(time.RFC3339Nano))
-		}
-
-		return nil
-	})
-
-	return stamp.String()
 }
 
 // compiled is every view, parsed, or the error that kept them from

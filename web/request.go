@@ -19,6 +19,7 @@ import (
 	"go.laravel.com/cookie"
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/session"
 	"go.laravel.com/urls"
 )
@@ -500,18 +501,41 @@ func (r *Request) acceptsAnything() bool {
 	return len(accepted) == 0 || accepted[0] == "*/*" || accepted[0] == "*"
 }
 
+// PreferredLocale returns the language that the request's Accept-Language
+// header prefers among the application's: APP_LOCALE and the languages of its
+// translation files. Pass it to [go.laravel.com/lang.WithLocale] in a
+// middleware to answer each visitor in their language:
+//
+//	func Localize(r *web.Request, next web.Next) *web.Response {
+//		return next(r.WithContext(lang.WithLocale(r, r.PreferredLocale())))
+//	}
+//
+// A header language with a region, such as es-MX, matches the application's
+// es, and pt matches the application's pt_BR. Without a match or a header,
+// PreferredLocale returns APP_LOCALE. A language that only a package
+// translates never matches.
+func (r *Request) PreferredLocale() string {
+	return scope.Get[interface{ Translations() *translations.Set }](r, "web.Request.PreferredLocale").Translations().Prefer(r.weighted("Accept-Language"))
+}
+
 // accepted returns the media types in the Accept header, most preferred
 // first.
 func (r *Request) accepted() []string {
+	return r.weighted("Accept")
+}
+
+// weighted returns the values of a header such as Accept in lowercase, most
+// preferred first, without those that q=0 rules out.
+func (r *Request) weighted(header string) []string {
 	type preference struct {
-		mediaType string
-		quality   float64
+		value   string
+		quality float64
 	}
 	var preferences []preference
 
-	for _, value := range r.Header.Values("Accept") {
+	for _, value := range r.Header.Values(header) {
 		for entry := range strings.SplitSeq(value, ",") {
-			mediaType, params, err := mime.ParseMediaType(entry)
+			value, params, err := mime.ParseMediaType(entry)
 			if err != nil {
 				continue
 			}
@@ -520,7 +544,7 @@ func (r *Request) accepted() []string {
 				quality = q
 			}
 			if quality > 0 {
-				preferences = append(preferences, preference{mediaType, quality})
+				preferences = append(preferences, preference{value, quality})
 			}
 		}
 	}
@@ -529,12 +553,12 @@ func (r *Request) accepted() []string {
 		return int(b.quality*1000) - int(a.quality*1000)
 	})
 
-	accepted := make([]string, len(preferences))
+	values := make([]string, len(preferences))
 	for i, preference := range preferences {
-		accepted[i] = preference.mediaType
+		values[i] = preference.value
 	}
 
-	return accepted
+	return values
 }
 
 func acceptMatches(accept, contentType string) bool {

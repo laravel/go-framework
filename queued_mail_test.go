@@ -25,7 +25,7 @@ import (
 
 type orderShipped struct{ Order int }
 
-func (m orderShipped) Build() mail.Message {
+func (m orderShipped) Build(context.Context) mail.Message {
 	return mail.Message{Subject: "Order shipped", Text: "Your order has shipped"}
 }
 

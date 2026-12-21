@@ -21,6 +21,7 @@ import (
 	"go.laravel.com/hash"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -164,6 +165,10 @@ func (a *appScope) Vite() *vite.Vite {
 
 func (a *appScope) Views() web.Views {
 	return a.app.kernel.Views
+}
+
+func (a *appScope) Translations() *translations.Set {
+	return a.app.translations
 }
 
 func (a *appScope) AssetHash(namespace, name string) (string, bool) {
