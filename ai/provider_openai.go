@@ -1,0 +1,1006 @@
+package ai
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
+	"iter"
+	"maps"
+	"net/http"
+	"strings"
+
+	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
+)
+
+// openAIProvider implements the stateless OpenAI Responses API (/responses),
+// also reused by xAI and Laravel Cloud's OpenAI route.
+type openAIProvider struct {
+	name         string
+	cfg          config.AIOpenAI
+	client       *http.Client
+	extraHeaders map[string]string
+}
+
+func newOpenAIProvider(name string, cfg config.AIOpenAI, client *http.Client) *openAIProvider {
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = "https://api.openai.com/v1"
+	}
+	if cfg.DefaultModel == "" {
+		cfg.DefaultModel = "gpt-6.2-sol"
+	}
+	if cfg.CheapestModel == "" {
+		cfg.CheapestModel = "gpt-6-luna"
+	}
+	if cfg.SmartestModel == "" {
+		cfg.SmartestModel = "gpt-6.3-astra"
+	}
+	return &openAIProvider{name: name, cfg: cfg, client: client, extraHeaders: maps.Clone(cfg.Headers)}
+}
+
+func newXAIProvider(name string, cfg config.AIXAI, client *http.Client) *xaiProvider {
+	return newXAIWrapper(name, cfg, client)
+}
+
+func (p *openAIProvider) Name() string { return p.name }
+
+func (p *openAIProvider) DefaultModel(model Model) string {
+	switch model.tier {
+	case modelTierCheapest:
+		return p.cfg.CheapestModel
+	case modelTierSmartest:
+		return p.cfg.SmartestModel
+	default:
+		return p.cfg.DefaultModel
+	}
+}
+
+func (p *openAIProvider) endpoint() string {
+	return trimTrailingSlash(p.cfg.BaseURL) + "/responses"
+}
+
+func (p *openAIProvider) headers(req TextRequest) (map[string]string, error) {
+	if p.cfg.APIKey == "" {
+		return nil, fmt.Errorf("ai: provider %q has no API key configured", p.name)
+	}
+	h := map[string]string{
+		"Authorization": "Bearer " + p.cfg.APIKey,
+	}
+	if p.cfg.Organization != "" {
+		h["OpenAI-Organization"] = p.cfg.Organization
+	}
+	if p.cfg.Project != "" {
+		h["OpenAI-Project"] = p.cfg.Project
+	}
+	maps.Copy(h, p.extraHeaders)
+	maps.Copy(h, req.Headers)
+	return h, nil
+}
+
+func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any {
+	body := map[string]any{
+		"model": req.Model,
+		"store": false,
+		"input": encodeResponsesInput(req.Messages),
+	}
+	if stream {
+		body["stream"] = true
+	}
+
+	var sysParts []string
+	if req.Instructions != "" {
+		sysParts = append(sysParts, req.Instructions)
+	}
+	for _, msg := range req.Messages {
+		if msg.Role == RoleSystem {
+			if t := msg.Text(); t != "" {
+				sysParts = append(sysParts, t)
+			}
+		}
+	}
+	if len(sysParts) > 0 {
+		body["instructions"] = strings.Join(sysParts, "\n\n")
+	}
+
+	if req.Temperature != nil && openAISupportsSampling(req.Model) {
+		body["temperature"] = *req.Temperature
+	}
+	if req.TopP != nil && openAISupportsSampling(req.Model) {
+		body["top_p"] = *req.TopP
+	}
+	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {
+		body["max_output_tokens"] = *req.MaxOutputTokens
+	}
+	if req.Reasoning != "" && req.Reasoning != ReasoningNone {
+		effort := string(req.Reasoning)
+		if effort == "max" {
+			effort = "high"
+		}
+		body["reasoning"] = map[string]any{"effort": effort}
+	}
+
+	if len(req.Tools) > 0 {
+		tools := encodeResponsesTools(req.Tools)
+		if len(tools) > 0 {
+			body["tools"] = tools
+		}
+		if tc := encodeResponsesToolChoice(req.ToolChoice); tc != nil {
+			body["tool_choice"] = tc
+		}
+	}
+
+	if req.OutputSchema != nil && len(req.OutputSchema.Raw) > 0 {
+		name := req.OutputSchema.Name
+		if name == "" {
+			name = "output"
+		}
+		body["text"] = map[string]any{
+			"format": map[string]any{
+				"type":   "json_schema",
+				"name":   name,
+				"schema": normalizeStrictSchema(req.OutputSchema.Raw),
+				"strict": true,
+			},
+		}
+	}
+
+	for k, v := range req.ProviderOptions {
+		if k != "anthropic" && k != "openai" && k != "gemini" {
+			body[k] = v
+		}
+	}
+	if sub, ok := req.ProviderOptions["openai"].(map[string]any); ok {
+		maps.Copy(body, sub)
+	}
+
+	return body
+}
+
+func (p *openAIProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {
+	headers, err := p.headers(req)
+	if err != nil {
+		return TextStep{}, err
+	}
+	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), headers, p.buildBody(req, false), req.Timeout)
+	if err != nil {
+		return TextStep{}, err
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return TextStep{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("decoding response: %v", err), Err: err}
+	}
+	return parseResponsesPayload(p.name, req.Model, parsed, raw), nil
+}
+
+func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error] {
+	return func(yield func(StreamChunk, error) bool) {
+		headers, err := p.headers(req)
+		if err != nil {
+			yield(StreamChunk{}, err)
+			return
+		}
+		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), headers, p.buildBody(req, true), req.Timeout)
+		if err != nil {
+			yield(StreamChunk{}, err)
+			return
+		}
+		defer res.Body.Close()
+		defer cancel()
+
+		type callBuf struct {
+			id   string
+			name string
+			args strings.Builder
+		}
+		callsByItem := map[string]*callBuf{}
+		var (
+			responseID   string
+			model        = req.Model
+			usage        Usage
+			finishReason = FinishStop
+			hasToolCalls bool
+		)
+
+		for ev, sseErr := range httpclient.Events(res.Body) {
+			if sseErr != nil {
+				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: sseErr.Error(), Err: sseErr})
+				return
+			}
+			data := strings.TrimSpace(ev.Data)
+			if data == "" || data == "[DONE]" {
+				continue
+			}
+
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(data), &payload); err != nil {
+				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("invalid OpenAI SSE JSON: %v", err), Err: err})
+				return
+			}
+
+			evType := stringField(payload, "type")
+			switch evType {
+			case "error", "response.failed":
+				yield(StreamChunk{}, classifyHTTPError(p.name, 500, nil, []byte(data)))
+				return
+
+			case "response.created":
+				if rObj := mapField(payload, "response"); rObj != nil {
+					if id := stringField(rObj, "id"); id != "" {
+						responseID = id
+					}
+					if m := stringField(rObj, "model"); m != "" {
+						model = m
+					}
+				}
+
+			case "response.output_text.delta":
+				if delta := stringField(payload, "delta"); delta != "" {
+					if !yield(StreamChunk{Kind: ChunkTextDelta, Delta: delta}, nil) {
+						return
+					}
+				}
+
+			case "response.reasoning_summary_text.delta", "response.reasoning.delta":
+				if delta := stringField(payload, "delta"); delta != "" {
+					if !yield(StreamChunk{Kind: ChunkReasoningDelta, Delta: delta}, nil) {
+						return
+					}
+				}
+
+			case "response.output_item.added":
+				item := mapField(payload, "item")
+				if stringField(item, "type") == "function_call" {
+					itemID := stringField(item, "id")
+					callID := stringField(item, "call_id")
+					if callID == "" {
+						callID = itemID
+					}
+					callsByItem[itemID] = &callBuf{
+						id:   callID,
+						name: stringField(item, "name"),
+					}
+				}
+
+			case "response.function_call_arguments.delta":
+				itemID := stringField(payload, "item_id")
+				delta := stringField(payload, "delta")
+				cb := callsByItem[itemID]
+				if cb != nil {
+					cb.args.WriteString(delta)
+					if !yield(StreamChunk{
+						Kind:     ChunkToolCallDelta,
+						CallID:   cb.id,
+						ToolName: cb.name,
+						Delta:    delta,
+					}, nil) {
+						return
+					}
+				}
+
+			case "response.output_item.done":
+				item := mapField(payload, "item")
+				if stringField(item, "type") == "function_call" {
+					itemID := stringField(item, "id")
+					callID := stringField(item, "call_id")
+					if callID == "" {
+						callID = itemID
+					}
+					args := stringField(item, "arguments")
+					if args == "" {
+						if cb := callsByItem[itemID]; cb != nil {
+							args = cb.args.String()
+						}
+					}
+					if strings.TrimSpace(args) == "" {
+						args = "{}"
+					}
+					hasToolCalls = true
+					tc := ToolCall{
+						ID:        callID,
+						Name:      stringField(item, "name"),
+						Arguments: jsontext.Value(args),
+					}
+					delete(callsByItem, itemID)
+					if !yield(StreamChunk{Kind: ChunkToolCall, ToolCall: &tc}, nil) {
+						return
+					}
+				}
+
+			case "response.output_text.annotation.added":
+				ann := mapField(payload, "annotation")
+				if stringField(ann, "type") == "url_citation" {
+					if u := stringField(ann, "url"); u != "" {
+						cit := Citation{Title: stringField(ann, "title"), URL: u}
+						if !yield(StreamChunk{Kind: ChunkCitation, Citation: &cit}, nil) {
+							return
+						}
+					}
+				}
+
+			case "response.completed", "response.incomplete":
+				if rObj := mapField(payload, "response"); rObj != nil {
+					if id := stringField(rObj, "id"); id != "" {
+						responseID = id
+					}
+					if m := stringField(rObj, "model"); m != "" {
+						model = m
+					}
+					usage = parseResponsesUsage(mapField(rObj, "usage"))
+					finishReason = mapResponsesFinishReason(rObj, hasToolCalls)
+				}
+			}
+		}
+
+		uCopy := usage
+		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
+			return
+		}
+		yield(StreamChunk{
+			Kind:         ChunkFinish,
+			FinishReason: finishReason,
+			ResponseID:   responseID,
+			Model:        model,
+		}, nil)
+	}
+}
+
+func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any, raw []byte) TextStep {
+	step := TextStep{
+		Provider:   provider,
+		Model:      stringField(parsed, "model"),
+		ResponseID: stringField(parsed, "id"),
+		Usage:      parseResponsesUsage(mapField(parsed, "usage")),
+		Raw:        jsontext.Value(raw),
+	}
+	if step.Model == "" {
+		step.Model = fallbackModel
+	}
+
+	var textBuf, reasonBuf strings.Builder
+	for _, itemRaw := range sliceField(parsed, "output") {
+		item, ok := itemRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch stringField(item, "type") {
+		case "message":
+			for _, partRaw := range sliceField(item, "content") {
+				part, ok := partRaw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if stringField(part, "type") == "output_text" {
+					textBuf.WriteString(stringField(part, "text"))
+					for _, annRaw := range sliceField(part, "annotations") {
+						if ann, ok := annRaw.(map[string]any); ok && stringField(ann, "type") == "url_citation" {
+							if u := stringField(ann, "url"); u != "" {
+								step.Citations = append(step.Citations, Citation{
+									Title: stringField(ann, "title"),
+									URL:   u,
+								})
+							}
+						}
+					}
+				}
+			}
+		case "reasoning":
+			for _, sumRaw := range sliceField(item, "summary") {
+				if sum, ok := sumRaw.(map[string]any); ok {
+					reasonBuf.WriteString(stringField(sum, "text"))
+				}
+			}
+		case "function_call":
+			callID := stringField(item, "call_id")
+			if callID == "" {
+				callID = stringField(item, "id")
+			}
+			args := strings.TrimSpace(stringField(item, "arguments"))
+			if args == "" {
+				args = "{}"
+			}
+			step.ToolCalls = append(step.ToolCalls, ToolCall{
+				ID:        callID,
+				Name:      stringField(item, "name"),
+				Arguments: jsontext.Value(args),
+			})
+		}
+	}
+
+	step.Text = textBuf.String()
+	step.Reasoning = reasonBuf.String()
+	step.FinishReason = mapResponsesFinishReason(parsed, len(step.ToolCalls) > 0)
+	return step
+}
+
+func parseResponsesUsage(u map[string]any) Usage {
+	if u == nil {
+		return Usage{}
+	}
+	var cached, reasoning uint64
+	if inDetails := mapField(u, "input_tokens_details"); inDetails != nil {
+		cached = uint64Field(inDetails, "cached_tokens")
+	}
+	if outDetails := mapField(u, "output_tokens_details"); outDetails != nil {
+		reasoning = uint64Field(outDetails, "reasoning_tokens")
+	}
+	return Usage{
+		InputTokens:     uint64Field(u, "input_tokens"),
+		OutputTokens:    uint64Field(u, "output_tokens"),
+		CacheReadTokens: cached,
+		ReasoningTokens: reasoning,
+	}
+}
+
+func mapResponsesFinishReason(parsed map[string]any, hasToolCalls bool) FinishReason {
+	if hasToolCalls {
+		return FinishToolCalls
+	}
+	switch stringField(parsed, "status") {
+	case "completed":
+		return FinishStop
+	case "incomplete":
+		if details := mapField(parsed, "incomplete_details"); details != nil {
+			if stringField(details, "reason") == "content_filter" {
+				return FinishContentFilter
+			}
+		}
+		return FinishLength
+	case "failed":
+		return FinishError
+	default:
+		return FinishStop
+	}
+}
+
+func encodeResponsesInput(messages []Message) []any {
+	var items []any
+	for _, msg := range messages {
+		switch msg.Role {
+		case RoleSystem:
+			continue
+		case RoleUser:
+			var content []any
+			for _, part := range msg.Parts {
+				switch part.Kind {
+				case PartText:
+					if part.Text != "" {
+						content = append(content, map[string]any{"type": "input_text", "text": part.Text})
+					}
+				case PartAttachment:
+					if part.Attachment != nil {
+						content = append(content, encodeResponsesAttachment(*part.Attachment))
+					}
+				}
+			}
+			if len(content) == 0 {
+				content = append(content, map[string]any{"type": "input_text", "text": ""})
+			}
+			items = append(items, map[string]any{"role": "user", "content": content})
+
+		case RoleAssistant:
+			if text := msg.Text(); text != "" {
+				items = append(items, map[string]any{
+					"role": "assistant",
+					"content": []any{
+						map[string]any{"type": "output_text", "text": text},
+					},
+				})
+			}
+			for _, tc := range msg.ToolCalls() {
+				items = append(items, map[string]any{
+					"type":      "function_call",
+					"call_id":   tc.ID,
+					"name":      tc.Name,
+					"arguments": string(tc.Arguments),
+				})
+			}
+
+		case RoleTool:
+			for _, res := range msg.ToolResults() {
+				items = append(items, map[string]any{
+					"type":    "function_call_output",
+					"call_id": res.CallID,
+					"output":  string(res.Output),
+				})
+			}
+		}
+	}
+	return items
+}
+
+func encodeResponsesAttachment(att Attachment) map[string]any {
+	if att.IsImage() {
+		url := att.URL
+		if att.Kind == AttachmentBase64 {
+			url = fmt.Sprintf("data:%s;base64,%s", att.MediaType, att.Data)
+		}
+		return map[string]any{
+			"type":      "input_image",
+			"image_url": url,
+		}
+	}
+	if att.Kind == AttachmentURL {
+		return map[string]any{
+			"type":     "input_file",
+			"file_url": att.URL,
+		}
+	}
+	filename := att.Filename
+	if filename == "" {
+		filename = "attachment"
+	}
+	return map[string]any{
+		"type":      "input_file",
+		"filename":  filename,
+		"file_data": fmt.Sprintf("data:%s;base64,%s", att.MediaType, att.Data),
+	}
+}
+
+func encodeResponsesTools(tools []ToolSpec) []map[string]any {
+	var out []map[string]any
+	for _, t := range tools {
+		switch t.Kind {
+		case ToolKindFunction, ToolKindClient:
+			schema := t.Schema.Raw
+			if len(schema) == 0 {
+				schema = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+			}
+			out = append(out, map[string]any{
+				"type":        "function",
+				"name":        t.Name,
+				"description": t.Description,
+				"parameters":  normalizeStrictSchema(schema),
+				"strict":      true,
+			})
+		case ToolKindWebSearch:
+			m := map[string]any{"type": "web_search"}
+			if loc, ok := t.Config["user_location"]; ok {
+				m["user_location"] = loc
+			}
+			out = append(out, m)
+		case ToolKindCodeExecution:
+			out = append(out, map[string]any{"type": "code_interpreter", "container": map[string]any{"type": "auto"}})
+		case ToolKindFileSearch:
+			m := map[string]any{"type": "file_search"}
+			if ids, ok := t.Config["vector_store_ids"]; ok {
+				m["vector_store_ids"] = ids
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func encodeResponsesToolChoice(choice ToolChoice) any {
+	switch choice.Kind {
+	case "auto":
+		return "auto"
+	case "required":
+		return "required"
+	case "none":
+		return "none"
+	case "tool":
+		return map[string]any{"type": "function", "name": choice.Name}
+	default:
+		return nil
+	}
+}
+
+// openAISupportsSampling reports whether the OpenAI Responses model accepts
+// temperature and top_p. GPT-6 and o-series reasoning models return 400 when
+// sampling parameters are supplied.
+func openAISupportsSampling(model string) bool {
+	m := strings.ToLower(strings.TrimPrefix(model, "openai/"))
+	return !strings.HasPrefix(m, "gpt-6") &&
+		!strings.HasPrefix(m, "o1") &&
+		!strings.HasPrefix(m, "o3") &&
+		!strings.HasPrefix(m, "o4")
+}
+
+// openAICompatibleProvider implements the Chat Completions API
+// (/chat/completions) for Ollama, vLLM, Groq, OpenRouter, Together, and other
+// OpenAI-compatible endpoints.
+type openAICompatibleProvider struct {
+	name   string
+	cfg    config.AIOpenAICompatible
+	client *http.Client
+}
+
+func newOpenAICompatibleProvider(name string, cfg config.AIOpenAICompatible, client *http.Client) *openAICompatibleProvider {
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = "http://localhost:11434/v1"
+	}
+	if cfg.DefaultModel == "" {
+		cfg.DefaultModel = "llama3.2"
+	}
+	if cfg.CheapestModel == "" {
+		cfg.CheapestModel = cfg.DefaultModel
+	}
+	if cfg.SmartestModel == "" {
+		cfg.SmartestModel = cfg.DefaultModel
+	}
+	return &openAICompatibleProvider{name: name, cfg: cfg, client: client}
+}
+
+func (p *openAICompatibleProvider) Name() string { return p.name }
+
+func (p *openAICompatibleProvider) DefaultModel(model Model) string {
+	switch model.tier {
+	case modelTierCheapest:
+		return p.cfg.CheapestModel
+	case modelTierSmartest:
+		return p.cfg.SmartestModel
+	default:
+		return p.cfg.DefaultModel
+	}
+}
+
+func (p *openAICompatibleProvider) endpoint() string {
+	return trimTrailingSlash(p.cfg.BaseURL) + "/chat/completions"
+}
+
+func (p *openAICompatibleProvider) headers(req TextRequest) map[string]string {
+	h := map[string]string{}
+	if p.cfg.APIKey != "" {
+		h["Authorization"] = "Bearer " + p.cfg.APIKey
+	}
+	maps.Copy(h, p.cfg.Headers)
+	maps.Copy(h, req.Headers)
+	return h
+}
+
+func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[string]any {
+	var msgs []map[string]any
+	if req.Instructions != "" {
+		msgs = append(msgs, map[string]any{"role": "system", "content": req.Instructions})
+	}
+	for _, msg := range req.Messages {
+		switch msg.Role {
+		case RoleSystem:
+			msgs = append(msgs, map[string]any{"role": "system", "content": msg.Text()})
+		case RoleUser:
+			var parts []any
+			hasAtt := false
+			for _, part := range msg.Parts {
+				if part.Kind == PartAttachment && part.Attachment != nil {
+					hasAtt = true
+					break
+				}
+			}
+			if !hasAtt {
+				msgs = append(msgs, map[string]any{"role": "user", "content": msg.Text()})
+			} else {
+				for _, part := range msg.Parts {
+					switch part.Kind {
+					case PartText:
+						if part.Text != "" {
+							parts = append(parts, map[string]any{"type": "text", "text": part.Text})
+						}
+					case PartAttachment:
+						if part.Attachment != nil && part.Attachment.IsImage() {
+							url := part.Attachment.URL
+							if part.Attachment.Kind == AttachmentBase64 {
+								url = fmt.Sprintf("data:%s;base64,%s", part.Attachment.MediaType, part.Attachment.Data)
+							}
+							parts = append(parts, map[string]any{
+								"type":      "image_url",
+								"image_url": map[string]any{"url": url},
+							})
+						}
+					}
+				}
+				msgs = append(msgs, map[string]any{"role": "user", "content": parts})
+			}
+		case RoleAssistant:
+			m := map[string]any{"role": "assistant"}
+			if t := msg.Text(); t != "" {
+				m["content"] = t
+			}
+			if calls := msg.ToolCalls(); len(calls) > 0 {
+				tcList := make([]map[string]any, len(calls))
+				for i, tc := range calls {
+					tcList[i] = map[string]any{
+						"id":   tc.ID,
+						"type": "function",
+						"function": map[string]any{
+							"name":      tc.Name,
+							"arguments": string(tc.Arguments),
+						},
+					}
+				}
+				m["tool_calls"] = tcList
+			}
+			msgs = append(msgs, m)
+		case RoleTool:
+			for _, res := range msg.ToolResults() {
+				msgs = append(msgs, map[string]any{
+					"role":         "tool",
+					"tool_call_id": res.CallID,
+					"content":      string(res.Output),
+				})
+			}
+		}
+	}
+
+	body := map[string]any{
+		"model":    req.Model,
+		"messages": msgs,
+	}
+	if stream {
+		body["stream"] = true
+		body["stream_options"] = map[string]any{"include_usage": true}
+	}
+	if req.Temperature != nil {
+		body["temperature"] = *req.Temperature
+	}
+	if req.TopP != nil {
+		body["top_p"] = *req.TopP
+	}
+	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {
+		body["max_tokens"] = *req.MaxOutputTokens
+	}
+	if len(req.StopSequences) > 0 {
+		body["stop"] = req.StopSequences
+	}
+	if req.Seed != nil {
+		body["seed"] = *req.Seed
+	}
+	if len(req.Tools) > 0 {
+		var tools []map[string]any
+		for _, t := range req.Tools {
+			if t.Kind != ToolKindFunction && t.Kind != ToolKindClient {
+				continue
+			}
+			schema := t.Schema.Raw
+			if len(schema) == 0 {
+				schema = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			tools = append(tools, map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        t.Name,
+					"description": t.Description,
+					"parameters":  schema,
+				},
+			})
+		}
+		if len(tools) > 0 {
+			body["tools"] = tools
+		}
+		switch req.ToolChoice.Kind {
+		case "auto", "none", "required":
+			body["tool_choice"] = req.ToolChoice.Kind
+		case "tool":
+			body["tool_choice"] = map[string]any{
+				"type":     "function",
+				"function": map[string]any{"name": req.ToolChoice.Name},
+			}
+		}
+	}
+	if req.OutputSchema != nil && len(req.OutputSchema.Raw) > 0 {
+		name := req.OutputSchema.Name
+		if name == "" {
+			name = "output"
+		}
+		body["response_format"] = map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   name,
+				"schema": normalizeStrictSchema(req.OutputSchema.Raw),
+				"strict": true,
+			},
+		}
+	}
+	return body
+}
+
+func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {
+	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), p.buildBody(req, false), req.Timeout)
+	if err != nil {
+		return TextStep{}, err
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return TextStep{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("decoding response: %v", err), Err: err}
+	}
+
+	step := TextStep{
+		Provider:   p.name,
+		Model:      stringField(parsed, "model"),
+		ResponseID: stringField(parsed, "id"),
+		Usage:      parseChatCompletionsUsage(mapField(parsed, "usage")),
+		Raw:        jsontext.Value(raw),
+	}
+	if step.Model == "" {
+		step.Model = req.Model
+	}
+
+	if choices := sliceField(parsed, "choices"); len(choices) > 0 {
+		if ch, ok := choices[0].(map[string]any); ok {
+			step.FinishReason = mapChatFinishReason(stringField(ch, "finish_reason"))
+			if msg := mapField(ch, "message"); msg != nil {
+				step.Text = stringField(msg, "content")
+				step.Reasoning = stringField(msg, "reasoning_content")
+				for _, tcRaw := range sliceField(msg, "tool_calls") {
+					if tc, ok := tcRaw.(map[string]any); ok {
+						fn := mapField(tc, "function")
+						args := strings.TrimSpace(stringField(fn, "arguments"))
+						if args == "" {
+							args = "{}"
+						}
+						step.ToolCalls = append(step.ToolCalls, ToolCall{
+							ID:        stringField(tc, "id"),
+							Name:      stringField(fn, "name"),
+							Arguments: jsontext.Value(args),
+						})
+					}
+				}
+			}
+		}
+	}
+	return step, nil
+}
+
+func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error] {
+	return func(yield func(StreamChunk, error) bool) {
+		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), p.buildBody(req, true), req.Timeout)
+		if err != nil {
+			yield(StreamChunk{}, err)
+			return
+		}
+		defer res.Body.Close()
+		defer cancel()
+
+		type partialCall struct {
+			id   string
+			name string
+			args strings.Builder
+		}
+		calls := map[int]*partialCall{}
+		var (
+			responseID   string
+			model        = req.Model
+			usage        Usage
+			finishReason = FinishStop
+		)
+
+		for ev, sseErr := range httpclient.Events(res.Body) {
+			if sseErr != nil {
+				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: sseErr.Error(), Err: sseErr})
+				return
+			}
+			data := strings.TrimSpace(ev.Data)
+			if data == "" || data == "[DONE]" {
+				continue
+			}
+
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(data), &payload); err != nil {
+				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("invalid SSE JSON: %v", err), Err: err})
+				return
+			}
+			if id := stringField(payload, "id"); id != "" {
+				responseID = id
+			}
+			if m := stringField(payload, "model"); m != "" {
+				model = m
+			}
+			if u := mapField(payload, "usage"); u != nil {
+				usage = parseChatCompletionsUsage(u)
+			}
+
+			for _, chRaw := range sliceField(payload, "choices") {
+				ch, ok := chRaw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if fr := stringField(ch, "finish_reason"); fr != "" {
+					finishReason = mapChatFinishReason(fr)
+				}
+				delta := mapField(ch, "delta")
+				if content := stringField(delta, "content"); content != "" {
+					if !yield(StreamChunk{Kind: ChunkTextDelta, Delta: content}, nil) {
+						return
+					}
+				}
+				if reason := stringField(delta, "reasoning_content"); reason != "" {
+					if !yield(StreamChunk{Kind: ChunkReasoningDelta, Delta: reason}, nil) {
+						return
+					}
+				}
+				for _, tcRaw := range sliceField(delta, "tool_calls") {
+					tc, ok := tcRaw.(map[string]any)
+					if !ok {
+						continue
+					}
+					idx := int(uint64Field(tc, "index"))
+					pc := calls[idx]
+					if pc == nil {
+						pc = &partialCall{}
+						calls[idx] = pc
+					}
+					if id := stringField(tc, "id"); id != "" {
+						pc.id = id
+					}
+					if fn := mapField(tc, "function"); fn != nil {
+						if name := stringField(fn, "name"); name != "" {
+							pc.name = name
+						}
+						if argDelta := stringField(fn, "arguments"); argDelta != "" {
+							pc.args.WriteString(argDelta)
+							if !yield(StreamChunk{
+								Kind:     ChunkToolCallDelta,
+								CallID:   pc.id,
+								ToolName: pc.name,
+								Delta:    argDelta,
+							}, nil) {
+								return
+							}
+						}
+					}
+				}
+			}
+		}
+
+		for idx := 0; idx < len(calls); idx++ {
+			pc, ok := calls[idx]
+			if !ok {
+				continue
+			}
+			args := strings.TrimSpace(pc.args.String())
+			if args == "" {
+				args = "{}"
+			}
+			tc := ToolCall{ID: pc.id, Name: pc.name, Arguments: jsontext.Value(args)}
+			if !yield(StreamChunk{Kind: ChunkToolCall, ToolCall: &tc}, nil) {
+				return
+			}
+		}
+
+		uCopy := usage
+		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
+			return
+		}
+		yield(StreamChunk{
+			Kind:         ChunkFinish,
+			FinishReason: finishReason,
+			ResponseID:   responseID,
+			Model:        model,
+		}, nil)
+	}
+}
+
+func parseChatCompletionsUsage(u map[string]any) Usage {
+	if u == nil {
+		return Usage{}
+	}
+	var cached, reasoning uint64
+	if d := mapField(u, "prompt_tokens_details"); d != nil {
+		cached = uint64Field(d, "cached_tokens")
+	}
+	if d := mapField(u, "completion_tokens_details"); d != nil {
+		reasoning = uint64Field(d, "reasoning_tokens")
+	}
+	return Usage{
+		InputTokens:     uint64Field(u, "prompt_tokens"),
+		OutputTokens:    uint64Field(u, "completion_tokens"),
+		CacheReadTokens: cached,
+		ReasoningTokens: reasoning,
+	}
+}
+
+func mapChatFinishReason(r string) FinishReason {
+	switch r {
+	case "stop":
+		return FinishStop
+	case "tool_calls", "function_call":
+		return FinishToolCalls
+	case "length":
+		return FinishLength
+	case "content_filter":
+		return FinishContentFilter
+	default:
+		return FinishOther
+	}
+}

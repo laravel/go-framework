@@ -1,6 +1,7 @@
 package mailtest_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -23,11 +24,13 @@ func (r *recorder) Errorf(format string, args ...any) {
 
 type welcome struct{ name string }
 
-func (w welcome) Build() mail.Message { return mail.Message{Subject: "Welcome, " + w.name} }
+func (w welcome) Build(context.Context) mail.Message {
+	return mail.Message{Subject: "Welcome, " + w.name}
+}
 
 type receipt struct{}
 
-func (receipt) Build() mail.Message { return mail.Message{Subject: "Receipt"} }
+func (receipt) Build(context.Context) mail.Message { return mail.Message{Subject: "Receipt"} }
 
 func send(t *testing.T, client *laraveltest.Client, mailables ...mail.Mailable) {
 	t.Helper()

@@ -305,7 +305,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		v.Rules = forTarget(in.Target, in.Fields...)
 	}
 
-	run, err := v.prepare(in, rv)
+	run, err := v.prepare(ctx, in, rv)
 	if err != nil {
 		return nil, err
 	}
@@ -474,8 +474,8 @@ func (r *run) checkBucket(ctx context.Context, b *plannedBucket, parentFailed bo
 
 // prepare returns a run over in with v's rules (or the root struct's) and the
 // rules of every embedded and nested struct inside in.Target.
-func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
-	run := newRun(in)
+func (v Validator) prepare(ctx context.Context, in Input, rv reflect.Value) (*run, error) {
+	run := newRun(ctx, in)
 	own := v.Rules
 	t := rv.Elem().Type()
 	run.checkSchemaCached(t, own.set)
@@ -499,15 +499,16 @@ func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
 }
 
 // Mismatches returns [Errors] for every entry in in.Invalid, ordered to match
-// the struct fields in in.Target, without running any validation rules.
-func (in Input) Mismatches() Errors {
-	run := newRun(in)
+// the struct fields in in.Target, without running any validation rules. The
+// messages are in ctx's language.
+func (in Input) Mismatches(ctx context.Context) Errors {
+	run := newRun(ctx, in)
 	failed, _ := run.mismatches(in)
 
 	return run.ordered(failed)
 }
 
-func newRun(in Input) *run {
+func newRun(ctx context.Context, in Input) *run {
 	var target reflect.Value
 	var root reflect.Type
 	if in.Target != nil {
@@ -520,6 +521,7 @@ func newRun(in Input) *run {
 	hasData := in.Data != nil || len(in.Files) > 0
 
 	return &run{
+		ctx:                ctx,
 		data:               withFiles(in, root),
 		hasData:            hasData,
 		defaultsFromTarget: hasData && in.DefaultsFromTarget,
@@ -575,6 +577,8 @@ type omittedCheckState struct {
 }
 
 type run struct {
+	// ctx is the context of the check, whose language its messages are in.
+	ctx                      context.Context
 	groups                   []ruleGroupEntry
 	labels                   []scopedText
 	invalidMsgs              []scopedText

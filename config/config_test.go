@@ -22,11 +22,13 @@ import (
 func TestDefault(t *testing.T) {
 	want := &config.Config{
 		App: config.App{
-			Name:     "Laravel",
-			Env:      config.Production,
-			URL:      "http://localhost",
-			Cipher:   crypt.AES256CBC,
-			BasePath: ".",
+			Name:           "Laravel",
+			Env:            config.Production,
+			URL:            "http://localhost",
+			Locale:         "en",
+			FallbackLocale: "en",
+			Cipher:         crypt.AES256CBC,
+			BasePath:       ".",
 		},
 		Server: config.Server{
 			Host:            "127.0.0.1",
@@ -102,11 +104,84 @@ func TestDefault(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{Region: "gcp-us-central1"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		AI:      defaultAIConfig(),
 		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
 
 	if diff := cmp.Diff(want, config.Default(), cmp.AllowUnexported(lottery.Lottery{})); diff != "" {
 		t.Errorf("Default() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func defaultAIConfig() config.AI {
+	return config.AI{
+		Default:                     "laravel-cloud",
+		EmbeddingsProvider:          "laravel-cloud",
+		ImagesProvider:              "gemini",
+		AudioProvider:               "openai",
+		TranscriptionProvider:       "openai",
+		ClassificationProvider:      "laravel-cloud",
+		EmbeddingsCacheIndividually: true,
+		EmbeddingsCacheTTL:          30 * 24 * time.Hour,
+		Anthropic: config.AIAnthropic{
+			BaseURL:       "https://api.anthropic.com",
+			Version:       "2023-06-01",
+			DefaultModel:  "claude-sonnet-5-5",
+			CheapestModel: "claude-haiku-5-5",
+			SmartestModel: "claude-fable-5-2",
+		},
+		OpenAI: config.AIOpenAI{
+			BaseURL:            "https://api.openai.com/v1",
+			DefaultModel:       "gpt-6.2-sol",
+			CheapestModel:      "gpt-6-luna",
+			SmartestModel:      "gpt-6.3-astra",
+			EmbeddingModel:     "text-embedding-3-small",
+			ImageModel:         "gpt-image-2.6-flare",
+			AudioModel:         "gpt-4o-mini-tts",
+			TranscriptionModel: "gpt-transcribe",
+		},
+		Gemini: config.AIGemini{
+			BaseURL:             "https://generativelanguage.googleapis.com",
+			DefaultModel:        "gemini-4-hydrogen",
+			CheapestModel:       "gemini-3.5-flash-lite",
+			SmartestModel:       "gemini-4-carbon",
+			EmbeddingModel:      "gemini-embedding-2",
+			ClassificationModel: "gemini-decision-2",
+			ImageModel:          "gemini-nano-banana-3",
+			AudioModel:          "gemini-3.8-flash-lite-tts",
+			TranscriptionModel:  "gemini-3.5-transcribe",
+		},
+		LaravelCloud: config.AILaravelCloud{
+			BaseURL:             "https://gateway.laravel.cloud",
+			DefaultModel:        "anthropic/claude-sonnet-5-5",
+			CheapestModel:       "anthropic/claude-haiku-5-5",
+			SmartestModel:       "anthropic/claude-fable-5-2",
+			EmbeddingModel:      "amazon/nova-2-multimodal-embeddings",
+			ClassificationModel: "cloudflare/clef-2",
+		},
+		XAI: config.AIXAI{
+			BaseURL:       "https://api.x.ai/v1",
+			DefaultModel:  "grok-4.7",
+			CheapestModel: "grok-4.20-non-reasoning",
+			SmartestModel: "grok-4.7",
+			ImageModel:    "grok-imagine-image-2.0",
+		},
+		ElevenLabs: config.AIElevenLabs{
+			BaseURL:            "https://api.elevenlabs.io/v1",
+			AudioModel:         "eleven_multilingual_v2",
+			TranscriptionModel: "scribe_v2",
+		},
+		TypeSafe: config.AITypeSafe{
+			BaseURL:             "https://api.typesafe.ai/v1",
+			ClassificationModel: "jev-1.14",
+		},
+		Ollama: config.AIOpenAICompatible{
+			BaseURL:        "http://localhost:11434/v1",
+			DefaultModel:   "llama3.2",
+			CheapestModel:  "llama3.2",
+			SmartestModel:  "llama3.2",
+			EmbeddingModel: "nomic-embed-text",
+		},
 	}
 }
 
@@ -138,6 +213,8 @@ func TestFromEnv(t *testing.T) {
 		"APP_ENV":                      "staging",
 		"APP_DEBUG":                    "On",
 		"APP_URL":                      "https://orders.test/",
+		"APP_LOCALE":                   "es",
+		"APP_FALLBACK_LOCALE":          "pt_BR",
 		"APP_KEY":                      "base64:c2VjcmV0",
 		"APP_PREVIOUS_KEYS":            "base64:b25l, base64:dHdv,",
 		"APP_CIPHER":                   "AES-128-GCM",
@@ -267,6 +344,8 @@ func TestFromEnv(t *testing.T) {
 			Env:             config.Staging,
 			Debug:           true,
 			URL:             "https://orders.test",
+			Locale:          "es",
+			FallbackLocale:  "pt_BR",
 			Key:             "base64:c2VjcmV0",
 			PreviousKeys:    []string{"base64:b25l", "base64:dHdv"},
 			Cipher:          crypt.AES128GCM,
@@ -394,6 +473,7 @@ func TestFromEnv(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1", EmbeddingModel: "nvidia/nemotron-3-embed-8b"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		AI:      defaultAIConfig(),
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
 		},

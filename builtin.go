@@ -44,6 +44,7 @@ func (a *App) commands(program string) []Command {
 		&makeMigrationCommand{app: a},
 		&makeCommandCommand{app: a},
 		&makeJobCommand{app: a},
+		&langPublishCommand{app: a},
 		&vendorPublishCommand{app: a},
 		&featurePurgeCommand{app: a},
 		&searchImportCommand{app: a},

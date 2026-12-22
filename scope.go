@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"go.laravel.com/ai"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
@@ -20,6 +21,7 @@ import (
 	"go.laravel.com/hash"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -165,6 +167,10 @@ func (a *appScope) Views() web.Views {
 	return a.app.kernel.Views
 }
 
+func (a *appScope) Translations() *translations.Set {
+	return a.app.translations
+}
+
 func (a *appScope) AssetHash(namespace, name string) (string, bool) {
 	return a.app.router.AssetHash(namespace, name)
 }
@@ -182,6 +188,10 @@ func (a *appScope) Storage() *storage.Disk {
 
 func (a *appScope) Mailer() *mail.Mailer {
 	return a.app.mailer
+}
+
+func (a *appScope) AI() *ai.Registry {
+	return a.app.ai
 }
 
 func (a *appScope) Slack() *slack.Bot {

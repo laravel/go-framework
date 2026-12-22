@@ -11,6 +11,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/lang"
 	"go.laravel.com/rate"
 	"go.laravel.com/session"
 	"go.laravel.com/str"
@@ -495,7 +497,9 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 				hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})
 
-				return tooMany.On(g.username, "Too many login attempts. Please try again in :seconds seconds.")
+				seconds := max(int(math.Ceil(tooMany.RetryAfter.Seconds())), 1)
+
+				return tooMany.On(g.username, lang.Choice(ctx, seconds, "Too many login attempts. Please try again in :seconds second.", "Too many login attempts. Please try again in :seconds seconds.", "seconds", seconds))
 			}
 			return err
 		}
@@ -512,7 +516,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 		}
 		hooks.DispatchReported(ctx, LoginFailed[U]{User: user, Login: login})
 
-		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{failed}}}}
+		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{lang.Get(ctx, failed)}}}}
 	}
 	if err := g.login(ctx, user, remember); err != nil {
 		return err

@@ -1,0 +1,332 @@
+package ai
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func doJSONRequest(
+	ctx context.Context,
+	client *http.Client,
+	provider string,
+	endpoint string,
+	headers map[string]string,
+	body any,
+	timeout time.Duration,
+) ([]byte, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("ai: marshaling request for %s: %w", provider, err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("ai: creating request for %s: %w", provider, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	res, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
+		}
+		return nil, &ProviderError{
+			Provider:  provider,
+			Message:   err.Error(),
+			Retryable: true,
+			Err:       err,
+		}
+	}
+	defer res.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
+	if err != nil {
+		return nil, &ProviderError{
+			Provider:  provider,
+			Status:    res.StatusCode,
+			Message:   err.Error(),
+			Retryable: true,
+			Err:       err,
+		}
+	}
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, classifyHTTPError(provider, res.StatusCode, res.Header, raw)
+	}
+
+	return raw, nil
+}
+
+func doRawRequest(
+	ctx context.Context,
+	client *http.Client,
+	provider string,
+	endpoint string,
+	contentType string,
+	headers map[string]string,
+	body []byte,
+	timeout time.Duration,
+) ([]byte, http.Header, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, fmt.Errorf("ai: creating request for %s: %w", provider, err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	res, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
+		}
+		return nil, nil, &ProviderError{
+			Provider:  provider,
+			Message:   err.Error(),
+			Retryable: true,
+			Err:       err,
+		}
+	}
+	defer res.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	if err != nil {
+		return nil, nil, &ProviderError{
+			Provider:  provider,
+			Status:    res.StatusCode,
+			Message:   err.Error(),
+			Retryable: true,
+			Err:       err,
+		}
+	}
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, nil, classifyHTTPError(provider, res.StatusCode, res.Header, raw)
+	}
+
+	return raw, res.Header, nil
+}
+
+func mergeHeaders(mapsList ...map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, m := range mapsList {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func openSSERequest(
+	ctx context.Context,
+	client *http.Client,
+	provider string,
+	endpoint string,
+	headers map[string]string,
+	body any,
+	timeout time.Duration,
+) (*http.Response, context.CancelFunc, error) {
+	cancel := func() {}
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+	}
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("ai: marshaling stream request for %s: %w", provider, err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("ai: creating stream request for %s: %w", provider, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	res, err := client.Do(req)
+	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
+		}
+		return nil, nil, &ProviderError{
+			Provider:  provider,
+			Message:   err.Error(),
+			Retryable: true,
+			Err:       err,
+		}
+	}
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		defer res.Body.Close()
+		defer cancel()
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+		return nil, nil, classifyHTTPError(provider, res.StatusCode, res.Header, raw)
+	}
+
+	return res, cancel, nil
+}
+
+func classifyHTTPError(provider string, status int, headers http.Header, body []byte) error {
+	code, msg := extractProviderErrorMessage(body)
+	if msg == "" {
+		msg = http.StatusText(status)
+	}
+	lowerCode := strings.ToLower(code)
+	lowerMsg := strings.ToLower(msg)
+
+	if status == http.StatusPaymentRequired ||
+		strings.Contains(lowerCode, "insufficient_quota") ||
+		strings.Contains(lowerMsg, "credit balance is too low") ||
+		strings.Contains(lowerMsg, "insufficient credits") ||
+		strings.Contains(lowerMsg, "insufficient quota") {
+		return &InsufficientCreditsError{Provider: provider, Message: msg}
+	}
+
+	if status == 529 || strings.Contains(lowerCode, "overloaded") || strings.Contains(lowerMsg, "overloaded") {
+		return &OverloadedError{Provider: provider, Status: status, Message: msg}
+	}
+
+	if status == http.StatusTooManyRequests || strings.Contains(lowerCode, "rate_limit") {
+		retryAfter := parseRetryAfter(headers.Get("Retry-After"))
+		return &RateLimitedError{
+			Provider:   provider,
+			RetryAfter: retryAfter,
+			Message:    msg,
+		}
+	}
+
+	retryable := status == http.StatusRequestTimeout || status >= 500
+	return &ProviderError{
+		Provider:  provider,
+		Status:    status,
+		Code:      code,
+		Message:   msg,
+		Retryable: retryable,
+	}
+}
+
+func extractProviderErrorMessage(body []byte) (code, msg string) {
+	if len(body) == 0 {
+		return "", ""
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		s := strings.TrimSpace(string(body))
+		if len(s) > 400 {
+			s = s[:400]
+		}
+		return "", s
+	}
+	if errObj, ok := parsed["error"].(map[string]any); ok {
+		code = stringField(errObj, "code")
+		if code == "" {
+			code = stringField(errObj, "type")
+		}
+		if code == "" {
+			code = stringField(errObj, "status")
+		}
+		msg = stringField(errObj, "message")
+		if msg != "" {
+			return code, msg
+		}
+	}
+	if m := stringField(parsed, "message"); m != "" {
+		return stringField(parsed, "code"), m
+	}
+	return "", strings.TrimSpace(string(body))
+}
+
+func parseRetryAfter(val string) time.Duration {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(val); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func uint64Field(m map[string]any, key string) uint64 {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case float64:
+		if v > 0 {
+			return uint64(v)
+		}
+	case int:
+		if v > 0 {
+			return uint64(v)
+		}
+	case int64:
+		if v > 0 {
+			return uint64(v)
+		}
+	}
+	return 0
+}
+
+func mapField(m map[string]any, key string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	sub, _ := m[key].(map[string]any)
+	return sub
+}
+
+func sliceField(m map[string]any, key string) []any {
+	if m == nil {
+		return nil
+	}
+	sub, _ := m[key].([]any)
+	return sub
+}

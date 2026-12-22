@@ -2,6 +2,7 @@ package slack_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -52,7 +53,7 @@ type deployed struct {
 	Message slack.Message
 }
 
-func (d deployed) Messages(team) (notification.Messages, error) {
+func (d deployed) Messages(context.Context, team) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{d.Message}}, nil
 }
 

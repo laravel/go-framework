@@ -7,6 +7,7 @@ import (
 	"go.laravel.com/cache"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/lang"
 	"go.laravel.com/mail"
 	"go.laravel.com/urls"
 	"go.laravel.com/validation"
@@ -115,9 +116,9 @@ type ResetPasswordEmail struct {
 }
 
 // Build constructs the password reset [mail.Message] with the subject "Reset
-// your password".
-func (m ResetPasswordEmail) Build() mail.Message {
-	return mail.Message{Subject: "Reset your password", View: "auth::reset-password", Data: linkEmail{URL: m.URL, Minutes: int(resetLifetime.Minutes())}}
+// your password", in ctx's language.
+func (m ResetPasswordEmail) Build(ctx context.Context) mail.Message {
+	return mail.Message{Subject: lang.Get(ctx, "Reset your password"), View: "auth::reset-password", Data: linkEmail{URL: m.URL, Minutes: int(resetLifetime.Minutes())}}
 }
 
 // ValidateResetToken checks whether email and token match an active password
@@ -151,7 +152,7 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 		return nil, err
 	}
 	if user == nil {
-		return nil, invalidResetError()
+		return nil, invalidResetError(r)
 	}
 	hashed, err := a.hasher.Make(password)
 	if err != nil {
@@ -165,7 +166,7 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 		return nil, err
 	}
 	if !spent {
-		return nil, invalidResetError()
+		return nil, invalidResetError(r)
 	}
 
 	if err := a.users.UpdatePassword(ctx, user, hashed); err != nil {
@@ -176,7 +177,7 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 		return nil, err
 	}
 	if fresh == nil {
-		return nil, invalidResetError()
+		return nil, invalidResetError(r)
 	}
 	if r.HasSession() {
 		r.Session().DestroyOtherSessions((*fresh).AuthIdentifier())
@@ -207,6 +208,6 @@ func resetKey[U Authenticatable](user *U) string {
 	return "password_reset:web:" + (*user).AuthIdentifier()
 }
 
-func invalidResetError() error {
-	return &web.InputError{Fields: validation.Errors{{Field: "email", Messages: []string{invalidReset}}}}
+func invalidResetError(ctx context.Context) error {
+	return &web.InputError{Fields: validation.Errors{{Field: "email", Messages: []string{lang.Get(ctx, invalidReset)}}}}
 }
