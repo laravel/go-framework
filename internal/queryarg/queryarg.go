@@ -6,6 +6,10 @@ import (
 	"strings"
 )
 
+// Distinct reports whether query, a *db.Query, returns only unique rows.
+// Package db sets it.
+var Distinct func(query any) bool
+
 // Timestamp returns the single ordering column, defaulting to created_at.
 func Timestamp(method string, column []string) string {
 	switch len(column) {
