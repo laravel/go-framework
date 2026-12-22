@@ -478,6 +478,41 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 	})
 }
 
+func TestSchemaDumpWithAFullTextTableLoads(t *testing.T) {
+	dir := t.TempDir()
+	app := migratingApp(t, dir, "sqlite:database.sqlite", config.Local, commandMigrations)
+	if _, _, err := runCommand(t, app, "migrate"); err != nil {
+		t.Fatal(err)
+	}
+	conn := db.From(app.Context(t.Context()))
+	for _, statement := range []string{
+		"create virtual table posts_search using fts5(title, body)",
+		"create index posts_id_index on posts (id) -- for exports",
+	} {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, _, err := runCommand(t, app, "schema:dump"); err != nil {
+		t.Fatal(err)
+	}
+	dump, err := os.ReadFile(filepath.Join(dir, "database", "schema", "default-schema.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(dump, []byte("CREATE VIRTUAL TABLE posts_search")) || bytes.Contains(dump, []byte("posts_search_data")) {
+		t.Errorf("the dump doesn't hold just the virtual table:\n%s", dump)
+	}
+
+	if _, stderr, err := runCommand(t, app, "migrate:fresh"); err != nil || !strings.Contains(stderr, "Loading schema dump") {
+		t.Fatalf("migrate:fresh printed %q with error %v", stderr, err)
+	}
+	if has, err := conn.Schema().HasTable(t.Context(), "posts_search"); err != nil || !has {
+		t.Errorf("HasTable(posts_search) = %t (%v) after loading the dump", has, err)
+	}
+}
+
 func TestMigrateLoadsTheEmbeddedOrGivenDump(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()

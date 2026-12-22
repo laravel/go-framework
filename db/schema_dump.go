@@ -323,21 +323,22 @@ func (d *DB) dumpSQLite(ctx context.Context, migrationData bool) ([]byte, error)
 		return nil, errors.New("db: sqlite3 can't open an in-memory database, so it can't dump one")
 	}
 
-	schema, err := run(ctx, "sqlite3", []string{path, ".schema --indent"}, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	schema = regexp.MustCompile(`(?is)CREATE TABLE sqlite_.+?\);[\r\n]+`).ReplaceAll(schema, nil)
-
 	// The virtual tables create their shadow tables themselves.
-	shadows, err := d.Select[string](ctx, "select name from pragma_table_list where schema = 'main' and type = 'shadow'")
+	statements, err := d.Select[string](ctx, `select sql from sqlite_schema
+		where sql is not null
+			and tbl_name not like 'sqlite\_%' escape '\'
+			and tbl_name not in (select name from pragma_table_list where schema = 'main' and type = 'shadow')
+		order by rowid`)
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range shadows {
-		schema = regexp.MustCompile(`(?m)^CREATE TABLE IF NOT EXISTS (['"])`+regexp.QuoteMeta(name)+`['"][^;]*;\r?\n`).ReplaceAll(schema, nil)
+	var dump []byte
+	for _, statement := range statements {
+		// SQLite keeps a statement's trailing -- comment, which would hide a
+		// semicolon on its line.
+		dump = append(dump, statement+"\n;\n"...)
 	}
-	dump := append(schema, '\n')
+	dump = append(dump, '\n')
 	if !migrationData {
 		return dump, nil
 	}
