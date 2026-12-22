@@ -11,59 +11,65 @@ import (
 
 const defaultMaxSteps = 10
 
-type runConfig struct {
-	agentName               string
-	instructions            string
-	messages                []Message
-	prompt                  string
-	attachments             []Attachment
-	provider                ProviderTarget
-	model                   Model
-	tools                   []Tool
-	toolChoice              ToolChoice
-	toolConcurrency         int
-	maxSteps                int
-	maxStepsExplicit        bool
-	stopWhen                []StopCondition
-	prepareSteps            []PrepareStepFn
-	onStart                 []StartHookFn
-	onStepStart             []StepStartHookFn
-	onStepFinish            []StepHookFn
-	onToolStart             []ToolStartHookFn
-	onToolFinish            []ToolFinishHookFn
-	repairToolCall          ToolCallRepairFn
-	repairUnknownTools      bool
-	cacheInstructions       bool
-	cacheToolDefinitions    bool
-	middlewares             []Middleware
-	steering                *Steering
-	steeringFn              SteeringFn
-	temperature             *float64
-	topP                    *float64
-	maxOutputTokens         *int
-	stopSequences           []string
-	seed                    *int64
-	reasoning               ReasoningEffort
-	providerOptions         map[string]any
-	headers                 map[string]string
-	timeout                 time.Duration
-	meta                    map[string]any
-	maxConversationMessages int
+// promptSettings is the part of a [runConfig] that is plain data.
+type promptSettings struct {
+	Prompt                  string
+	Attachments             []Attachment
+	Instructions            string
+	Messages                []Message
+	Model                   Model
+	ToolChoice              ToolChoice
+	ToolConcurrency         int
+	MaxSteps                int
+	MaxStepsExplicit        bool
+	RepairUnknownTools      bool
+	CacheInstructions       bool
+	CacheToolDefinitions    bool
+	Temperature             *float64
+	TopP                    *float64
+	MaxOutputTokens         *int
+	StopSequences           []string
+	Seed                    *int64
+	Reasoning               ReasoningEffort
+	ProviderOptions         map[string]any
+	Headers                 map[string]string
+	Meta                    map[string]any
+	MaxConversationMessages int
 
 	// Conversation and approval resumption state.
-	conversationID    ConversationID
-	conversationTitle string
-	owner             *Owner
-	remember          bool
-	resumeDecisions   *Decisions
-	approvalToken     *ApprovalToken
-	resumeFromConv    bool
+	ConversationID    ConversationID
+	ConversationTitle string
+	Owner             *Owner
+	Remember          bool
+	ResumeDecisions   *Decisions
+	ApprovalToken     *ApprovalToken
+	ResumeFromConv    bool
+}
+
+type runConfig struct {
+	promptSettings
+
+	agentName      string
+	provider       ProviderTarget
+	tools          []Tool
+	stopWhen       []StopCondition
+	prepareSteps   []PrepareStepFn
+	onStart        []StartHookFn
+	onStepStart    []StepStartHookFn
+	onStepFinish   []StepHookFn
+	onToolStart    []ToolStartHookFn
+	onToolFinish   []ToolFinishHookFn
+	repairToolCall ToolCallRepairFn
+	middlewares    []Middleware
+	steering       *Steering
+	steeringFn     SteeringFn
+	timeout        time.Duration
 }
 
 func (c runConfig) clone() runConfig {
 	out := c
-	out.messages = cloneMessages(c.messages)
-	out.attachments = slices.Clone(c.attachments)
+	out.Messages = cloneMessages(c.Messages)
+	out.Attachments = slices.Clone(c.Attachments)
 	out.tools = slices.Clone(c.tools)
 	out.stopWhen = slices.Clone(c.stopWhen)
 	out.prepareSteps = slices.Clone(c.prepareSteps)
@@ -73,21 +79,21 @@ func (c runConfig) clone() runConfig {
 	out.onToolStart = slices.Clone(c.onToolStart)
 	out.onToolFinish = slices.Clone(c.onToolFinish)
 	out.middlewares = slices.Clone(c.middlewares)
-	out.stopSequences = slices.Clone(c.stopSequences)
-	out.providerOptions = maps.Clone(c.providerOptions)
-	out.headers = maps.Clone(c.headers)
-	out.meta = maps.Clone(c.meta)
-	if c.owner != nil {
-		o := *c.owner
-		out.owner = &o
+	out.StopSequences = slices.Clone(c.StopSequences)
+	out.ProviderOptions = maps.Clone(c.ProviderOptions)
+	out.Headers = maps.Clone(c.Headers)
+	out.Meta = maps.Clone(c.Meta)
+	if c.Owner != nil {
+		o := *c.Owner
+		out.Owner = &o
 	}
-	if c.resumeDecisions != nil {
-		d := c.resumeDecisions.clone()
-		out.resumeDecisions = &d
+	if c.ResumeDecisions != nil {
+		d := c.ResumeDecisions.clone()
+		out.ResumeDecisions = &d
 	}
-	if c.approvalToken != nil {
-		tok := *c.approvalToken
-		out.approvalToken = &tok
+	if c.ApprovalToken != nil {
+		tok := *c.ApprovalToken
+		out.ApprovalToken = &tok
 	}
 	return out
 }
@@ -103,9 +109,8 @@ type Definition[T any] struct {
 func Agent(name string) Definition[string] {
 	return Definition[string]{
 		cfg: runConfig{
-			agentName:       name,
-			maxSteps:        defaultMaxSteps,
-			toolConcurrency: 1,
+			promptSettings: promptSettings{MaxSteps: defaultMaxSteps, ToolConcurrency: 1},
+			agentName:      name,
 		},
 	}
 }
@@ -116,9 +121,8 @@ func AgentOf[T any](name string) Definition[T] {
 	s := MustSchemaOf[T]()
 	return Definition[T]{
 		cfg: runConfig{
-			agentName:       name,
-			maxSteps:        defaultMaxSteps,
-			toolConcurrency: 1,
+			promptSettings: promptSettings{MaxSteps: defaultMaxSteps, ToolConcurrency: 1},
+			agentName:      name,
 		},
 		schema: &s,
 	}
@@ -148,7 +152,7 @@ func (d Definition[T]) Name() string { return d.cfg.agentName }
 // Instructions sets the system instructions sent to the model on every step.
 func (d Definition[T]) Instructions(text string) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.instructions = text
+	out.cfg.Instructions = text
 	return out
 }
 
@@ -162,7 +166,7 @@ func (d Definition[T]) Provider(target ProviderTarget) Definition[T] {
 // Model selects a model tier (Cheapest, Balanced, Smartest) or explicit ID.
 func (d Definition[T]) Model(model Model) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.model = model
+	out.cfg.Model = model
 	return out
 }
 
@@ -181,7 +185,7 @@ func (d Definition[T]) Tools(tools ...Tool) Definition[T] {
 // ToolChoice sets the default tool choice policy for each step.
 func (d Definition[T]) ToolChoice(choice ToolChoice) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.toolChoice = choice
+	out.cfg.ToolChoice = choice
 	return out
 }
 
@@ -192,7 +196,7 @@ func (d Definition[T]) ToolConcurrency(n int) Definition[T] {
 		n = 1
 	}
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.toolConcurrency = n
+	out.cfg.ToolConcurrency = n
 	return out
 }
 
@@ -202,8 +206,8 @@ func (d Definition[T]) MaxSteps(n int) Definition[T] {
 		n = 1
 	}
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.maxSteps = n
-	out.cfg.maxStepsExplicit = true
+	out.cfg.MaxSteps = n
+	out.cfg.MaxStepsExplicit = true
 	return out
 }
 
@@ -282,7 +286,7 @@ func (d Definition[T]) RepairToolCall(fn ToolCallRepairFn) Definition[T] {
 // [*NoSuchToolError]. When enabled, the default step budget increases by 1.
 func (d Definition[T]) RepairUnknownTools(enabled bool) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.repairUnknownTools = enabled
+	out.cfg.RepairUnknownTools = enabled
 	return out
 }
 
@@ -291,7 +295,7 @@ func (d Definition[T]) RepairUnknownTools(enabled bool) Definition[T] {
 // models).
 func (d Definition[T]) CacheInstructions(enabled bool) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.cacheInstructions = enabled
+	out.cfg.CacheInstructions = enabled
 	return out
 }
 
@@ -299,7 +303,7 @@ func (d Definition[T]) CacheInstructions(enabled bool) Definition[T] {
 // where supported.
 func (d Definition[T]) CacheToolDefinitions(enabled bool) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.cacheToolDefinitions = enabled
+	out.cfg.CacheToolDefinitions = enabled
 	return out
 }
 
@@ -310,7 +314,7 @@ func (d Definition[T]) MaxConversationMessages(limit int) Definition[T] {
 		limit = 1
 	}
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.maxConversationMessages = limit
+	out.cfg.MaxConversationMessages = limit
 	return out
 }
 
@@ -324,62 +328,62 @@ func (d Definition[T]) Use(mws ...Middleware) Definition[T] {
 // Temperature sets sampling temperature.
 func (d Definition[T]) Temperature(v float64) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.temperature = &v
+	out.cfg.Temperature = &v
 	return out
 }
 
 // TopP sets nucleus sampling probability mass.
 func (d Definition[T]) TopP(v float64) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.topP = &v
+	out.cfg.TopP = &v
 	return out
 }
 
 // MaxOutputTokens sets the per-step maximum output token limit.
 func (d Definition[T]) MaxOutputTokens(n int) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.maxOutputTokens = &n
+	out.cfg.MaxOutputTokens = &n
 	return out
 }
 
 // StopSequences sets custom stop strings.
 func (d Definition[T]) StopSequences(seqs ...string) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.stopSequences = append(out.cfg.stopSequences, seqs...)
+	out.cfg.StopSequences = append(out.cfg.StopSequences, seqs...)
 	return out
 }
 
 // Seed sets a deterministic sampling seed on providers that support it.
 func (d Definition[T]) Seed(seed int64) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.seed = &seed
+	out.cfg.Seed = &seed
 	return out
 }
 
 // Reasoning sets the extended thinking / reasoning effort level.
 func (d Definition[T]) Reasoning(effort ReasoningEffort) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	out.cfg.reasoning = effort
+	out.cfg.Reasoning = effort
 	return out
 }
 
 // Option attaches a provider-specific request option.
 func (d Definition[T]) Option(key string, value any) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	if out.cfg.providerOptions == nil {
-		out.cfg.providerOptions = map[string]any{}
+	if out.cfg.ProviderOptions == nil {
+		out.cfg.ProviderOptions = map[string]any{}
 	}
-	out.cfg.providerOptions[key] = value
+	out.cfg.ProviderOptions[key] = value
 	return out
 }
 
 // Header attaches a custom HTTP header sent to the provider.
 func (d Definition[T]) Header(key, value string) Definition[T] {
 	out := Definition[T]{cfg: d.cfg.clone(), schema: d.schema}
-	if out.cfg.headers == nil {
-		out.cfg.headers = map[string]string{}
+	if out.cfg.Headers == nil {
+		out.cfg.Headers = map[string]string{}
 	}
-	out.cfg.headers[key] = value
+	out.cfg.Headers[key] = value
 	return out
 }
 
@@ -399,14 +403,14 @@ func (d Definition[T]) Schema(s Schema) Definition[T] {
 // Prompt creates a [Pending] turn for this agent with user prompt text.
 func (d Definition[T]) Prompt(text string) Pending[T] {
 	cfg := d.cfg.clone()
-	cfg.prompt = text
+	cfg.Prompt = text
 	return Pending[T]{cfg: cfg, schema: d.schema}
 }
 
 // Messages starts a [Pending] turn with explicit message history.
 func (d Definition[T]) Messages(messages ...Message) Pending[T] {
 	cfg := d.cfg.clone()
-	cfg.messages = append(cfg.messages, messages...)
+	cfg.Messages = append(cfg.Messages, messages...)
 	return Pending[T]{cfg: cfg, schema: d.schema}
 }
 
@@ -414,14 +418,14 @@ func (d Definition[T]) Messages(messages ...Message) Pending[T] {
 // approval [Decisions].
 func (d Definition[T]) Resume(id ConversationID, decisions Decisions, owner ...Owner) Pending[T] {
 	cfg := d.cfg.clone()
-	cfg.conversationID = id
-	cfg.remember = true
-	cfg.resumeFromConv = true
+	cfg.ConversationID = id
+	cfg.Remember = true
+	cfg.ResumeFromConv = true
 	dec := decisions.clone()
-	cfg.resumeDecisions = &dec
+	cfg.ResumeDecisions = &dec
 	if len(owner) > 0 && owner[0].UserID != "" {
 		o := owner[0]
-		cfg.owner = &o
+		cfg.Owner = &o
 	}
 	return Pending[T]{cfg: cfg, schema: d.schema}
 }
@@ -431,9 +435,9 @@ func (d Definition[T]) Resume(id ConversationID, decisions Decisions, owner ...O
 func (d Definition[T]) ContinueWith(token ApprovalToken, decisions Decisions) Pending[T] {
 	cfg := d.cfg.clone()
 	tok := token
-	cfg.approvalToken = &tok
+	cfg.ApprovalToken = &tok
 	dec := decisions.clone()
-	cfg.resumeDecisions = &dec
+	cfg.ResumeDecisions = &dec
 	return Pending[T]{cfg: cfg, schema: d.schema}
 }
 
@@ -447,10 +451,8 @@ type Pending[T any] struct {
 func Prompt(text string) Pending[string] {
 	return Pending[string]{
 		cfg: runConfig{
-			agentName:       "prompt",
-			prompt:          text,
-			maxSteps:        defaultMaxSteps,
-			toolConcurrency: 1,
+			promptSettings: promptSettings{Prompt: text, MaxSteps: defaultMaxSteps, ToolConcurrency: 1},
+			agentName:      "prompt",
 		},
 	}
 }
@@ -461,10 +463,8 @@ func Structured[T any](text string) Pending[T] {
 	s := MustSchemaOf[T]()
 	return Pending[T]{
 		cfg: runConfig{
-			agentName:       "prompt",
-			prompt:          text,
-			maxSteps:        defaultMaxSteps,
-			toolConcurrency: 1,
+			promptSettings: promptSettings{Prompt: text, MaxSteps: defaultMaxSteps, ToolConcurrency: 1},
+			agentName:      "prompt",
 		},
 		schema: &s,
 	}
@@ -491,14 +491,14 @@ func (p Pending[T]) Output[U any]() Pending[U] {
 // Instructions sets system instructions for this turn.
 func (p Pending[T]) Instructions(text string) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.instructions = text
+	out.cfg.Instructions = text
 	return out
 }
 
 // Messages appends explicit conversation messages ahead of the prompt.
 func (p Pending[T]) Messages(messages ...Message) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.messages = append(out.cfg.messages, messages...)
+	out.cfg.Messages = append(out.cfg.Messages, messages...)
 	return out
 }
 
@@ -506,7 +506,7 @@ func (p Pending[T]) Messages(messages ...Message) Pending[T] {
 // to the user prompt.
 func (p Pending[T]) Attach(attachments ...Attachment) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.attachments = append(out.cfg.attachments, attachments...)
+	out.cfg.Attachments = append(out.cfg.Attachments, attachments...)
 	return out
 }
 
@@ -520,7 +520,7 @@ func (p Pending[T]) Provider(target ProviderTarget) Pending[T] {
 // Model selects a model tier or explicit model ID for this turn.
 func (p Pending[T]) Model(model Model) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.model = model
+	out.cfg.Model = model
 	return out
 }
 
@@ -539,7 +539,7 @@ func (p Pending[T]) Tools(tools ...Tool) Pending[T] {
 // ToolChoice sets the tool choice policy for this turn.
 func (p Pending[T]) ToolChoice(choice ToolChoice) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.toolChoice = choice
+	out.cfg.ToolChoice = choice
 	return out
 }
 
@@ -549,7 +549,7 @@ func (p Pending[T]) ToolConcurrency(n int) Pending[T] {
 		n = 1
 	}
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.toolConcurrency = n
+	out.cfg.ToolConcurrency = n
 	return out
 }
 
@@ -559,8 +559,8 @@ func (p Pending[T]) MaxSteps(n int) Pending[T] {
 		n = 1
 	}
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.maxSteps = n
-	out.cfg.maxStepsExplicit = true
+	out.cfg.MaxSteps = n
+	out.cfg.MaxStepsExplicit = true
 	return out
 }
 
@@ -636,21 +636,21 @@ func (p Pending[T]) RepairToolCall(fn ToolCallRepairFn) Pending[T] {
 // model for self-repair instead of failing immediately with [*NoSuchToolError].
 func (p Pending[T]) RepairUnknownTools(enabled bool) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.repairUnknownTools = enabled
+	out.cfg.RepairUnknownTools = enabled
 	return out
 }
 
 // CacheInstructions marks system instructions for provider-side prompt caching.
 func (p Pending[T]) CacheInstructions(enabled bool) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.cacheInstructions = enabled
+	out.cfg.CacheInstructions = enabled
 	return out
 }
 
 // CacheToolDefinitions marks tool definitions for provider-side prompt caching.
 func (p Pending[T]) CacheToolDefinitions(enabled bool) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.cacheToolDefinitions = enabled
+	out.cfg.CacheToolDefinitions = enabled
 	return out
 }
 
@@ -661,7 +661,7 @@ func (p Pending[T]) MaxConversationMessages(limit int) Pending[T] {
 		limit = 1
 	}
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.maxConversationMessages = limit
+	out.cfg.MaxConversationMessages = limit
 	return out
 }
 
@@ -689,62 +689,62 @@ func (p Pending[T]) SteeringFunc(fn SteeringFn) Pending[T] {
 // Temperature sets sampling temperature.
 func (p Pending[T]) Temperature(v float64) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.temperature = &v
+	out.cfg.Temperature = &v
 	return out
 }
 
 // TopP sets nucleus sampling probability mass.
 func (p Pending[T]) TopP(v float64) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.topP = &v
+	out.cfg.TopP = &v
 	return out
 }
 
 // MaxOutputTokens sets the per-step maximum output token limit.
 func (p Pending[T]) MaxOutputTokens(n int) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.maxOutputTokens = &n
+	out.cfg.MaxOutputTokens = &n
 	return out
 }
 
 // StopSequences sets custom stop sequences.
 func (p Pending[T]) StopSequences(seqs ...string) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.stopSequences = append(out.cfg.stopSequences, seqs...)
+	out.cfg.StopSequences = append(out.cfg.StopSequences, seqs...)
 	return out
 }
 
 // Seed sets a deterministic sampling seed.
 func (p Pending[T]) Seed(seed int64) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.seed = &seed
+	out.cfg.Seed = &seed
 	return out
 }
 
 // Reasoning sets the extended thinking / reasoning effort level.
 func (p Pending[T]) Reasoning(effort ReasoningEffort) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.reasoning = effort
+	out.cfg.Reasoning = effort
 	return out
 }
 
 // Option attaches a provider-specific request option.
 func (p Pending[T]) Option(key string, value any) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	if out.cfg.providerOptions == nil {
-		out.cfg.providerOptions = map[string]any{}
+	if out.cfg.ProviderOptions == nil {
+		out.cfg.ProviderOptions = map[string]any{}
 	}
-	out.cfg.providerOptions[key] = value
+	out.cfg.ProviderOptions[key] = value
 	return out
 }
 
 // Header attaches a custom HTTP header.
 func (p Pending[T]) Header(key, value string) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	if out.cfg.headers == nil {
-		out.cfg.headers = map[string]string{}
+	if out.cfg.Headers == nil {
+		out.cfg.Headers = map[string]string{}
 	}
-	out.cfg.headers[key] = value
+	out.cfg.Headers[key] = value
 	return out
 }
 
@@ -758,10 +758,10 @@ func (p Pending[T]) Timeout(dur time.Duration) Pending[T] {
 // Meta attaches application metadata persisted on stored conversation messages.
 func (p Pending[T]) Meta(key string, value any) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	if out.cfg.meta == nil {
-		out.cfg.meta = map[string]any{}
+	if out.cfg.Meta == nil {
+		out.cfg.Meta = map[string]any{}
 	}
-	out.cfg.meta[key] = value
+	out.cfg.Meta[key] = value
 	return out
 }
 
@@ -769,8 +769,8 @@ func (p Pending[T]) Meta(key string, value any) Pending[T] {
 func (p Pending[T]) ForUser(owner Owner) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
 	o := owner
-	out.cfg.owner = &o
-	out.cfg.remember = true
+	out.cfg.Owner = &o
+	out.cfg.Remember = true
 	return out
 }
 
@@ -778,14 +778,14 @@ func (p Pending[T]) ForUser(owner Owner) Pending[T] {
 // specific user owner unless ForUser is also called).
 func (p Pending[T]) Remember() Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.remember = true
+	out.cfg.Remember = true
 	return out
 }
 
 // ConversationTitle sets the title stored when creating a new conversation.
 func (p Pending[T]) ConversationTitle(title string) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.conversationTitle = title
+	out.cfg.ConversationTitle = title
 	return out
 }
 
@@ -793,11 +793,11 @@ func (p Pending[T]) ConversationTitle(title string) Pending[T] {
 // provided, ownership is enforced and mismatches return HTTP 404.
 func (p Pending[T]) Continue(id ConversationID, owner ...Owner) Pending[T] {
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
-	out.cfg.conversationID = id
-	out.cfg.remember = true
+	out.cfg.ConversationID = id
+	out.cfg.Remember = true
 	if len(owner) > 0 && owner[0].UserID != "" {
 		o := owner[0]
-		out.cfg.owner = &o
+		out.cfg.Owner = &o
 	}
 	return out
 }
@@ -818,8 +818,8 @@ func (p Pending[T]) Approvals(token ApprovalToken, decisions Decisions) Pending[
 	out := Pending[T]{cfg: p.cfg.clone(), schema: p.schema}
 	tok := token
 	dec := decisions.clone()
-	out.cfg.approvalToken = &tok
-	out.cfg.resumeDecisions = &dec
+	out.cfg.ApprovalToken = &tok
+	out.cfg.ResumeDecisions = &dec
 	return out
 }
 

@@ -30,11 +30,11 @@ func executeRun[T any](
 	reg := From(ctx)
 	invocationID := str.UUID7()
 	runStart := time.Now()
-	maxSteps := cfg.maxSteps
+	maxSteps := cfg.MaxSteps
 	if maxSteps < 1 {
 		maxSteps = defaultMaxSteps
 	}
-	if !cfg.maxStepsExplicit && cfg.repairUnknownTools {
+	if !cfg.MaxStepsExplicit && cfg.RepairUnknownTools {
 		maxSteps++
 	}
 
@@ -63,7 +63,7 @@ func executeRun[T any](
 		allToolResults []ToolResult
 		allCitations   []Citation
 		autoApproved   = map[string]bool{}
-		conversationID = cfg.conversationID
+		conversationID = cfg.ConversationID
 		isNewConv      bool
 		persistedCount int
 		hasRunTools    bool
@@ -74,18 +74,18 @@ func executeRun[T any](
 	)
 
 	// 1. Handle approval resumption or conversation history loading.
-	if cfg.resumeDecisions != nil {
+	if cfg.ResumeDecisions != nil {
 		var state pausedApprovalState
 		var err error
-		if cfg.approvalToken != nil {
-			state, err = decodeApprovalToken(ctx, *cfg.approvalToken)
-			if err == nil && state.ConversationID != "" && !cfg.resumeFromConv {
+		if cfg.ApprovalToken != nil {
+			state, err = decodeApprovalToken(ctx, *cfg.ApprovalToken)
+			if err == nil && state.ConversationID != "" && !cfg.ResumeFromConv {
 				err = &ApprovalMismatchError{
 					Message: fmt.Sprintf("approval token belongs to stored conversation %q; resume it with Resume(conversationID, decisions, owner)", state.ConversationID),
 				}
 			}
-		} else if cfg.resumeFromConv && conversationID != "" {
-			state, err = loadConversationPendingState(ctx, conversationID, cfg.owner)
+		} else if cfg.ResumeFromConv && conversationID != "" {
+			state, err = loadConversationPendingState(ctx, conversationID, cfg.Owner)
 		} else {
 			err = &ApprovalMismatchError{Message: "Resume requires an ApprovalToken or ConversationID"}
 		}
@@ -104,27 +104,27 @@ func executeRun[T any](
 			autoApproved[name] = true
 		}
 	} else {
-		if cfg.remember && conversationID != "" {
+		if cfg.Remember && conversationID != "" {
 			var owners []Owner
-			if cfg.owner != nil && cfg.owner.UserID != "" {
-				owners = []Owner{*cfg.owner}
+			if cfg.Owner != nil && cfg.Owner.UserID != "" {
+				owners = []Owner{*cfg.Owner}
 			}
-			loaded, err := (ConversationStore{}).RecentMessages(ctx, conversationID, cfg.maxConversationMessages, owners...)
+			loaded, err := (ConversationStore{}).RecentMessages(ctx, conversationID, cfg.MaxConversationMessages, owners...)
 			if err != nil {
 				return nil, err
 			}
 			messages = append(messages, loaded...)
 			persistedCount = len(messages)
-		} else if cfg.remember && conversationID == "" {
+		} else if cfg.Remember && conversationID == "" {
 			conversationID = NewConversationID()
 			isNewConv = true
 		}
 
-		if len(cfg.messages) > 0 {
-			messages = append(messages, cloneMessages(cfg.messages)...)
+		if len(cfg.Messages) > 0 {
+			messages = append(messages, cloneMessages(cfg.Messages)...)
 		}
-		if cfg.prompt != "" || len(cfg.attachments) > 0 {
-			messages = append(messages, UserMessage(cfg.prompt, cfg.attachments...))
+		if cfg.Prompt != "" || len(cfg.Attachments) > 0 {
+			messages = append(messages, UserMessage(cfg.Prompt, cfg.Attachments...))
 		}
 	}
 
@@ -133,15 +133,15 @@ func executeRun[T any](
 	}
 
 	flushConversation := func(flushCtx context.Context, stepUsage Usage, status MessageStatus) error {
-		if !cfg.remember || !hasDatabaseScope(flushCtx) {
+		if !cfg.Remember || !hasDatabaseScope(flushCtx) {
 			return nil
 		}
 		if isNewConv {
-			title := cfg.conversationTitle
+			title := cfg.ConversationTitle
 			if title == "" {
-				title = defaultConversationTitle(cfg.prompt)
+				title = defaultConversationTitle(cfg.Prompt)
 			}
-			if err := createConversationRow(flushCtx, conversationID, cfg.owner, cfg.agentName, title); err != nil {
+			if err := createConversationRow(flushCtx, conversationID, cfg.Owner, cfg.agentName, title); err != nil {
 				return err
 			}
 			isNewConv = false
@@ -150,11 +150,11 @@ func executeRun[T any](
 			if err := appendConversationMessages(
 				flushCtx,
 				conversationID,
-				cfg.owner,
+				cfg.Owner,
 				cfg.agentName,
 				messages[persistedCount:],
 				stepUsage,
-				cfg.meta,
+				cfg.Meta,
 				status,
 			); err != nil {
 				return err
@@ -169,8 +169,8 @@ func executeRun[T any](
 
 	// Dispatch Prompting event, OnStart hooks & StreamStart.
 	initialProviderName := cfg.provider.name
-	initialModelName := cfg.model.String()
-	if cands, err := reg.resolveTargets(cfg.provider, cfg.model); err == nil && len(cands) > 0 {
+	initialModelName := cfg.Model.String()
+	if cands, err := reg.resolveTargets(cfg.provider, cfg.Model); err == nil && len(cands) > 0 {
 		initialProviderName = cands[0].provider.Name()
 		initialModelName = resolveModelString(cands[0].provider, cands[0].model)
 	}
@@ -182,7 +182,7 @@ func executeRun[T any](
 		Agent:        cfg.agentName,
 		Provider:     initialProviderName,
 		Model:        initialModelName,
-		Prompt:       cfg.prompt,
+		Prompt:       cfg.Prompt,
 	})
 	for _, hook := range cfg.onStart {
 		if err := hook(ctx, StartInfo{
@@ -196,7 +196,7 @@ func executeRun[T any](
 	}
 	defer func() {
 		if retErr != nil {
-			if cfg.remember && !isNewConv && conversationID != "" && hasDatabaseScope(ctx) {
+			if cfg.Remember && !isNewConv && conversationID != "" && hasDatabaseScope(ctx) {
 				_ = markLatestAssistantStatus(context.WithoutCancel(ctx), conversationID, MessageStatusFailed)
 			}
 			prov := lastProvider
@@ -236,7 +236,7 @@ func executeRun[T any](
 	// If resuming from a paused approval state, preflight ALL decisions before
 	// executing any approved tool (zero partial side effects on mismatch).
 	if resumingState != nil {
-		approvedCalls, deniedResults, newAuto, err := preflightApprovalDecisions(resumingState.Pending, *cfg.resumeDecisions)
+		approvedCalls, deniedResults, newAuto, err := preflightApprovalDecisions(resumingState.Pending, *cfg.ResumeDecisions)
 		if err != nil {
 			return nil, err
 		}
@@ -272,7 +272,7 @@ func executeRun[T any](
 			approvedCalls,
 			toolIndex,
 			cfg.middlewares,
-			cfg.toolConcurrency,
+			cfg.ToolConcurrency,
 			cfg.onToolStart,
 			cfg.onToolFinish,
 			toolProgressCh,
@@ -315,7 +315,7 @@ func executeRun[T any](
 		}
 
 		messages = append(messages, ToolMessage(ordered...))
-		if cfg.resumeFromConv && conversationID != "" && hasDatabaseScope(ctx) {
+		if cfg.ResumeFromConv && conversationID != "" && hasDatabaseScope(ctx) {
 			if err := saveConversationPendingState(ctx, conversationID, nil); err != nil {
 				return nil, err
 			}
@@ -370,21 +370,21 @@ func executeRun[T any](
 			StepNumber:           stepNum,
 			Agent:                cfg.agentName,
 			Provider:             cfg.provider,
-			Model:                cfg.model,
-			Instructions:         cfg.instructions,
+			Model:                cfg.Model,
+			Instructions:         cfg.Instructions,
 			Messages:             cloneMessages(messages),
 			Tools:                slices.Clone(cfg.tools),
-			ToolChoice:           cfg.toolChoice,
-			Temperature:          cfg.temperature,
-			TopP:                 cfg.topP,
-			MaxOutputTokens:      cfg.maxOutputTokens,
-			StopSequences:        slices.Clone(cfg.stopSequences),
-			Seed:                 cfg.seed,
-			Reasoning:            cfg.reasoning,
-			CacheInstructions:    cfg.cacheInstructions,
-			CacheToolDefinitions: cfg.cacheToolDefinitions,
-			ProviderOptions:      maps.Clone(cfg.providerOptions),
-			Headers:              maps.Clone(cfg.headers),
+			ToolChoice:           cfg.ToolChoice,
+			Temperature:          cfg.Temperature,
+			TopP:                 cfg.TopP,
+			MaxOutputTokens:      cfg.MaxOutputTokens,
+			StopSequences:        slices.Clone(cfg.StopSequences),
+			Seed:                 cfg.Seed,
+			Reasoning:            cfg.Reasoning,
+			CacheInstructions:    cfg.CacheInstructions,
+			CacheToolDefinitions: cfg.CacheToolDefinitions,
+			ProviderOptions:      maps.Clone(cfg.ProviderOptions),
+			Headers:              maps.Clone(cfg.Headers),
 			PreviousSteps:        slices.Clone(steps),
 			TotalUsage:           totalUsage,
 		}
@@ -495,7 +495,7 @@ func executeRun[T any](
 
 		for i, tc := range step.ToolCalls {
 			repaired, preErr, isClient, err := validateOrRepairToolCall(
-				ctx, tc, stepToolIndex, pending.Tools, stepNum, cfg.repairToolCall, cfg.repairUnknownTools, stepNum >= maxSteps,
+				ctx, tc, stepToolIndex, pending.Tools, stepNum, cfg.repairToolCall, cfg.RepairUnknownTools, stepNum >= maxSteps,
 			)
 			if err != nil {
 				return nil, err
@@ -594,7 +594,7 @@ func executeRun[T any](
 			if err != nil {
 				return nil, err
 			}
-			if cfg.remember && conversationID != "" && hasDatabaseScope(ctx) {
+			if cfg.Remember && conversationID != "" && hasDatabaseScope(ctx) {
 				if err := saveConversationPendingState(ctx, conversationID, &pauseState); err != nil {
 					return nil, err
 				}
@@ -687,7 +687,7 @@ func executeRun[T any](
 			executableCalls,
 			stepToolIndex,
 			cfg.middlewares,
-			cfg.toolConcurrency,
+			cfg.ToolConcurrency,
 			cfg.onToolStart,
 			cfg.onToolFinish,
 			toolProgressCh,
