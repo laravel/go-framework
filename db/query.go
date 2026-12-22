@@ -265,6 +265,10 @@ func (q *Query) Distinct() *Query {
 	return c
 }
 
+func init() {
+	queryarg.Distinct = func(query any) bool { return query.(*Query).distinct }
+}
+
 // SelectSub appends a scalar subquery to the select list under alias:
 //
 //	posts := db.Table("posts").SelectRaw("count(*)").WhereColumn("posts.user_id", "=", "users.id")

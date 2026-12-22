@@ -253,7 +253,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			switch evType {
 			case "error":
 				errObj := mapField(payload, "error")
-				yield(StreamChunk{}, classifyAnthropicSSEError(p.name, errObj))
+				yield(StreamChunk{}, classifyAnthropicSSEError(p.name, headers, errObj))
 				return
 
 			case "message_start":
@@ -749,9 +749,9 @@ func stripAnthropicOutputSchemaConstraints(node map[string]any) map[string]any {
 	return out
 }
 
-func classifyAnthropicSSEError(provider string, errObj map[string]any) error {
+func classifyAnthropicSSEError(provider string, sent map[string]string, errObj map[string]any) error {
 	errType := strings.ToLower(stringField(errObj, "type"))
-	msg := stringField(errObj, "message")
+	msg := redactAPIKey(stringField(errObj, "message"), sent)
 	if msg == "" {
 		msg = "Anthropic stream error"
 	}

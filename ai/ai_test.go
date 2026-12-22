@@ -577,6 +577,9 @@ func TestStreamingProtocolsProgressAndBroadcast(t *testing.T) {
 				route.Get("/agui", func(r *web.Request) *web.Response {
 					return ai.Prompt("Stream AG-UI").Stream(r).AGUI()
 				})
+				route.Get("/agui-client", func(r *web.Request) *web.Response {
+					return ai.Prompt("Stream AG-UI").Stream(r).ThreadID("thread-1").RunID("run-1").AGUI()
+				})
 			},
 		}
 	})
@@ -689,6 +692,26 @@ func TestStreamingProtocolsProgressAndBroadcast(t *testing.T) {
 		!strings.Contains(agRes.Body, `"type":"TEXT_MESSAGE_CONTENT"`) ||
 		!strings.Contains(agRes.Body, `"type":"RUN_FINISHED"`) {
 		t.Fatalf("unexpected AG-UI body:\n%s", agRes.Body)
+	}
+
+	// AG-UI endpoint that reports the client's thread and run IDs.
+	fake.Respond(aitest.Text("Hello again"))
+	clientRes := client.Get("/agui-client")
+	clientRes.AssertStatus(http.StatusOK)
+	runs := map[string]string{}
+	for line := range strings.Lines(clientRes.Body) {
+		var frame struct {
+			Type     string `json:"type"`
+			ThreadID string `json:"threadId"`
+			RunID    string `json:"runId"`
+		}
+		data, ok := strings.CutPrefix(line, "data: ")
+		if ok && json.Unmarshal([]byte(data), &frame) == nil {
+			runs[frame.Type] = frame.ThreadID + "/" + frame.RunID
+		}
+	}
+	if runs["RUN_STARTED"] != "thread-1/run-1" || runs["RUN_FINISHED"] != "thread-1/run-1" {
+		t.Fatalf("AG-UI body doesn't report the client's IDs:\n%s", clientRes.Body)
 	}
 
 	// Broadcast stream.

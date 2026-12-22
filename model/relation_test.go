@@ -502,6 +502,83 @@ func TestWithCountCountsRelatedModels(t *testing.T) {
 	})
 }
 
+// CommentedUser reads its commented articles through a scope that joins their
+// comments, which repeats an article for each comment until it's distinct.
+type CommentedUser struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+
+	Commented      []Article `json:"commented,omitzero" model:"has_many,foreign_key=user_id,scope=Commented"`
+	CommentedCount int       `json:"commented_count" model:"count"`
+	CommentedVotes int64     `json:"commented_votes" model:"sum=commented.votes"`
+}
+
+func (CommentedUser) TableName() string { return "modeltest_users" }
+
+func (Article) Commented(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Join("modeltest_comments", "modeltest_comments.article_id", "=", "id").Distinct()
+}
+
+func TestADistinctRelationshipReadsEachJoinedModelOnce(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		// Another article with Hello's votes adds them to the sum again.
+		third := Article{UserID: b.taylor.ID, Title: "Third", Votes: 10}
+		if err := model.Create(ctx, &third); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Create(ctx, &Comment{ArticleID: third.ID, UserID: b.nuno.ID, Body: "First"}); err != nil {
+			t.Fatal(err)
+		}
+
+		users, err := model.Query[CommentedUser]().
+			WithCount("commented").
+			WithSum("commented", "votes").
+			HasCount("commented", "=", 2).
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(users) != 1 || users[0].CommentedCount != 2 || users[0].CommentedVotes != 20 {
+			t.Errorf("the users with 2 commented articles are %+v, want Taylor with 20 votes", users)
+		}
+
+		// Abigail's one commented article has more votes than Taylor's two, but
+		// fewer than Taylor's have when each counts once for every comment.
+		if _, err := db.Table("modeltest_articles").On(conn).Where("id", "=", b.guest.ID).Update(ctx, db.Values{"votes": 30}); err != nil {
+			t.Fatal(err)
+		}
+		sorted, err := model.Query[CommentedUser]().OrderBySumDesc("commented", "votes").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Abigail", "Taylor", "Nuno"}, titlesOf(sorted, func(u CommentedUser) string { return u.Name })); diff != "" {
+			t.Errorf("users by the votes of their commented articles, most first (-want +got):\n%s", diff)
+		}
+
+		for name, test := range map[string]struct {
+			limit func(*model.Builder[Article]) *model.Builder[Article]
+			want  []string
+		}{
+			"limit":  {func(q *model.Builder[Article]) *model.Builder[Article] { return q.OrderBy("id").Limit(2) }, []string{"Hello", "Third"}},
+			"offset": {func(q *model.Builder[Article]) *model.Builder[Article] { return q.OrderBy("id").Offset(1).Limit(1) }, []string{"Third"}},
+			"joined table's order": {func(q *model.Builder[Article]) *model.Builder[Article] {
+				return q.OrderByRaw("modeltest_comments.id").Limit(2)
+			}, []string{"Hello", "Third"}},
+		} {
+			taylor, err := model.Query[CommentedUser]().WithWhere("commented", test.limit).Find(ctx, b.taylor.ID)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if diff := cmp.Diff(test.want, names(taylor.Commented, articleTitle)); diff != "" {
+				t.Errorf("%s: the commented articles differ (-want +got):\n%s", name, diff)
+			}
+		}
+	})
+}
+
 func TestHasFiltersByRelatedModels(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -2286,6 +2363,55 @@ func TestOrderBySortsByASubqueryOrARelationshipCount(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"Music", "Books", "Jazz", "Poetry", "Rock"}, titlesOf(sections, func(c Section) string { return c.Name })); diff != "" {
 			t.Errorf("sections by children, most first (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestOrderBySortsByAnAggregateOfARelationship(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		related(t, conn)
+
+		users := model.Query[User]()
+		writers := users.Has("articles")
+		for name, order := range map[string]struct {
+			query *model.Builder[User]
+			want  []string
+		}{
+			"sum":            {users.OrderBySum("articles", "votes"), []string{"Nuno", "Abigail", "Taylor"}},
+			"sum desc":       {users.WithSum("articles", "votes").OrderBySumDesc("articles", "votes"), []string{"Taylor", "Abigail", "Nuno"}},
+			"scoped sum":     {users.OrderBySumDesc("popular_articles", "votes").OrderByDesc("name"), []string{"Taylor", "Nuno", "Abigail"}},
+			"avg":            {writers.OrderByAvg("articles", "votes"), []string{"Abigail", "Taylor"}},
+			"avg desc":       {writers.OrderByAvgDesc("articles", "votes"), []string{"Taylor", "Abigail"}},
+			"min":            {writers.OrderByMin("articles", "votes"), []string{"Abigail", "Taylor"}},
+			"min desc":       {writers.OrderByMinDesc("articles", "votes"), []string{"Taylor", "Abigail"}},
+			"max":            {writers.OrderByMax("articles", "title"), []string{"Abigail", "Taylor"}},
+			"max desc":       {writers.OrderByMaxDesc("articles", "title"), []string{"Taylor", "Abigail"}},
+			"two aggregates": {writers.OrderByMaxDesc("articles", "votes").OrderBySum("articles", "votes"), []string{"Taylor", "Abigail"}},
+		} {
+			got, err := order.query.Get(ctx)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if diff := cmp.Diff(order.want, titlesOf(got, userName)); diff != "" {
+				t.Errorf("users by %s (-want +got):\n%s", name, diff)
+			}
+		}
+
+		// A section's children are sections too, in the same table.
+		books, music := int64(1), int64(2)
+		seedSections(t, conn,
+			Section{ID: books, Name: "Books"},
+			Section{ID: music, Name: "Music"},
+			Section{ID: 3, ParentID: &music, Name: "Jazz"},
+			Section{ID: 4, ParentID: &books, Name: "Poetry"},
+		)
+		sections, err := model.Query[Section]().Has("children").OrderByMax("children", "name").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Music", "Books"}, titlesOf(sections, func(c Section) string { return c.Name })); diff != "" {
+			t.Errorf("sections by their last child's name (-want +got):\n%s", diff)
 		}
 	})
 }

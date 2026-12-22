@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -191,6 +192,69 @@ func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
+	paris := []string{`call_a weather {"city":"Paris"}`}
+	both := append(paris, `call_b weather {"city":"Rome"}`)
+
+	for name, test := range map[string]struct {
+		deltas []string
+		want   []string
+	}{
+		"no index": {[]string{
+			`{"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"id":"call_b","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"one shared index": {[]string{
+			`{"index":0,"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"index":0,"id":"call_b","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"continuations without an index or ID": {[]string{
+			`{"id":"call_a","function":{"name":"weather","arguments":""}}`,
+			`{"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"id":"call_b","function":{"name":"weather","arguments":""}}`,
+			`{"function":{"arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"interleaved continuations with only an index": {[]string{
+			`{"index":0,"id":"call_a","function":{"name":"weather","arguments":""}}`,
+			`{"index":1,"id":"call_b","function":{"name":"weather","arguments":""}}`,
+			`{"index":1,"function":{"arguments":"{\"city\":\"Rome\"}"}}`,
+			`{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
+		}, both},
+		"indexes counted from one": {[]string{
+			`{"index":1,"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+		}, paris},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, delta := range test.deltas {
+					fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[%s]}}]}\n\n", delta)
+				}
+				fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer srv.Close()
+
+			stream := ai.Prompt("What is the weather in Paris and in Rome?").
+				Tools(ai.Client("weather", "The weather in a city.", ai.Schema{Raw: map[string]any{"type": "object"}})).
+				Provider(ai.OpenAICompatible(srv.URL, "key").WithModel(ai.ModelID("llama-3.3"))).
+				Stream(newTestClient(t).Context())
+			var got []string
+			for event, err := range stream.Events() {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if event.Kind == ai.StreamEventToolCall {
+					call := event.ToolCall
+					got = append(got, fmt.Sprintf("%s %s %s", call.ID, call.Name, call.Arguments))
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("tool calls = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	var seenPaths []string
 	var seenGoogKey string
@@ -316,6 +380,29 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	}
 }
 
+func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		event := `{"type":"response.output_text.delta","item_id":"msg_1","delta":"half an ans"}`
+		if strings.Contains(r.URL.Path, "/interactions") {
+			event = `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"half an ans"}}`
+		}
+		_, _ = io.WriteString(w, "data: "+event+"\n\n")
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	for name, target := range map[string]ai.ProviderTarget{
+		"openai": ai.OpenAI("key").BaseURL(srv.URL),
+		"gemini": ai.Gemini("key").BaseURL(srv.URL),
+	} {
+		res, err := ai.Prompt("Hi").Provider(target).Stream(client.Context()).Finish()
+		if providerErr, ok := errors.AsType[*ai.ProviderError](err); !ok || providerErr.Provider != name {
+			t.Errorf("%s: expected a ProviderError, got response %+v and error %v", name, res, err)
+		}
+	}
+}
+
 func TestProviderCompatibilityFixes(t *testing.T) {
 	client := newTestClient(t)
 
@@ -430,6 +517,38 @@ func TestProviderCompatibilityFixes(t *testing.T) {
 	}
 	if len(gemRes.Citations) != 1 || gemRes.Citations[0].URL != "https://laravel.com" {
 		t.Fatalf("Gemini citations = %+v", gemRes.Citations)
+	}
+}
+
+func TestProviderErrorsRedactAnAPIKeyThatTheProviderQuotes(t *testing.T) {
+	const key = "gsk-6d7e8f9a0b1c"
+	const quoted = `{"type":"error","error":{"message":"Invalid API Key: ` + key + `"}}`
+	client := newTestClient(t)
+
+	rejects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, quoted)
+	}))
+	defer rejects.Close()
+	streams := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", quoted)
+	}))
+	defer streams.Close()
+
+	for name, provider := range map[string]ai.ProviderTarget{
+		"rejected compatible": ai.OpenAICompatible(rejects.URL, key),
+		"rejected anthropic":  ai.Anthropic(key).BaseURL(rejects.URL),
+		"streamed openai":     ai.OpenAI(key).BaseURL(streams.URL),
+		"streamed anthropic":  ai.Anthropic(key).BaseURL(streams.URL),
+		"streamed gemini":     ai.Gemini(key).BaseURL(streams.URL),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ai.Prompt("Hi").Provider(provider).Model(ai.ModelID("some-model")).Stream(client.Context()).Finish()
+			if err == nil || !strings.HasSuffix(err.Error(), "Invalid API Key: [redacted]") {
+				t.Fatalf("error = %v, want the provider's message with the key redacted", err)
+			}
+		})
 	}
 }
 

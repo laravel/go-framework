@@ -997,6 +997,7 @@ func runStreamingCandidate[T any](
 		textStarted   bool
 		reasonStarted bool
 		emittedAny    bool
+		finished      bool
 	)
 
 	for chunk, err := range seq {
@@ -1078,6 +1079,7 @@ func runStreamingCandidate[T any](
 				step.Usage = *chunk.Usage
 			}
 		case ChunkFinish:
+			finished = true
 			if chunk.FinishReason != "" {
 				step.FinishReason = chunk.FinishReason
 			}
@@ -1087,6 +1089,14 @@ func runStreamingCandidate[T any](
 			if chunk.Model != "" {
 				step.Model = chunk.Model
 			}
+		}
+	}
+
+	if !finished {
+		return TextStep{}, &ProviderError{
+			Provider:  p.Name(),
+			Message:   "the stream ended before the model finished",
+			Retryable: !emittedAny,
 		}
 	}
 

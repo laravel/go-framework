@@ -153,6 +153,17 @@ func (l *local) delete(_ context.Context, name string) error {
 	return root.Remove(name)
 }
 
+func (l *local) deleteMany(ctx context.Context, names []string) []DeleteFailure {
+	var failures []DeleteFailure
+	for _, name := range names {
+		if err := l.delete(ctx, name); err != nil {
+			failures = append(failures, DeleteFailure{Path: name, Err: err})
+		}
+	}
+
+	return failures
+}
+
 func (l *local) rename(name, destination string) error {
 	root, err := l.dir(false)
 	if err != nil {

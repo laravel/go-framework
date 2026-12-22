@@ -468,18 +468,16 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 					q = q.GroupBy(parentLocal)
 				}
 			} else {
-				expr := "count(*)"
+				fn, column := "count", "*"
 				if !counts {
-					expr = a.fn + "(" + db.From(ctx).Dialect().Quote(related.column(a.column)) + ")"
+					fn, column = a.fn, related.column(a.column)
 				}
 				q = r.rows(s, related, keys).WhereIn(k.remote, keys)
 				if a.query != nil {
 					q, _ = a.query(q)
 				}
-				q = q.Select(k.remote + " as laravel_parent").
-					SelectRaw(expr + " as laravel_value").
-					GroupBy(k.remote).
-					Reorder()
+				source, key, value := r.aggregatedRows(s, related, q, column)
+				q = source.Select(key+" as laravel_parent", fn+"("+value+") as laravel_value").GroupBy(key)
 			}
 			if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 				return err

@@ -310,7 +310,8 @@ func (q *Query) writeBody(sb *strings.Builder, args []any, conn *DB) ([]any, err
 }
 
 // compileLimitPer numbers each group's rows in the query's order, and keeps
-// the rows whose numbers fall in the limit and offset.
+// the rows whose numbers fall in the limit and offset. A distinct query's
+// repeated rows count once, at the first one's place.
 func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	d := conn.dialect
 	partition, err := d.column(q.limitPer)
@@ -332,6 +333,7 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	}
 
 	outer := outerNames(columns)
+	distinct := q.distinct && len(outer) > 0
 	if len(outer) == 0 {
 		outer = []string{"*"}
 	} else if q.keys != nil {
@@ -346,7 +348,16 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		inner.columns = []selected{named(q.alias() + ".*")}
 	}
 	inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
+	if distinct {
+		inner.distinct = false
+		inner.columns = append(inner.columns, unnamed(fixed(partition+" as laravel_partition")))
+	}
 	sql, args, err := inner.compileSelect(conn)
+	if distinct {
+		names := strings.Join(outer, ", ")
+		sql = "select " + names + ", row_number() over (partition by laravel_partition order by min(laravel_row)) as laravel_row from (" +
+			sql + ") as laravel_distinct group by laravel_partition, " + names
+	}
 
 	var rows []string
 	if q.offset > 0 {

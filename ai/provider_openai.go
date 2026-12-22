@@ -197,8 +197,6 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 		var (
 			responseID   string
 			model        = req.Model
-			usage        Usage
-			finishReason = FinishStop
 			hasToolCalls bool
 		)
 
@@ -221,7 +219,7 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 			evType := stringField(payload, "type")
 			switch evType {
 			case "error", "response.failed":
-				yield(StreamChunk{}, classifyHTTPError(p.name, 500, nil, []byte(data)))
+				yield(StreamChunk{}, classifyHTTPError(p.name, headers, 500, nil, []byte(data)))
 				return
 
 			case "response.created":
@@ -319,29 +317,26 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				}
 
 			case "response.completed", "response.incomplete":
-				if rObj := mapField(payload, "response"); rObj != nil {
-					if id := stringField(rObj, "id"); id != "" {
-						responseID = id
-					}
-					if m := stringField(rObj, "model"); m != "" {
-						model = m
-					}
-					usage = parseResponsesUsage(mapField(rObj, "usage"))
-					finishReason = mapResponsesFinishReason(rObj, hasToolCalls)
+				rObj := mapField(payload, "response")
+				if id := stringField(rObj, "id"); id != "" {
+					responseID = id
 				}
+				if m := stringField(rObj, "model"); m != "" {
+					model = m
+				}
+				usage := parseResponsesUsage(mapField(rObj, "usage"))
+				if !yield(StreamChunk{Kind: ChunkUsage, Usage: &usage}, nil) {
+					return
+				}
+				yield(StreamChunk{
+					Kind:         ChunkFinish,
+					FinishReason: mapResponsesFinishReason(rObj, hasToolCalls),
+					ResponseID:   responseID,
+					Model:        model,
+				}, nil)
+				return
 			}
 		}
-
-		uCopy := usage
-		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
-			return
-		}
-		yield(StreamChunk{
-			Kind:         ChunkFinish,
-			FinishReason: finishReason,
-			ResponseID:   responseID,
-			Model:        model,
-		}, nil)
 	}
 }
 
@@ -852,13 +847,8 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 		defer res.Body.Close()
 		defer cancel()
 
-		type partialCall struct {
-			id   string
-			name string
-			args strings.Builder
-		}
-		calls := map[int]*partialCall{}
 		var (
+			calls        []*partialToolCall
 			responseID   string
 			model        = req.Model
 			usage        Usage
@@ -914,45 +904,45 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 					if !ok {
 						continue
 					}
-					idx := int(uint64Field(tc, "index"))
-					pc := calls[idx]
-					if pc == nil {
-						pc = &partialCall{}
-						calls[idx] = pc
-					}
-					if id := stringField(tc, "id"); id != "" {
-						pc.id = id
-					}
-					if fn := mapField(tc, "function"); fn != nil {
-						if name := stringField(fn, "name"); name != "" {
-							pc.name = name
+					fn := mapField(tc, "function")
+					id, name := stringField(tc, "id"), stringField(fn, "name")
+					index, hasIndex := tc["index"].(float64)
+
+					call := continuedToolCall(calls, index, hasIndex, id, name)
+					if call == nil {
+						if !hasIndex {
+							index = float64(len(calls))
 						}
-						if argDelta := stringField(fn, "arguments"); argDelta != "" {
-							pc.args.WriteString(argDelta)
-							if !yield(StreamChunk{
-								Kind:     ChunkToolCallDelta,
-								CallID:   pc.id,
-								ToolName: pc.name,
-								Delta:    argDelta,
-							}, nil) {
-								return
-							}
+						call = &partialToolCall{index: index}
+						calls = append(calls, call)
+					}
+					if call.id == "" {
+						call.id = id
+					}
+					if name != "" {
+						call.name = name
+					}
+					if argDelta := stringField(fn, "arguments"); argDelta != "" {
+						call.args.WriteString(argDelta)
+						if !yield(StreamChunk{
+							Kind:     ChunkToolCallDelta,
+							CallID:   call.id,
+							ToolName: call.name,
+							Delta:    argDelta,
+						}, nil) {
+							return
 						}
 					}
 				}
 			}
 		}
 
-		for idx := 0; idx < len(calls); idx++ {
-			pc, ok := calls[idx]
-			if !ok {
-				continue
-			}
-			args := strings.TrimSpace(pc.args.String())
+		for _, call := range calls {
+			args := strings.TrimSpace(call.args.String())
 			if args == "" {
 				args = "{}"
 			}
-			tc := ToolCall{ID: pc.id, Name: pc.name, Arguments: jsontext.Value(args)}
+			tc := ToolCall{ID: call.id, Name: call.name, Arguments: jsontext.Value(args)}
 			if !yield(StreamChunk{Kind: ChunkToolCall, ToolCall: &tc}, nil) {
 				return
 			}
@@ -969,6 +959,33 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 			Model:        model,
 		}, nil)
 	}
+}
+
+type partialToolCall struct {
+	index float64
+	id    string
+	name  string
+	args  strings.Builder
+}
+
+// continuedToolCall returns the call a delta continues, or nil when the delta starts a new call.
+// Some servers omit index or send the same one for every call, so a function named under a new ID is a new call.
+func continuedToolCall(calls []*partialToolCall, index float64, hasIndex bool, id, name string) *partialToolCall {
+	var latest *partialToolCall
+	for _, call := range calls {
+		if hasIndex && call.index != index {
+			continue
+		}
+		if id != "" && call.id == id {
+			return call
+		}
+		latest = call
+	}
+
+	if id != "" && name != "" {
+		return nil
+	}
+	return latest
 }
 
 func parseChatCompletionsUsage(u map[string]any) Usage {

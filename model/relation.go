@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/queryarg"
 )
 
 // A relation is a relationship field of a model, which a model tag
@@ -989,22 +990,44 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 		return q.WhereExists(existsSubquery(local, keyed))
 	}
 
+	rows, key, _ := r.aggregatedRows(s, related, sub.WhereNotNull(k.remote), "*")
+	counted := rows.GroupBy(key)
 	// A model without related rows has none in the subquery's groups, so
 	// when zero compares, the condition keeps the models outside the groups
 	// whose count doesn't.
 	if !compareCount(0, operator, count) {
-		return q.WhereIn(local, sub.Reselect(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count).Reorder())
+		return q.WhereIn(local, counted.Select(key).HavingRaw("count(*) "+operator+" ?", count))
 	}
-	failing := keyed.WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+counts[operator]+" ?", count)
+	failing := counted.Select(key+" as laravel_key").HavingRaw("count(*) "+counts[operator]+" ?", count)
 
 	return q.WhereNotExists(existsSubquery(local, failing))
+}
+
+// aggregatedRows returns a query of q's rows, the related rows of r, for an
+// aggregate of column to read, with the key to group them by, which matches
+// each row with its parent, and the name the rows give column. The rows of a
+// distinct q come from a subquery, so the aggregate reads each one once.
+func (r *relation) aggregatedRows(parent, related *schema, q *db.Query, column string) (rows *db.Query, key, value string) {
+	remote := r.keys(parent, related).remote
+	if !queryarg.Distinct(q) {
+		return q.Reselect().Reorder(), remote, column
+	}
+
+	columns := []string{related.table + "." + related.key.Column, remote + " as laravel_parent"}
+	columns = append(columns, r.columns(parent, related)[len(related.columns):]...)
+	if column != "*" {
+		columns = append(columns, column+" as laravel_value")
+		column = "laravel_value"
+	}
+
+	return db.TableSub(q.Reselect(columns...).Reorder(), "laravel_related"), "laravel_parent", column
 }
 
 // OrderByCount sorts models by their related row count on relation in
 // ascending order (fewest first), treating models with no related rows as 0.
 // OrderByCount panics if relation is a morph_to relationship.
 func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
-	return b.orderByCount(relation, "asc")
+	return b.orderByAggregate(relation, "count", "", "asc")
 }
 
 // OrderByCountDesc sorts models by their related row count on relation in
@@ -1012,31 +1035,94 @@ func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
 //
 //	busiest, err := model.Query[User]().OrderByCountDesc("posts").Limit(10).Get(ctx)
 func (b *Builder[T]) OrderByCountDesc(relation string) *Builder[T] {
-	return b.orderByCount(relation, "desc")
+	return b.orderByAggregate(relation, "count", "", "desc")
 }
 
-// orderByCount joins the number of each model's related rows, counted in
-// one grouped subquery, and sorts by it. A join rather than a subquery per
-// row keeps a relationship of a model to its own table, such as a
+// OrderBySum sorts models by the sum of column across their related rows on
+// relation, smallest first, treating models with no related rows as 0. The
+// model needs no field for the sum unless [Builder.WithSum] also loads it.
+// OrderBySum panics if relation is a morph_to relationship.
+func (b *Builder[T]) OrderBySum(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "sum", column, "asc")
+}
+
+// OrderBySumDesc sorts models like [Builder.OrderBySum], largest first:
+//
+//	users, err := model.Query[User]().
+//		WithSum("posts", "votes").
+//		OrderBySumDesc("posts", "votes").
+//		Paginate(r, r.Page(25))
+func (b *Builder[T]) OrderBySumDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "sum", column, "desc")
+}
+
+// OrderByAvg sorts models by the average of column across their related
+// rows on relation, smallest first. The average of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByAvg(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "avg", column, "asc")
+}
+
+// OrderByAvgDesc sorts models like [Builder.OrderByAvg], largest first.
+func (b *Builder[T]) OrderByAvgDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "avg", column, "desc")
+}
+
+// OrderByMin sorts models by the minimum value of column across their related
+// rows on relation, smallest first. The minimum of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByMin(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "min", column, "asc")
+}
+
+// OrderByMinDesc sorts models like [Builder.OrderByMin], largest first.
+func (b *Builder[T]) OrderByMinDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "min", column, "desc")
+}
+
+// OrderByMax sorts models by the maximum value of column across their related
+// rows on relation, smallest first. The maximum of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByMax(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "max", column, "asc")
+}
+
+// OrderByMaxDesc sorts models like [Builder.OrderByMax], largest first.
+func (b *Builder[T]) OrderByMaxDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "max", column, "desc")
+}
+
+// orderByAggregate joins the aggregate fn of each model's related rows,
+// computed in one grouped subquery, and sorts by it. A join rather than a
+// subquery per row keeps a relationship of a model to its own table, such as a
 // category's children, from reading the inner table as the outer one.
-func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
+func (b *Builder[T]) orderByAggregate(relation, fn, column, direction string) *Builder[T] {
 	s := b.schema
 	r := s.relation(relation)
 	if r.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no count to order by", s.name, relation))
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no %s to order by", s.name, relation, fn))
 	}
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
-	alias := "laravel_count_" + relation
-	counts := r.rows(s, related, nil).
-		Select(k.remote + " as laravel_parent").
-		SelectRaw("count(*) as laravel_count").
-		WhereNotNull(k.remote).
-		GroupBy(k.remote).
-		Reorder()
-	q := b.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
+	alias := "laravel_" + fn + "_" + relation
+	operand := "*"
+	if column != "" {
+		alias += "_" + column
+		operand = related.column(column)
+	}
+	rows, key, operand := r.aggregatedRows(s, related, r.rows(s, related, nil).WhereNotNull(k.remote), operand)
+	aggregates := rows.Select(key+" as laravel_parent", fn+"("+operand+") as laravel_aggregate").GroupBy(key)
+	q := b.query.LeftJoinSub(aggregates, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 
-	return b.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))
+	value := alias + ".laravel_aggregate"
+	if fn == "count" || fn == "sum" {
+		value = "coalesce(" + value + ", 0)"
+	}
+
+	return b.with(q.OrderByRaw(value + " " + direction))
 }
 
 func compareCount(n int, operator string, count int) bool {
