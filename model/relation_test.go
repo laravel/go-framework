@@ -502,6 +502,70 @@ func TestWithCountCountsRelatedModels(t *testing.T) {
 	})
 }
 
+// CommentedUser reads its commented articles through a scope that joins their
+// comments, which repeats an article for each comment until it's distinct.
+type CommentedUser struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+
+	Commented      []Article `json:"commented,omitzero" model:"has_many,foreign_key=user_id,scope=Commented"`
+	CommentedCount int       `json:"commented_count" model:"count"`
+	CommentedVotes int64     `json:"commented_votes" model:"sum=commented.votes"`
+}
+
+func (CommentedUser) TableName() string { return "modeltest_users" }
+
+func (Article) Commented(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Join("modeltest_comments", "modeltest_comments.article_id", "=", "id").Distinct()
+}
+
+func TestADistinctRelationshipReadsEachJoinedModelOnce(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		// Another article with Hello's votes adds them to the sum again.
+		third := Article{UserID: b.taylor.ID, Title: "Third", Votes: 10}
+		if err := model.Create(ctx, &third); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Create(ctx, &Comment{ArticleID: third.ID, UserID: b.nuno.ID, Body: "First"}); err != nil {
+			t.Fatal(err)
+		}
+
+		users, err := model.Query[CommentedUser]().
+			WithCount("commented").
+			WithSum("commented", "votes").
+			HasCount("commented", "=", 2).
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(users) != 1 || users[0].CommentedCount != 2 || users[0].CommentedVotes != 20 {
+			t.Errorf("the users with 2 commented articles are %+v, want Taylor with 20 votes", users)
+		}
+
+		for name, test := range map[string]struct {
+			limit func(*model.Builder[Article]) *model.Builder[Article]
+			want  []string
+		}{
+			"limit":  {func(q *model.Builder[Article]) *model.Builder[Article] { return q.OrderBy("id").Limit(2) }, []string{"Hello", "Third"}},
+			"offset": {func(q *model.Builder[Article]) *model.Builder[Article] { return q.OrderBy("id").Offset(1).Limit(1) }, []string{"Third"}},
+			"joined table's order": {func(q *model.Builder[Article]) *model.Builder[Article] {
+				return q.OrderByRaw("modeltest_comments.id").Limit(2)
+			}, []string{"Hello", "Third"}},
+		} {
+			taylor, err := model.Query[CommentedUser]().WithWhere("commented", test.limit).Find(ctx, b.taylor.ID)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if diff := cmp.Diff(test.want, names(taylor.Commented, articleTitle)); diff != "" {
+				t.Errorf("%s: the commented articles differ (-want +got):\n%s", name, diff)
+			}
+		}
+	})
+}
+
 func TestHasFiltersByRelatedModels(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

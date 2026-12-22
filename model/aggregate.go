@@ -470,16 +470,20 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 			} else {
 				expr := "count(*)"
 				if !counts {
-					expr = a.fn + "(" + db.From(ctx).Dialect().Quote(related.column(a.column)) + ")"
+					expr = a.fn + "(laravel_value)"
 				}
 				q = r.rows(s, related, keys).WhereIn(k.remote, keys)
 				if a.query != nil {
 					q, _ = a.query(q)
 				}
-				q = q.Select(k.remote + " as laravel_parent").
+				var value []string
+				if a.column != "" {
+					value = []string{related.column(a.column) + " as laravel_value"}
+				}
+				q = r.aggregatedRows(s, related, q, value...).
+					Select("laravel_parent").
 					SelectRaw(expr + " as laravel_value").
-					GroupBy(k.remote).
-					Reorder()
+					GroupBy("laravel_parent")
 			}
 			if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 				return err

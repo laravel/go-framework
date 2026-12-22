@@ -989,15 +989,28 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 		return q.WhereExists(existsSubquery(local, keyed))
 	}
 
+	counted := r.aggregatedRows(s, related, sub.WhereNotNull(k.remote)).GroupBy("laravel_parent")
 	// A model without related rows has none in the subquery's groups, so
 	// when zero compares, the condition keeps the models outside the groups
 	// whose count doesn't.
 	if !compareCount(0, operator, count) {
-		return q.WhereIn(local, sub.Reselect(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count).Reorder())
+		return q.WhereIn(local, counted.Select("laravel_parent").HavingRaw("count(*) "+operator+" ?", count))
 	}
-	failing := keyed.WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+counts[operator]+" ?", count)
+	failing := counted.Select("laravel_parent as laravel_key").HavingRaw("count(*) "+counts[operator]+" ?", count)
 
 	return q.WhereNotExists(existsSubquery(local, failing))
+}
+
+// aggregatedRows returns a query of q's rows, the related rows of r, for an
+// aggregate to group by laravel_parent, the key that matches each with its
+// parent. Reading them from a subquery keeps the aggregate from repeating a
+// row that a distinct q returns once. extra are more columns for it to read.
+func (r *relation) aggregatedRows(parent, related *schema, q *db.Query, extra ...string) *db.Query {
+	remote := r.keys(parent, related).remote
+	columns := []string{related.table + "." + related.key.Column, remote + " as laravel_parent"}
+	columns = append(columns, r.columns(parent, related)[len(related.columns):]...)
+
+	return db.TableSub(q.Reselect(append(columns, extra...)...).Reorder(), "laravel_related")
 }
 
 // OrderByCount sorts models by their related row count on relation in
@@ -1028,12 +1041,10 @@ func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
 	alias := "laravel_count_" + relation
-	counts := r.rows(s, related, nil).
-		Select(k.remote + " as laravel_parent").
+	counts := r.aggregatedRows(s, related, r.rows(s, related, nil).WhereNotNull(k.remote)).
+		Select("laravel_parent").
 		SelectRaw("count(*) as laravel_count").
-		WhereNotNull(k.remote).
-		GroupBy(k.remote).
-		Reorder()
+		GroupBy("laravel_parent")
 	q := b.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 
 	return b.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))
