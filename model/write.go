@@ -322,11 +322,19 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	if err := s.requireID(v, "Update"); err != nil {
 		return err
 	}
-	values = s.dirty(v, s.expand(resolveValues(values)))
-	if len(values) == 0 {
+	resolved := s.expand(resolveValues(values))
+	dirty := s.dirty(v, resolved)
+	if len(dirty) == 0 {
 		return nil
 	}
-	values = s.touched(ctx, values)
+	if s.updatedAt != nil {
+		if explicit, ok := resolved[s.updatedAt.Column]; ok {
+			if _, changed := dirty[s.updatedAt.Column]; !changed {
+				dirty[s.updatedAt.Column] = explicit
+			}
+		}
+	}
+	values = s.touched(ctx, dirty)
 	before := *m
 
 	return updating(ctx, m, values, true, &before)
