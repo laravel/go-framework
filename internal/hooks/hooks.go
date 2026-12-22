@@ -5,6 +5,7 @@ package hooks
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"reflect"
 
 	"go.laravel.com/db"
@@ -36,6 +37,18 @@ var ModelScope func(t reflect.Type, name string) (func(q *db.Query) *db.Query, e
 // of t, such as SearchIndexed, so the method's eager loads apply. It returns
 // a []t. Package model sets it.
 var ModelRows func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error)
+
+// IsPromptResponse reports whether t is the type of an AI response, which a
+// queued prompt gives to its callbacks' Then methods. Package ai sets it.
+var IsPromptResponse func(t reflect.Type) bool
+
+// EncodeCallback encodes callback for a job to store, on the queue of the
+// application that ctx carries. Package queue sets it.
+var EncodeCallback func(ctx context.Context, callback any) (jsontext.Value, error)
+
+// CallThen calls the Then method of a callback that EncodeCallback encoded
+// with response, and logs its error. Package queue sets it.
+var CallThen func(ctx context.Context, callback jsontext.Value, response any)
 
 // FactoryMethod identifies the relationships a factory can create.
 type FactoryMethod string

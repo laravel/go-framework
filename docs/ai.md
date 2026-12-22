@@ -23,6 +23,7 @@
         - [Inspecting the response](#inspecting-the-response)
         - [Token usage and steps](#token-usage-and-steps)
         - [Returning responses from handlers](#returning-responses-from-handlers)
+    - [Queueing prompts](#queueing-prompts)
     - [Prompt caching](#prompt-caching)
 - [Streaming](#streaming)
     - [HTTP streams](#http-streams)
@@ -86,6 +87,7 @@
     - [Testing agents](#testing-agents)
         - [Scripting multi-step tool runs](#scripting-multi-step-tool-runs)
         - [Faking specific agents and providers](#faking-specific-agents-and-providers)
+    - [Testing queued prompts](#testing-queued-prompts)
     - [Testing images](#testing-images)
     - [Testing audio](#testing-audio)
     - [Testing transcriptions](#testing-transcriptions)
@@ -588,6 +590,119 @@ func Ask(r *web.Request) *web.Response {
 ```
 
 Calling `Run(r)` waits for the full generation to finish before sending a single HTTP response. To stream tokens to the browser as they arrive, call `.Stream(r)` instead as shown in [HTTP streams](#http-streams).
+
+<a name="queueing-prompts"></a>
+### Queueing prompts
+
+When nobody is waiting for an agent's answer, such as alt text for every image a user uploads, you don't need to hold up the request for it. You may run these prompts on the [queue](queues.md) and handle the response once a worker has it.
+
+First, list the agent in your application's options, so a worker can find it by its name:
+
+```go
+// bootstrap/app.go
+return laravel.Options{
+	// ...
+	Jobs:   jobs.All,
+	Agents: []ai.QueueableAgent{agents.AltTextWriter},
+}
+```
+
+Use `QueueOptions` on the agent to set the queue, retries, backoff, and timeout of its prompts. It accepts the [options a job has](queues.md#job-options), except those for unique and debounced jobs. A worker stops a job after 60 seconds unless you set `Timeout`, so give agents that call tools or write long answers more time:
+
+```go
+// agents/alt_text.go
+package agents
+
+import (
+	"time"
+
+	"go.laravel.com/ai"
+	"go.laravel.com/queue"
+)
+
+var AltTextWriter = ai.Agent("alt-text-writer").
+	Instructions("Write one sentence of alt text for the image.").
+	QueueOptions(queue.Options{Tries: 3, Timeout: 3 * time.Minute})
+```
+
+Next, call `Queue` on the prompt, and `Dispatch` in place of `Run`. Pass `Then` a callback that receives the response, and `Catch` a callback that receives the error if the prompt fails and has no tries left:
+
+```go
+func Describe(r *web.Request) *web.Response {
+	asset, err := model.Find[models.Asset](r, r.PathValue("asset"))
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	_, err = agents.AltTextWriter.
+		Prompt("Describe this image.").
+		Attach(ai.FromStorage(asset.Path)).
+		Queue().
+		Then(jobs.SaveAltText{AssetID: asset.ID}).
+		Catch(jobs.SaveAltText{AssetID: asset.ID}).
+		Dispatch(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.Back()
+}
+```
+
+Callbacks are structs, like the callbacks of [job chains and batches](queues.md#chain-failures), so they can carry data such as the ID of the image. A `Then` method for a prompt takes an `*ai.Response[T]`, where `T` is the agent's output type. Add the callback's type to `jobs.All` along with your jobs:
+
+```go
+// jobs/save_alt_text.go
+package jobs
+
+import (
+	"context"
+	"log/slog"
+
+	"go.laravel.com/ai"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/models"
+)
+
+type SaveAltText struct {
+	AssetID int64
+}
+
+func (c SaveAltText) Then(ctx context.Context, response *ai.Response[string]) error {
+	asset, err := model.Find[models.Asset](ctx, c.AssetID)
+	if err != nil {
+		return err
+	}
+
+	return model.Update(ctx, &asset, db.Values{"alt_text": response.Output})
+}
+
+func (c SaveAltText) Catch(ctx context.Context, err error) error {
+	slog.WarnContext(ctx, "no alt text", "asset_id", c.AssetID, "error", err)
+
+	return nil
+}
+```
+
+If a callback returns an error, Laravel logs the error without running the prompt again. For work that should be retried, dispatch a job from the callback.
+
+You may also choose where and when the prompt runs with `OnConnection`, `OnQueue`, `Delay`, and `DelayUntil`:
+
+```go
+_, err := agents.AltTextWriter.
+	Prompt("Describe this image.").
+	Queue().
+	OnQueue("ai").
+	Delay(5 * time.Minute).
+	Dispatch(r)
+```
+
+A queued prompt keeps its instructions and the options you set on the call, such as `Model` and `ForUser`. Tools, middleware, stop conditions, and hooks are functions, which a queue can't store, so the worker takes them from the agent you listed in `Agents`. For the same reason, name a configured provider instead of passing one with an API key. If you set one of these on the call, `Dispatch` returns an error.
+
+> [!NOTE]
+> When you attach an uploaded file with `ai.FromUpload`, Laravel stores its contents in the job. For large files, [store the upload](filesystem.md#file-uploads) first and attach it with `ai.FromStorage`.
 
 <a name="prompt-caching"></a>
 ### Prompt caching
@@ -2511,6 +2626,35 @@ fake.RespondFunc(func(req aitest.RecordedRequest) (aitest.Reply, error) {
 		return aitest.Text("Please contact billing for refunds."), nil
 	}
 	return aitest.Text("How can I help?"), nil
+})
+```
+
+<a name="testing-queued-prompts"></a>
+### Testing queued prompts
+
+Tests run queued jobs immediately, so faking the agent is enough to test a queued prompt and its callbacks together:
+
+```go
+func TestUploadedImagesGetAltText(t *testing.T) {
+	client := tests.New(t)
+	aitest.New(client).For("alt-text-writer", aitest.Text("A red bicycle."))
+	asset := client.Create(factories.Asset)
+
+	client.Post(fmt.Sprintf("/assets/%d/describe", asset.ID), nil).AssertRedirect("/")
+
+	client.AssertDatabaseHas("assets", db.Values{"id": asset.ID, "alt_text": "A red bicycle."})
+}
+```
+
+To check only that a prompt was queued, use the [queue fake](queues.md#faking-the-queue) and look for the `ai.QueuedPrompt` job:
+
+```go
+queued := queuetest.New(client)
+
+client.Post(fmt.Sprintf("/assets/%d/describe", asset.ID), nil).AssertRedirect("/")
+
+queued.AssertPushed(func(job queuetest.Job[ai.QueuedPrompt]) bool {
+	return job.Job.Agent == "alt-text-writer" && strings.Contains(job.Job.Prompt, "image")
 })
 ```
 

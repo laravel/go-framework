@@ -3,6 +3,7 @@ package queue
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 )
@@ -254,6 +256,9 @@ func (b *PendingBatch) build(q *Queue) (*batchSpec, error) {
 			if err != nil {
 				return nil, err
 			}
+			if callbacks.method == "Then" && q.shared.byName[e.Job].then.response {
+				return nil, fmt.Errorf("queue: the batch's Then callback %T takes the response to a queued prompt, which a batch doesn't have", callback)
+			}
 			if _, ok := reflect.TypeOf(callback).MethodByName(callbacks.method); !ok {
 				return nil, fmt.Errorf("queue: the batch's %s callback %T has no %s method", callbacks.method, callback, callbacks.method)
 			}
@@ -322,14 +327,18 @@ func (q *Queue) continueAfter(ctx context.Context, options batchOptions) error {
 // callBatch calls each callback's method. A callback isn't queued, so it
 // isn't retried: its error is logged.
 func (q *Queue) callBatch(ctx context.Context, callbacks []encoded, method string, batch *Batch, err error) {
+	var args []reflect.Value
+	if method == "Catch" {
+		args = append(args, reflect.ValueOf(&err).Elem())
+	}
 	for _, callback := range callbacks {
-		if callErr := q.callback(ctx, callback, method, batch, err); callErr != nil {
+		if callErr := q.callback(ctx, callback, method, batch, args...); callErr != nil {
 			q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, callErr), callErr.Error(), "callback", callback.Job, "batch", batchIDOf(batch))
 		}
 	}
 }
 
-func (q *Queue) callback(ctx context.Context, callback encoded, method string, batch *Batch, failure error) error {
+func (q *Queue) callback(ctx context.Context, callback encoded, method string, batch *Batch, args ...reflect.Value) error {
 	d, ok := q.shared.byName[callback.Job]
 	if !ok {
 		return &UnknownJobError{Job: callback.Job}
@@ -346,14 +355,36 @@ func (q *Queue) callback(ctx context.Context, callback encoded, method string, b
 	defer finish.Close(ctx)
 	switch method {
 	case "Then":
-		return d.then.call(value, ctx, batch)
+		return d.then.call(value, ctx, batch, args...)
 	case "Catch":
-		return d.catch.call(value, ctx, batch, reflect.ValueOf(&failure).Elem())
+		return d.catch.call(value, ctx, batch, args...)
 	case "Finally":
 		return d.finally.call(value, ctx, batch)
 	}
 
 	return nil
+}
+
+func init() {
+	hooks.EncodeCallback = func(ctx context.Context, callback any) (jsontext.Value, error) {
+		encoded, err := from(ctx, "a queued prompt's dispatch").encodeCallback(callback)
+		if err != nil {
+			return nil, err
+		}
+
+		return json.Marshal(encoded)
+	}
+	hooks.CallThen = func(ctx context.Context, callback jsontext.Value, response any) {
+		q := from(ctx, "a queued prompt")
+		var stored encoded
+		err := json.Unmarshal(callback, &stored)
+		if err == nil {
+			err = q.callback(ctx, stored, "Then", nil, reflect.ValueOf(response))
+		}
+		if err != nil {
+			q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), "callback", stored.Job)
+		}
+	}
 }
 
 func batchIDOf(b *Batch) BatchID {

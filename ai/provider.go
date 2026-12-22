@@ -3,6 +3,8 @@ package ai
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -275,6 +277,37 @@ func (t ProviderTarget) Option(key string, value any) ProviderTarget {
 // IsZero reports whether t uses the application's default provider.
 func (t ProviderTarget) IsZero() bool { return t.kind == targetDefault }
 
+// storedTarget is a [ProviderTarget] as a queue stores it.
+type storedTarget struct {
+	Name     string           `json:"name,omitzero"`
+	Model    Model            `json:"model,omitzero"`
+	Failover []ProviderTarget `json:"failover,omitzero"`
+}
+
+// MarshalJSON encodes a target by its provider's name. It returns an error for
+// a provider configured at runtime, so an API key never reaches a queue.
+func (t ProviderTarget) MarshalJSON() ([]byte, error) {
+	named := t.kind == targetDefault || t.kind == targetNamed || t.kind == targetFailover
+	if !named || t.apiKey != "" || t.baseURL != "" || len(t.headers) > 0 || len(t.options) > 0 {
+		return nil, errors.New("ai: a provider configured at runtime can't be stored: name a configured provider, or set this one on the agent")
+	}
+	return json.Marshal(storedTarget{Name: t.name, Model: t.model, Failover: t.failover})
+}
+
+// UnmarshalJSON decodes a target that [ProviderTarget.MarshalJSON] encoded.
+func (t *ProviderTarget) UnmarshalJSON(data []byte) error {
+	var stored storedTarget
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return err
+	}
+	*t = Provider(stored.Name)
+	if len(stored.Failover) > 0 {
+		*t = Failover(stored.Failover...)
+	}
+	t.model = stored.Model
+	return nil
+}
+
 type resolvedCandidate struct {
 	provider TextProvider
 	model    Model
@@ -299,6 +332,7 @@ type Registry struct {
 	providers          map[string]TextProvider
 	services           map[string]any
 	drivers            map[string]DriverFactory
+	agents             map[string]QueueableAgent
 	fakeHook           fake.Slot[FakeHook]
 	embeddingFake      fake.Slot[EmbeddingFakeHook]
 	classificationFake fake.Slot[ClassificationFakeHook]
@@ -317,6 +351,7 @@ func NewRegistry(cfg config.AI, basePath string) *Registry {
 		providers:   map[string]TextProvider{},
 		services:    map[string]any{},
 		drivers:     map[string]DriverFactory{},
+		agents:      map[string]QueueableAgent{},
 	}
 	if r.defaultName == "" {
 		r.defaultName = "laravel-cloud"

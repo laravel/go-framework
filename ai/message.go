@@ -65,6 +65,26 @@ func (m Model) String() string {
 	}
 }
 
+// MarshalText encodes the tier name or explicit model ID.
+func (m Model) MarshalText() ([]byte, error) { return []byte(m.String()), nil }
+
+// UnmarshalText decodes a tier name or explicit model ID.
+func (m *Model) UnmarshalText(text []byte) error {
+	switch name := string(text); name {
+	case "":
+		*m = Model{}
+	case "cheapest":
+		*m = Cheapest
+	case "balanced":
+		*m = Balanced
+	case "smartest":
+		*m = Smartest
+	default:
+		*m = ModelID(name)
+	}
+	return nil
+}
+
 // ReasoningEffort controls how much extended thinking or reasoning effort a
 // model spends on a step.
 type ReasoningEffort string

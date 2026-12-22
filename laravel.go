@@ -282,6 +282,9 @@ type Options struct {
 	// application dispatches (typically defined in jobs.All), such as
 	// jobs.ProcessPodcast{}, so queue workers can resolve a job by name.
 	Jobs []any
+	// Agents registers the AI agents whose prompts run on the queue, such as
+	// agents.AltTextWriter, so queue workers can find an agent by its name.
+	Agents []ai.QueueableAgent
 	// Workflows registers a zero value of each workflow type the application
 	// starts, such as workflows.OnboardUser{}, so workers can resolve a
 	// workflow run by name.
@@ -544,7 +547,7 @@ func New(options Options) (*App, error) {
 
 	handler, routesErr := router.Handler()
 	jobs := slices.Concat(
-		[]any{deliverBroadcast{}, deliverMail{}, deliverNotification{}, deliverSMS{}, runSlackAction{}},
+		[]any{deliverBroadcast{}, deliverMail{}, deliverNotification{}, deliverSMS{}, runSlackAction{}, ai.QueuedPrompt{}},
 		workflow.Jobs(),
 		search.Jobs(),
 		packages.jobs,
@@ -579,6 +582,7 @@ func New(options Options) (*App, error) {
 	for name, driver := range options.AIDrivers {
 		aiRegistry.RegisterDriver(name, driver)
 	}
+	agentsErr := aiRegistry.RegisterAgents(options.Agents...)
 
 	httpClient := httpclient.New(httpclient.Options{BasePath: cfg.App.BasePath, Logger: logger, UserAgent: "Laravel-Go/" + Version})
 	if options.HTTP != nil {
@@ -619,6 +623,7 @@ func New(options Options) (*App, error) {
 		notifierErr,
 		listenersErr,
 		workflowsErr,
+		agentsErr,
 		checkQueueConnections(cfg, jobQueue),
 	)
 	if err != nil {

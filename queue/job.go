@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/str"
 )
 
@@ -238,7 +239,7 @@ type definition struct {
 
 	handle     reflect.Value  // func(ctx) error, a method expression
 	failed     reflect.Value  // func(ctx, error) error
-	then       callbackMethod // func(ctx[, *Batch]) error
+	then       callbackMethod // func(ctx[, *Batch]) error, or func(ctx, *ai.Response[T]) error
 	catch      callbackMethod // func(ctx[, *Batch], error) error
 	finally    callbackMethod // func(ctx[, *Batch]) error
 	middleware reflect.Value  // func() []Middleware
@@ -318,7 +319,11 @@ func define(job any) (*definition, error) {
 	}
 	d.handle, _ = method("Handle", nil)
 	d.failed, _ = method("Failed", []reflect.Type{errorType})
-	d.then = callback("Then")
+	if m, ok := typ.MethodByName("Then"); ok && takesResponse(m.Func.Type()) {
+		d.then = callbackMethod{fn: m.Func, response: true}
+	} else {
+		d.then = callback("Then")
+	}
 	d.catch = callback("Catch", errorType)
 	d.finally = callback("Finally")
 	models, err := modelsOf(deref(typ))
@@ -344,10 +349,18 @@ func define(job any) (*definition, error) {
 }
 
 // A callbackMethod is a callback's Then, Catch, or Finally, which may take
-// the batch after ctx.
+// the batch after ctx. A Then for a queued prompt takes the response.
 type callbackMethod struct {
-	fn    reflect.Value
-	batch bool
+	fn       reflect.Value
+	batch    bool
+	response bool
+}
+
+// takesResponse reports whether a Then method's type is
+// func(callback, ctx, *ai.Response[T]) error.
+func takesResponse(then reflect.Type) bool {
+	return hooks.IsPromptResponse != nil && then.NumIn() == 3 && then.In(1) == contextType && hooks.IsPromptResponse(then.In(2)) &&
+		then.NumOut() == 1 && then.Out(0) == errorType
 }
 
 // call calls the method on callback, with the batch when it takes one, and

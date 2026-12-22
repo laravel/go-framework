@@ -6,12 +6,14 @@ import (
 	"slices"
 	"time"
 
+	"go.laravel.com/queue"
 	"go.laravel.com/web"
 )
 
 const defaultMaxSteps = 10
 
-// promptSettings is the part of a [runConfig] that is plain data.
+// promptSettings is the part of a [runConfig] that is plain data, which a
+// [QueuedPrompt] stores.
 type promptSettings struct {
 	Prompt                  string
 	Attachments             []Attachment
@@ -64,6 +66,7 @@ type runConfig struct {
 	steering       *Steering
 	steeringFn     SteeringFn
 	timeout        time.Duration
+	queueOptions   queue.Options
 }
 
 func (c runConfig) clone() runConfig {
