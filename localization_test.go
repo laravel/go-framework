@@ -89,6 +89,7 @@ func TestTextIsTranslatedIntoTheLocaleThenItsLanguageThenTheFallback(t *testing.
 		{"es_MX", ":name is here.", "Abigail está aquí."},
 		{"pt-br", "Dashboard", "Painel"},
 		{"zh_Hant_TW", "Dashboard", "儀表板"},
+		{"zh_TW", "Dashboard", "儀表板"},
 		{"zh_CN", "Dashboard", "仪表板"},
 	} {
 		localized := lang.WithLocale(ctx, tc.locale)
@@ -244,6 +245,32 @@ func TestThePreferredLocaleIsTheBestMatchAmongTheApplicationsLanguages(t *testin
 		"es-419;q=0.1, x;q=oops": "es",
 	} {
 		expect(t, client.WithHeader("Accept-Language", header).Get("/locale").AssertOK().Body, want)
+	}
+}
+
+func TestThePreferredLocaleIsInTheScriptThatTheVisitorsRegionReads(t *testing.T) {
+	for _, tc := range []struct{ files, header, want string }{
+		{"zh_Hans zh_Hant", "zh-TW,zh;q=0.9", "zh_Hant"},
+		{"zh_Hans zh_Hant", "zh-HK", "zh_Hant"},
+		{"zh_Hans zh_Hant", "zh-CN", "zh_Hans"},
+		{"zh zh_Hant", "zh-TW", "zh_Hant"},
+		{"zh_CN zh_TW", "zh-HK", "zh_TW"},
+		{"zh_CN zh_TW", "zh-SG", "zh_CN"},
+		{"es es_AR", "es-MX", "es"},
+	} {
+		files := map[string]string{}
+		for locale := range strings.FieldsSeq(tc.files) {
+			files[locale+".json"] = `{}`
+		}
+		options := translated(files)
+		options.Routes.Web = func(route *routing.Router, _ *config.Config) {
+			route.Get("/locale", func(r *web.Request) *web.Response { return web.Text(r.PreferredLocale()) })
+		}
+		client := laraveltest.New(t, options)
+
+		if got := client.WithHeader("Accept-Language", tc.header).Get("/locale").AssertOK().Body; got != tc.want {
+			t.Errorf("%s with %s: got %q, want %q", tc.header, tc.files, got, tc.want)
+		}
 	}
 }
 

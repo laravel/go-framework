@@ -9,6 +9,7 @@ package translations
 import (
 	"context"
 	"io/fs"
+	"iter"
 	"log/slog"
 	"maps"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"go.laravel.com/internal/reload"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/values"
+	bcp47 "golang.org/x/text/language"
 )
 
 // Options are the settings and files of a [Set].
@@ -158,7 +160,7 @@ func (s *Set) find(locale, text string) (line, string, bool) {
 		return line{}, "", false
 	}
 	for _, locale := range [2]string{locale, s.options.Fallback} {
-		for name := Normalize(locale); name != ""; name = broader(name) {
+		for name := range lineage(locale) {
 			if l, ok := c.languages[name]; ok {
 				if found, ok := l.lines[text]; ok {
 					return found, l.name, true
@@ -174,11 +176,15 @@ func (s *Set) find(locale, text string) (line, string, bool) {
 // language tags with the most preferred first, or the default language when
 // none does. Languages that only a package has don't count.
 func (s *Set) Prefer(preferred []string) string {
-	locales := []string{s.options.Locale}
+	type candidate struct {
+		locale  string
+		lineage []string
+	}
+	locales := []candidate{{s.options.Locale, slices.Collect(lineage(s.options.Locale))}}
 	c := s.load()
 	for _, name := range slices.Sorted(maps.Keys(c.languages)) {
 		if l := c.languages[name]; l.app {
-			locales = append(locales, l.name)
+			locales = append(locales, candidate{l.name, slices.Collect(lineage(name))})
 		}
 	}
 
@@ -186,16 +192,19 @@ func (s *Set) Prefer(preferred []string) string {
 		if tag == "*" {
 			return s.options.Locale
 		}
-		for name := Normalize(tag); name != ""; name = broader(name) {
-			for _, locale := range locales {
-				if Normalize(locale) == name {
-					return locale
+		names := slices.Collect(lineage(tag))
+		for _, name := range names {
+			for _, l := range locales {
+				if slices.Index(l.lineage, name) == 0 {
+					return l.locale
 				}
 			}
-			// A visitor who reads pt can read the application's pt_BR.
-			for _, locale := range locales {
-				if strings.HasPrefix(Normalize(locale), name+"_") {
-					return locale
+		}
+		// A visitor who reads pt can read the application's pt_BR.
+		for _, name := range names {
+			for _, l := range locales {
+				if slices.Contains(l.lineage, name) {
+					return l.locale
 				}
 			}
 		}
@@ -210,10 +219,43 @@ func Normalize(locale string) string {
 	return strings.ToLower(strings.ReplaceAll(locale, "-", "_"))
 }
 
-// broader returns the normalized locale without its last part, so zh_hant_tw
-// gives zh_hant and then zh, or "" when it has one part.
-func broader(locale string) string {
-	return locale[:max(strings.LastIndexByte(locale, '_'), 0)]
+// lineage yields the normalized locale, and then each broader one whose
+// readers share its script: pt_br and pt, but zh_tw and zh_hant, since zh is
+// Simplified Chinese.
+func lineage(locale string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for name := Normalize(locale); name != "" && yield(name); {
+			name = parent(name)
+		}
+	}
+}
+
+// parent returns the parent that Unicode gives a normalized locale, or "" when
+// it has none.
+func parent(locale string) string {
+	first, _, found := strings.Cut(locale, "_")
+	if !found {
+		return ""
+	}
+	// Parsing takes quadratic time, and a visitor may send a tag of any length.
+	if len(locale) > 100 {
+		return first
+	}
+	tag, err := bcp47.Raw.Parse(locale)
+	if err != nil {
+		return first
+	}
+
+	// Unicode leaves out a language's usual script, but zh_hans_cn belongs to
+	// zh_hans too.
+	if base, script, region := tag.Raw(); script != (bcp47.Script{}) && region != (bcp47.Region{}) {
+		return Normalize(base.String() + "_" + script.String())
+	}
+	if broader := tag.Parent(); !broader.IsRoot() {
+		return Normalize(broader.String())
+	}
+
+	return ""
 }
 
 // From returns the translations of the application that ctx carries, or nil
