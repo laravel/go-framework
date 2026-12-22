@@ -244,6 +244,30 @@ type TranscriptionFailed struct {
 	Duration time.Duration
 }
 
+// Reranking is dispatched before a reranking request executes.
+type Reranking struct {
+	Provider      string
+	Model         string
+	DocumentCount int
+}
+
+// Reranked is dispatched after a reranking request succeeds.
+type Reranked struct {
+	Provider    string
+	Model       string
+	ResultCount int
+	Usage       Usage
+	Duration    time.Duration
+}
+
+// RerankingFailed is dispatched when a reranking request fails.
+type RerankingFailed struct {
+	Provider string
+	Model    string
+	Err      error
+	Duration time.Duration
+}
+
 func dispatchEvent(ctx context.Context, ev any) {
 	if _, ok := scope.Find[interface{ Events() *event.Dispatcher }](ctx); !ok {
 		return

@@ -128,6 +128,9 @@ const (
 	targetXAI
 	targetElevenLabs
 	targetTypeSafe
+	targetCohere
+	targetVoyageAI
+	targetJina
 	targetOllama
 	targetOpenAICompatible
 	targetDriver
@@ -183,6 +186,21 @@ func TypeSafe(apiKey string) ProviderTarget {
 	return ProviderTarget{kind: targetTypeSafe, name: "typesafe", apiKey: apiKey}
 }
 
+// Cohere creates a runtime bring-your-own-key Cohere reranking provider target.
+func Cohere(apiKey string) ProviderTarget {
+	return ProviderTarget{kind: targetCohere, name: "cohere", apiKey: apiKey}
+}
+
+// VoyageAI creates a runtime bring-your-own-key Voyage AI reranking provider target.
+func VoyageAI(apiKey string) ProviderTarget {
+	return ProviderTarget{kind: targetVoyageAI, name: "voyageai", apiKey: apiKey}
+}
+
+// Jina creates a runtime bring-your-own-key Jina reranking provider target.
+func Jina(apiKey string) ProviderTarget {
+	return ProviderTarget{kind: targetJina, name: "jina", apiKey: apiKey}
+}
+
 // Ollama creates a runtime Ollama provider target pointing at baseURL (default
 // "http://127.0.0.1:11434/v1").
 func Ollama(baseURL string) ProviderTarget {
@@ -223,7 +241,8 @@ func Custom(provider TextProvider) ProviderTarget {
 
 // CustomService wraps any custom AI capability provider ([EmbeddingProvider],
 // [ClassificationProvider], [ImageProvider], [AudioProvider],
-// [TranscriptionProvider], or [TextProvider]) as a runtime target.
+// [TranscriptionProvider], [RerankingProvider], or [TextProvider]) as a runtime
+// target.
 func CustomService(name string, provider any) ProviderTarget {
 	t := ProviderTarget{kind: targetCustomService, name: name, customService: provider}
 	if tp, ok := provider.(TextProvider); ok {
@@ -305,6 +324,7 @@ type Registry struct {
 	imageFake          fake.Slot[ImageFakeHook]
 	audioFake          fake.Slot[AudioFakeHook]
 	transcriptionFake  fake.Slot[TranscriptionFakeHook]
+	rerankingFake      fake.Slot[RerankingFakeHook]
 }
 
 // NewRegistry creates an AI [Registry] wired from cfg and basePath.
@@ -346,6 +366,9 @@ func NewRegistry(cfg config.AI, basePath string) *Registry {
 	r.services["ollama"] = ollama
 	r.services["eleven"] = eleven
 	r.services["typesafe"] = ts
+	r.services["cohere"] = newCohereProvider("cohere", cfg.Cohere, r.httpClient)
+	r.services["voyageai"] = newVoyageAIProvider("voyageai", cfg.VoyageAI, r.httpClient)
+	r.services["jina"] = newJinaProvider("jina", cfg.Jina, r.httpClient)
 
 	return r
 }
@@ -364,7 +387,7 @@ func (r *Registry) RegisterProvider(name string, provider TextProvider) {
 
 // RegisterService adds or replaces a named AI capability provider (such as an
 // [EmbeddingProvider], [ClassificationProvider], [ImageProvider],
-// [AudioProvider], or [TranscriptionProvider]).
+// [AudioProvider], [TranscriptionProvider], or [RerankingProvider]).
 func (r *Registry) RegisterService(name string, provider any) {
 	if name == "" || provider == nil {
 		return
@@ -445,6 +468,15 @@ func (r *Registry) FakeTranscriptions(hook TranscriptionFakeHook) bool {
 // TranscriptionFakeHook returns the active transcription fake hook, if any.
 func (r *Registry) TranscriptionFakeHook() TranscriptionFakeHook {
 	h, _ := r.transcriptionFake.Get()
+	return h
+}
+
+// FakeReranking installs a reranking test fake hook once per application.
+func (r *Registry) FakeReranking(hook RerankingFakeHook) bool { return r.rerankingFake.Set(hook) }
+
+// RerankingFakeHook returns the active reranking fake hook, if any.
+func (r *Registry) RerankingFakeHook() RerankingFakeHook {
+	h, _ := r.rerankingFake.Get()
 	return h
 }
 
@@ -724,6 +756,27 @@ func (r *Registry) instantiateServiceTarget(target ProviderTarget) (any, string,
 			cfg.BaseURL = target.baseURL
 		}
 		return newTypeSafeProvider("typesafe", cfg, r.httpClient), "typesafe", nil
+	case targetCohere:
+		cfg := r.cfg.Cohere
+		cfg.APIKey = target.apiKey
+		if target.baseURL != "" {
+			cfg.BaseURL = target.baseURL
+		}
+		return newCohereProvider("cohere", cfg, r.httpClient), "cohere", nil
+	case targetVoyageAI:
+		cfg := r.cfg.VoyageAI
+		cfg.APIKey = target.apiKey
+		if target.baseURL != "" {
+			cfg.BaseURL = target.baseURL
+		}
+		return newVoyageAIProvider("voyageai", cfg, r.httpClient), "voyageai", nil
+	case targetJina:
+		cfg := r.cfg.Jina
+		cfg.APIKey = target.apiKey
+		if target.baseURL != "" {
+			cfg.BaseURL = target.baseURL
+		}
+		return newJinaProvider("jina", cfg, r.httpClient), "jina", nil
 	case targetOllama:
 		cfg := r.cfg.Ollama
 		if target.baseURL != "" {
@@ -868,6 +921,18 @@ func (r *Registry) resolveTranscriptionProviders(target ProviderTarget) ([]servi
 	}
 	var out []serviceCandidate[TranscriptionProvider]
 	if err := expandServiceTargets[TranscriptionProvider](r, target, def, "transcription", true, &out, 0); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *Registry) resolveRerankingProviders(target ProviderTarget) ([]serviceCandidate[RerankingProvider], error) {
+	def := r.cfg.RerankingProvider
+	if def == "" {
+		def = "cohere"
+	}
+	var out []serviceCandidate[RerankingProvider]
+	if err := expandServiceTargets[RerankingProvider](r, target, def, "reranking", true, &out, 0); err != nil {
 		return nil, err
 	}
 	return out, nil

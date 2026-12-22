@@ -121,6 +121,7 @@ func defaultAIConfig() config.AI {
 		AudioProvider:               "openai",
 		TranscriptionProvider:       "openai",
 		ClassificationProvider:      "laravel-cloud",
+		RerankingProvider:           "cohere",
 		EmbeddingsCacheIndividually: true,
 		EmbeddingsCacheTTL:          30 * 24 * time.Hour,
 		Anthropic: config.AIAnthropic{
@@ -174,6 +175,18 @@ func defaultAIConfig() config.AI {
 		TypeSafe: config.AITypeSafe{
 			BaseURL:             "https://api.typesafe.ai/v1",
 			ClassificationModel: "jev-1.14",
+		},
+		Cohere: config.AICohere{
+			BaseURL:        "https://api.cohere.com/v2",
+			RerankingModel: "rerank-v5.0-pro",
+		},
+		VoyageAI: config.AIVoyageAI{
+			BaseURL:        "https://api.voyageai.com/v1",
+			RerankingModel: "rerank-3",
+		},
+		Jina: config.AIJina{
+			BaseURL:        "https://api.jina.ai/v1",
+			RerankingModel: "jina-reranker-v3.5",
 		},
 		Ollama: config.AIOpenAICompatible{
 			BaseURL:        "http://localhost:11434/v1",

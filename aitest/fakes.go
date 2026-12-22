@@ -1203,3 +1203,163 @@ func (f *TranscriptionsFake) AssertNothingGenerated() {
 	f.t.Helper()
 	f.AssertGeneratedTimes(0)
 }
+
+// =========================================================================
+// Reranking Fake
+// =========================================================================
+
+// RecordedReranking captures one reranking request sent through
+// [RerankingFake].
+type RecordedReranking struct {
+	Provider  string
+	Model     string
+	Documents []string
+	Query     string
+	Limit     int
+}
+
+type rerankingScript struct {
+	results []ai.RankedDocument
+	err     error
+}
+
+// RerankingFake intercepts [ai.Rerank] calls in tests.
+type RerankingFake struct {
+	t            testing.TB
+	mu           sync.Mutex
+	queue        []rerankingScript
+	dynamic      func(RecordedReranking) ([]ai.RankedDocument, error)
+	preventStray bool
+	recorded     []RecordedReranking
+}
+
+// FakeReranking installs a [RerankingFake] on client. Without scripted
+// responses, documents keep their original order, with descending scores.
+func FakeReranking(client interface{ Context() context.Context }) *RerankingFake {
+	f := &RerankingFake{}
+	f.t = fake.Install(client, "aitest.FakeReranking", "keep the fake that call returned, and assert on it", func(app interface{ AI() *ai.Registry }) bool {
+		return app.AI().FakeReranking(f)
+	})
+	return f
+}
+
+// Respond queues the results of the next reranking call, most relevant first.
+// Each result needs only an Index and a Score.
+func (f *RerankingFake) Respond(results ...ai.RankedDocument) *RerankingFake {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queue = append(f.queue, rerankingScript{results: results})
+	return f
+}
+
+// RespondErr queues an error for the next reranking call.
+func (f *RerankingFake) RespondErr(err error) *RerankingFake {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queue = append(f.queue, rerankingScript{err: err})
+	return f
+}
+
+// RespondFunc computes results dynamically from each call.
+func (f *RerankingFake) RespondFunc(fn func(RecordedReranking) ([]ai.RankedDocument, error)) *RerankingFake {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dynamic = fn
+	return f
+}
+
+// PreventStray rejects unscripted reranking calls with an error.
+func (f *RerankingFake) PreventStray() *RerankingFake {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.preventStray = true
+	return f
+}
+
+// Rerank implements [ai.RerankingFakeHook].
+func (f *RerankingFake) Rerank(_ context.Context, providerName string, req ai.RerankingRequest) (*ai.RerankingProviderResponse, bool, error) {
+	results, err := f.respond(RecordedReranking{
+		Provider:  providerName,
+		Model:     req.Model,
+		Documents: slices.Clone(req.Documents),
+		Query:     req.Query,
+		Limit:     req.Limit,
+	})
+	if err != nil {
+		return nil, true, err
+	}
+	return &ai.RerankingProviderResponse{Results: results, Model: req.Model}, true, nil
+}
+
+func (f *RerankingFake) respond(rec RecordedReranking) ([]ai.RankedDocument, error) {
+	f.mu.Lock()
+	f.recorded = append(f.recorded, rec)
+	if len(f.queue) > 0 {
+		item := f.queue[0]
+		f.queue = f.queue[1:]
+		f.mu.Unlock()
+		return item.results, item.err
+	}
+	dyn := f.dynamic
+	stray := f.preventStray
+	f.mu.Unlock()
+
+	if dyn != nil {
+		return dyn(rec)
+	}
+	if stray {
+		return nil, fmt.Errorf("aitest: unexpected reranking request to %s", rec.Provider)
+	}
+	return rankInOriginalOrder(rec), nil
+}
+
+func rankInOriginalOrder(rec RecordedReranking) []ai.RankedDocument {
+	count := len(rec.Documents)
+	if rec.Limit > 0 {
+		count = min(count, rec.Limit)
+	}
+	results := make([]ai.RankedDocument, count)
+	for i := range results {
+		results[i] = ai.RankedDocument{Index: i, Score: 1 - float64(i)/float64(len(rec.Documents))}
+	}
+	return results
+}
+
+// Recorded returns a copy of all recorded reranking requests.
+func (f *RerankingFake) Recorded() []RecordedReranking {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.recorded)
+}
+
+// AssertReranked fails unless at least one recorded request matches pred.
+func (f *RerankingFake) AssertReranked(pred func(RecordedReranking) bool) {
+	f.t.Helper()
+	if !slices.ContainsFunc(f.Recorded(), pred) {
+		f.t.Fatalf("aitest: no recorded reranking matched predicate (recorded %d)", len(f.Recorded()))
+	}
+}
+
+// AssertRerankedTimes fails unless exactly n reranking requests ran.
+func (f *RerankingFake) AssertRerankedTimes(n int) {
+	f.t.Helper()
+	if got := len(f.Recorded()); got != n {
+		f.t.Fatalf("aitest: expected %d reranking requests, got %d", n, got)
+	}
+}
+
+// AssertNotReranked fails if any recorded reranking matches pred.
+func (f *RerankingFake) AssertNotReranked(pred func(RecordedReranking) bool) {
+	f.t.Helper()
+	for _, rec := range f.Recorded() {
+		if pred(rec) {
+			f.t.Fatalf("aitest: unexpected matching reranking recorded: %+v", rec)
+		}
+	}
+}
+
+// AssertNothingReranked fails if any reranking request ran.
+func (f *RerankingFake) AssertNothingReranked() {
+	f.t.Helper()
+	f.AssertRerankedTimes(0)
+}

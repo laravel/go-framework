@@ -26,6 +26,9 @@ type AI struct {
 	// ClassificationProvider names the default provider for ai.Classify, read
 	// from AI_CLASSIFICATION_PROVIDER. Defaults to "laravel-cloud".
 	ClassificationProvider string
+	// RerankingProvider names the default provider for ai.Rerank, read from
+	// AI_RERANKING_PROVIDER. Defaults to "cohere".
+	RerankingProvider string
 
 	// EmbeddingsCache enables global embedding caching when true, read from
 	// AI_EMBEDDINGS_CACHE.
@@ -54,6 +57,12 @@ type AI struct {
 	ElevenLabs AIElevenLabs
 	// TypeSafe configures the TypeSafe Jev classification provider ("typesafe").
 	TypeSafe AITypeSafe
+	// Cohere configures the Cohere reranking provider ("cohere").
+	Cohere AICohere
+	// VoyageAI configures the Voyage AI reranking provider ("voyageai").
+	VoyageAI AIVoyageAI
+	// Jina configures the Jina reranking provider ("jina").
+	Jina AIJina
 	// Ollama configures the local Ollama OpenAI-compatible provider ("ollama").
 	Ollama AIOpenAICompatible
 }
@@ -244,6 +253,48 @@ type AITypeSafe struct {
 	Headers map[string]string
 }
 
+// AICohere holds settings for the Cohere reranking provider ("cohere").
+type AICohere struct {
+	// APIKey is sent as a bearer token, read from COHERE_API_KEY.
+	APIKey string
+	// BaseURL overrides the API base URL, read from COHERE_URL. Defaults to
+	// "https://api.cohere.com/v2".
+	BaseURL string
+	// RerankingModel is the default reranking model, read from
+	// COHERE_RERANKING_MODEL. Defaults to "rerank-v5.0-pro".
+	RerankingModel string
+	// Headers are extra HTTP headers sent on every request.
+	Headers map[string]string
+}
+
+// AIVoyageAI holds settings for the Voyage AI reranking provider ("voyageai").
+type AIVoyageAI struct {
+	// APIKey is sent as a bearer token, read from VOYAGEAI_API_KEY.
+	APIKey string
+	// BaseURL overrides the API base URL, read from VOYAGEAI_URL. Defaults to
+	// "https://api.voyageai.com/v1".
+	BaseURL string
+	// RerankingModel is the default reranking model, read from
+	// VOYAGEAI_RERANKING_MODEL. Defaults to "rerank-3".
+	RerankingModel string
+	// Headers are extra HTTP headers sent on every request.
+	Headers map[string]string
+}
+
+// AIJina holds settings for the Jina reranking provider ("jina").
+type AIJina struct {
+	// APIKey is sent as a bearer token, read from JINA_API_KEY.
+	APIKey string
+	// BaseURL overrides the API base URL, read from JINA_URL. Defaults to
+	// "https://api.jina.ai/v1".
+	BaseURL string
+	// RerankingModel is the default reranking model, read from
+	// JINA_RERANKING_MODEL. Defaults to "jina-reranker-v3.5".
+	RerankingModel string
+	// Headers are extra HTTP headers sent on every request.
+	Headers map[string]string
+}
+
 // AIOpenAICompatible holds settings for an OpenAI-compatible provider, such as
 // Ollama, OpenRouter, Groq, or vLLM.
 type AIOpenAICompatible struct {
@@ -281,6 +332,7 @@ func aiFromEnv(env *Env) AI {
 		AudioProvider:               strings.ToLower(env.String("AI_AUDIO_PROVIDER", "openai")),
 		TranscriptionProvider:       strings.ToLower(env.String("AI_TRANSCRIPTION_PROVIDER", "openai")),
 		ClassificationProvider:      strings.ToLower(env.String("AI_CLASSIFICATION_PROVIDER", "laravel-cloud")),
+		RerankingProvider:           strings.ToLower(env.String("AI_RERANKING_PROVIDER", "cohere")),
 		EmbeddingsCache:             env.Bool("AI_EMBEDDINGS_CACHE", false),
 		EmbeddingsCacheStore:        env.String("AI_EMBEDDINGS_CACHE_STORE", ""),
 		EmbeddingsCacheIndividually: env.Bool("AI_EMBEDDINGS_CACHE_INDIVIDUALLY", true),
@@ -348,6 +400,21 @@ func aiFromEnv(env *Env) AI {
 			APIKey:              env.String("TYPESAFE_API_KEY", ""),
 			BaseURL:             strings.TrimRight(cmp.Or(env.String("TYPESAFE_URL", ""), env.String("TYPESAFE_BASE_URL", ""), "https://api.typesafe.ai/v1"), "/"),
 			ClassificationModel: env.String("TYPESAFE_CLASSIFICATION_MODEL", "jev-1.14"),
+		},
+		Cohere: AICohere{
+			APIKey:         env.String("COHERE_API_KEY", ""),
+			BaseURL:        strings.TrimRight(env.String("COHERE_URL", "https://api.cohere.com/v2"), "/"),
+			RerankingModel: env.String("COHERE_RERANKING_MODEL", "rerank-v5.0-pro"),
+		},
+		VoyageAI: AIVoyageAI{
+			APIKey:         env.String("VOYAGEAI_API_KEY", ""),
+			BaseURL:        strings.TrimRight(env.String("VOYAGEAI_URL", "https://api.voyageai.com/v1"), "/"),
+			RerankingModel: env.String("VOYAGEAI_RERANKING_MODEL", "rerank-3"),
+		},
+		Jina: AIJina{
+			APIKey:         env.String("JINA_API_KEY", ""),
+			BaseURL:        strings.TrimRight(env.String("JINA_URL", "https://api.jina.ai/v1"), "/"),
+			RerankingModel: env.String("JINA_RERANKING_MODEL", "jina-reranker-v3.5"),
 		},
 		Ollama: AIOpenAICompatible{
 			APIKey:         env.String("OLLAMA_API_KEY", ""),
