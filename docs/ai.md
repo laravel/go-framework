@@ -329,22 +329,6 @@ Laravel tries each provider in order when an attempt fails with a rate limit (`*
 > [!NOTE]
 > Once any local tool has executed during a multi-step turn, or once a stream has emitted chunks to the client, Laravel stops failing over to a different provider so side effects and partial output stay consistent.
 
-If your application lets people choose a provider, such as on a settings page with one menu for text and another for images, offer only the providers that can do each task. Look up a provider with `ai.From(r).Service(name)`, then check whether it implements the interface for that task:
-
-```go
-var imageProviders []string
-
-for _, name := range []string{"anthropic", "openai", "gemini", "xai"} {
-	service, _ := ai.From(r).Service(name)
-
-	if _, ok := service.(ai.ImageProvider); ok {
-		imageProviders = append(imageProviders, name)
-	}
-}
-```
-
-The other interfaces are `ai.TextProvider`, `ai.AudioProvider`, `ai.TranscriptionProvider`, `ai.EmbeddingProvider`, and `ai.ClassificationProvider`.
-
 <a name="runtime-providers-and-user-keys"></a>
 ### Runtime providers and user keys
 
