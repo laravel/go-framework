@@ -682,6 +682,35 @@ func ChatAGUI(r *web.Request) *web.Response {
 }
 ```
 
+Some AG-UI clients, such as [TanStack AI](https://tanstack.com/ai), choose their own `threadId` and `runId`, send them with each request, and expect to see them again in the response. By default, Laravel reports the [conversation's](#storing-conversations) ID as the `threadId` and generates a new `runId` for each prompt. To report the client's IDs instead, pass them to `ThreadID` and `RunID` before you call `AGUI`:
+
+```go
+type AGUIInput struct {
+	Message  string `json:"message"`
+	ThreadID string `json:"threadId"`
+	RunID    string `json:"runId"`
+}
+
+func (f *AGUIInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Message, rule.Required),
+	)
+}
+
+func ChatAGUI(r *web.Request) *web.Response {
+	in, err := r.Validate[AGUIInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return agents.SupportCoach.Prompt(in.Message).
+		Stream(r).
+		ThreadID(in.ThreadID).
+		RunID(in.RunID).
+		AGUI()
+}
+```
+
 When a browser disconnects mid-stream, Laravel cancels the upstream provider request immediately so you stop paying for unused tokens. Attach `.OnFinish(...)` to run side effects such as billing once the stream completes, and `.OnAbort(...)` to detect early disconnects. `OnAbort` receives a non-canceled copy of the application context so logging and database writes still succeed:
 
 ```go

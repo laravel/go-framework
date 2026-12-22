@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -69,6 +70,8 @@ type Stream[T any] struct {
 	schema   *Schema
 	onFinish func(context.Context, *Response[T]) error
 	onAbort  func(context.Context)
+	threadID string
+	runID    string
 
 	mu       sync.Mutex
 	consumed bool
@@ -408,6 +411,21 @@ func (s *Stream[T]) Vercel() *web.Response {
 	return res.WithHeader("x-vercel-ai-ui-message-stream", "v1")
 }
 
+// ThreadID sets the threadId that [Stream.AGUI] reports, usually the one the
+// client sent. It defaults to the conversation ID, or a random ID when the run
+// has no stored conversation.
+func (s *Stream[T]) ThreadID(id string) *Stream[T] {
+	s.threadID = id
+	return s
+}
+
+// RunID sets the runId that [Stream.AGUI] reports, usually the one the client
+// sent. It defaults to the invocation ID.
+func (s *Stream[T]) RunID(id string) *Stream[T] {
+	s.runID = id
+	return s
+}
+
 // AGUI returns a [*web.Response] formatted according to the AG-UI protocol
 // (`RUN_STARTED`, `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`,
 // `TEXT_MESSAGE_END`, `TOOL_CALL_START`, `TOOL_CALL_ARGS`, `TOOL_CALL_END`,
@@ -416,8 +434,7 @@ func (s *Stream[T]) AGUI() *web.Response {
 	return web.EventStream{
 		WithoutEndEvent: true,
 		Stream: func(send func(web.Event) error) error {
-			threadID := "thread-" + str.UUID7()
-			runID := "run-" + str.UUID7()
+			var threadID, runID string
 			msgID := "msg-" + str.UUID7()
 			streamedCalls := map[string]bool{}
 
@@ -432,12 +449,8 @@ func (s *Stream[T]) AGUI() *web.Response {
 				}
 				switch ev.Kind {
 				case StreamEventStart:
-					if ev.ConversationID != "" {
-						threadID = string(ev.ConversationID)
-					}
-					if ev.InvocationID != "" {
-						runID = ev.InvocationID
-					}
+					threadID = cmp.Or(s.threadID, string(ev.ConversationID), "thread-"+str.UUID7())
+					runID = cmp.Or(s.runID, ev.InvocationID)
 					if err := sendFrame(map[string]any{"type": "RUN_STARTED", "threadId": threadID, "runId": runID}); err != nil {
 						return err
 					}
