@@ -8,6 +8,7 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/config"
@@ -820,7 +821,7 @@ func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextReq
 		if ch, ok := choices[0].(map[string]any); ok {
 			step.FinishReason = mapChatFinishReason(stringField(ch, "finish_reason"))
 			if msg := mapField(ch, "message"); msg != nil {
-				step.Text = stringField(msg, "content")
+				step.Text = chatContent(msg)
 				step.Reasoning = stringField(msg, "reasoning_content")
 				for _, tcRaw := range sliceField(msg, "tool_calls") {
 					if tc, ok := tcRaw.(map[string]any); ok {
@@ -899,7 +900,7 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 					finishReason = mapChatFinishReason(fr)
 				}
 				delta := mapField(ch, "delta")
-				if content := stringField(delta, "content"); content != "" {
+				if content := chatContent(delta); content != "" {
 					if !yield(StreamChunk{Kind: ChunkTextDelta, Delta: content}, nil) {
 						return
 					}
@@ -988,6 +989,15 @@ func parseChatCompletionsUsage(u map[string]any) Usage {
 		CacheReadTokens: cached,
 		ReasoningTokens: reasoning,
 	}
+}
+
+// chatContent reads content as text. Some endpoints, such as Cloudflare Workers
+// AI, send numeric text as a JSON number.
+func chatContent(message map[string]any) string {
+	if number, ok := message["content"].(float64); ok {
+		return strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	return stringField(message, "content")
 }
 
 func mapChatFinishReason(r string) FinishReason {

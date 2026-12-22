@@ -530,3 +530,42 @@ func TestAnthropicPromptCachingAndSSEErrorMapping(t *testing.T) {
 		t.Fatalf("expected non-retryable 400 *ai.ProviderError, got %#v (%v)", pe, err)
 	}
 }
+
+func TestOpenAICompatibleKeepsNumericContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, content := range []string{`"The price is $"`, `1000000`, `"."`} {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s}}]}\n\n", content)
+			}
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":1000000}}]}`)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	provider := ai.OpenAICompatible(srv.URL+"/v1", "")
+
+	streamed, err := ai.Prompt("What is the price?").Provider(provider).Model(ai.ModelID("llama-3.3")).Stream(client.Context()).Finish()
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if streamed.Text != "The price is $1000000." {
+		t.Errorf("streamed text = %q, want %q", streamed.Text, "The price is $1000000.")
+	}
+
+	res, err := ai.Prompt("What is the price?").Provider(provider).Model(ai.ModelID("llama-3.3")).Run(client.Context())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if res.Text != "1000000" {
+		t.Errorf("text = %q, want %q", res.Text, "1000000")
+	}
+}
