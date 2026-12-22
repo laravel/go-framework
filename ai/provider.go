@@ -479,6 +479,17 @@ func (r *Registry) Provider(name string) (TextProvider, bool) {
 	return p, ok
 }
 
+// Service returns a registered provider of any kind by name, including those
+// that don't generate text. Assert it to an interface such as [ImageProvider]
+// or [TranscriptionProvider] to find out whether the provider supports that
+// kind of AI.
+func (r *Registry) Service(name string) (any, bool) {
+	r.mu.RLock()
+	svc, ok := r.services[name]
+	r.mu.RUnlock()
+	return svc, ok
+}
+
 // From returns the [*Registry] attached to ctx. It panics if ctx does not carry
 // an application scope.
 func From(ctx context.Context) *Registry {

@@ -12,11 +12,15 @@ import (
 	"go.laravel.com/config"
 )
 
-// xaiProvider wraps openAIProvider for xAI text (/v1/responses) and implements
-// xAI's native image generation/editing (/v1/images/generations & /edits).
+// xaiProvider generates text through openAIProvider (/v1/responses) and
+// implements xAI's native image generation/editing (/v1/images/generations &
+// /edits). It embeds [TextProvider] rather than openAIProvider, whose audio,
+// transcription, and embedding methods would make xAI appear to support them.
 type xaiProvider struct {
-	*openAIProvider
-	imageModel string
+	TextProvider
+	name   string
+	cfg    config.AIXAI
+	client *http.Client
 }
 
 func newXAIWrapper(name string, cfg config.AIXAI, client *http.Client) *xaiProvider {
@@ -35,19 +39,18 @@ func newXAIWrapper(name string, cfg config.AIXAI, client *http.Client) *xaiProvi
 	if cfg.ImageModel == "" {
 		cfg.ImageModel = "grok-imagine-image-2.0"
 	}
-	base := newOpenAIProvider(name, config.AIOpenAI{
+	text := newOpenAIProvider(name, config.AIOpenAI{
 		APIKey:        cfg.APIKey,
 		BaseURL:       cfg.BaseURL,
 		DefaultModel:  cfg.DefaultModel,
 		CheapestModel: cfg.CheapestModel,
 		SmartestModel: cfg.SmartestModel,
-		ImageModel:    cfg.ImageModel,
 		Headers:       cfg.Headers,
 	}, client)
-	return &xaiProvider{openAIProvider: base, imageModel: cfg.ImageModel}
+	return &xaiProvider{TextProvider: text, name: name, cfg: cfg, client: client}
 }
 
-func (p *xaiProvider) DefaultImageModel() string { return p.imageModel }
+func (p *xaiProvider) DefaultImageModel() string { return p.cfg.ImageModel }
 
 func (p *xaiProvider) GenerateImage(ctx context.Context, req ImageRequest) (*ImageProviderResponse, error) {
 	if req.Mask != nil {
@@ -101,7 +104,7 @@ func (p *xaiProvider) GenerateImage(ctx context.Context, req ImageRequest) (*Ima
 	if isEdit {
 		endpoint = trimTrailingSlash(p.cfg.BaseURL) + "/images/edits"
 	}
-	headers := mergeHeaders(p.extraHeaders, req.Headers, map[string]string{"Authorization": "Bearer " + p.cfg.APIKey})
+	headers := mergeHeaders(p.cfg.Headers, req.Headers, map[string]string{"Authorization": "Bearer " + p.cfg.APIKey})
 	raw, err := doJSONRequest(ctx, p.client, p.name, endpoint, headers, body, req.Timeout)
 	if err != nil {
 		return nil, err

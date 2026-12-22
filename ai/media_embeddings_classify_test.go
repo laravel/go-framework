@@ -825,3 +825,45 @@ func TestLaravelCloudAndTypeSafeGatewayGuards(t *testing.T) {
 		t.Fatalf("expected 0 HTTP requests for refused gateway inputs, got %d", hits.Load()-hitsBeforeGuards)
 	}
 }
+
+func TestServiceReportsWhatEachProviderSupports(t *testing.T) {
+	registry := ai.From(newTestClient(t).Context())
+
+	for name, want := range map[string]string{
+		"anthropic":     "text",
+		"openai":        "text image audio transcription embeddings",
+		"gemini":        "text image audio transcription embeddings classification",
+		"laravel-cloud": "text embeddings classification",
+		"xai":           "text image",
+		"eleven":        "audio transcription",
+		"typesafe":      "classification",
+		"ollama":        "text image audio transcription embeddings",
+		"missing":       "",
+	} {
+		service, _ := registry.Service(name)
+
+		var supported []string
+		if _, ok := service.(ai.TextProvider); ok {
+			supported = append(supported, "text")
+		}
+		if _, ok := service.(ai.ImageProvider); ok {
+			supported = append(supported, "image")
+		}
+		if _, ok := service.(ai.AudioProvider); ok {
+			supported = append(supported, "audio")
+		}
+		if _, ok := service.(ai.TranscriptionProvider); ok {
+			supported = append(supported, "transcription")
+		}
+		if _, ok := service.(ai.EmbeddingProvider); ok {
+			supported = append(supported, "embeddings")
+		}
+		if _, ok := service.(ai.ClassificationProvider); ok {
+			supported = append(supported, "classification")
+		}
+
+		if got := strings.Join(supported, " "); got != want {
+			t.Errorf("%s supports %q, want %q", name, got, want)
+		}
+	}
+}
