@@ -530,3 +530,52 @@ func TestAnthropicPromptCachingAndSSEErrorMapping(t *testing.T) {
 		t.Fatalf("expected non-retryable 400 *ai.ProviderError, got %#v (%v)", pe, err)
 	}
 }
+
+func TestOpenAICompatibleSendsEmptyContentWithToolCallsWhenEnabled(t *testing.T) {
+	client := newTestClient(t)
+	type priceIn struct {
+		Symbol string `json:"symbol"`
+	}
+	getPrice := ai.Function("get_price", "Get the price of a stock", func(_ context.Context, in priceIn) (string, error) {
+		return in.Symbol + ": $125", nil
+	})
+
+	for _, sendEmptyContent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("send_empty_content=%t", sendEmptyContent), func(t *testing.T) {
+			var toolCallMessage map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Messages []map[string]any `json:"messages"`
+				}
+				_ = json.UnmarshalRead(r.Body, &body)
+				w.Header().Set("Content-Type", "application/json")
+				for _, message := range body.Messages {
+					if message["role"] == "assistant" {
+						toolCallMessage = message
+						_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"$125"}}]}`))
+						return
+					}
+				}
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+					{"id":"call_1","type":"function","function":{"name":"get_price","arguments":"{\"symbol\":\"ACME\"}"}}
+				]}}]}`))
+			}))
+			defer srv.Close()
+
+			res, err := ai.Prompt("What is the ACME price?").
+				Provider(ai.OpenAICompatible(srv.URL+"/v1", "").Option("send_empty_content", sendEmptyContent)).
+				Tools(getPrice).
+				Run(client.Context())
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Text != "$125" || toolCallMessage["tool_calls"] == nil {
+				t.Fatalf("text = %q, tool call message = %v", res.Text, toolCallMessage)
+			}
+			content, sent := toolCallMessage["content"]
+			if sent != sendEmptyContent || (sent && content != "") {
+				t.Fatalf("content = %v (sent %t), want sent %t", content, sent, sendEmptyContent)
+			}
+		})
+	}
+}

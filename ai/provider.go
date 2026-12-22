@@ -620,6 +620,9 @@ func (r *Registry) expandTarget(target ProviderTarget, fallbackModel Model, out 
 		if name, ok := target.options["name"].(string); ok && name != "" {
 			target.name = name
 		}
+		if send, ok := target.options["send_empty_content"].(bool); ok {
+			cfg.SendEmptyContent = send
+		}
 		*out = append(*out, resolvedCandidate{
 			provider: newOpenAICompatibleProvider(target.name, cfg, r.httpClient),
 			model:    model,

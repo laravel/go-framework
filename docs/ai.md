@@ -356,6 +356,12 @@ ai.OpenAICompatible("https://api.groq.com/openai/v1", groqKey)
 
 Each runtime target supports `.WithModel(model)`, `.BaseURL(url)`, `.Header(key, value)`, and `.Option(key, value)`, and you can mix runtime targets inside `ai.Failover(...)`.
 
+When a model calls a tool without writing any text, Laravel omits `content` from the assistant message it sends back. Some endpoints, such as Cloudflare Workers AI with certain models, reject a message without it. For those endpoints, set the `send_empty_content` option to send an empty string instead:
+
+```go
+ai.OpenAICompatible(workersAIURL, cloudflareToken).Option("send_empty_content", true)
+```
+
 <a name="custom-providers"></a>
 ### Custom providers
 

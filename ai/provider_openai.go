@@ -694,7 +694,7 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 			}
 		case RoleAssistant:
 			m := map[string]any{"role": "assistant"}
-			if t := msg.Text(); t != "" {
+			if t := msg.Text(); t != "" || p.cfg.SendEmptyContent {
 				m["content"] = t
 			}
 			if calls := msg.ToolCalls(); len(calls) > 0 {

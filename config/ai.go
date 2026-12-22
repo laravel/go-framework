@@ -267,6 +267,9 @@ type AIOpenAICompatible struct {
 	AudioModel string
 	// TranscriptionModel is the default STT model.
 	TranscriptionModel string
+	// SendEmptyContent sends "content": "" on assistant messages without text,
+	// such as a tool call, for endpoints that reject a message without content.
+	SendEmptyContent bool
 	// Headers are extra HTTP headers sent on every request.
 	Headers map[string]string
 }
