@@ -74,6 +74,12 @@ func Delete(ctx context.Context, path string) error {
 	return from(ctx, "storage.Delete").Delete(ctx, path)
 }
 
+// DeleteMany removes paths from the default disk of the application in ctx, as
+// [Disk.DeleteMany] does. It panics if ctx does not carry an application scope.
+func DeleteMany(ctx context.Context, paths []string) error {
+	return from(ctx, "storage.DeleteMany").DeleteMany(ctx, paths)
+}
+
 // Copy copies path to destination on the default disk of the application in
 // ctx, as [Disk.Copy] does. It panics if ctx does not carry an application
 // scope.

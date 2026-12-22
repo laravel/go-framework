@@ -58,6 +58,45 @@ var errUnresolved = errors.New("storage: a disk from storage.Use finds its disk 
 // into memory (8 MiB).
 const MaxGet = 8 << 20
 
+// DeleteError is returned by [Disk.DeleteMany] and [Disk.DeleteDirectory] when
+// some files can't be deleted. It unwraps to each failure's error.
+type DeleteError struct {
+	// Failures lists the files that couldn't be deleted.
+	Failures []DeleteFailure
+}
+
+// DeleteFailure is a file that couldn't be deleted, and the reason.
+type DeleteFailure struct {
+	Path string
+	Err  error
+}
+
+// Error formats the number of files left and the first failure.
+func (e *DeleteError) Error() string {
+	first := e.Failures[0]
+
+	return fmt.Sprintf("storage: %d of the files couldn't be deleted, including %s: %v", len(e.Failures), first.Path, first.Err)
+}
+
+// Unwrap returns the error of each failure.
+func (e *DeleteError) Unwrap() []error {
+	errs := make([]error, len(e.Failures))
+	for i, failure := range e.Failures {
+		errs[i] = failure.Err
+	}
+
+	return errs
+}
+
+// deleteError returns a [*DeleteError] for failures, or nil without any.
+func deleteError(failures []DeleteFailure) error {
+	if len(failures) == 0 {
+		return nil
+	}
+
+	return &DeleteError{Failures: failures}
+}
+
 // Disk represents a configured storage destination, such as a local directory,
 // an S3-compatible bucket, or a read-through disk backed by a primary and a
 // fallback. All methods are safe for concurrent use.
@@ -398,6 +437,34 @@ func (d *Disk) Delete(ctx context.Context, path string) error {
 	return d.driver.delete(ctx, path)
 }
 
+// DeleteMany removes the files at paths. S3 and Laravel Cloud disks delete up to
+// 1,000 files with each request. Deleting a file that does not exist succeeds
+// without error. On a read-through disk, DeleteMany removes the files from both
+// the primary and fallback disks.
+//
+// An invalid path returns an error matching [fs.ErrInvalid] before any file is
+// deleted. When some files can't be deleted, the others still are, and
+// DeleteMany returns a [*DeleteError] that lists the files that are left:
+//
+//	err := disk.DeleteMany(ctx, paths)
+//	if failed, ok := errors.AsType[*storage.DeleteError](err); ok {
+//		for _, failure := range failed.Failures {
+//			slog.WarnContext(ctx, "file not deleted", "path", failure.Path, "error", failure.Err)
+//		}
+//	}
+func (d *Disk) DeleteMany(ctx context.Context, paths []string) error {
+	d = d.in(ctx)
+	cleaned := make([]string, len(paths))
+	for i, path := range paths {
+		var err error
+		if cleaned[i], err = clean("delete", path, false); err != nil {
+			return err
+		}
+	}
+
+	return deleteError(d.driver.deleteMany(ctx, cleaned))
+}
+
 // Files returns an iterator over the files directly inside directory. Pass ""
 // to list the disk root.
 func (d *Disk) Files(ctx context.Context, directory string) iter.Seq2[string, error] {
@@ -456,7 +523,9 @@ func (d *Disk) DirectoryExists(ctx context.Context, path string) (bool, error) {
 }
 
 // DeleteDirectory removes the directory at path and everything inside it.
-// Deleting a directory that does not exist succeeds without error.
+// Deleting a directory that does not exist succeeds without error. S3 and
+// Laravel Cloud disks delete up to 1,000 files with each request, and return a
+// [*DeleteError] after the first request that leaves files behind.
 func (d *Disk) DeleteDirectory(ctx context.Context, path string) error {
 	d = d.in(ctx)
 	path, err := clean("delete", path, false)
@@ -690,6 +759,7 @@ type driver interface {
 	stat(ctx context.Context, path string) (Metadata, error)
 	write(ctx context.Context, path string, r io.Reader) error
 	delete(ctx context.Context, path string) error
+	deleteMany(ctx context.Context, paths []string) []DeleteFailure
 	list(ctx context.Context, directory string, recursive, directories bool) iter.Seq2[string, error]
 	makeDirectory(ctx context.Context, path string) error
 	directoryExists(ctx context.Context, path string) (bool, error)
@@ -711,8 +781,21 @@ func (u unavailable) deleteDirectory(context.Context, string) error  { return u.
 func (u unavailable) directoryExists(context.Context, string) (bool, error) {
 	return false, u.err
 }
+func (u unavailable) deleteMany(_ context.Context, paths []string) []DeleteFailure {
+	return failAll(paths, u.err)
+}
 func (u unavailable) list(context.Context, string, bool, bool) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) { yield("", u.err) }
+}
+
+// failAll returns a failure with err for each of paths.
+func failAll(paths []string, err error) []DeleteFailure {
+	failures := make([]DeleteFailure, len(paths))
+	for i, path := range paths {
+		failures[i] = DeleteFailure{Path: path, Err: err}
+	}
+
+	return failures
 }
 
 // storeOf returns the local or S3 disk that holds the file at path: on a

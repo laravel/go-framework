@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +27,9 @@ import (
 // partSize is how much of a stream an S3 write sends at a time. A stream
 // that ends sooner is one plain upload.
 const partSize = 8 << 20
+
+// maxDeletes is how many objects S3 deletes with one request.
+const maxDeletes = 1000
 
 var defaultS3Client = newS3Client(0)
 
@@ -502,6 +508,64 @@ func (s *s3) delete(ctx context.Context, key string) error {
 	return err
 }
 
+// deleteMany deletes keys in batches. A request that fails fails its own
+// batch, and the later batches are still sent.
+func (s *s3) deleteMany(ctx context.Context, keys []string) []DeleteFailure {
+	var failures []DeleteFailure
+	for batch := range slices.Chunk(keys, maxDeletes) {
+		refused, err := s.deleteBatch(ctx, batch)
+		if err != nil {
+			refused = failAll(batch, err)
+		}
+		failures = append(failures, refused...)
+	}
+
+	return failures
+}
+
+// deleteBatch deletes up to maxDeletes keys with one request, and returns the
+// keys that S3 refused to delete.
+func (s *s3) deleteBatch(ctx context.Context, keys []string) ([]DeleteFailure, error) {
+	type object struct{ Key string }
+	objects := make([]object, len(keys))
+	for i, key := range keys {
+		objects[i].Key = key
+	}
+	body, err := xml.Marshal(struct {
+		XMLName xml.Name `xml:"Delete"`
+		Quiet   bool
+		Objects []object `xml:"Object"`
+	}{Quiet: true, Objects: objects})
+	if err != nil {
+		return nil, err
+	}
+
+	// S3 requires a digest of the body for this request.
+	digest := md5.Sum(body)
+	header := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(digest[:])}}
+	res, err := s.do(ctx, http.MethodPost, "", url.Values{"delete": {""}}, header, bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		XMLName xml.Name                              `xml:"DeleteResult"`
+		Errors  []struct{ Key, Code, Message string } `xml:"Error"`
+	}
+	if err := decodeXML(res, &result); err != nil {
+		return nil, err
+	}
+
+	var refused []DeleteFailure
+	for _, failure := range result.Errors {
+		refused = append(refused, DeleteFailure{
+			Path: failure.Key,
+			Err:  &s3Error{status: http.StatusOK, code: failure.Code, message: failure.Message},
+		})
+	}
+
+	return refused, nil
+}
+
 // copyFrom copies key from source to destination inside S3, without the
 // bytes passing through the application. It reports false when S3 can't,
 // such as across regions or for an object over 5 GiB, so the caller
@@ -632,10 +696,12 @@ func (s *s3) deleteDirectory(ctx context.Context, key string) error {
 		if err != nil {
 			return err
 		}
-		for _, object := range page.Contents {
-			if err := s.delete(ctx, object.Key); err != nil {
-				return err
-			}
+		keys := make([]string, len(page.Contents))
+		for i, object := range page.Contents {
+			keys[i] = object.Key
+		}
+		if err := deleteError(s.deleteMany(ctx, keys)); err != nil {
+			return err
 		}
 	}
 

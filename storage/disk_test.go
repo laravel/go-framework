@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"encoding/xml"
 	"errors"
 	"io"
 	"io/fs"
@@ -332,6 +333,57 @@ func TestDirectories(t *testing.T) {
 			t.Errorf("DirectoryExists(b) after DeleteDirectory = %v, %v", exists, err)
 		}
 	})
+}
+
+func TestS3DeleteManySendsBatchesAndReportsRefusedPaths(t *testing.T) {
+	const refused = "reports/q1 & q2.csv"
+	var batches []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Object []struct{ Key string }
+		}
+		if err := xml.NewDecoder(r.Body).Decode(&request); err != nil || r.Method != http.MethodPost || !r.URL.Query().Has("delete") {
+			t.Errorf("%s %s, body error %v; want a DeleteObjects request", r.Method, r.URL, err)
+		}
+		batches = append(batches, len(request.Object))
+		answer := "<DeleteResult></DeleteResult>"
+		if slices.Contains(request.Object, struct{ Key string }{refused}) {
+			answer = "<DeleteResult><Error><Key>reports/q1 &amp; q2.csv</Key><Code>AccessDenied</Code><Message>delete denied</Message></Error></DeleteResult>"
+		}
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer server.Close()
+	disk := open(t, map[string]config.Disk{
+		"main":    s3At(server.URL, "acme"),
+		"primary": config.LocalDisk{Root: t.TempDir()},
+		"through": config.ReadThroughDisk{Primary: "primary", Fallback: "main"},
+	})
+	ctx := t.Context()
+	paths := make([]string, 2500)
+	for i := range paths {
+		paths[i] = "reports/" + strconv.Itoa(i) + ".csv"
+	}
+	paths[500] = refused
+
+	failed, ok := errors.AsType[*storage.DeleteError](disk.DeleteMany(ctx, paths))
+	if !ok || len(failed.Failures) != 1 || failed.Failures[0].Path != refused || !strings.Contains(failed.Error(), "AccessDenied") {
+		t.Fatalf("DeleteMany = %v, want one AccessDenied failure for %s", failed, refused)
+	}
+	if diff := cmp.Diff([]int{1000, 1000, 500}, batches); diff != "" {
+		t.Errorf("files in each request (-want +got):\n%s", diff)
+	}
+
+	// A read-through disk keeps the primary's copy of a file its fallback still has.
+	primary := disk.Disk("primary")
+	for _, path := range paths[500:502] {
+		must(t, primary.Put(ctx, path, []byte("report")))
+	}
+	if err := disk.Disk("through").DeleteMany(ctx, paths[500:502]); err == nil {
+		t.Error("DeleteMany on the read-through disk succeeded")
+	}
+	if diff := cmp.Diff([]string{refused}, collect(t, primary.AllFiles(ctx, ""))); diff != "" {
+		t.Errorf("files left on the primary (-want +got):\n%s", diff)
+	}
 }
 
 func TestDeleteDirectoryLeavesFiles(t *testing.T) {
@@ -858,6 +910,16 @@ func fakeS3(t *testing.T, bucket string) config.S3Disk {
 			}
 			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 			_, _ = w.Write(data)
+
+		case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+			var request struct {
+				Object []struct{ Key string }
+			}
+			_ = xml.NewDecoder(r.Body).Decode(&request)
+			for _, object := range request.Object {
+				delete(objects, object.Key)
+			}
+			_, _ = io.WriteString(w, "<DeleteResult></DeleteResult>")
 
 		case r.Method == http.MethodDelete:
 			delete(objects, key)
