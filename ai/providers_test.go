@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -188,6 +189,69 @@ func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	}
 	if oRes.Text != "Local hello" || oRes.Usage.InputTokens != 8 {
 		t.Fatalf("unexpected Ollama response: %+v", oRes)
+	}
+}
+
+func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
+	paris := []string{`call_a weather {"city":"Paris"}`}
+	both := append(paris, `call_b weather {"city":"Rome"}`)
+
+	for name, test := range map[string]struct {
+		deltas []string
+		want   []string
+	}{
+		"no index": {[]string{
+			`{"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"id":"call_b","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"one shared index": {[]string{
+			`{"index":0,"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"index":0,"id":"call_b","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"continuations without an index or ID": {[]string{
+			`{"id":"call_a","function":{"name":"weather","arguments":""}}`,
+			`{"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"id":"call_b","function":{"name":"weather","arguments":""}}`,
+			`{"function":{"arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"interleaved continuations with only an index": {[]string{
+			`{"index":0,"id":"call_a","function":{"name":"weather","arguments":""}}`,
+			`{"index":1,"id":"call_b","function":{"name":"weather","arguments":""}}`,
+			`{"index":1,"function":{"arguments":"{\"city\":\"Rome\"}"}}`,
+			`{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
+		}, both},
+		"indexes counted from one": {[]string{
+			`{"index":1,"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+		}, paris},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, delta := range test.deltas {
+					fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[%s]}}]}\n\n", delta)
+				}
+				fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer srv.Close()
+
+			stream := ai.Prompt("What is the weather in Paris and in Rome?").
+				Tools(ai.Client("weather", "The weather in a city.", ai.Schema{Raw: map[string]any{"type": "object"}})).
+				Provider(ai.OpenAICompatible(srv.URL, "key").WithModel(ai.ModelID("llama-3.3"))).
+				Stream(newTestClient(t).Context())
+			var got []string
+			for event, err := range stream.Events() {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if event.Kind == ai.StreamEventToolCall {
+					call := event.ToolCall
+					got = append(got, fmt.Sprintf("%s %s %s", call.ID, call.Name, call.Arguments))
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("tool calls = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
