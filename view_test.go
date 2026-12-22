@@ -410,6 +410,9 @@ func TestPagesReloadWhenTheApplicationOrAViewChanges(t *testing.T) {
 	if !strings.Contains(page, `new EventSource("/_laravel/reload")`) || !strings.Contains(page, "<p>First</p>") {
 		t.Fatalf("in debug mode, the page is %s", page)
 	}
+	if !strings.Contains(page, `addEventListener("pagehide"`) || !strings.Contains(page, `addEventListener("pageshow"`) {
+		t.Errorf("the page doesn't close its stream while it's in the back/forward cache: %s", page)
+	}
 	_, rest, _ := strings.Cut(page, `let version = "`)
 	rendered, _, _ := strings.Cut(rest, `"`)
 
