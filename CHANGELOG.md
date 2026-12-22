@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.5.0...0.x)
 
+### Changed
+
+* The `debug` [log line for a failed query](docs/database.md#logging-queries) now includes the database's `error`. The error's message may repeat a bound value, such as a duplicate email address. [#712](https://github.com/laravel/go-framework/pull/712)
+
 ## [v0.5.0](https://github.com/laravel/go-framework/compare/v0.4.0...v0.5.0) - 2026-12-22
 
 ### AI SDK

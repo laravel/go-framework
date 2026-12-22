@@ -283,7 +283,7 @@ LOG_LEVEL=debug
 | `SMS sent` | `debug` | Each text message sent by an [SMS](sms.md) sender, including `sender` and `id` |
 | `Slack message posted` | `debug` | Each [Slack](slack.md) message posted, including `route` |
 | `process finished` | `debug` | Each [process](processes.md) your application runs, including `program`, `exit_code`, and `duration_ms` |
-| `query` | `debug` | Each [database](database.md#logging-queries) statement, including `sql` and `duration_ms` |
+| `query` | `debug` | Each [database](database.md#logging-queries) statement, including `sql`, `duration_ms`, and the `error` if it failed |
 
 While you develop, with `APP_ENV=local` and the `text` format, Laravel shortens the request lines on standard error and standard output to the method, status, path, and duration. The daily files keep every field:
 
