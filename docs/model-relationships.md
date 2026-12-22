@@ -12,6 +12,7 @@
 - [Filtering by related models](#filtering-by-related-models)
     - [Filtering by a parent model](#filtering-by-a-parent-model)
     - [Filtering by the number of related models](#filtering-by-the-number-of-related-models)
+    - [Sorting by a sum, minimum, maximum, or average](#sorting-by-related-values)
 - [Eager loading](#eager-loading)
     - [Nested eager loading](#nested-eager-loading)
     - [Constraining eager loads](#constraining-eager-loads)
@@ -623,6 +624,27 @@ busiest, err := model.Query[models.User]().
 ```
 
 A [filtered relationship](#filtered-relationships) counts only the rows its scope keeps, so `OrderByCountDesc("published_posts")` ranks users by their published posts.
+
+<a name="sorting-by-related-values"></a>
+### Sorting by a sum, minimum, maximum, or average
+
+A list of authors often shows a total for each one, and lets the reader sort by it. Pass the relationship and the related model's column to `OrderBySum`, `OrderByMin`, `OrderByMax`, or `OrderByAvg`, or add `Desc` to the name to put the largest values first. This query lists the authors with the most votes first, along with [the total to display](#sums-extremes-averages-and-existence):
+
+```go
+users, err := model.Query[models.User]().
+	WithSum("posts", "votes").
+	OrderBySumDesc("posts", "votes").
+	Paginate(r, r.Page(25))
+```
+
+A user without posts has a sum of zero. Their minimum, maximum, and average are `NULL`, which PostgreSQL sorts as the largest value and the other databases sort as the smallest. To leave those users out of the list, add `Has`:
+
+```go
+recentlyActive, err := model.Query[models.User]().
+	Has("posts").
+	OrderByMaxDesc("posts", "created_at").
+	Get(r)
+```
 
 <a name="eager-loading"></a>
 ## Eager loading

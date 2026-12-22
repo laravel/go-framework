@@ -1004,7 +1004,7 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 // ascending order (fewest first), treating models with no related rows as 0.
 // OrderByCount panics if relation is a morph_to relationship.
 func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
-	return b.orderByCount(relation, "asc")
+	return b.orderByAggregate(relation, "count", "", "asc")
 }
 
 // OrderByCountDesc sorts models by their related row count on relation in
@@ -1012,31 +1012,97 @@ func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
 //
 //	busiest, err := model.Query[User]().OrderByCountDesc("posts").Limit(10).Get(ctx)
 func (b *Builder[T]) OrderByCountDesc(relation string) *Builder[T] {
-	return b.orderByCount(relation, "desc")
+	return b.orderByAggregate(relation, "count", "", "desc")
 }
 
-// orderByCount joins the number of each model's related rows, counted in
-// one grouped subquery, and sorts by it. A join rather than a subquery per
-// row keeps a relationship of a model to its own table, such as a
+// OrderBySum sorts models by the sum of column across their related rows on
+// relation, smallest first, treating models with no related rows as 0. The
+// model needs no field for the sum unless [Builder.WithSum] also loads it.
+// OrderBySum panics if relation is a morph_to relationship.
+func (b *Builder[T]) OrderBySum(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "sum", column, "asc")
+}
+
+// OrderBySumDesc sorts models like [Builder.OrderBySum], largest first:
+//
+//	users, err := model.Query[User]().
+//		WithSum("posts", "votes").
+//		OrderBySumDesc("posts", "votes").
+//		Paginate(r, r.Page(25))
+func (b *Builder[T]) OrderBySumDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "sum", column, "desc")
+}
+
+// OrderByAvg sorts models by the average of column across their related
+// rows on relation, smallest first. The average of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByAvg(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "avg", column, "asc")
+}
+
+// OrderByAvgDesc sorts models like [Builder.OrderByAvg], largest first.
+func (b *Builder[T]) OrderByAvgDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "avg", column, "desc")
+}
+
+// OrderByMin sorts models by the minimum value of column across their related
+// rows on relation, smallest first. The minimum of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByMin(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "min", column, "asc")
+}
+
+// OrderByMinDesc sorts models like [Builder.OrderByMin], largest first.
+func (b *Builder[T]) OrderByMinDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "min", column, "desc")
+}
+
+// OrderByMax sorts models by the maximum value of column across their related
+// rows on relation, smallest first. The maximum of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByMax(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "max", column, "asc")
+}
+
+// OrderByMaxDesc sorts models like [Builder.OrderByMax], largest first.
+func (b *Builder[T]) OrderByMaxDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "max", column, "desc")
+}
+
+// orderByAggregate joins the aggregate fn of each model's related rows,
+// computed in one grouped subquery, and sorts by it. A join rather than a
+// subquery per row keeps a relationship of a model to its own table, such as a
 // category's children, from reading the inner table as the outer one.
-func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
+func (b *Builder[T]) orderByAggregate(relation, fn, column, direction string) *Builder[T] {
 	s := b.schema
 	r := s.relation(relation)
 	if r.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no count to order by", s.name, relation))
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no %s to order by", s.name, relation, fn))
 	}
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
-	alias := "laravel_count_" + relation
-	counts := r.rows(s, related, nil).
-		Select(k.remote + " as laravel_parent").
-		SelectRaw("count(*) as laravel_count").
+	alias := "laravel_" + fn + "_" + relation
+	operand := "*"
+	if column != "" {
+		alias += "_" + column
+		operand = related.column(column)
+	}
+	aggregates := r.rows(s, related, nil).
+		Select(k.remote+" as laravel_parent", fn+"("+operand+") as laravel_aggregate").
 		WhereNotNull(k.remote).
 		GroupBy(k.remote).
 		Reorder()
-	q := b.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
+	q := b.query.LeftJoinSub(aggregates, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 
-	return b.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))
+	value := alias + ".laravel_aggregate"
+	if fn == "count" || fn == "sum" {
+		value = "coalesce(" + value + ", 0)"
+	}
+
+	return b.with(q.OrderByRaw(value + " " + direction))
 }
 
 func compareCount(n int, operator string, count int) bool {
