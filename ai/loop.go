@@ -68,6 +68,7 @@ func executeRun[T any](
 		persistedCount int
 		hasRunTools    bool
 		resumingState  *pausedApprovalState
+		deniedPaused   bool
 		lastProvider   string
 		lastModel      string
 		lastResponseID string
@@ -104,10 +105,15 @@ func executeRun[T any](
 			autoApproved[name] = true
 		}
 	} else {
+		hasNewPrompt := cfg.prompt != "" || len(cfg.attachments) > 0
 		if cfg.remember && conversationID != "" {
 			var owners []Owner
 			if cfg.owner != nil && cfg.owner.UserID != "" {
 				owners = []Owner{*cfg.owner}
+			}
+			conversation, err := (ConversationStore{}).Find(ctx, conversationID, owners...)
+			if err != nil {
+				return nil, err
 			}
 			loaded, err := (ConversationStore{}).RecentMessages(ctx, conversationID, cfg.maxConversationMessages, owners...)
 			if err != nil {
@@ -115,15 +121,23 @@ func executeRun[T any](
 			}
 			messages = append(messages, loaded...)
 			persistedCount = len(messages)
+			if hasNewPrompt && conversation.PendingState != nil {
+				messages = denyUnansweredCalls(messages)
+				deniedPaused = true
+			}
 		} else if cfg.remember && conversationID == "" {
 			conversationID = NewConversationID()
 			isNewConv = true
 		}
 
 		if len(cfg.messages) > 0 {
-			messages = append(messages, cloneMessages(cfg.messages)...)
+			history := cloneMessages(cfg.messages)
+			if hasNewPrompt {
+				history = denyUnansweredCalls(history)
+			}
+			messages = append(messages, history...)
 		}
-		if cfg.prompt != "" || len(cfg.attachments) > 0 {
+		if hasNewPrompt {
 			messages = append(messages, UserMessage(cfg.prompt, cfg.attachments...))
 		}
 	}
@@ -221,6 +235,14 @@ func executeRun[T any](
 	}()
 	if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
 		return nil, err
+	}
+	if deniedPaused {
+		if err := saveConversationPendingState(ctx, conversationID, nil); err != nil {
+			return nil, err
+		}
+		if err := markLatestAssistantStatus(ctx, conversationID, MessageStatusCompleted); err != nil {
+			return nil, err
+		}
 	}
 	if emit != nil {
 		if !emit(StreamEvent[T]{
@@ -1354,12 +1376,7 @@ func preflightApprovalDecisions(
 			if reason == "" {
 				reason = "Tool execution was denied by user."
 			}
-			denied = append(denied, ToolResult{
-				CallID:  p.CallID,
-				Name:    p.ToolName,
-				Output:  mustMarshalRaw(map[string]any{"denied": true, "reason": reason}),
-				IsError: true,
-			})
+			denied = append(denied, deniedResult(p.CallID, p.ToolName, reason))
 		default:
 			return nil, nil, nil, &ApprovalMismatchError{
 				Message: fmt.Sprintf("invalid approval action %q for call %q", dec.Action, p.CallID),
@@ -1368,6 +1385,42 @@ func preflightApprovalDecisions(
 	}
 
 	return approved, denied, autoApprove, nil
+}
+
+func deniedResult(callID, toolName, reason string) ToolResult {
+	return ToolResult{
+		CallID:  callID,
+		Name:    toolName,
+		Output:  mustMarshalRaw(map[string]any{"denied": true, "reason": reason}),
+		IsError: true,
+	}
+}
+
+// denyUnansweredCalls appends a denied result for every tool call in the latest
+// assistant message that has none, because providers reject a tool call that
+// isn't followed by its result.
+func denyUnansweredCalls(messages []Message) []Message {
+	answered := map[string]bool{}
+	for _, msg := range slices.Backward(messages) {
+		for _, res := range msg.ToolResults() {
+			answered[res.CallID] = true
+		}
+		if msg.Role != RoleAssistant {
+			continue
+		}
+		var denied []ToolResult
+		for _, call := range msg.ToolCalls() {
+			if !answered[call.ID] {
+				denied = append(denied, deniedResult(call.ID, call.Name, "The user sent a new message instead of responding to this tool call."))
+			}
+		}
+		if len(denied) > 0 {
+			messages = append(messages, ToolMessage(denied...))
+		}
+		break
+	}
+
+	return messages
 }
 
 type toolCallRecorder interface {

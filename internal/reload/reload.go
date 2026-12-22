@@ -92,6 +92,9 @@ func viewsChanged(base string) time.Time {
 // Script returns the script that reloads the page, with the version the
 // page renders at. A nonce that isn't empty goes in the script's nonce
 // attribute, so a Content Security Policy that names it allows the script.
+// The script closes the stream while the page is in the browser's
+// back/forward cache, where it would hold one of the few connections the
+// browser allows per host.
 func Script(base, nonce string) string {
 	attributes := ""
 	if nonce != "" {
@@ -102,8 +105,10 @@ func Script(base, nonce string) string {
 if (!window.__laravelReload) {
     window.__laravelReload = true;
     let version = "` + version(base) + `";
+    let source;
+    let retry;
     const connect = () => {
-        const source = new EventSource("` + Path + `");
+        source = new EventSource("` + Path + `");
         source.addEventListener("version", (event) => {
             if (event.data === version) return;
             version = event.data;
@@ -111,9 +116,16 @@ if (!window.__laravelReload) {
         });
         source.onerror = () => {
             source.close();
-            setTimeout(connect, 500);
+            retry = setTimeout(connect, 500);
         };
     };
+    addEventListener("pagehide", () => {
+        clearTimeout(retry);
+        source.close();
+    });
+    addEventListener("pageshow", (event) => {
+        if (event.persisted) connect();
+    });
     connect();
 }
 </script>`

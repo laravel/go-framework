@@ -529,6 +529,56 @@ func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	}
 }
 
+func TestNewMessageDeniesToolCallsWaitingForApproval(t *testing.T) {
+	client := newDBTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+	alice := ai.OwnerFor("alice")
+
+	refunded := false
+	refund := ai.Function("issue_refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		refunded = true
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.Agent("billing").Tools(refund)
+
+	fake.Respond(
+		aitest.Reply{}.CallWithID("call_1", "issue_refund", nil),
+		aitest.Text("It shipped."),
+		aitest.Text("You're welcome."),
+	)
+	paused, err := billing.Prompt("Refund order 42").ForUser(alice).Run(client.Context())
+	if err != nil || !paused.AwaitingApproval() {
+		t.Fatalf("expected a paused turn, got err=%v", err)
+	}
+
+	for _, prompt := range []string{"Wait. Did it ship?", "Thanks"} {
+		if _, err := billing.Prompt(prompt).Continue(paused.ConversationID, alice).Run(client.Context()); err != nil {
+			t.Fatalf("prompt %q: %v", prompt, err)
+		}
+	}
+
+	// The last request is built from the stored history.
+	messages := fake.Requests()[2].Request.Messages
+	var roles []ai.Role
+	for _, msg := range messages {
+		roles = append(roles, msg.Role)
+	}
+	want := []ai.Role{ai.RoleUser, ai.RoleAssistant, ai.RoleTool, ai.RoleUser, ai.RoleAssistant, ai.RoleUser}
+	if !slices.Equal(roles, want) {
+		t.Fatalf("roles = %v, want %v", roles, want)
+	}
+	if results := messages[2].ToolResults(); len(results) != 1 || results[0].CallID != "call_1" || !results[0].IsError {
+		t.Fatalf("tool results = %+v, want call_1 denied", results)
+	}
+
+	// Approving the denied call afterwards fails without issuing the refund.
+	_, err = billing.Resume(paused.ConversationID, ai.Approve("call_1"), alice).Run(client.Context())
+	var mismatch *ai.ApprovalMismatchError
+	if !errors.As(err, &mismatch) || refunded {
+		t.Fatalf("Resume err = %v, refunded = %v, want *ai.ApprovalMismatchError and no refund", err, refunded)
+	}
+}
+
 func TestFailoverStopsAfterToolExecution(t *testing.T) {
 	client := newTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
