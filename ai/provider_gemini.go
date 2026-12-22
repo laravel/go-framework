@@ -157,7 +157,7 @@ func (p *geminiProvider) GenerateText(ctx context.Context, req TextRequest) (Tex
 		return TextStep{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("decoding Gemini response: %v", err), Err: err}
 	}
 	if errObj := mapField(parsed, "error"); errObj != nil {
-		return TextStep{}, classifyHTTPError(p.name, 500, nil, raw)
+		return TextStep{}, classifyHTTPError(p.name, headers, 500, nil, raw)
 	}
 	return parseGeminiResponse(p.name, req.Model, parsed, raw), nil
 }
@@ -204,7 +204,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 
 			evType := stringField(payload, "event_type")
 			if evType == "error" || mapField(payload, "error") != nil {
-				yield(StreamChunk{}, classifyHTTPError(p.name, 500, nil, []byte(data)))
+				yield(StreamChunk{}, classifyHTTPError(p.name, headers, 500, nil, []byte(data)))
 				return
 			}
 

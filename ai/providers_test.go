@@ -433,6 +433,38 @@ func TestProviderCompatibilityFixes(t *testing.T) {
 	}
 }
 
+func TestProviderErrorsRedactAnAPIKeyThatTheProviderQuotes(t *testing.T) {
+	const key = "gsk-6d7e8f9a0b1c"
+	const quoted = `{"type":"error","error":{"message":"Invalid API Key: ` + key + `"}}`
+	client := newTestClient(t)
+
+	rejects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, quoted)
+	}))
+	defer rejects.Close()
+	streams := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", quoted)
+	}))
+	defer streams.Close()
+
+	for name, provider := range map[string]ai.ProviderTarget{
+		"rejected compatible": ai.OpenAICompatible(rejects.URL, key),
+		"rejected anthropic":  ai.Anthropic(key).BaseURL(rejects.URL),
+		"streamed openai":     ai.OpenAI(key).BaseURL(streams.URL),
+		"streamed anthropic":  ai.Anthropic(key).BaseURL(streams.URL),
+		"streamed gemini":     ai.Gemini(key).BaseURL(streams.URL),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ai.Prompt("Hi").Provider(provider).Model(ai.ModelID("some-model")).Stream(client.Context()).Finish()
+			if err == nil || !strings.HasSuffix(err.Error(), "Invalid API Key: [redacted]") {
+				t.Fatalf("error = %v, want the provider's message with the key redacted", err)
+			}
+		})
+	}
+}
+
 func TestAnthropicPromptCachingAndSSEErrorMapping(t *testing.T) {
 	client := newTestClient(t)
 

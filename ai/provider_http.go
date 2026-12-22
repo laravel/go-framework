@@ -68,7 +68,7 @@ func doJSONRequest(
 	}
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, classifyHTTPError(provider, res.StatusCode, res.Header, raw)
+		return nil, classifyHTTPError(provider, headers, res.StatusCode, res.Header, raw)
 	}
 
 	return raw, nil
@@ -127,7 +127,7 @@ func doRawRequest(
 	}
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, nil, classifyHTTPError(provider, res.StatusCode, res.Header, raw)
+		return nil, nil, classifyHTTPError(provider, headers, res.StatusCode, res.Header, raw)
 	}
 
 	return raw, res.Header, nil
@@ -192,14 +192,16 @@ func openSSERequest(
 		defer res.Body.Close()
 		defer cancel()
 		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-		return nil, nil, classifyHTTPError(provider, res.StatusCode, res.Header, raw)
+		return nil, nil, classifyHTTPError(provider, headers, res.StatusCode, res.Header, raw)
 	}
 
 	return res, cancel, nil
 }
 
-func classifyHTTPError(provider string, status int, headers http.Header, body []byte) error {
-	code, msg := extractProviderErrorMessage(body)
+// classifyHTTPError turns a failed response into a typed error. sent holds the
+// request's headers, whose API key some endpoints quote in the message.
+func classifyHTTPError(provider string, sent map[string]string, status int, headers http.Header, body []byte) error {
+	code, msg := extractProviderErrorMessage(body, sent)
 	if msg == "" {
 		msg = http.StatusText(status)
 	}
@@ -237,13 +239,26 @@ func classifyHTTPError(provider string, status int, headers http.Header, body []
 	}
 }
 
-func extractProviderErrorMessage(body []byte) (code, msg string) {
+// redactAPIKey replaces the API key in the sent headers wherever msg quotes it.
+func redactAPIKey(msg string, sent map[string]string) string {
+	for name, value := range sent {
+		switch strings.ToLower(name) {
+		case "authorization", "x-api-key", "x-goog-api-key", "xi-api-key":
+			if key := strings.TrimPrefix(value, "Bearer "); key != "" {
+				msg = strings.ReplaceAll(msg, key, "[redacted]")
+			}
+		}
+	}
+	return msg
+}
+
+func extractProviderErrorMessage(body []byte, sent map[string]string) (code, msg string) {
 	if len(body) == 0 {
 		return "", ""
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		s := strings.TrimSpace(string(body))
+		s := redactAPIKey(strings.TrimSpace(string(body)), sent)
 		if len(s) > 400 {
 			s = s[:400]
 		}
@@ -259,13 +274,13 @@ func extractProviderErrorMessage(body []byte) (code, msg string) {
 		}
 		msg = stringField(errObj, "message")
 		if msg != "" {
-			return code, msg
+			return code, redactAPIKey(msg, sent)
 		}
 	}
 	if m := stringField(parsed, "message"); m != "" {
-		return stringField(parsed, "code"), m
+		return stringField(parsed, "code"), redactAPIKey(m, sent)
 	}
-	return "", strings.TrimSpace(string(body))
+	return "", redactAPIKey(strings.TrimSpace(string(body)), sent)
 }
 
 func parseRetryAfter(val string) time.Duration {

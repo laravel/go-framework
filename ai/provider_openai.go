@@ -221,7 +221,7 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 			evType := stringField(payload, "type")
 			switch evType {
 			case "error", "response.failed":
-				yield(StreamChunk{}, classifyHTTPError(p.name, 500, nil, []byte(data)))
+				yield(StreamChunk{}, classifyHTTPError(p.name, headers, 500, nil, []byte(data)))
 				return
 
 			case "response.created":
