@@ -682,13 +682,16 @@ func ChatAGUI(r *web.Request) *web.Response {
 }
 ```
 
-When a browser disconnects mid-stream, Laravel cancels the upstream provider request immediately so you stop paying for unused tokens. Attach `.OnFinish(...)` to run side effects such as billing once the stream completes, and `.OnAbort(...)` to detect early disconnects. `OnAbort` receives a non-canceled copy of the application context so logging and database writes still succeed:
+When a browser disconnects mid-stream, Laravel cancels the upstream provider request immediately so you stop paying for unused tokens. Attach `.OnFinish(...)` to run side effects such as billing once the stream completes, `.OnError(...)` to record the error when the stream fails, such as when the provider is overloaded partway through, and `.OnAbort(...)` to detect early disconnects. `OnAbort` receives a non-canceled copy of the application context so logging and database writes still succeed:
 
 ```go
 return agents.SupportCoach.Prompt(in.Message).
 	Stream(r).
 	OnFinish(func(ctx context.Context, res *ai.Response[string]) error {
 		return recordUsage(ctx, res.Usage)
+	}).
+	OnError(func(ctx context.Context, err error) {
+		recordFailure(ctx, err)
 	}).
 	OnAbort(func(ctx context.Context) {
 		slog.InfoContext(ctx, "client disconnected mid-stream")

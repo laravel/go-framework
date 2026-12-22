@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"iter"
 	"strings"
@@ -68,6 +67,7 @@ type Stream[T any] struct {
 	cfg      runConfig
 	schema   *Schema
 	onFinish func(context.Context, *Response[T]) error
+	onError  func(context.Context, error)
 	onAbort  func(context.Context)
 
 	mu       sync.Mutex
@@ -86,6 +86,14 @@ func newStream[T any](ctx context.Context, cfg runConfig, schema *Schema) *Strea
 // typed [*Response].
 func (s *Stream[T]) OnFinish(fn func(context.Context, *Response[T]) error) *Stream[T] {
 	s.onFinish = fn
+	return s
+}
+
+// OnError registers a callback run with the error if the stream fails, such as
+// when the provider is overloaded partway through a response. It runs before
+// the stream yields the error.
+func (s *Stream[T]) OnError(fn func(context.Context, error)) *Stream[T] {
+	s.onError = fn
 	return s
 }
 
@@ -137,7 +145,7 @@ func (s *Stream[T]) Events() iter.Seq2[StreamEvent[T], error] {
 		}
 
 		resp, err := executeRun[T](runCtx, s.cfg, s.schema, emit)
-		if aborted || errors.Is(err, ErrCancelled) || errors.Is(err, context.Canceled) || s.ctx.Err() != nil {
+		if aborted || s.ctx.Err() != nil {
 			if s.onAbort != nil && finalResp == nil {
 				s.onAbort(context.WithoutCancel(s.ctx))
 			}
@@ -147,6 +155,9 @@ func (s *Stream[T]) Events() iter.Seq2[StreamEvent[T], error] {
 			return
 		}
 		if err != nil {
+			if s.onError != nil {
+				s.onError(s.ctx, err)
+			}
 			yield(StreamEvent[T]{}, err)
 			return
 		}

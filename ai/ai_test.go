@@ -703,6 +703,55 @@ func TestStreamingProtocolsProgressAndBroadcast(t *testing.T) {
 	}
 }
 
+func TestStreamsThatFailRunOnErrorInsteadOfOnFinishOrOnAbort(t *testing.T) {
+	var outcomes []string
+	var failure error
+	record := func(stream *ai.Stream[string]) *ai.Stream[string] {
+		outcomes, failure = nil, nil
+		return stream.
+			OnFinish(func(context.Context, *ai.Response[string]) error {
+				outcomes = append(outcomes, "finished")
+				return nil
+			}).
+			OnError(func(_ context.Context, err error) {
+				outcomes = append(outcomes, "failed")
+				failure = err
+			}).
+			OnAbort(func(context.Context) {
+				outcomes = append(outcomes, "aborted")
+			})
+	}
+	lookup := ai.Function("lookup", "Look up an order", func(context.Context, struct{}) (string, error) {
+		return "shipped", nil
+	})
+	client := newTestClient(t, func(o *laravel.Options) {
+		o.Routes = laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/chat", func(r *web.Request) *web.Response {
+					return record(ai.Prompt("Where is my order?").Tools(lookup).Stream(r)).AGUI()
+				})
+			},
+		}
+	})
+
+	// The provider fails after the first step has streamed...
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(aitest.Call("lookup", nil), aitest.Overloaded())
+	client.Get("/chat").AssertStatus(http.StatusOK)
+	var overloaded *ai.OverloadedError
+	if !slices.Equal(outcomes, []string{"failed"}) || !errors.As(failure, &overloaded) {
+		t.Fatalf("provider failure: outcomes = %v, error = %v", outcomes, failure)
+	}
+
+	// A step that a middleware's deadline cancels fails too, because the reader is still there...
+	timeout := fmt.Errorf("%w: %v", ai.ErrCancelled, context.DeadlineExceeded)
+	fake.Respond(aitest.Fail(timeout))
+	_, err := record(ai.Prompt("Hi").Stream(client.Context())).Finish()
+	if !slices.Equal(outcomes, []string{"failed"}) || !errors.Is(failure, ai.ErrCancelled) || !errors.Is(err, ai.ErrCancelled) {
+		t.Fatalf("step timeout: outcomes = %v, error = %v, returned %v", outcomes, failure, err)
+	}
+}
+
 func TestAttachmentsAndEvents(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("APP_BASE_PATH", dir)
