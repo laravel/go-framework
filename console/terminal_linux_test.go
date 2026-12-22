@@ -295,6 +295,184 @@ func TestSelectShowsLabelsAndHintsOnATerminal(t *testing.T) {
 	}
 }
 
+func TestSearchOnATerminal(t *testing.T) {
+	directory := []console.Item[int]{
+		{Value: 1, Label: "Taylor Otwell", Hint: "taylor@laravel.com"},
+		{Value: 2, Label: "Jess Archer", Hint: "jess@laravel.com"},
+		{Value: 3, Label: "Taylor Swift", Hint: "swift@example.com"},
+	}
+	filter := func(queries *[]string) func(context.Context, string) ([]console.Item[int], error) {
+		return func(_ context.Context, query string) ([]console.Item[int], error) {
+			if queries != nil {
+				*queries = append(*queries, query)
+			}
+			var matches []console.Item[int]
+			for _, item := range directory {
+				if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
+					matches = append(matches, item)
+				}
+			}
+
+			return matches, nil
+		}
+	}
+
+	t.Run("runs initial query, edits query, and picks a match", func(t *testing.T) {
+		s := openScreen(t)
+		c := console.New(s.tty, s.tty, s.tty)
+		var queries []string
+		// Type "tay ", hit Ctrl+W to erase "tay ", type "taylor", ignore CSI/SS3 sequences, pick second result.
+		go s.typeKeys("tay ", "\x17", "taylor", "\x1b[3~", "\x1b[1;5D", "\x1b[B", "\r")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		id, err := c.Search(ctx, "Which user?", filter(&queries),
+			console.Placeholder("Type to search..."),
+			console.Hint("Search by name."),
+		)
+		if err != nil || id != 3 {
+			t.Fatalf("Search returned %d, %v; want 3", id, err)
+		}
+		if len(queries) < 2 || queries[0] != "" || queries[len(queries)-1] != "taylor" {
+			t.Errorf("queries = %q, want initial empty query ending with %q", queries, "taylor")
+		}
+		out := s.output()
+		for _, want := range []string{
+			"› Which user? Type to search...\r\n  Search by name.",
+			"● Taylor Otwell  taylor@laravel.com",
+			"○ Taylor Swift  swift@example.com",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the terminal shows %q, want %q", out, want)
+			}
+		}
+		if !strings.HasSuffix(out, "› Which user?\r\n  Taylor Swift\r\n") {
+			t.Errorf("the terminal ends with %q, want the picked label", out)
+		}
+	})
+
+	t.Run("empty results warn on Enter and stay open until edited", func(t *testing.T) {
+		s := openScreen(t)
+		c := console.New(s.tty, s.tty, s.tty)
+		go s.typeKeys("zzz", "\r", "\x15", "jess", "\r")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		id, err := c.Search(ctx, "Which user?", filter(nil))
+		if err != nil || id != 2 {
+			t.Fatalf("Search returned %d, %v; want 2", id, err)
+		}
+		out := s.output()
+		for _, want := range []string{"  No results.", "  ▲ No results.", "› Which user?\r\n  Jess Archer\r\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the terminal shows %q, want %q", out, want)
+			}
+		}
+	})
+
+	t.Run("inline Validate keeps query, results, and radio markers", func(t *testing.T) {
+		s := openScreen(t)
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("COLORTERM", "truecolor")
+		c := console.New(s.tty, s.tty, s.tty)
+		go s.typeKeys("taylor", "\r", "\x1b[B", "\r")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		id, err := c.Search(ctx, "Which user?", filter(nil), console.Validate(func(id int) error {
+			if id == 1 {
+				return errors.New("That user is protected.")
+			}
+
+			return nil
+		}))
+		if err != nil || id != 3 {
+			t.Fatalf("Search returned %d, %v; want 3", id, err)
+		}
+		out := s.output()
+		warnMark := terminal.Warning.Paint("›", terminal.RGB)
+		warnTri := terminal.Warning.Paint("▲", terminal.RGB)
+		dotActive := terminal.Accent.Paint("●", terminal.RGB)
+		dotInactive := terminal.Muted.Paint("○", terminal.RGB)
+		wantErrorFrame := warnMark + " Which user? taylor\r\n  " + warnTri + " That user is protected.\r\n  " + dotActive + " Taylor Otwell"
+		if !strings.Contains(out, wantErrorFrame) || !strings.Contains(out, dotInactive+" Taylor Swift") {
+			t.Errorf("the terminal shows %q, want warning frame with radio markers intact", out)
+		}
+	})
+
+	t.Run("mid-prompt query error clears stale results and restores terminal", func(t *testing.T) {
+		s := openScreen(t)
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("COLORTERM", "truecolor")
+		c := console.New(s.tty, s.tty, s.tty)
+		dbErr := errors.New("database unavailable")
+		go s.typeKeys("tay", "!")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, err := c.Search(ctx, "Which user?", func(_ context.Context, query string) ([]console.Item[int], error) {
+			if strings.Contains(query, "!") {
+				return nil, dbErr
+			}
+
+			return directory[:1], nil
+		})
+		if !errors.Is(err, dbErr) {
+			t.Fatalf("Search returned %v, want %v", err, dbErr)
+		}
+		mode, err := unix.IoctlGetTermios(int(s.tty.Fd()), unix.TCGETS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode.Lflag&unix.ICANON == 0 || mode.Lflag&unix.ECHO == 0 {
+			t.Errorf("Search left terminal in raw mode (Lflag=%#x)", mode.Lflag)
+		}
+		wantSuffix := "\r\x1b[J" + terminal.Error.Paint("›", terminal.RGB) + " Which user?\r\n"
+		if out := s.output(); !strings.HasSuffix(out, wantSuffix) {
+			t.Errorf("the terminal shows %q, want suffix %q", out, wantSuffix)
+		}
+	})
+
+	t.Run("initial query error returns without entering raw mode", func(t *testing.T) {
+		s := openScreen(t)
+		c := console.New(s.tty, s.tty, s.tty)
+		dbErr := errors.New("connection refused")
+
+		_, err := c.Search(t.Context(), "Which user?", func(context.Context, string) ([]console.Item[int], error) {
+			return nil, dbErr
+		})
+		if !errors.Is(err, dbErr) {
+			t.Fatalf("Search returned %v, want %v", err, dbErr)
+		}
+		mode, err := unix.IoctlGetTermios(int(s.tty.Fd()), unix.TCGETS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode.Lflag&unix.ICANON == 0 || mode.Lflag&unix.ECHO == 0 {
+			t.Errorf("Search left terminal in raw mode (Lflag=%#x)", mode.Lflag)
+		}
+	})
+
+	t.Run("Ctrl+C cancels with exit status 130", func(t *testing.T) {
+		s := openScreen(t)
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("COLORTERM", "truecolor")
+		c := console.New(s.tty, s.tty, s.tty)
+		go s.typeKeys("\x03")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, err := c.Search(ctx, "Which user?", filter(nil))
+		if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 130 {
+			t.Fatalf("Search returned %v, want exit status 130", err)
+		}
+		want := terminal.Error.Paint("›", terminal.RGB) + " Which user?\r\n"
+		if out := s.output(); !strings.HasSuffix(out, want) {
+			t.Errorf("the terminal shows %q, want suffix %q", out, want)
+		}
+	})
+}
+
 func TestAPlaceholderShowsInTheEmptyAnswer(t *testing.T) {
 	s := openScreen(t)
 	c := console.New(s.tty, s.tty, s.tty)
@@ -504,6 +682,12 @@ func TestRawPromptsStopAndRestoreTerminalOnTrappedSignal(t *testing.T) {
 		}},
 		{"editor", func(ctx context.Context, c *console.Console) error {
 			_, err := c.Ask(ctx, "Email?", console.Hint("Work address."))
+			return err
+		}},
+		{"search", func(ctx context.Context, c *console.Console) error {
+			_, err := c.Search(ctx, "Which user?", func(context.Context, string) ([]console.Item[string], error) {
+				return []console.Item[string]{{Value: "Taylor"}}, nil
+			})
 			return err
 		}},
 	} {

@@ -875,6 +875,11 @@ func TestForwardedHeadersCountOnlyFromTrustedProxies(t *testing.T) {
 	trusting.Proxies = proxies
 	forwarded(webtest.New(t, trusting)).AssertSee(`198.51.100.7 https://shop.example.com "203.0.113.9, 198.51.100.7, 10.0.0.2"`)
 
+	network, _ := kernel(func(r *web.Request) *web.Response { return web.Text(r.IPNetwork()) })
+	network.Proxies = proxies
+	webtest.New(t, network).WithIP("10.0.0.5").WithHeader("X-Forwarded-For", "2001:db8:1:2:abcd::9").
+		Get("/").AssertSee("2001:db8:1:2::/64")
+
 	// "*" trusts only the calling proxy, so the visitor can't pick its
 	// address by sending X-Forwarded-For itself.
 	anyProxy, _ := kernel(describe)
@@ -1817,7 +1822,7 @@ func TestFilesAnswerRangeRequestsAndDownloadsAreNamed(t *testing.T) {
 		case "/missing":
 			return web.File(filepath.Join(dir, "nope.txt"))
 		case "/export":
-			r.OnFinish(func() { close(removed) })
+			r.AfterResponse(func() { close(removed) })
 
 			return web.Attachment("export.csv", strings.NewReader("id,name\n1,Taylor\n"))
 		}
@@ -1846,7 +1851,7 @@ func TestFilesAnswerRangeRequestsAndDownloadsAreNamed(t *testing.T) {
 	select {
 	case <-removed:
 	default:
-		t.Error("OnFinish didn't run once the response was sent")
+		t.Error("AfterResponse didn't run once the response was sent")
 	}
 }
 
@@ -2098,11 +2103,11 @@ func TestTheLogReportsTheStatusThatWasSent(t *testing.T) {
 func TestCleanupDoesNotDelayTheResponse(t *testing.T) {
 	received := make(chan struct{})
 	k, _ := kernel(func(r *web.Request) *web.Response {
-		r.OnFinish(func() {
+		r.AfterResponse(func() {
 			select {
 			case <-received:
 			case <-time.After(2 * time.Second):
-				t.Error("the visitor waited for OnFinish before getting the response")
+				t.Error("the visitor waited for AfterResponse before getting the response")
 			}
 		})
 

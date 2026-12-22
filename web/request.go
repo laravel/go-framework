@@ -6,6 +6,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -17,6 +18,8 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/session"
 	"go.laravel.com/urls"
 )
@@ -55,6 +58,7 @@ type state struct {
 	captured     *Captured
 	cancel       context.CancelFunc
 	cleanup      *cleanup
+	finisher     *scope.Finisher
 
 	pipeline
 }
@@ -297,6 +301,18 @@ func (r *Request) IP() string {
 	return r.state.ip
 }
 
+// IPNetwork returns the client's IPv4 address or IPv6 /64 network for rate
+// limiting. Use [Request.IP] for the exact address.
+func (r *Request) IPNetwork() string {
+	ip := r.IP()
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Is4() {
+		return ip
+	}
+
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
 // Hostname returns the request host without its port, such as "example.com".
 func (r *Request) Hostname() string {
 	return hostname(r.Host)
@@ -485,18 +501,41 @@ func (r *Request) acceptsAnything() bool {
 	return len(accepted) == 0 || accepted[0] == "*/*" || accepted[0] == "*"
 }
 
+// PreferredLocale returns the language that the request's Accept-Language
+// header prefers among the application's: APP_LOCALE and the languages of its
+// translation files. Pass it to [go.laravel.com/lang.WithLocale] in a
+// middleware to answer each visitor in their language:
+//
+//	func Localize(r *web.Request, next web.Next) *web.Response {
+//		return next(r.WithContext(lang.WithLocale(r, r.PreferredLocale())))
+//	}
+//
+// A header language with a region, such as es-MX, matches the application's
+// es, and pt matches the application's pt_BR. Without a match or a header,
+// PreferredLocale returns APP_LOCALE. A language that only a package
+// translates never matches.
+func (r *Request) PreferredLocale() string {
+	return scope.Get[interface{ Translations() *translations.Set }](r, "web.Request.PreferredLocale").Translations().Prefer(r.weighted("Accept-Language"))
+}
+
 // accepted returns the media types in the Accept header, most preferred
 // first.
 func (r *Request) accepted() []string {
+	return r.weighted("Accept")
+}
+
+// weighted returns the values of a header such as Accept in lowercase, most
+// preferred first, without those that q=0 rules out.
+func (r *Request) weighted(header string) []string {
 	type preference struct {
-		mediaType string
-		quality   float64
+		value   string
+		quality float64
 	}
 	var preferences []preference
 
-	for _, value := range r.Header.Values("Accept") {
+	for _, value := range r.Header.Values(header) {
 		for entry := range strings.SplitSeq(value, ",") {
-			mediaType, params, err := mime.ParseMediaType(entry)
+			value, params, err := mime.ParseMediaType(entry)
 			if err != nil {
 				continue
 			}
@@ -505,7 +544,7 @@ func (r *Request) accepted() []string {
 				quality = q
 			}
 			if quality > 0 {
-				preferences = append(preferences, preference{mediaType, quality})
+				preferences = append(preferences, preference{value, quality})
 			}
 		}
 	}
@@ -514,12 +553,12 @@ func (r *Request) accepted() []string {
 		return int(b.quality*1000) - int(a.quality*1000)
 	})
 
-	accepted := make([]string, len(preferences))
+	values := make([]string, len(preferences))
 	for i, preference := range preferences {
-		accepted[i] = preference.mediaType
+		values[i] = preference.value
 	}
 
-	return accepted
+	return values
 }
 
 func acceptMatches(accept, contentType string) bool {
@@ -700,13 +739,18 @@ func (r *Request) SetLimits(limits Limits) {
 	*r.state.limits = limits
 }
 
-// OnFinish registers a cleanup callback to run after the HTTP response is
+// AfterResponse registers a cleanup callback to run after the HTTP response is
 // flushed to the client. Callbacks run in registration order regardless of
 // whether the request succeeded or failed, and are excluded from the logged
 // request duration. The request context is canceled before callbacks run, and
 // a callback registered after the response has already finished runs
 // immediately.
-func (r *Request) OnFinish(clean func()) {
+//
+// Use AfterResponse for quick post-response cleanup such as deleting a
+// temporary download file. To run context-aware cleanup or flush buffered
+// changes before the response is sent, use laravel.OnFinish or
+// laravel.OnFinishFor.
+func (r *Request) AfterResponse(clean func()) {
 	c := r.state.cleanup
 	c.mu.Lock()
 	finished := c.finished

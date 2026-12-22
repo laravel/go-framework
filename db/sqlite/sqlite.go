@@ -95,6 +95,17 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 // Code returns "": SQLite's errors have no SQLSTATE.
 func (driver) Code(error) string { return "" }
 
+func (driver) CommitRejected(err error) bool {
+	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
+	if !ok {
+		return false
+	}
+
+	// SQLITE_IOERR (primary code 10) during COMMIT leaves the outcome
+	// uncertain; other SQLite errors mean COMMIT did not commit.
+	return sqliteErr.Code()&0xff != 10
+}
+
 func (driver) Failure(err error) db.Failure {
 	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
 	if !ok {

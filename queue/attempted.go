@@ -43,7 +43,7 @@ func (q *Queue) Attempt(ctx context.Context, job any, number int, batch BatchID)
 	}
 	dispatched := q.routed(ctx, e, options)
 	p := dispatched.p
-	p.DebounceID, p.Batch = "", batch
+	p.DebounceID, p.Unique, p.Batch = "", nil, batch
 	res, a := q.run(ctx, p, place{connection: dispatched.connection, queue: dispatched.queue, number: max(number, 1)}, options)
 	res = res.waitForLimit(ctx, p, options)
 

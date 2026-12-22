@@ -72,7 +72,7 @@ func serveOn(t *testing.T, listener net.Listener, settings config.Reverb, tlsCon
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- Serve(ctx, listener, settings, tlsConfig, log) }()
+	go func() { served <- Serve(ctx, listener, settings, tlsConfig, log, nil) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-served; err != nil {
@@ -793,7 +793,7 @@ func TestStoppingSendsEveryConnectionACloseFrame(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	app := config.NewReverbApp("app", "key", secret)
-	go func() { served <- Serve(ctx, listener, config.Reverb{Apps: []config.ReverbApp{app}}, nil, Log{}) }()
+	go func() { served <- Serve(ctx, listener, config.Reverb{Apps: []config.ReverbApp{app}}, nil, Log{}, nil) }()
 	server := &testServer{t: t, addr: listener.Addr().String()}
 	browsers := []*browser{server.browser(), server.browser()}
 	browsers[0].subscribe("orders", nil)

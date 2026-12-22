@@ -173,8 +173,11 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 
 // Event represents a single server-sent event (SSE) message.
 type Event struct {
-	// Name sets the SSE event type. When empty, defaults to "update".
+	// Name sets the SSE event type. When empty, defaults to "update" unless
+	// OmitName is true.
 	Name string
+	// OmitName writes a data-only SSE message without an "event:" line.
+	OmitName bool
 	// Data is the event payload. Strings and []byte are written verbatim,
 	// [Partial] values render as HTML using the request's view helpers, and
 	// all other values are marshaled as JSON.
@@ -364,9 +367,12 @@ func writeEvent(w io.Writer, r *Request, event Event) error {
 }
 
 func (e Event) encode(r *Request) (string, error) {
-	name := cmp.Or(e.Name, "update")
-	if strings.ContainsAny(name, "\r\n\x00") {
-		return "", fmt.Errorf("web: an event's name can't contain line breaks: %q", name)
+	name := ""
+	if !e.OmitName {
+		name = cmp.Or(e.Name, "update")
+		if strings.ContainsAny(name, "\r\n\x00") {
+			return "", fmt.Errorf("web: an event's name can't contain line breaks: %q", name)
+		}
 	}
 	if strings.ContainsAny(e.ID, "\r\n\x00") {
 		return "", fmt.Errorf("web: an event's ID can't contain line breaks: %q", e.ID)
@@ -393,7 +399,9 @@ func (e Event) encode(r *Request) (string, error) {
 	}
 
 	var text strings.Builder
-	fmt.Fprintf(&text, "event: %s\n", name)
+	if name != "" {
+		fmt.Fprintf(&text, "event: %s\n", name)
+	}
 	// Browsers drop an event without data, so an empty one still gets a
 	// data line.
 	for line := range strings.SplitSeq(strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n"), "\n") {

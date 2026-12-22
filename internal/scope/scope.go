@@ -12,10 +12,30 @@ import (
 
 type key struct{}
 
+type scopeContext struct {
+	context.Context
+	app  any
+	unit unit
+}
+
+func (c *scopeContext) Value(k any) any {
+	switch k {
+	case key{}:
+		return c.app
+	case unitKey{}:
+		return &c.unit
+	case finishKey{}:
+		return (*Finisher)(nil)
+	default:
+		return c.Context.Value(k)
+	}
+}
+
 // With returns a copy of ctx that carries app, and starts a unit of work,
-// whose values [Once] remembers.
+// whose values [Once] remembers. The returned context has no finish lifecycle
+// until an entry point attaches one with [WithFinish] or [WithFinisher].
 func With(ctx context.Context, app any) context.Context {
-	return context.WithValue(context.WithValue(ctx, key{}, app), unitKey{}, &unit{})
+	return &scopeContext{Context: ctx, app: app}
 }
 
 // Get returns the application that ctx carries, as T, the interface of what

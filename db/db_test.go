@@ -1313,6 +1313,99 @@ func TestStatementSavepointsKeepNestedTransactions(t *testing.T) {
 	}
 }
 
+func TestLostConnectionRetriesOnceOutsideTransactions(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	conn, err := db.Open(db.Config{URL: createDatabase(t, url), MaxConnections: 1}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+	// Sequences survive a disconnected session, so we can count attempts even on rollback.
+	if _, err := conn.Unprepared(ctx, `
+		create sequence attempts;
+		create table events (id bigint);
+		create function disconnect_until(n bigint) returns bigint language plpgsql as $$
+		declare attempt bigint := nextval('attempts');
+		begin
+			if attempt < n then perform pg_terminate_backend(pg_backend_pid()); end if;
+			return attempt;
+		end $$`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.SelectOne[int64](ctx, "select disconnect_until(?)", 2); err != nil || got != 2 {
+		t.Fatalf("read: got %d, %v", got, err)
+	}
+	if _, err := db.Exec(ctx, "insert into events values (disconnect_until(?))", 4); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.SelectOne[int64](ctx, "select id from events"); err != nil || got != 4 {
+		t.Fatalf("write: got %d, %v", got, err)
+	}
+	if _, err := db.Exec(ctx, "select disconnect_until(7)"); db.FailureOf(err) != db.LostConnection {
+		t.Fatalf("second disconnect: %v", err)
+	}
+	if got, err := db.SelectOne[int64](ctx, "select last_value from attempts"); err != nil || got != 6 {
+		t.Fatalf("after two failures: got %d, %v", got, err)
+	}
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		_, err := db.Exec(ctx, "select disconnect_until(8)")
+		return err
+	})
+	if db.FailureOf(err) != db.LostConnection {
+		t.Fatalf("transaction: %v", err)
+	}
+	if got, err := db.SelectOne[int64](ctx, "select last_value from attempts"); err != nil || got != 7 {
+		t.Fatalf("after transaction: got %d, %v", got, err)
+	}
+	if _, err := db.Exec(ctx, `do $$ begin
+		if nextval('attempts') = 8 then raise exception 'proxy: no primary available for branch main'; end if;
+	end $$`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.SelectOne[int64](ctx, "select last_value from attempts"); err != nil || got != 9 {
+		t.Fatalf("after failover: got %d, %v", got, err)
+	}
+}
+
+func TestMySQLRetriesPreparedStatementsOnANewConnection(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_MYSQL_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_MYSQL_URL isn't set")
+	}
+	conn, err := db.Open(db.Config{URL: createDatabase(t, url), MaxConnections: 1}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+	if _, err := conn.Exec(ctx, `create procedure read_id() begin
+		if @demoted then
+			signal sqlstate 'HY000' set mysql_errno = 1105, message_text = 'target: shop.-80.primary: no healthy tablet available';
+		end if;
+		select connection_id(); end`); err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := conn.PrepareContext(ctx, "call read_id()")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	var before, after int64
+	if err := stmt.QueryRowContext(ctx).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "set @demoted = true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := stmt.QueryRowContext(ctx).Scan(&after); err != nil || before == after {
+		t.Fatalf("connection %d after retry, was %d: %v", after, before, err)
+	}
+}
+
 func TestSelectStarKeepsWorkingOnPostgresAfterAColumnIsAdded(t *testing.T) {
 	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
 	if url == "" {

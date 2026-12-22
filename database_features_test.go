@@ -891,6 +891,17 @@ func TestThrottleLimitsEachClientsRequests(t *testing.T) {
 	from(client.Client, "203.0.113.7", "/api/messages").AssertOK().AssertHeader("X-RateLimit-Remaining", "2")
 }
 
+func TestGuestsShareALimitWithinAnIPv6Network(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: throttledRoutes}})
+
+	client.WithIP("2001:db8:1:2::1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
+	client.WithIP("2001:db8:1:2:8000::2").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "1")
+	client.WithIP("2001:db8:1:3::1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
+	client.WithIP("::ffff:192.0.2.1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
+	client.WithIP("192.0.2.1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "1")
+	client.WithIP("::ffff:192.0.2.2").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
+}
+
 func TestAGlobalThrottleCountsEveryClientTogether(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: throttledRoutes}})
 

@@ -221,7 +221,9 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	result, fromWork := Result{Task: info, ExitCode: -1, Err: err}, false
 	if err == nil {
 		failed = r.emit(ctx, TaskStarting{Task: info})
-		result = task.execute(ctx, r.schedule.config)
+		taskCtx, finish := scope.WithFinish(ctx)
+		result = task.execute(taskCtx, r.schedule.config)
+		finish.Close(taskCtx)
 		fromWork = result.Err != nil
 		if err := release(); err != nil && result.Err == nil {
 			result.Err = err
@@ -338,6 +340,8 @@ func (r *run) emit(ctx context.Context, e any) bool {
 	if events == nil {
 		return false
 	}
+	ctx, finish := scope.WithFinish(ctx)
+	defer finish.Close(ctx)
 	if err := events.Dispatch(ctx, e); err != nil {
 		r.schedule.config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), "event", fmt.Sprintf("%T", e))
 

@@ -49,7 +49,7 @@ func diskResponse(disk *storage.Disk, file, kind, name string) *Response {
 		if err != nil {
 			return err
 		}
-		r.OnFinish(func() { opened.Close() })
+		r.AfterResponse(func() { opened.Close() })
 
 		if res.Header.Get("Content-Type") == "" {
 			res.Header.Set("Content-Type", cmp.Or(opened.ContentType, "application/octet-stream"))

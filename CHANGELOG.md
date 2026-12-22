@@ -1,6 +1,47 @@
 # Laravel Go Changelog
 
-## [Unreleased](https://github.com/laravel/go-framework/compare/v0.3.0...0.x)
+## [Unreleased](https://github.com/laravel/go-framework/compare/v0.5.0...0.x)
+
+## [v0.5.0](https://github.com/laravel/go-framework/compare/v0.4.0...v0.5.0) - 2026-12-22
+
+### AI SDK
+
+You can now [build with AI models](docs/ai.md) in Laravel. Generate and stream text, give models tools to call, create embeddings, classify content, and work with images and audio. Vector queries such as `WhereVectorSimilarTo` also accept plain text, and Laravel generates the embedding for you. [#741](https://github.com/laravel/go-framework/pull/741)
+
+### Localization
+
+Laravel can now [show your application in other languages](docs/localization.md). Write translations in JSON files such as `lang/es.json`, register them with the `Translations` option, and retrieve them with `lang.Get` and `lang.Choice`, or with `__` and `transChoice` in views:
+
+```go
+greeting := lang.Get(r, "Welcome back, :name!", "name", user.Name)
+comments := lang.Choice(r, count, ":count comment", ":count comments")
+```
+
+* Answer each visitor in their language with `lang.WithLocale` and `r.PreferredLocale()`, which reads the `Accept-Language` header. Queued jobs, workflows, and background work keep the language of the code that started them.
+* Send an email or notification in another language with `Locale`, or give your `User` model a `PreferredLocale` method.
+* Run `laravel lang:publish es` to translate Laravel's own messages, including validation errors, failed logins, pagination links, and password reset emails.
+* Set the default and fallback languages with `APP_LOCALE` and `APP_FALLBACK_LOCALE`.
+* Packages add translations with `app.Translations`.
+
+This release changes the signatures of `Mailable.Build` and `Notification.Messages`, which now receive a `ctx`. The [upgrade guide](docs/upgrade.md#mailables-and-notifications-receive-the-context) shows what to change.
+
+### IPv6 rate limits
+
+Laravel now [limits guest requests](docs/rate-limiting.md) by IPv6 `/64` network and login attempts by login and network. IPv4 limits still apply per address. Use `r.IPNetwork()` for the same behavior in custom limits.
+
+### Lost database connections
+
+Laravel now pings MySQL and MariaDB connections before reuse after more than one second of idle time, matching PostgreSQL. Laravel sends no pings while the pool is idle.
+
+Laravel now retries reads and writes once on a new connection if the database connection drops. Laravel skips the retry inside transactions and once the driver starts returning rows. If the database committed a write before the connection dropped, the retry can apply it twice.
+
+Laravel also recognizes failover messages from PlanetScale and Vitess when the server returns a generic error code. MySQL errors about `--secure-file-priv` no longer trigger a retry.
+
+## [v0.4.0](https://github.com/laravel/go-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
+
+### Unique jobs
+
+Set `Unique: true` in `JobOptions` to [ignore duplicate dispatches](docs/queues.md#unique-jobs) while a job is waiting or running. Add a `UniqueID() string` method to keep one job per record, or set `UniqueFor: time.Hour` to limit how long the lock lasts.
 
 ### Relationship queries
 
@@ -18,6 +59,10 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Added
 
+* [Reverb middleware](docs/websockets.md#middleware) runs before WebSocket upgrades, publishing API requests, and health checks on `reverb:start`. Register it with `m.Reverb.Append(...)` in `bootstrap/app.go`.
+* [`db.ObserveTransaction` and `DB.Observe`](docs/database.md#observing-a-transaction) return a `*db.TransactionObserver` for checking (`Outcome`), selecting on (`Done`), or waiting for (`Wait`) whether a transaction ended in `db.TransactionCommitted`, `db.TransactionRolledBack`, or `db.TransactionUnknown` after its connection returns to the pool.
+* [`c.Search`](docs/console.md#searching) prompts users to search for and pick an option whose results load dynamically as they type, with `console.Placeholder`, `console.Hint`, `console.Validate`, and `laraveltest.AnswerSearch` for testing.
+* [`laravel.OnFinish` and `laravel.OnFinishFor`](docs/context.md#finish-callbacks) let handlers, commands, queued jobs, scheduled tasks, ticks, background tasks, and packages run cleanup or flush buffered changes when a unit of work finishes.
 * [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login. Set `social.Options.Client` and pass the options to `social.RedirectWith` and `social.UserWith`.
 * [S3 disks](docs/filesystem.md#s3-timeouts) now support `ConnectTimeout` to limit how long opening a connection takes and `Timeout` to limit each request.
 * [`event.HasListeners[events.OrderPlaced](ctx)`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need.
@@ -49,8 +94,9 @@ When only one relationship matches, you may omit its name in calls like `model.R
 
 ### Changed
 
+* `r.OnFinish` on `*web.Request` is renamed to [`r.AfterResponse`](docs/context.md#running-work-after-the-response) to distinguish post-send cleanup from [`laravel.OnFinish`](docs/context.md#finish-callbacks).
 * [Attach and detach models](docs/model-relationships.md#attaching-and-syncing-join-rows) without naming the relationship, as in `model.Attach(r, &post, tag)` or `factories.Post.Attach(tags...)`. For IDs or multiple matching relationships, use `AttachTo`, `AttachMissingTo`, or `DetachFrom`. `AttachWith`, `AttachMissingWith`, and `UpdateJoinRow` take the name last. [Check calls with string IDs even if they compile.](docs/upgrade.md#attaching-and-detaching-models)
-* Relationship callbacks now use a `Where` suffix, such as `HasWhere` and `WithWhere`. Move explicit relationship names to the last argument in model writes, parent filters, and factory calls. Rename `r.ValidateInInto` to `r.ValidateIntoBag`. The [upgrade guide](docs/upgrade.md#unreleased) lists each affected call. [#663](https://github.com/laravel/go-framework/pull/663)
+* Relationship callbacks now use a `Where` suffix, such as `HasWhere` and `WithWhere`. Move explicit relationship names to the last argument in model writes, parent filters, and factory calls. Rename `r.ValidateInInto` to `r.ValidateIntoBag`. The [upgrade guide](docs/upgrade.md#v0-4-0) lists each affected call. [#663](https://github.com/laravel/go-framework/pull/663)
 * For models that embed `model.Model`, `LoadMissing` skips relationships that returned no match, and `Refresh` reloads them. With `json:"editor,omitzero"`, `web.JSON` and Inertia omit an unloaded editor but return `"editor": null` when no editor matched. `model.Is` also compares database connections. [#661](https://github.com/laravel/go-framework/pull/661)
 * Password resets now look up users by email even when they sign in with a username. [Custom user providers](docs/authentication.md#finding-users-yourself) must implement `FindByEmail`. [#610](https://github.com/laravel/go-framework/pull/610)
 * `model.FirstOrCreate` and `model.UpdateOrCreate` return an error without lookup attributes. `UpdateOrInsert` requires lookup attributes or a `Where` condition to prevent updating every row. [4d43c4d](https://github.com/laravel/go-framework/commit/4d43c4d8340b16e5324448eedeb77d27b785ec8e)

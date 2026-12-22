@@ -76,9 +76,9 @@ route.Get("/status", status.Show).Without(middleware.Throttle{})
 <a name="how-requests-are-counted"></a>
 ### How requests are counted
 
-A throttle keeps a separate count for each client. For a logged-in user, Laravel counts by the user's ID, so all of the user's requests share one limit across devices and IP addresses. For a guest, Laravel counts by IP address, as your [trusted proxies](middleware.md#trusting-proxies) report it.
+For logged-in users, Laravel counts requests by user ID across devices and IP addresses. For guests, Laravel uses the client address reported by your [trusted proxies](middleware.md#trusting-proxies). Each IPv4 address gets its own limit. IPv6 addresses on the same `/64` network share a limit, so changing addresses within that network doesn't reset the count.
 
-Laravel finds the logged-in user from the session, or from a [request guard](authentication.md#stateless-authentication) like an `apitokens.User` guard that reads API tokens. Because a request guard logs the user in inside `auth.Via`, put the throttle after `auth.Via`, so the throttle can identify the user rather than falling back to their IP address:
+Laravel finds the logged-in user from the session, or from a [request guard](authentication.md#stateless-authentication) like an `apitokens.User` guard that reads API tokens. Because a request guard logs the user in inside `auth.Via`, put the throttle after `auth.Via` so the throttle can identify the user rather than counting them as a guest:
 
 ```go
 import "go.laravel.com/auth"
@@ -115,7 +115,7 @@ route.Post("/signups", signups.Store).
 
 When the right limit depends on the caller (for example, higher API quotas on paid plans), write a [middleware](middleware.md#defining-middleware) that builds a `Throttle` for each request and calls its `Handle` method.
 
-For example, suppose each `models.User` belongs to a `models.Team` whose plan sets `APIRequestsPerMinute`. This middleware chains `WithKey` to share one count across every member of a logged-in user's team, and gives guests a lower limit, counted by IP address:
+For example, suppose each `models.User` belongs to a `models.Team` whose plan sets `APIRequestsPerMinute`. This middleware chains `WithKey` to share one count across every member of a logged-in user's team and sets a lower limit for guests:
 
 ```go
 package teams
@@ -152,7 +152,7 @@ func (ThrottleAPI) Handle(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-Whereas `WithBucket` names the feature or group of routes being counted, `WithKey` chooses whose requests the count tracks, in place of the logged-in user or IP address, and `Globally` shares one count across all clients. You may combine `WithBucket` and `WithKey` to keep separate counts for each feature with the same key. A bucket also carries a team's usage over when their plan's limit changes, because a throttle with a bucket names its count without its limits.
+Whereas `WithBucket` names the feature or group of routes being counted, `WithKey` chooses whose requests the count tracks, in place of the logged-in user or client network, and `Globally` shares one count across all clients. You may combine `WithBucket` and `WithKey` to keep separate counts for each feature with the same key. A bucket also carries a team's usage over when their plan's limit changes, because a throttle with a bucket names its count without its limits.
 
 Then attach `teams.ThrottleAPI` to your routes or route groups in `routes/web.go`:
 
@@ -257,7 +257,7 @@ _, err := rate.Attempt(r, fmt.Sprintf("messages:%d", user.ID), rate.PerMinute(5)
 <a name="clearing-attempts"></a>
 ### Clearing attempts
 
-Sometimes a successful action should reset a client's rate limit. For example, [`auth.AttemptThrottled`](authentication.md#throttling-login-attempts) clears the count for the login and IP address as soon as the user signs in.
+Sometimes a successful action should reset a client's rate limit. For example, [`auth.AttemptThrottled`](authentication.md#throttling-login-attempts) clears the count for the login and client network as soon as the user signs in.
 
 If you'd like to write your own message for users who reach the limit, call `rate.Attempt` before `auth.Attempt` so concurrent requests count while Laravel checks the passwords. Then call `rate.Clear` after login succeeds:
 
@@ -296,7 +296,7 @@ func Store(r *web.Request) *web.Response {
 
 	limit := rate.PerMinute(5)
 
-	key := "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(form.Email))) + "|" + r.IP()
+	key := "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(form.Email))) + "|" + r.IPNetwork()
 
 	if _, err := rate.Attempt(r, key, limit); err != nil {
 		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {

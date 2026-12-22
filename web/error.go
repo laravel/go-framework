@@ -20,6 +20,7 @@ import (
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/validation"
 	"go.laravel.com/vite"
 )
@@ -194,6 +195,11 @@ type InputError struct {
 // Error returns the first validation message followed by the count of
 // remaining errors, such as "The title field is required. (and 2 more errors)".
 func (e *InputError) Error() string {
+	return e.summary(context.Background())
+}
+
+// summary returns the text of [InputError.Error] in ctx's language.
+func (e *InputError) summary(ctx context.Context) string {
 	var first string
 	total := 0
 	for _, field := range e.Fields {
@@ -205,14 +211,13 @@ func (e *InputError) Error() string {
 
 	switch total {
 	case 0:
-		return "The given data was invalid."
+		return translations.Text(ctx, "The given data was invalid.")
 	case 1:
 		return first
-	case 2:
-		return first + " (and 1 more error)"
 	}
+	more, _ := translations.Choice(ctx, total-1, "(and :count more error)", "(and :count more errors)")
 
-	return fmt.Sprintf("%s (and %d more errors)", first, total-1)
+	return first + " " + more
 }
 
 // StatusCode returns [http.StatusUnprocessableEntity] (422).
@@ -562,6 +567,9 @@ func PublicMessage(r *Request, err error) string {
 	}
 	if abort {
 		return cmp.Or(withStatus.Message, reason.Phrase(withStatus.Status))
+	}
+	if invalid, ok := source.(*InputError); ok {
+		return invalid.summary(r)
 	}
 
 	return source.Error()

@@ -8,9 +8,28 @@ import (
 	"strings"
 	"testing"
 
+	driverpkg "github.com/go-sql-driver/mysql"
+
 	"go.laravel.com/db"
 	"go.laravel.com/db/mysql"
 )
+
+func TestLostConnectionClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err  *driverpkg.MySQLError
+		want db.Failure
+	}{
+		{&driverpkg.MySQLError{Number: 4031}, db.LostConnection},
+		{&driverpkg.MySQLError{SQLState: [5]byte{'0', '8', 'S', '0', '1'}}, db.LostConnection},
+		{&driverpkg.MySQLError{Number: 1290, Message: "--super-read-only option so it cannot execute this statement"}, db.LostConnection},
+		{&driverpkg.MySQLError{Number: 1290, Message: "--secure-file-priv option so it cannot execute this statement"}, db.OtherFailure},
+		{&driverpkg.MySQLError{Number: 1062, Message: "Duplicate entry 'no healthy tablet available'"}, db.UniqueViolation},
+	} {
+		if got := mysql.Driver.Failure(tc.err); got != tc.want {
+			t.Errorf("Failure(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
 
 func TestAnIPv6HostWithoutAPortDialsTheDefaultPort(t *testing.T) {
 	conn, err := db.Open(db.Config{URL: "mysql://root@[::1]/app?timeout=1s"}, mysql.Driver)
@@ -106,5 +125,31 @@ func TestAllowCleartextPasswordsRequiresTLS(t *testing.T) {
 			continue
 		}
 		_ = conn.Close()
+	}
+}
+
+func TestCommitRejectedClassification(t *testing.T) {
+	classifier, ok := mysql.Driver.(interface{ CommitRejected(error) bool })
+	if !ok {
+		t.Fatal("mysql.Driver does not implement CommitRejected")
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"deadlock", &driverpkg.MySQLError{Number: 1213}, true},
+		{"lock wait timeout", &driverpkg.MySQLError{Number: 1205}, true},
+		{"lock table full", &driverpkg.MySQLError{Number: 1206}, true},
+		{"record changed", &driverpkg.MySQLError{Number: 1020}, true},
+		{"post-commit binlog error", &driverpkg.MySQLError{Number: 1026}, false},
+		{"lost connection", &driverpkg.MySQLError{Number: 2013}, false},
+		{"invalid conn", driverpkg.ErrInvalidConn, false},
+		{"plain error", errors.New("eof"), false},
+	} {
+		if got := classifier.CommitRejected(tc.err); got != tc.want {
+			t.Errorf("%s: CommitRejected = %t, want %t", tc.name, got, tc.want)
+		}
 	}
 }

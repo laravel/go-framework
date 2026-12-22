@@ -96,6 +96,11 @@ func (d *DB) complete(ctx context.Context, tx *DB, fn func(tx *DB) error) error 
 
 		return nil
 	}
+	if err != nil && !tx.tx.ended.Load() {
+		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+	}
 
 	return err
 }
@@ -202,6 +207,7 @@ func (d *DB) Begin(ctx context.Context) (*DB, error) {
 			release()
 			return nil, err
 		}
+		d.tx.frame.nest(savepoint.tx.frame)
 
 		return savepoint, nil
 	}
@@ -276,11 +282,12 @@ func (d *DB) usable() error {
 }
 
 // Commit commits a transaction started with [DB.Begin], or releases a
-// savepoint. When the outermost transaction commits, Commit runs any callbacks
-// registered with [AfterCommit] in registration order and returns the first
-// failure wrapped in an [*AfterCommitError]. Calling Commit on a connection
-// pool or an already-ended transaction returns an error. Once Commit finishes,
-// any further queries on d fail with [ErrTransactionEnded].
+// savepoint. When the outermost transaction commits, Commit notifies any
+// [TransactionObserver] values watching it and then runs callbacks registered
+// with [AfterCommit] in registration order, returning the first failure wrapped
+// in an [*AfterCommitError]. Calling Commit on a connection pool or an
+// already-ended transaction returns an error. Once Commit finishes, any further
+// queries on d fail with [ErrTransactionEnded].
 func (d *DB) Commit(ctx context.Context) error {
 	if d.tx == nil {
 		return errors.New("db: Commit needs a transaction, but this DB is a connection pool")
@@ -298,18 +305,31 @@ func (d *DB) Commit(ctx context.Context) error {
 		if err != nil {
 			return errors.Join(err, d.Rollback(ctx))
 		}
-	} else {
-		d.guard(ctx)
-		start := time.Now()
-		commitErr := d.tx.Commit()
-		release()
-		err = d.finish(ctx, "commit", start, commitErr)
+		d.tx.frame.publishWrites()
+		if d.tx.frame != nil && d.tx.frame.parent != nil {
+			err = d.tx.frame.release()
+			d.end()
+			return err
+		}
+		d.end()
+		return d.tx.frame.commit()
 	}
+
+	d.guard(ctx)
+	start := time.Now()
+	commitErr := d.tx.Commit()
+	release()
+	err = d.finish(ctx, "commit", start, commitErr)
 	if err == nil {
 		d.tx.frame.publishWrites()
 	}
 	d.end()
 	if err != nil {
+		outcome := TransactionUnknown
+		if d.commitRejected(commitErr) {
+			outcome = TransactionRolledBack
+		}
+		d.tx.frame.finish(outcome)
 		return err
 	}
 
@@ -318,8 +338,9 @@ func (d *DB) Commit(ctx context.Context) error {
 
 // Rollback rolls back a transaction started with [DB.Begin], or rolls back
 // writes made since a savepoint began, discarding any [AfterCommit] callbacks
-// registered at that level. Calling Rollback on an already-ended transaction is
-// a no-op; calling it on a connection pool returns an error.
+// registered at that level and notifying any [TransactionObserver] values once
+// the rollback completes. Calling Rollback on an already-ended transaction is a
+// no-op; calling it on a connection pool returns an error.
 func (d *DB) Rollback(ctx context.Context) error {
 	if d.tx == nil {
 		return errors.New("db: Rollback needs a transaction, but this DB is a connection pool")
@@ -328,7 +349,6 @@ func (d *DB) Rollback(ctx context.Context) error {
 		return nil
 	}
 
-	d.tx.frame.rollBack()
 	if d.tx.depth > 1 {
 		// The outer transaction can still commit after the child context is canceled.
 		rollbackCtx := context.WithoutCancel(ctx)
@@ -342,6 +362,7 @@ func (d *DB) Rollback(ctx context.Context) error {
 		}
 		release()
 		d.end()
+		d.tx.frame.finish(TransactionRolledBack)
 		return err
 	}
 
@@ -350,11 +371,32 @@ func (d *DB) Rollback(ctx context.Context) error {
 	d.end()
 	// A transaction whose context ended has already rolled back.
 	start := time.Now()
-	if err := d.tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
-		return d.finish(ctx, "rollback", start, err)
+	err := d.tx.Rollback()
+	if errors.Is(err, sql.ErrTxDone) {
+		err = nil
+	} else {
+		err = d.finish(ctx, "rollback", start, err)
+	}
+	d.tx.frame.finish(TransactionRolledBack)
+
+	return err
+}
+
+type commitClassifier interface {
+	CommitRejected(err error) bool
+}
+
+// commitRejected reports whether a failed root Commit definitely did not commit
+// in the database.
+func (d *DB) commitRejected(err error) bool {
+	if errors.Is(err, sql.ErrTxDone) {
+		return true
+	}
+	if classifier, ok := d.driver.(commitClassifier); ok {
+		return classifier.CommitRejected(err)
 	}
 
-	return nil
+	return false
 }
 
 // end ends the transaction or savepoint, and lets a savepoint's parent run
@@ -470,15 +512,146 @@ func (e *AfterCommitError) Unwrap() error {
 	return e.Err
 }
 
-// A frame is a transaction's or a savepoint's work waiting for the commit.
-// A savepoint's frame hands its work to its parent when it's released.
+// TransactionOutcome describes how a database transaction ended.
+type TransactionOutcome int
+
+const (
+	// TransactionCommitted indicates that the outermost transaction committed
+	// in the database.
+	TransactionCommitted TransactionOutcome = iota + 1
+	// TransactionRolledBack indicates that the transaction, the observed
+	// savepoint, or an enclosing transaction rolled back.
+	TransactionRolledBack
+	// TransactionUnknown indicates that the commit outcome could not be
+	// confirmed, such as when the connection dropped before the database
+	// replied to COMMIT.
+	TransactionUnknown
+)
+
+// String returns "committed", "rolled back", or "unknown", or "" for an unset
+// outcome.
+func (o TransactionOutcome) String() string {
+	switch o {
+	case TransactionCommitted:
+		return "committed"
+	case TransactionRolledBack:
+		return "rolled back"
+	case TransactionUnknown:
+		return "unknown"
+	default:
+		return ""
+	}
+}
+
+// TransactionObserver watches a database transaction and reports its final
+// [TransactionOutcome] once the transaction ends and its connection returns to
+// the pool. Obtain one inside a transaction with [ObserveTransaction] or
+// [DB.Observe].
+type TransactionObserver struct {
+	frame *frame
+	done  <-chan struct{}
+}
+
+// Outcome returns the transaction's final outcome if it has already finished,
+// or (0, false) while the transaction (or an enclosing transaction after a
+// savepoint release) is still open.
+func (o *TransactionObserver) Outcome() (TransactionOutcome, bool) {
+	if o == nil || o.frame == nil {
+		return 0, false
+	}
+
+	o.frame.mu.Lock()
+	defer o.frame.mu.Unlock()
+	if o.frame.state != finished {
+		return 0, false
+	}
+
+	return o.frame.outcome, true
+}
+
+// Done returns a channel that closes once the observed transaction reaches a
+// final outcome and its connection has returned to the pool. Once Done is
+// closed, [TransactionObserver.Outcome] returns the final outcome.
+func (o *TransactionObserver) Done() <-chan struct{} {
+	if o == nil {
+		return nil
+	}
+
+	return o.done
+}
+
+// Wait blocks until the observed transaction reaches a final outcome and its
+// connection returns to the pool, or until ctx is canceled. If the transaction
+// has already finished, Wait returns its outcome immediately.
+//
+// Do not call Wait inside the transaction being observed, because the
+// transaction cannot finish while its callback is still running.
+func (o *TransactionObserver) Wait(ctx context.Context) (TransactionOutcome, error) {
+	if outcome, ok := o.Outcome(); ok {
+		return outcome, nil
+	}
+
+	select {
+	case <-o.Done():
+		outcome, _ := o.Outcome()
+		return outcome, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+// ObserveTransaction returns a [*TransactionObserver] for the transaction
+// carried by ctx, or (nil, false) when ctx is not inside a transaction:
+//
+//	observer, ok := db.ObserveTransaction(ctx)
+//	if !ok {
+//		return
+//	}
+//
+//	laravel.Background(db.Outside(ctx), func(ctx context.Context) error {
+//		outcome, err := observer.Wait(ctx)
+//		if err != nil {
+//			return err
+//		}
+//		// React to TransactionCommitted, TransactionRolledBack, or TransactionUnknown.
+//		return nil
+//	})
+//
+// Inside a savepoint, rolling back the savepoint resolves its observer to
+// [TransactionRolledBack] immediately, while releasing the savepoint keeps the
+// observer pending until the outermost transaction finishes.
+func ObserveTransaction(ctx context.Context) (*TransactionObserver, bool) {
+	conn := inside(ctx)
+	if conn == nil {
+		return nil, false
+	}
+
+	return conn.Observe()
+}
+
+// Observe returns a [*TransactionObserver] for the transaction d, or
+// (nil, false) when d is a connection pool or a copy from [DB.AsCommitted].
+func (d *DB) Observe() (*TransactionObserver, bool) {
+	if d == nil || d.tx == nil || d.tx.frame == nil {
+		return nil, false
+	}
+
+	return d.tx.frame.observe(), true
+}
+
+// A frame is a transaction's or a savepoint's work and observers waiting for
+// the transaction to finish. A savepoint's frame hands its AfterCommit work to
+// its parent when it's released and receives its final outcome from its parent.
 type frame struct {
 	parent *frame
 	writes atomic.Pointer[scope.DatabaseWrites]
 
-	mu    sync.Mutex
-	state frameState
-	work  []work
+	mu       sync.Mutex
+	state    frameState
+	outcome  TransactionOutcome
+	done     chan struct{}
+	work     []work
+	children []*frame
 }
 
 type frameState int
@@ -486,13 +659,42 @@ type frameState int
 const (
 	pending frameState = iota
 	released
-	committed
-	rolledBack
+	finished
 )
 
 type work struct {
 	ctx context.Context
 	fn  func(ctx context.Context) error
+}
+
+func (f *frame) observe() *TransactionObserver {
+	f.mu.Lock()
+	if f.done == nil {
+		f.done = make(chan struct{})
+		if f.state == finished {
+			close(f.done)
+		}
+	}
+	done := f.done
+	f.mu.Unlock()
+
+	return &TransactionObserver{frame: f, done: done}
+}
+
+func (f *frame) nest(child *frame) {
+	if f == nil {
+		return
+	}
+
+	f.mu.Lock()
+	if f.state == finished {
+		outcome := f.outcome
+		f.mu.Unlock()
+		child.finish(outcome)
+		return
+	}
+	f.children = append(f.children, child)
+	f.mu.Unlock()
 }
 
 // hold keeps w until the commit. It reports whether w should run now,
@@ -503,16 +705,28 @@ func (f *frame) hold(w work) (now bool, err error) {
 	}
 
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	switch f.state {
 	case pending:
 		f.work = append(f.work, w)
+		f.mu.Unlock()
 		return false, nil
 	case released:
-		return f.parent.hold(w)
-	case committed:
-		return true, nil
+		parent := f.parent
+		f.mu.Unlock()
+		return parent.hold(w)
+	case finished:
+		outcome := f.outcome
+		f.mu.Unlock()
+		switch outcome {
+		case TransactionCommitted:
+			return true, nil
+		case TransactionUnknown:
+			return false, errors.New("db: AfterCommit can't run because the transaction's commit outcome is unknown")
+		default:
+			return false, errors.New("db: AfterCommit needs a transaction that hasn't rolled back")
+		}
 	}
+	f.mu.Unlock()
 
 	return false, errors.New("db: AfterCommit needs a transaction that hasn't rolled back")
 }
@@ -532,9 +746,9 @@ func (f *frame) publishWrites() {
 	}
 }
 
-// commit ends the frame's transaction or savepoint. The outermost one runs
-// its work, and a savepoint hands it to its parent.
-func (f *frame) commit() error {
+// release marks a savepoint frame as released and hands its AfterCommit work to
+// its parent. Observers remain pending until an enclosing transaction finishes.
+func (f *frame) release() error {
 	if f == nil {
 		return nil
 	}
@@ -542,10 +756,7 @@ func (f *frame) commit() error {
 	f.mu.Lock()
 	held := f.work
 	f.work = nil
-	f.state = committed
-	if f.parent != nil {
-		f.state = released
-	}
+	f.state = released
 	f.mu.Unlock()
 
 	for _, w := range held {
@@ -561,16 +772,71 @@ func (f *frame) commit() error {
 	return nil
 }
 
-// rollBack discards the frame's work, unless it has already ended.
-func (f *frame) rollBack() {
+// commit ends the outermost frame as committed, notifies observers, and runs
+// its AfterCommit work.
+func (f *frame) commit() error {
+	if f == nil {
+		return nil
+	}
+
+	f.mu.Lock()
+	if f.state == finished {
+		f.mu.Unlock()
+		return nil
+	}
+	held := f.work
+	f.work = nil
+	f.state = finished
+	f.outcome = TransactionCommitted
+	children := f.children
+	f.children = nil
+	done := f.done
+	f.mu.Unlock()
+
+	if done != nil {
+		close(done)
+	}
+	for _, child := range children {
+		child.finish(TransactionCommitted)
+	}
+
+	for _, w := range held {
+		if err := w.fn(w.ctx); err != nil {
+			return &AfterCommitError{Err: err}
+		}
+	}
+
+	return nil
+}
+
+// finish resolves the frame and its released descendants with outcome and
+// discards any held AfterCommit work, unless the frame has already finished.
+func (f *frame) finish(outcome TransactionOutcome) {
 	if f == nil {
 		return
 	}
 
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.state == pending {
-		f.state = rolledBack
-		f.work = nil
+	if f.state == finished {
+		f.mu.Unlock()
+		return
+	}
+	effective := outcome
+	if effective == TransactionCommitted && f.parent != nil && f.state != released {
+		effective = TransactionRolledBack
+	}
+	f.state = finished
+	f.outcome = effective
+	f.work = nil
+	children := f.children
+	f.children = nil
+	done := f.done
+	f.mu.Unlock()
+
+	if done != nil {
+		close(done)
+	}
+	for _, child := range children {
+		child.finish(effective)
 	}
 }

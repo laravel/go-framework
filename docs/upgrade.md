@@ -6,8 +6,35 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
-<a name="unreleased"></a>
-## Unreleased
+<a name="v0-5-0"></a>
+## v0.5.0
+
+<a name="mailables-and-notifications-receive-the-context"></a>
+### Mailables and notifications receive the context
+
+A mailable's `Build` method and a notification's `Messages` method now take a `context.Context` first, so they can [translate their text](localization.md#queued-jobs-and-emails) and build URLs. Add the argument to each one:
+
+| Before | After |
+| --- | --- |
+| `func (m OrderShipped) Build() mail.Message` | `func (m OrderShipped) Build(ctx context.Context) mail.Message` |
+| `func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error)` | `func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error)` |
+
+If a test calls `Build` or `Messages` itself, pass `client.Context()`.
+
+### `Input.Mismatches` takes the context
+
+If you call `Mismatches` on a `validation.Input` yourself, pass the context whose language the messages should use: `input.Mismatches(ctx)`.
+
+<a name="v0-5-0-behavioral-changes"></a>
+### Behavioral changes and optional cleanups
+
+- **Lost database connections.** If the connection drops while a query runs, Laravel reconnects and runs the query once more. This includes writes, but not queries inside a transaction. If the database committed a write before the connection dropped, the retry can apply it twice. Protect writes that must not repeat, such as creating an order, with a unique index.
+- **IPv6 rate limits.** Guest limits and login throttling now count every address in an IPv6 `/64` network together. IPv4 limits still apply per address. If you build your own rate limit keys from the client's IP address, use `r.IPNetwork()` to get the same behavior.
+
+---
+
+<a name="v0-4-0"></a>
+## v0.4.0
 
 ### Renamed relationship methods and functions
 
@@ -79,7 +106,11 @@ Existing calls to `env.String`, `env.Int`, and `env.Bool` still work. You may [o
 
 Replace `r.ValidateInInto(bag, &form, rules...)` with `r.ValidateIntoBag(bag, &form, rules...)`. The arguments and behavior are unchanged.
 
-<a name="unreleased-behavioral-changes"></a>
+### Renamed request cleanup method
+
+Replace `r.OnFinish(fn)` with [`r.AfterResponse(fn)`](context.md#running-work-after-the-response) for quick cleanup that runs after the HTTP response is flushed. Use [`laravel.OnFinish`](context.md#finish-callbacks) or `laravel.OnFinishFor` when you need a context-aware finish callback that runs before the response is sent or across commands, jobs, and scheduled tasks.
+
+<a name="v0-4-0-behavioral-changes"></a>
 ### Behavioral changes and optional cleanups
 
 <a name="tracking-loaded-relationships"></a>

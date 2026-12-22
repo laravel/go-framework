@@ -29,6 +29,7 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/factory"
 	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/lottery"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
@@ -160,6 +161,8 @@ func (c *Client) Context() context.Context {
 	for _, change := range c.contexts {
 		ctx = change(ctx)
 	}
+	ctx, finish := scope.WithFinish(ctx)
+	c.t.Cleanup(func() { finish.Close(context.WithoutCancel(ctx)) })
 
 	return ctx
 }

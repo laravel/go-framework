@@ -530,8 +530,8 @@ func (d *DB) operand(value any) (Expr, error) {
 	case *Query:
 		sql, args, err := v.compileSelect(d)
 		return Expr{SQL: "(" + sql + ")", Args: args}, err
-	case Vector:
-		return vectorValue(d.dialect, v)
+	case Vector, pendingVector:
+		return vectorArg(d.dialect, v)
 	}
 
 	return Expr{SQL: "?", Args: []any{value}}, nil

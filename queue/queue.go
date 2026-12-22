@@ -127,7 +127,7 @@ type settings struct {
 
 type shared struct {
 	cfg     Config
-	fake    fake.Slot[Recorder]
+	fake    fake.Slot[*activeFake]
 	byName  map[string]*definition
 	byType  map[reflect.Type]*definition
 	cache   *cache.Cache
@@ -362,6 +362,10 @@ func (q *Queue) DefaultConnection() string {
 // Dispatch returns its error. Inside a database transaction, the job is pushed
 // after the outermost transaction commits and is discarded if it rolls back.
 //
+// If the job sets [Options.Unique] or [Options.UniqueFor], Dispatch acquires a
+// lock in the default cache store before pushing and returns a [JobID] without
+// pushing when another dispatch already holds the lock.
+//
 // If the job sets [Options.DebounceFor], each dispatch waits for that duration
 // before running. If a later dispatch with the same DebounceID arrives before
 // the earlier one runs, the worker discards the earlier job so only the latest
@@ -379,7 +383,8 @@ func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
 }
 
 // DispatchSync runs job immediately in the current process with its middleware
-// and returns its error, bypassing asynchronous drivers and debouncing.
+// and returns its error, bypassing asynchronous drivers, uniqueness, and
+// debouncing.
 func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 	e, options, err := q.encode(job)
 	if err != nil {
@@ -387,18 +392,20 @@ func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 	}
 	p := newPayload(ctx, e)
 	p.DebounceID = ""
+	p.Unique = nil
 	out := routed{p: p, value: e.value, options: options, connection: "sync", queue: cmp.Or(q.queue, options.Queue, "default")}
-	if q.recorded(out, 0) {
+	if q.recorded(ctx, out, 0) {
 		return nil
 	}
+	_, err = q.runOnce(ctx, out)
 
-	return q.runOnce(ctx, out)
+	return err
 }
 
 // Bulk dispatches multiple jobs in as few backend round trips as possible and
 // returns their [JobID] values in order. Each entry in jobs may be a single job
 // or a typed slice of jobs (such as []jobs.ImportChunk). Jobs with a delay,
-// debouncing, or a sync driver are sent individually because
+// uniqueness, debouncing, or a sync driver are sent individually because
 // [BulkPusher.PushBulk] sends immediate payloads. If a push fails partway
 // through, earlier jobs may already be queued. Use [Queue.Batch] to track a
 // group of jobs together.
@@ -508,10 +515,10 @@ func (q *Queue) pushAll(ctx context.Context, all []routed) error {
 	}
 	for _, job := range all {
 		driver := q.shared.cfg.Connections[job.connection].Driver
-		if q.recorded(job, delay) {
+		if q.recorded(ctx, job, delay) {
 			continue
 		}
-		if job.p.DebounceID != "" || driver == SyncDriver || delay > 0 {
+		if job.p.Unique != nil || job.p.DebounceID != "" || driver == SyncDriver || delay > 0 {
 			if err := flush(); err != nil {
 				return err
 			}
@@ -603,8 +610,18 @@ func (q *Queue) encode(job any) (encoded, Options, error) {
 	if err != nil {
 		return encoded{}, Options{}, fmt.Errorf("queue: the job %s couldn't be encoded: %w", d.name, err)
 	}
-	e := encoded{ID: JobID(NewID()), Job: d.name, Data: data, value: job}
 	options := optionsOf(job)
+	if err := options.validate(d.typ); err != nil {
+		return encoded{}, Options{}, fmt.Errorf("queue: %w", err)
+	}
+	e := encoded{ID: JobID(NewID()), Job: d.name, Data: data, value: job}
+	if ttl, ok := options.uniqueTTL(); ok {
+		id := ""
+		if unique, ok := job.(interface{ UniqueID() string }); ok {
+			id = unique.UniqueID()
+		}
+		e.Unique = &uniqueLock{ID: id, TTL: int64(ttl)}
+	}
 	if options.DebounceFor > 0 {
 		e.DebounceID = d.name
 		if debounced, ok := job.(interface{ DebounceID() string }); ok {
@@ -669,7 +686,7 @@ func (q *Queue) routeTo(connection, queue string) (string, string) {
 
 // send pushes the job, or runs it on the sync connection.
 func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) error {
-	if q.recorded(job, delay) {
+	if q.recorded(ctx, job, delay) {
 		return nil
 	}
 	p := job.p
@@ -678,21 +695,52 @@ func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) error
 		return fmt.Errorf("queue: the job's connection %s isn't a queue connection anymore", job.connection)
 	}
 	driver := conn.Driver
+	if driver == DiscardDriver {
+		return nil
+	}
 	if driver == SyncDriver {
 		p.DebounceID = ""
-		return q.runOnce(ctx, job)
+		_, err := q.runOnce(ctx, job)
+		return err
 	}
 	delay, claim, err := q.claimDebounce(ctx, p, job.options, delay)
 	if err != nil {
 		return err
 	}
-	data, err := p.marshal(ctx)
-	if err == nil {
-		err = driver.Push(ctx, job.queue, data, delay)
-	}
+	_, err = q.pushPayload(ctx, driver, job.queue, p, delay, func() ([]byte, error) {
+		return p.marshal(ctx)
+	})
 	if err != nil && claim != nil {
 		claim(ctx)
 	}
 
 	return err
+}
+
+// pushPayload acquires p's unique lock (if any), encodes p with encode, and
+// pushes it to driver. It returns false with a nil error when another dispatch
+// already holds the unique lock, and releases the lock if encoding or pushing
+// fails or panics.
+func (q *Queue) pushPayload(ctx context.Context, driver Driver, queue string, p *payload, delay time.Duration, encode func() ([]byte, error)) (bool, error) {
+	acquired, release, err := q.acquireUnique(ctx, p)
+	if err != nil || !acquired {
+		return acquired, err
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff && release != nil {
+			release()
+		}
+	}()
+
+	data, err := encode()
+	if err != nil {
+		return false, err
+	}
+	if err := driver.Push(ctx, queue, data, delay); err != nil {
+		return false, err
+	}
+	handedOff = true
+
+	return true, nil
 }

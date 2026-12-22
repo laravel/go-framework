@@ -84,6 +84,7 @@ func (m *Mailer) Delay(d time.Duration) *Mailer {
 // an application scope.
 func (m *Mailer) Queue(ctx context.Context, mailable Mailable) error {
 	m = m.bind(ctx, "mail.Mailer.Queue")
+	ctx = m.localize(ctx)
 	email, err := m.Render(ctx, mailable)
 	if err != nil {
 		return err

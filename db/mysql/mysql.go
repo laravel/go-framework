@@ -107,7 +107,6 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	policy := dbpool.Policy{
 		IdleTimeout: cfg.IdleTimeout,
 		MaxLifetime: cfg.MaxLifetime,
-		PingAfter:   time.Minute,
 	}
 	pool := sql.OpenDB(cfg.WrapConnector(connector{Connector: rawConnector, policy: policy}))
 	cfg.Apply(pool)
@@ -191,6 +190,20 @@ func (driver) Code(err error) string {
 	return ""
 }
 
+func (driver) CommitRejected(err error) bool {
+	mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err)
+	if !ok {
+		return false
+	}
+
+	switch mysqlErr.Number {
+	case 1020, 1205, 1206, 1213:
+		return true
+	default:
+		return false
+	}
+}
+
 func (driver) Failure(err error) db.Failure {
 	// The driver returns the network's error only when it dials.
 	if _, ok := errors.AsType[*net.OpError](err); ok {
@@ -221,9 +234,11 @@ func (driver) Failure(err error) db.Failure {
 		return db.InvalidValue
 	case 3819, 4025: // MySQL's and MariaDB's check constraint violations
 		return db.CheckViolation
-	// The server went away or lost the connection, is shutting down, or
-	// is a replica now and refuses writes under --read-only.
-	case 2006, 2013, 1053, 1290, 1836, 1927:
+	case 2006, 2013, 1053, 1836, 1927, 4031:
+		return db.LostConnection
+	}
+	// Error 1290 also covers unrelated options such as --secure-file-priv.
+	if dbpool.LostConnection(string(mysqlErr.SQLState[:]), mysqlErr.Message) {
 		return db.LostConnection
 	}
 

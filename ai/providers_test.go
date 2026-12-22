@@ -1,0 +1,532 @@
+package ai_test
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"go.laravel.com/ai"
+)
+
+func TestAnthropicWireSyncStreamAndTokenNormalization(t *testing.T) {
+	var seenPath, seenKey, seenVersion string
+	var seenBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		seenKey = r.Header.Get("x-api-key")
+		seenVersion = r.Header.Get("anthropic-version")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &seenBody)
+
+		if stream, _ := seenBody["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			events := []string{
+				`{"type":"message_start","message":{"id":"msg_s1","model":"claude-sonnet-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":5,"output_tokens":1}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo!"}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}`,
+				`{"type":"message_stop"}`,
+			}
+			for _, ev := range events {
+				fmt.Fprintf(w, "data: %s\n\n", ev)
+				flusher.Flush()
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "msg_1",
+			"model": "claude-sonnet-5-5",
+			"stop_reason": "end_turn",
+			"content": [
+				{"type": "thinking", "thinking": "Step by step", "signature": "sig_1"},
+				{"type": "text", "text": "{\"ok\":true}"}
+			],
+			"usage": {
+				"input_tokens": 12,
+				"cache_read_input_tokens": 100,
+				"cache_creation_input_tokens": 20,
+				"output_tokens": 18
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	type out struct {
+		OK bool `json:"ok"`
+	}
+	res, err := ai.Prompt("Check").
+		Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL)).
+		Reasoning(ai.ReasoningLow).
+		Output[out]().
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic sync: %v", err)
+	}
+	if seenPath != "/v1/messages" || seenKey != "sk-ant-test" || seenVersion != "2023-06-01" {
+		t.Fatalf("headers/path mismatch: path=%q key=%q ver=%q", seenPath, seenKey, seenVersion)
+	}
+	if !res.Output.OK {
+		t.Fatal("expected Output.OK = true")
+	}
+	// Anthropic normalizes InputTokens = input (12) + cache_read (100) + cache_write (20) = 132.
+	if res.Usage.InputTokens != 132 || res.Usage.CacheReadTokens != 100 || res.Usage.CacheWriteTokens != 20 || res.Usage.UncachedInputTokens() != 32 {
+		t.Fatalf("unexpected Anthropic usage: %+v", res.Usage)
+	}
+	if oc, ok := seenBody["output_config"].(map[string]any); !ok || oc["format"] == nil || oc["effort"] != "low" {
+		t.Fatalf("expected output_config with format+effort, got %+v", seenBody["output_config"])
+	}
+
+	// Stream check.
+	streamRes, err := ai.Prompt("Hi").
+		Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL)).
+		Stream(client.Context()).
+		Finish()
+	if err != nil {
+		t.Fatalf("Anthropic stream: %v", err)
+	}
+	if streamRes.Text != "Hello!" || streamRes.Usage.InputTokens != 55 || streamRes.Usage.OutputTokens != 7 {
+		t.Fatalf("unexpected stream result: text=%q usage=%+v", streamRes.Text, streamRes.Usage)
+	}
+}
+
+func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
+	var seenAuth, seenPath string
+	var seenStore any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		seenStore = body["store"]
+
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": "chatcmpl_1",
+				"model": "llama3.2",
+				"choices": [{"finish_reason":"stop","message":{"role":"assistant","content":"Local hello"}}],
+				"usage": {"prompt_tokens": 8, "completion_tokens": 3}
+			}`))
+			return
+		}
+
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			lines := []string{
+				`{"type":"response.created","response":{"id":"resp_s1","model":"gpt-6-luna"}}`,
+				`{"type":"response.output_text.delta","delta":"Open"}`,
+				`{"type":"response.output_text.delta","delta":"AI!"}`,
+				`{"type":"response.completed","response":{"id":"resp_s1","model":"gpt-6-luna","status":"completed","usage":{"input_tokens":20,"output_tokens":6,"input_tokens_details":{"cached_tokens":5},"output_tokens_details":{"reasoning_tokens":2}}}}`,
+			}
+			for _, l := range lines {
+				fmt.Fprintf(w, "data: %s\n\n", l)
+				flusher.Flush()
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "resp_1",
+			"model": "gpt-6.2-sol",
+			"status": "completed",
+			"output": [{"type":"message","content":[{"type":"output_text","text":"Hello from Responses"}]}],
+			"usage": {"input_tokens": 30, "output_tokens": 10, "input_tokens_details":{"cached_tokens":10}}
+		}`))
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+
+	res, err := ai.Prompt("Hi").
+		Provider(ai.OpenAI("sk-oa-test").BaseURL(srv.URL + "/v1")).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("OpenAI sync: %v", err)
+	}
+	if seenPath != "/v1/responses" || seenAuth != "Bearer sk-oa-test" || seenStore != false {
+		t.Fatalf("unexpected request: path=%q auth=%q store=%v", seenPath, seenAuth, seenStore)
+	}
+	if res.Text != "Hello from Responses" || res.Usage.InputTokens != 30 || res.Usage.CacheReadTokens != 10 {
+		t.Fatalf("unexpected OpenAI response: %+v", res)
+	}
+
+	sRes, err := ai.Prompt("Hi stream").
+		Provider(ai.OpenAI("sk-oa-test").BaseURL(srv.URL + "/v1")).
+		Model(ai.Cheapest).
+		Stream(client.Context()).
+		Finish()
+	if err != nil {
+		t.Fatalf("OpenAI stream: %v", err)
+	}
+	if sRes.Text != "OpenAI!" || sRes.Usage.ReasoningTokens != 2 || sRes.Usage.CacheReadTokens != 5 {
+		t.Fatalf("unexpected OpenAI stream: text=%q usage=%+v", sRes.Text, sRes.Usage)
+	}
+
+	// OpenAI-compatible (Ollama).
+	oRes, err := ai.Prompt("Hi local").
+		Provider(ai.Ollama(srv.URL + "/v1")).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Ollama sync: %v", err)
+	}
+	if oRes.Text != "Local hello" || oRes.Usage.InputTokens != 8 {
+		t.Fatalf("unexpected Ollama response: %+v", oRes)
+	}
+}
+
+func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
+	var seenPaths []string
+	var seenGoogKey string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.RequestURI())
+		if k := r.Header.Get("x-goog-api-key"); k != "" {
+			seenGoogKey = k
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/v1beta/interactions"):
+			_, _ = w.Write([]byte(`{
+				"id": "int_1",
+				"model": "gemini-4-hydrogen",
+				"status": "completed",
+				"steps": [
+					{"type":"thought","summary":[{"text":"Thinking"}]},
+					{"type":"model_output","content":[{"type":"text","text":"Hello Gemini"}]}
+				],
+				"usage": {
+					"total_input_tokens": 14,
+					"total_output_tokens": 6,
+					"total_thought_tokens": 11,
+					"total_cached_tokens": 4
+				}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/v1/anthropic/v1/messages"):
+			_, _ = w.Write([]byte(`{
+				"id": "msg_cloud",
+				"model": "claude-sonnet-5-5",
+				"stop_reason": "end_turn",
+				"content": [{"type":"text","text":"Cloud Claude"}],
+				"usage": {"input_tokens": 5, "output_tokens": 4}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/v1/openai/v1/responses"):
+			_, _ = w.Write([]byte(`{
+				"id": "resp_cloud",
+				"model": "openai/gpt-6.2-sol",
+				"status": "completed",
+				"output": [{"type":"message","content":[{"type":"output_text","text":"Cloud OpenAI"}]}],
+				"usage": {"input_tokens": 6, "output_tokens": 5}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+
+	// Gemini Interactions + thought token inclusion in OutputTokens.
+	gRes, err := ai.Prompt("Hi Gemini").
+		Provider(ai.Gemini("gk-test").BaseURL(srv.URL)).
+		Model(ai.Cheapest).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Gemini sync: %v", err)
+	}
+	if seenGoogKey != "gk-test" || gRes.Text != "Hello Gemini" || gRes.Reasoning != "Thinking" {
+		t.Fatalf("unexpected Gemini response: key=%q text=%q reasoning=%q", seenGoogKey, gRes.Text, gRes.Reasoning)
+	}
+	if gRes.Usage.OutputTokens != 17 || gRes.Usage.ReasoningTokens != 11 || gRes.Usage.CacheReadTokens != 4 {
+		t.Fatalf("unexpected Gemini usage: %+v", gRes.Usage)
+	}
+
+	// Laravel Cloud dual routing: Claude -> /v1/anthropic/v1/messages, OpenAI -> /v1/openai/v1/responses.
+	c1, err := ai.Prompt("Claude via cloud").
+		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
+		Run(client.Context())
+	if err != nil || c1.Text != "Cloud Claude" {
+		t.Fatalf("Cloud Claude failed: err=%v resp=%+v", err, c1)
+	}
+	c2, err := ai.Prompt("OpenAI via cloud").
+		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
+		Model(ai.ModelID("openai/gpt-6.2-sol")).
+		Run(client.Context())
+	if err != nil || c2.Text != "Cloud OpenAI" {
+		t.Fatalf("Cloud OpenAI failed: err=%v resp=%+v", err, c2)
+	}
+
+	// Laravel Cloud rejects remote URL attachments with typed UnsupportedAttachmentError (422).
+	_, err = ai.Prompt("See URL").
+		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
+		Attach(ai.FromURL("https://example.com/a.png", "image/png")).
+		Run(client.Context())
+	var unsup *ai.UnsupportedAttachmentError
+	if !errors.As(err, &unsup) || unsup.StatusCode() != 422 {
+		t.Fatalf("expected UnsupportedAttachmentError (422) on Laravel Cloud, got %v", err)
+	}
+
+	// Verify HTTP error classification (429, 529, 402).
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("X-Mode") {
+		case "429":
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"slow down"}}`))
+		case "529":
+			w.WriteHeader(529)
+			_, _ = w.Write([]byte(`{"error":{"type":"overloaded_error","message":"busy"}}`))
+		case "402":
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"insufficient credits"}}`))
+		}
+	}))
+	defer errSrv.Close()
+
+	_, err = ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "429").Run(client.Context())
+	var rl *ai.RateLimitedError
+	if !errors.As(err, &rl) || rl.RetryAfter.Seconds() != 5 {
+		t.Fatalf("expected RateLimitedError(5s), got %v", err)
+	}
+	_, err = ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "529").Run(client.Context())
+	var ov *ai.OverloadedError
+	if !errors.As(err, &ov) {
+		t.Fatalf("expected OverloadedError, got %v", err)
+	}
+	_, err = ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "402").Run(client.Context())
+	var ic *ai.InsufficientCreditsError
+	if !errors.As(err, &ic) {
+		t.Fatalf("expected InsufficientCreditsError, got %v", err)
+	}
+}
+
+func TestProviderCompatibilityFixes(t *testing.T) {
+	client := newTestClient(t)
+
+	var sawAnthropicBody map[string]any
+	var sawOpenAIBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(bodyBytes, &payload)
+
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			sawAnthropicBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"msg_fix",
+				"content":[
+					{"type":"text","text":"{\"score\":4,\"tags\":[\"a\"]}","citations":[
+						{"url":"https://docs.example.com","title":"Docs"},
+						{"url":"https://docs.example.com","title":"Docs"}
+					]}
+				],
+				"stop_reason":"end_turn",
+				"usage":{"input_tokens":5,"output_tokens":5}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			sawOpenAIBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"resp_fix",
+				"status":"completed",
+				"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],
+				"usage":{"input_tokens":5,"output_tokens":2}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/interactions"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"int_fix",
+				"status":"completed",
+				"outputs":[{
+					"type":"text",
+					"text":"Grounded reply",
+					"annotations":[
+						{"type":"url_citation","url":"https://laravel.com","title":"Laravel"},
+						{"type":"url_citation","url":"https://laravel.com","title":"Laravel"}
+					]
+				}],
+				"usage":{"total_input_tokens":5,"total_output_tokens":3}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	type constrained struct {
+		Score int      `json:"score" ai:"min=1,max=5"`
+		Tags  []string `json:"tags" ai:"max_len=3"`
+	}
+	dummyTool := ai.Function("noop", "Noop", func(_ context.Context, _ struct{}) (string, error) { return "ok", nil })
+
+	// Anthropic: strips min/max/maxItems from output_config, omits temperature on Claude 5.x,
+	// omits tools on ToolChoiceNone (no prior tool history), and deduplicates citations.
+	anthRes, err := ai.Prompt("Score").
+		Provider(ai.Anthropic("k").BaseURL(srv.URL)).
+		Model(ai.ModelID("claude-sonnet-5-5")).
+		Temperature(0.2).
+		Tools(dummyTool).
+		ToolChoice(ai.ToolChoiceNone).
+		Output[constrained]().
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic structured failed: %v", err)
+	}
+	if anthRes.Output.Score != 4 {
+		t.Fatalf("score = %d, want 4", anthRes.Output.Score)
+	}
+	if _, hasTemp := sawAnthropicBody["temperature"]; hasTemp {
+		t.Fatalf("Claude 5.x request should omit temperature: %+v", sawAnthropicBody)
+	}
+	if _, hasTools := sawAnthropicBody["tools"]; hasTools {
+		t.Fatalf("Anthropic ToolChoiceNone without tool history should omit tools: %+v", sawAnthropicBody)
+	}
+	rawBody, _ := json.Marshal(sawAnthropicBody)
+	if strings.Contains(string(rawBody), `"minimum"`) || strings.Contains(string(rawBody), `"maxItems"`) {
+		t.Fatalf("Anthropic output_config should strip unsupported schema keywords: %s", rawBody)
+	}
+	if len(anthRes.Citations) != 1 {
+		t.Fatalf("Anthropic citations should be deduplicated, got %d", len(anthRes.Citations))
+	}
+
+	// OpenAI: omits temperature on GPT-6.x.
+	_, err = ai.Prompt("Hi").
+		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
+		Model(ai.ModelID("gpt-6.1-luna")).
+		Temperature(0.2).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("OpenAI GPT-6.x failed: %v", err)
+	}
+	if _, hasTemp := sawOpenAIBody["temperature"]; hasTemp {
+		t.Fatalf("OpenAI GPT-6.x request should omit temperature: %+v", sawOpenAIBody)
+	}
+
+	// Gemini: extracts deduplicated url_citation annotations from outputs.
+	gemRes, err := ai.Prompt("Search").
+		Provider(ai.Gemini("k").BaseURL(srv.URL)).
+		Model(ai.Cheapest).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Gemini grounding failed: %v", err)
+	}
+	if len(gemRes.Citations) != 1 || gemRes.Citations[0].URL != "https://laravel.com" {
+		t.Fatalf("Gemini citations = %+v", gemRes.Citations)
+	}
+}
+
+func TestAnthropicPromptCachingAndSSEErrorMapping(t *testing.T) {
+	client := newTestClient(t)
+
+	var capturedBody map[string]any
+	sseErrorType := ""
+	sseErrorMsg := ""
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+		capturedBody = body
+
+		if sseErrorType != "" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":%q,\"message\":%q}}\n\n", sseErrorType, sseErrorMsg)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"msg_cache_1",
+			"model":"claude-sonnet-5-5",
+			"content":[{"type":"text","text":"Cached reply"}],
+			"stop_reason":"end_turn",
+			"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":500,"cache_read_input_tokens":200}
+		}`)
+	}))
+	defer srv.Close()
+
+	type pingIn struct {
+		Host string `json:"host"`
+	}
+	ping := ai.Function("ping", "Ping a host.", func(_ context.Context, in pingIn) (string, error) {
+		return "pong:" + in.Host, nil
+	})
+
+	// 1. Prompt caching emits ephemeral cache_control on system block and last tool definition.
+	res, err := ai.Agent("docs").
+		Instructions("Long reference documentation.").
+		Tools(ping).
+		CacheInstructions(true).
+		CacheToolDefinitions(true).
+		Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).
+		Prompt("Explain caching").
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic cached Run failed: %v", err)
+	}
+	if res.Usage.CacheWriteTokens != 500 || res.Usage.CacheReadTokens != 200 {
+		t.Fatalf("unexpected cache usage: %+v", res.Usage)
+	}
+	sysBlocks, ok := capturedBody["system"].([]any)
+	if !ok || len(sysBlocks) != 1 {
+		t.Fatalf("expected system array with cache_control, got %#v", capturedBody["system"])
+	}
+	sysMap, _ := sysBlocks[0].(map[string]any)
+	if cc, _ := sysMap["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("system block missing ephemeral cache_control: %#v", sysMap)
+	}
+	toolBlocks, ok := capturedBody["tools"].([]any)
+	if !ok || len(toolBlocks) != 1 {
+		t.Fatalf("expected tools array, got %#v", capturedBody["tools"])
+	}
+	toolMap, _ := toolBlocks[0].(map[string]any)
+	if cc, _ := toolMap["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("last tool block missing ephemeral cache_control: %#v", toolMap)
+	}
+
+	// 2. Anthropic SSE error events map to exact typed errors & retryability.
+	sseErrorType, sseErrorMsg = "rate_limit_error", "too many requests"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var rl *ai.RateLimitedError
+	if !errors.As(err, &rl) {
+		t.Fatalf("expected *ai.RateLimitedError for SSE rate_limit_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "overloaded_error", "server busy"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var ov *ai.OverloadedError
+	if !errors.As(err, &ov) {
+		t.Fatalf("expected *ai.OverloadedError for SSE overloaded_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "billing_error", "credit balance is too low"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var ic *ai.InsufficientCreditsError
+	if !errors.As(err, &ic) {
+		t.Fatalf("expected *ai.InsufficientCreditsError for SSE billing_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "invalid_request_error", "bad tool schema"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var pe *ai.ProviderError
+	if !errors.As(err, &pe) || pe.Status != 400 || pe.Retryable {
+		t.Fatalf("expected non-retryable 400 *ai.ProviderError, got %#v (%v)", pe, err)
+	}
+}

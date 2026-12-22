@@ -1,6 +1,7 @@
 // Package reload reloads pages in the browser during development: when the
-// application restarts with new code, and when a view in resources/views
-// changes, which the application reads again without a restart.
+// application restarts with new code, and when a view in resources/views or a
+// translation in lang changes, which the application reads again without a
+// restart.
 //
 // Each page that loads Vite's development server gets a script with the
 // version it was rendered at. The script listens to [Path], which sends
@@ -20,6 +21,7 @@ import (
 	"io/fs"
 	"iter"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -68,18 +70,21 @@ func version(base string) string {
 	return fmt.Sprintf("%s-%d", boot, viewsChanged(base).UnixNano())
 }
 
+// viewsChanged returns when a view, or a translation it shows, last changed.
 func viewsChanged(base string) time.Time {
 	var latest time.Time
-	_ = filepath.WalkDir(filepath.Join(base, "resources", "views"), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info, err := entry.Info(); err == nil && info.ModTime().After(latest) {
-			latest = info.ModTime()
-		}
+	for _, dir := range []string{filepath.Join(base, "resources", "views"), filepath.Join(base, "lang")} {
+		_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if info, err := entry.Info(); err == nil && info.ModTime().After(latest) {
+				latest = info.ModTime()
+			}
 
-		return nil
-	})
+			return nil
+		})
+	}
 
 	return latest
 }
@@ -112,4 +117,24 @@ if (!window.__laravelReload) {
     connect();
 }
 </script>`
+}
+
+// Fingerprint describes the files of fsys, so a change to one changes it.
+func Fingerprint(fsys fs.FS) string {
+	if fsys == nil {
+		return ""
+	}
+	var stamp strings.Builder
+	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil {
+			fmt.Fprintf(&stamp, "%s %d %s\n", name, info.Size(), info.ModTime().Format(time.RFC3339Nano))
+		}
+
+		return nil
+	})
+
+	return stamp.String()
 }

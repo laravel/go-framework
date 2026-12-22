@@ -117,6 +117,21 @@ func (s kernelScope) ReportFailure(ctx context.Context, err error, attrs ...any)
 	s.k.Report(s.request.WithContext(ctx), err, attrs...)
 }
 
+func (s kernelScope) RunFinish(ctx context.Context, fn func(context.Context) error) {
+	err := func() (err error) {
+		defer func() {
+			if value := recover(); value != nil {
+				err = recovered(value)
+			}
+		}()
+
+		return fn(ctx)
+	}()
+	if err != nil && !(ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrShutdown) && (errors.Is(err, ctx.Err()) || errors.Is(err, ErrShutdown))) {
+		s.Report(ctx, err)
+	}
+}
+
 func (k *Kernel) logger() *slog.Logger {
 	if k.Logger != nil {
 		return k.Logger
@@ -126,8 +141,8 @@ func (k *Kernel) logger() *slog.Logger {
 }
 
 // ServeHTTP implements [http.Handler], wrapping hr into a [*Request], running
-// k.Handler, writing the response, and running registered [Request.OnFinish]
-// cleanup callbacks.
+// k.Handler, draining finish callbacks, writing the response, and running
+// registered [Request.AfterResponse] cleanup callbacks.
 func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	started := time.Now()
 	hr, span := k.startSpan(hr)
@@ -142,6 +157,11 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	}
 
 	defer func() {
+		// Finish any callbacks registered during a streamed response before
+		// canceling the request context. For non-streamed responses this is
+		// already closed and returns immediately.
+		r.state.finisher.Close(r.Context())
+
 		// Cleanup happens after the visitor has the response, so it stays
 		// out of the duration.
 		logger := k.logger()
@@ -189,7 +209,10 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	}
 
 	if res.stream == nil {
+		r.state.finisher.Close(r.Context())
 		written.end()
+	} else {
+		r.state.finisher.Drain(r.Context())
 	}
 	func() {
 		defer written.end()
@@ -359,12 +382,13 @@ const healthy = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><tit
 // into one allocation. Pointer fields on state (cleanup, limits) continue to
 // share identity across Within state copies.
 type requestAlloc struct {
-	req     Request
-	state   state
-	cleanup cleanup
-	limits  Limits
-	body    connBody
-	written statusWriter
+	req      Request
+	state    state
+	cleanup  cleanup
+	finisher scope.Finisher
+	limits   Limits
+	body     connBody
+	written  statusWriter
 }
 
 // request wraps a standard request in the state the pipeline shares.
@@ -419,6 +443,7 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 	st.root = root
 	st.cancel = cancel
 	st.cleanup = &alloc.cleanup
+	st.finisher = &alloc.finisher
 	st.limits = &alloc.limits
 	st.pipeline = pipeline{cookies: cookies}
 
@@ -446,9 +471,9 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 	r.Request = hr
 	r.state = st
 	if k.Scope != nil {
-		setContext(hr, k.Scope(r))
+		setContext(hr, scope.WithFinisher(k.Scope(r), &alloc.finisher))
 	} else {
-		setContext(hr, scope.With(r.Context(), kernelScope{k: k, request: r}))
+		setContext(hr, scope.WithFinisher(scope.With(r.Context(), kernelScope{k: k, request: r}), &alloc.finisher))
 	}
 
 	return r, &alloc.written

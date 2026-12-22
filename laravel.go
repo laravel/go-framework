@@ -36,6 +36,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/ai"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
@@ -51,6 +52,7 @@ import (
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/socialdrivers"
 	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/version"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
@@ -134,6 +136,13 @@ type Options struct {
 	// mail components. When [config.App.Debug] is true, Laravel reads views
 	// from resources/views on disk so template edits appear without a restart.
 	Views fs.FS
+	// Translations supplies the application's translation files from lang
+	// (typically embedded as lang.Files), such as es.json, which package
+	// [go.laravel.com/lang] reads. They replace the packages' translations of
+	// the same text. When [config.App.Debug] is true, Laravel reads them from
+	// lang on disk so edits appear without a restart. A file that isn't valid
+	// causes [New] to return an error that names it.
+	Translations fs.FS
 	// ViewFuncs returns custom template functions made available to every
 	// view. The closure receives a context that carries each render's scope
 	// when the returned functions are called; read from ctx inside the
@@ -257,6 +266,13 @@ type Options struct {
 	// them, and a mailer using a built-in name such as ses replaces the
 	// built-in mailer.
 	Mailers map[string]mail.Transport
+	// AIProviders registers custom [ai.TextProvider] implementations by name.
+	// AI_PROVIDER or ai.Provider(name) can select them, and a built-in name
+	// replaces the built-in provider.
+	AIProviders map[string]ai.TextProvider
+	// AIDrivers registers custom [ai.DriverFactory] constructors by name for
+	// runtime ai.Driver(name, cfg) provider targets.
+	AIDrivers map[string]ai.DriverFactory
 	// SlackActions registers a zero value of each [slack.Action] type handled
 	// by your Slack buttons and menus, such as actions.Refund{}, so
 	// [slack.Interactions] and queue workers can resolve an action by name.
@@ -387,6 +403,7 @@ type Routes struct {
 type App struct {
 	kernel *web.Kernel
 	router *routing.Router
+	reverb web.Stack
 	// root is the directory that holds the .env file.
 	root string
 
@@ -412,11 +429,14 @@ type App struct {
 	users        map[reflect.Type]any
 	services     []any
 	searcher     *search.Searcher
+	ai           *ai.Registry
 
 	cipher    *crypt.Encrypter
 	cipherErr error
 	urls      *urls.Generator
-	vite      *vite.Vite
+	// translations are the application's text in other languages.
+	translations *translations.Set
+	vite         *vite.Vite
 	// clock is the application's clock, which a test may stop.
 	clock scope.Clock
 
@@ -481,6 +501,7 @@ func New(options Options) (*App, error) {
 	// mustn't cost the email another listener sends.
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
+	textEmbedder := ai.NewTextEmbedder()
 	searcher, searchErr := search.New(search.Config{
 		Models: options.Searchable,
 		Engine: cfg.Search.Engine,
@@ -490,22 +511,23 @@ func New(options Options) (*App, error) {
 			"turbopuffer": turbopuffer.New(cfg.Search.Turbopuffer),
 			"typesense":   typesense.New(cfg.Search.Typesense),
 		}, packages.searchEngines, options.SearchEngines),
-		Prefix:      cfg.Search.Prefix,
-		Queue:       cfg.Search.Queue,
-		DebounceFor: cfg.Search.DebounceFor,
-		MaxWait:     cfg.Search.MaxWait,
-		Embedder:    options.SearchEmbedder,
+		Prefix:          cfg.Search.Prefix,
+		Queue:           cfg.Search.Queue,
+		DebounceFor:     cfg.Search.DebounceFor,
+		MaxWait:         cfg.Search.MaxWait,
+		Embedder:        options.SearchEmbedder,
+		DefaultEmbedder: textEmbedder,
 	})
 	events := event.New(bind(listeners), event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener())
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
 	baseConn := conn
-	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
+	conn = conn.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	for name, other := range connections {
 		if other == baseConn {
 			connections[name] = conn
 			continue
 		}
-		connections[name] = other.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
+		connections[name] = other.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	}
 	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
 
@@ -535,6 +557,7 @@ func New(options Options) (*App, error) {
 	workflows, workflowsErr := newWorkflows(built, packages, options)
 	namespaces := viewNamespaces(packages.views)
 	appViews, viewsErr := newViews(cfg, namespaces, packages.viewFuncs, options)
+	translated, translationsErr := newTranslations(cfg, logger, packages.translations, options)
 	mailer, mailErr := newMailer(cfg, logger, disks, app, packages.mailers, appViews, options)
 	texter, smsErr := sms.New(sms.Options{Config: cfg.SMS, Queue: app.queueSMS, Logger: logger})
 	bot, slackErr := slack.New(slack.Options{Actions: slices.Concat(packages.slackActions, options.SlackActions), Queue: app.queueSlackAction, Logger: logger})
@@ -543,6 +566,20 @@ func New(options Options) (*App, error) {
 		Channels: slices.Concat([]notification.Channel{sms.Channel.OnConnection(cfg.SMS.QueueConnection).OnQueue(cfg.SMS.Queue), slack.Channel}, packages.notificationChannels, options.NotificationChannels),
 		Queue:    app.queueNotification,
 	})
+	aiRegistry := ai.NewRegistry(cfg.AI, cfg.App.BasePath)
+	for name, provider := range packages.aiProviders {
+		aiRegistry.RegisterProvider(name, provider)
+	}
+	for name, provider := range options.AIProviders {
+		aiRegistry.RegisterProvider(name, provider)
+	}
+	for name, driver := range packages.aiDrivers {
+		aiRegistry.RegisterDriver(name, driver)
+	}
+	for name, driver := range options.AIDrivers {
+		aiRegistry.RegisterDriver(name, driver)
+	}
+
 	httpClient := httpclient.New(httpclient.Options{BasePath: cfg.App.BasePath, Logger: logger, UserAgent: "Laravel-Go/" + Version})
 	if options.HTTP != nil {
 		httpClient = options.HTTP(httpClient)
@@ -574,6 +611,7 @@ func New(options Options) (*App, error) {
 		broadcastErr,
 		storageErr,
 		viewsErr,
+		translationsErr,
 		mailErr,
 		smsErr,
 		slackErr,
@@ -621,6 +659,7 @@ func New(options Options) (*App, error) {
 			Scope:      app.requestContext,
 		},
 		router: router,
+		reverb: slices.Clone(m.Reverb),
 		root:   root,
 
 		db:           conn,
@@ -645,10 +684,13 @@ func New(options Options) (*App, error) {
 		users:        users,
 		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
 		searcher:     searcher,
+		ai:           aiRegistry,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,
 		vite:      assets,
+
+		translations: translated,
 
 		migrations:     slices.Concat(packages.migrations, options.Migrations),
 		schema:         options.Schema,
@@ -973,7 +1015,7 @@ func useDefaultConnection(database *config.Database) error {
 	return nil
 }
 
-// Middleware holds the application's global, web, and API middleware stacks
+// Middleware holds the application's global, web, API, and Reverb middleware stacks
 // along with trusted proxy rules. [Options.Middleware] receives Laravel's
 // default stacks so you can append, prepend, replace, or remove entries:
 //
@@ -989,27 +1031,30 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
+	// Reverb runs on every request to reverb:start, including WebSocket
+	// upgrades, the publishing API, and /up. It starts empty.
+	Reverb web.Stack
 	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
 	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
 	// Laravel Cloud, Proxies defaults to "*".
 	Proxies []string
 }
 
-// Replace substitutes replacement for every middleware of the same type across
-// [Middleware.Global], [Middleware.Web], and [Middleware.API], preserving its
-// position in each stack.
+// Replace substitutes replacement for every middleware of the same type,
+// preserving its position in each stack.
 func (m *Middleware) Replace(replacement web.Middleware) {
 	m.Global.Replace(replacement)
 	m.Web.Replace(replacement)
 	m.API.Replace(replacement)
+	m.Reverb.Replace(replacement)
 }
 
-// Remove deletes every middleware matching the type of any argument from
-// [Middleware.Global], [Middleware.Web], and [Middleware.API].
+// Remove deletes middleware matching the type of any argument from every stack.
 func (m *Middleware) Remove(middleware ...web.Middleware) {
 	m.Global.Remove(middleware...)
 	m.Web.Remove(middleware...)
 	m.API.Remove(middleware...)
+	m.Reverb.Remove(middleware...)
 }
 
 // newMiddleware returns Laravel's default middleware as the packages, then

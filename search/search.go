@@ -101,6 +101,10 @@ type Config struct {
 	// Embedder embeds the text of models that Laravel embeds, and the
 	// terms of semantic and hybrid searches, or is nil.
 	Embedder Embedder
+	// DefaultEmbedder is used when Embedder is nil (wired to the AI SDK by
+	// laravel.New), passing the model's SearchEmbeddingDimensions and whether
+	// the texts are search queries or indexed documents.
+	DefaultEmbedder db.TextEmbedder
 }
 
 // Searcher holds an application's searchable models and syncs their

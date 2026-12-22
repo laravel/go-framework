@@ -31,15 +31,21 @@ const logCapacity = 1024
 
 // Serve serves the applications in settings on listener, over TLS when
 // tlsConfig isn't nil, until ctx is done. It then sends every connection a
-// close frame and waits a few seconds for them to close.
-func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, activity Log) error {
+// close frame and waits a few seconds for them to close. If provided, wrap
+// applies middleware before routing.
+func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, activity Log, wrap func(http.Handler) http.Handler) error {
 	s := newServer(settings, activity)
+	handler := s.routes(settings)
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+
 	var protocols http.Protocols
 	// Browsers open WebSockets over HTTP/1.1, and only its connections can
 	// be hijacked.
 	protocols.SetHTTP1(true)
 	server := &http.Server{
-		Handler:           s.routes(settings),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		TLSConfig:         tlsConfig,

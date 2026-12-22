@@ -55,6 +55,10 @@ type Page struct {
 	// URL is the base URL used to construct page links. Its query parameters
 	// are preserved when you call WithQueryString. When nil, links start at "/".
 	URL *url.URL
+	// PreviousLabel and NextLabel are the text of the previous and next links,
+	// without their arrows. Empty strings mean "Previous" and "Next".
+	// web.Request.Page sets them in the request's language.
+	PreviousLabel, NextLabel string
 }
 
 // maxPage is the last page a paginator reads. It keeps every page's offset
@@ -194,10 +198,12 @@ type pages struct {
 	current int
 	size    int
 	links   links
+	// previousLabel and nextLabel are the text of the previous and next links.
+	previousLabel, nextLabel string
 }
 
 func newPages(page Page) pages {
-	return pages{current: page.number(), size: page.size(), links: newLinks(page, cmp.Or(page.Name, "page"))}
+	return pages{current: page.number(), size: page.size(), links: newLinks(page, cmp.Or(page.Name, "page")), previousLabel: cmp.Or(page.PreviousLabel, "Previous"), nextLabel: cmp.Or(page.NextLabel, "Next")}
 }
 
 func (p pages) url(page int) string {
@@ -406,8 +412,9 @@ type Link struct {
 	// previous or next link.
 	URL string
 	// Label is the display text: a page number, "...", "« Previous", or
-	// "Next »". When marshaled to JSON, the previous and next labels encode «
-	// and » as the HTML entities &laquo; and &raquo;.
+	// "Next »", with the words that [Page] gave the previous and next links.
+	// When marshaled to JSON, the previous and next labels encode « and » as
+	// the HTML entities &laquo; and &raquo;.
 	Label string
 	// Page is the 1-based page number, or 0 when URL is empty.
 	Page int
@@ -422,11 +429,11 @@ type Link struct {
 // page, ellipsis gaps for skipped ranges, and the next link.
 func (p *Paginator[T]) Links() []Link {
 	current := p.CurrentPage()
-	previous := Link{URL: p.PreviousPageURL(), Label: "« Previous"}
+	previous := Link{URL: p.PreviousPageURL(), Label: "« " + p.pages.previousLabel}
 	if current > 1 {
 		previous.Page = current - 1
 	}
-	next := Link{URL: p.NextPageURL(), Label: "Next »"}
+	next := Link{URL: p.NextPageURL(), Label: p.pages.nextLabel + " »"}
 	if p.HasMorePages() {
 		next.Page = current + 1
 	}

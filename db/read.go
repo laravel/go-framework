@@ -399,7 +399,7 @@ func isNilValue(value any) bool {
 	switch value.(type) {
 	case string, int, int64, int32, int16, int8,
 		uint, uint64, uint32, uint16, uint8,
-		bool, float64, float32, []byte, Expr, Vector:
+		bool, float64, float32, []byte, Expr, Vector, pendingVector:
 		return false
 	}
 	rv := reflect.ValueOf(value)
@@ -409,7 +409,7 @@ func isNilValue(value any) bool {
 
 func writeOperand(sb *strings.Builder, args []any, conn *DB, value any) ([]any, error) {
 	switch value.(type) {
-	case Expr, *Query, Vector:
+	case Expr, *Query, Vector, pendingVector:
 		expr, err := conn.operand(value)
 		if err != nil {
 			return nil, err

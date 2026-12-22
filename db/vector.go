@@ -1,15 +1,43 @@
 package db
 
 import (
+	"context"
 	"database/sql/driver"
 	"encoding/binary"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 )
+
+// TextEmbedder turns text into embedding vectors when a query passes a string
+// to [Embed], [Query.WhereVectorSimilarTo], or [Query.OrderByVectorDistance].
+// Applications wired through laravel.New attach the AI SDK automatically;
+// standalone connections may set one with [DB.WithEmbedder].
+type TextEmbedder interface {
+	EmbedTexts(ctx context.Context, texts []string, dimensions int, forQuery bool) ([]Vector, error)
+}
+
+type pendingVector struct {
+	text     string
+	forQuery bool
+}
+
+// Embed marks text to be embedded into a [Vector] automatically when an insert
+// or update executes, using the connection's [TextEmbedder]:
+//
+//	err := db.Table("documents").Insert(ctx, db.Values{
+//		"title":     "Napa Valley Guide",
+//		"embedding": db.Embed("Napa Valley has great wine."),
+//	})
+func Embed(text string) any {
+	return pendingVector{text: text, forQuery: false}
+}
+
+var errNoEmbedder = errors.New("db: embedding text in a query needs an embedder, but this connection has none; connections opened by laravel.New use the AI SDK automatically, and a standalone connection takes one from WithEmbedder")
 
 // Vector holds a float32 embedding for a [Blueprint.Vector] column, such as
 // the vector returned by an AI embedding model. Pass a Vector to insert or
@@ -73,16 +101,24 @@ func (v *Vector) Scan(src any) error {
 // WhereVectorSimilarTo filters rows whose vector column has a cosine similarity
 // of at least minSimilarity to embedding and orders results from most similar
 // to least similar. Cosine similarity is 1 minus cosine distance, so 1 means
-// identical direction:
+// identical direction.
 //
-//	documents, err := db.Table("documents").WhereVectorSimilarTo("embedding", embedding, 0.4).Limit(10).Get[Document](ctx)
+// embedding may be a [Vector], a []float32, or a plain string (which is
+// embedded and cached automatically through the connection's [TextEmbedder]
+// when the query runs):
+//
+//	documents, err := db.Table("documents").WhereVectorSimilarTo("embedding", "best wineries in Napa Valley", 0.4).Limit(10).Get[Document](ctx)
 //
 // WhereVectorSimilarTo runs on PostgreSQL with pgvector and on MariaDB 11.7 or
 // later, and returns an error on other dialects. The embedding must have the
 // same number of dimensions as the column: PostgreSQL returns an error on a
 // mismatch, and MariaDB returns no rows.
-func (q *Query) WhereVectorSimilarTo(column string, embedding Vector, minSimilarity float64) *Query {
-	distance := vectorDistance(column, embedding)
+func (q *Query) WhereVectorSimilarTo(column string, embedding any, minSimilarity float64) *Query {
+	arg, err := coerceVectorInput("WhereVectorSimilarTo", embedding)
+	if err != nil {
+		return q.fail(err)
+	}
+	distance := vectorDistance(column, arg)
 	similar := q.add("and", func(conn *DB) (Expr, error) {
 		distance, err := distance(conn)
 		return Expr{SQL: distance.SQL + " <= ?", Args: append(slices.Clone(distance.Args), 1-minSimilarity)}, err
@@ -94,18 +130,44 @@ func (q *Query) WhereVectorSimilarTo(column string, embedding Vector, minSimilar
 // OrderByVectorDistance orders rows by ascending cosine distance between column
 // and embedding so the closest matches appear first. Combined with [Query.Limit],
 // this finds nearest neighbors and uses a [Blueprint.VectorIndex] when present.
-// On MariaDB, rows with a NULL vector sort first.
-func (q *Query) OrderByVectorDistance(column string, embedding Vector) *Query {
-	return q.order(order{sql: vectorDistance(column, embedding)})
+// embedding may be a [Vector], a []float32, or a plain string (embedded
+// automatically through the connection's [TextEmbedder]). On MariaDB, rows with
+// a NULL vector sort first.
+func (q *Query) OrderByVectorDistance(column string, embedding any) *Query {
+	arg, err := coerceVectorInput("OrderByVectorDistance", embedding)
+	if err != nil {
+		return q.fail(err)
+	}
+	return q.order(order{sql: vectorDistance(column, arg)})
+}
+
+func coerceVectorInput(method string, embedding any) (any, error) {
+	switch v := embedding.(type) {
+	case Vector:
+		return v, nil
+	case *Vector:
+		if v == nil {
+			return Vector(nil), nil
+		}
+		return *v, nil
+	case []float32:
+		return Vector(v), nil
+	case string:
+		return pendingVector{text: v, forQuery: true}, nil
+	case pendingVector:
+		return v, nil
+	default:
+		return nil, fmt.Errorf("db: %s expects a string, db.Vector, or []float32, got %T", method, embedding)
+	}
 }
 
 // vectorDistance returns the cosine distance between a column and an
 // embedding. MariaDB's vector index only serves an order by the bare
 // distance, so the order doesn't sort NULL last there.
-func vectorDistance(column string, embedding Vector) fragment {
+func vectorDistance(column string, arg any) fragment {
 	return func(conn *DB) (Expr, error) {
 		d := conn.dialect
-		value, err := vectorValue(d, embedding)
+		value, err := vectorArg(d, arg)
 		if err != nil {
 			return Expr{}, err
 		}
@@ -117,8 +179,8 @@ func vectorDistance(column string, embedding Vector) fragment {
 	}
 }
 
-// vectorValue binds a vector as the dialect reads it from text.
-func vectorValue(d Dialect, v Vector) (Expr, error) {
+// vectorArg binds a [Vector] or [pendingVector] as the dialect reads it from text.
+func vectorArg(d Dialect, v any) (Expr, error) {
 	switch d {
 	case Postgres:
 		return Expr{SQL: "?::vector", Args: []any{v}}, nil
@@ -127,6 +189,60 @@ func vectorValue(d Dialect, v Vector) (Expr, error) {
 	}
 
 	return Expr{}, vectorError(d)
+}
+
+func resolvePendingVectors(ctx context.Context, embedder TextEmbedder, args []any) ([]any, error) {
+	hasPending := false
+	for _, arg := range args {
+		if _, ok := arg.(pendingVector); ok {
+			hasPending = true
+			break
+		}
+	}
+	if !hasPending {
+		return args, nil
+	}
+	if embedder == nil {
+		return nil, errNoEmbedder
+	}
+
+	out := slices.Clone(args)
+	for _, forQuery := range []bool{true, false} {
+		var unique []string
+		indexByText := map[string]int{}
+		type slot struct {
+			argIdx  int
+			textIdx int
+		}
+		var slots []slot
+		for i, arg := range out {
+			pv, ok := arg.(pendingVector)
+			if !ok || pv.forQuery != forQuery {
+				continue
+			}
+			tIdx, exists := indexByText[pv.text]
+			if !exists {
+				tIdx = len(unique)
+				indexByText[pv.text] = tIdx
+				unique = append(unique, pv.text)
+			}
+			slots = append(slots, slot{argIdx: i, textIdx: tIdx})
+		}
+		if len(unique) == 0 {
+			continue
+		}
+		vectors, err := embedder.EmbedTexts(ctx, unique, 0, forQuery)
+		if err != nil {
+			return nil, err
+		}
+		if len(vectors) != len(unique) {
+			return nil, fmt.Errorf("db: embedder returned %d vectors for %d texts", len(vectors), len(unique))
+		}
+		for _, s := range slots {
+			out[s.argIdx] = vectors[s.textIdx]
+		}
+	}
+	return out, nil
 }
 
 func vectorError(d Dialect) error {

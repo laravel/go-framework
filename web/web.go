@@ -180,7 +180,7 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 		if res.stream == nil {
 			cancel(nil)
 		} else {
-			// Cancel when the stream returns rather than in an OnFinish
+			// Cancel when the stream returns rather than in an AfterResponse
 			// cleanup: a registered cleanup makes the kernel flush before
 			// net/http sees the handler finish, which drops the implicit
 			// Content-Length of short responses (and of HEAD responses).

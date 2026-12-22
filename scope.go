@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"go.laravel.com/ai"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
@@ -20,6 +21,7 @@ import (
 	"go.laravel.com/hash"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -165,6 +167,10 @@ func (a *appScope) Views() web.Views {
 	return a.app.kernel.Views
 }
 
+func (a *appScope) Translations() *translations.Set {
+	return a.app.translations
+}
+
 func (a *appScope) AssetHash(namespace, name string) (string, bool) {
 	return a.app.router.AssetHash(namespace, name)
 }
@@ -182,6 +188,10 @@ func (a *appScope) Storage() *storage.Disk {
 
 func (a *appScope) Mailer() *mail.Mailer {
 	return a.app.mailer
+}
+
+func (a *appScope) AI() *ai.Registry {
+	return a.app.ai
 }
 
 func (a *appScope) Slack() *slack.Bot {
@@ -227,6 +237,14 @@ func (a *appScope) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	a.app.kernel.Report(ctx, err, attrs...)
 }
 
+// RunFinish executes a finish callback with panic recovery and reports any
+// non-shutdown error without failing the surrounding unit of work.
+func (a *appScope) RunFinish(ctx context.Context, fn func(context.Context) error) {
+	if err := runRecovered(ctx, fn); err != nil && !endedByShutdown(ctx, err) {
+		a.Report(ctx, err)
+	}
+}
+
 // requestScope is the application scope in a request's context, whose URLs
 // start at root, the scheme and host the request arrived at.
 type requestScope struct {
@@ -256,4 +274,12 @@ func (a *requestScope) Report(ctx context.Context, err error) {
 // ReportFailure reports err as appScope.ReportFailure does, during the request.
 func (a *requestScope) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	a.app.kernel.Report(a.request.WithContext(ctx), err, attrs...)
+}
+
+// RunFinish executes a request finish callback and reports any non-shutdown
+// error in the request's context.
+func (a *requestScope) RunFinish(ctx context.Context, fn func(context.Context) error) {
+	if err := runRecovered(ctx, fn); err != nil && !endedByShutdown(ctx, err) {
+		a.Report(ctx, err)
+	}
 }

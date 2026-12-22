@@ -16,20 +16,24 @@ func TestTrackerCountsSuspendedTimeAndIgnoresBackwardWallSteps(t *testing.T) {
 	policy := Policy{
 		IdleTimeout: 5 * time.Minute,
 		MaxLifetime: 30 * time.Minute,
-		PingAfter:   time.Minute,
 		now:         func() moment { return current },
 	}
 
-	t.Run("pings after wall clock jumps past PingAfter with frozen monotonic clock", func(t *testing.T) {
+	t.Run("pings only after more than a second with frozen monotonic clock", func(t *testing.T) {
 		current = moment{monotonic: base, wall: base.Round(0)}
 		tracker := New(policy)
 
-		current.wall = base.Round(0).Add(2 * time.Minute)
 		var pings int
-		if err := tracker.Check(t.Context(), nil, func(context.Context) error {
+		ping := func(context.Context) error {
 			pings++
 			return errors.New("broken pipe")
-		}); !errors.Is(err, driver.ErrBadConn) {
+		}
+		current.wall = current.wall.Add(time.Second)
+		if err := tracker.Check(t.Context(), nil, ping); err != nil {
+			t.Fatalf("at one second: %v", err)
+		}
+		current.wall = current.wall.Add(time.Nanosecond)
+		if err := tracker.Check(t.Context(), nil, ping); !errors.Is(err, driver.ErrBadConn) {
 			t.Fatalf("Check returned %v, want driver.ErrBadConn", err)
 		}
 		if pings != 1 {
@@ -89,7 +93,6 @@ func TestPoolReplacesStaleConnectionAfterSuspend(t *testing.T) {
 
 	policy := Policy{
 		IdleTimeout: 5 * time.Minute,
-		PingAfter:   time.Minute,
 		now: func() moment {
 			return moment{
 				monotonic: base,
@@ -120,7 +123,7 @@ func TestPoolReplacesStaleConnectionAfterSuspend(t *testing.T) {
 		t.Fatalf("opened %d connections, want 1", opens.Load())
 	}
 
-	// Simulate a 2-minute suspend: past PingAfter, under IdleTimeout.
+	// Simulate a 2-minute suspend: long enough to ping, under IdleTimeout.
 	wallJump.Store(int64(2 * time.Minute))
 	if _, err := pool.ExecContext(t.Context(), "select 1"); err != nil {
 		t.Fatalf("first query after suspend failed: %v", err)

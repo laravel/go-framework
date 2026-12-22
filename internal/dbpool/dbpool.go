@@ -11,6 +11,14 @@ import (
 
 const pingTimeout = 5 * time.Second
 
+type freshKey struct{}
+
+// Fresh asks the pool for a new connection after a disconnect. A server
+// that became read-only can still answer pings on the old connection.
+func Fresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshKey{}, true)
+}
+
 type moment struct {
 	monotonic time.Time
 	wall      time.Time
@@ -25,12 +33,10 @@ func (m moment) elapsed(now moment) time.Duration {
 	return max(now.monotonic.Sub(m.monotonic), now.wall.Sub(m.wall), 0)
 }
 
-// Policy configures lifetime, idle expiry, and idle ping thresholds for a
-// pooled network connection.
+// Policy configures the lifetime and idle timeout of a pooled connection.
 type Policy struct {
 	IdleTimeout time.Duration
 	MaxLifetime time.Duration
-	PingAfter   time.Duration
 	now         func() moment
 }
 
@@ -70,9 +76,12 @@ func (t *Tracker) Valid() bool {
 }
 
 // Check enforces MaxLifetime and IdleTimeout, runs reset when non-nil, and
-// calls ping when the connection sat idle longer than PingAfter. Drivers call
+// calls ping when the connection sat idle for more than a second. Drivers call
 // Check from [driver.SessionResetter.ResetSession].
 func (t *Tracker) Check(ctx context.Context, reset func(context.Context) error, ping func(context.Context) error) error {
+	if ctx.Value(freshKey{}) != nil {
+		return driver.ErrBadConn
+	}
 	now := t.policy.now()
 	if t.policy.MaxLifetime > 0 && t.createdAt.elapsed(now) >= t.policy.MaxLifetime {
 		return driver.ErrBadConn
@@ -85,7 +94,7 @@ func (t *Tracker) Check(ctx context.Context, reset func(context.Context) error, 
 			return err
 		}
 	}
-	if ping != nil && t.policy.PingAfter > 0 && t.idleSince.elapsed(now) > t.policy.PingAfter {
+	if ping != nil && t.idleSince.elapsed(now) > time.Second {
 		pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 		defer cancel()
 		if err := ping(pingCtx); err != nil {

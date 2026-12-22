@@ -60,6 +60,21 @@ func (n *Notifier) Delay(d time.Duration) *Notifier {
 	return &c
 }
 
+// Locale returns a copy of n that writes every message in the language locale,
+// whichever language the recipients prefer.
+//
+// Without a call to Locale, or with an empty locale, each recipient with a
+// PreferredLocale() string method, as [go.laravel.com/lang.Localized]
+// describes, is notified in that language, and others in the sender's. The
+// language covers the notification's Messages method, its emails' views, and
+// the channel that delivers each message, also on a queue worker.
+func (n *Notifier) Locale(locale string) *Notifier {
+	c := *n
+	c.locale = locale
+
+	return &c
+}
+
 // Deliver decodes data and sends a queued package-channel notification through
 // the registered [Channel] named channel. Queue workers call Deliver when
 // processing jobs created by [Notifier.Queue].

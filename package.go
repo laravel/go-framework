@@ -12,11 +12,13 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/ai"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/feature"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/views"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -64,6 +66,7 @@ type Registrar struct {
 	seeders        []Seeder
 	assets         map[string]fs.FS
 	views          map[string]fs.FS
+	translations   []*translations.Files
 	commands       []Command
 	channels       []func(channel *routing.Channels)
 	features       []feature.Definition
@@ -71,6 +74,8 @@ type Registrar struct {
 	listeners        []Listener
 	mailers          map[string]mail.Transport
 	searchEngines    map[string]search.Engine
+	aiProviders      map[string]ai.TextProvider
+	aiDrivers        map[string]ai.DriverFactory
 	jobs             []any
 	queueConnections map[string]queue.Connection
 
@@ -264,6 +269,39 @@ func (r *Registrar) Views(namespace string, files fs.FS) {
 	r.namespace("views", r.views, namespace, files)
 }
 
+// Translations registers the package's translation files alongside
+// [Options.Translations], from an fs.FS with files such as es.json at its
+// root:
+//
+//	//go:embed lang/*.json
+//	var files embed.FS
+//
+//	func (q *Quotes) Register(app *laravel.Registrar) error {
+//		translations, err := fs.Sub(files, "lang")
+//		if err != nil {
+//			return err
+//		}
+//		app.Translations(translations)
+//
+//		return nil
+//	}
+//
+// The application's own translation of the same text replaces the package's. A
+// file that isn't valid, or an fs.FS with no translation files at its root,
+// causes [New] to return an error.
+func (r *Registrar) Translations(files fs.FS) {
+	if files == nil {
+		r.problems = append(r.problems, errors.New("the translations have no files: give them an fs.FS, such as an embed.FS"))
+		return
+	}
+	read, err := translations.Read(files)
+	if err != nil {
+		r.problems = append(r.problems, err)
+		return
+	}
+	r.translations = append(r.translations, read)
+}
+
 // Commands registers CLI [Command] implementations alongside
 // [Options.Commands]. An application command with the same name replaces the
 // package's command.
@@ -314,6 +352,44 @@ func (r *Registrar) SearchEngine(name string, engine search.Engine) {
 			r.searchEngines = map[string]search.Engine{}
 		}
 		r.searchEngines[name] = engine
+	}
+}
+
+// AIProvider registers a named [ai.TextProvider] that AI_PROVIDER or
+// [ai.Provider] can select. A provider with the same name in
+// [Options.AIProviders] replaces the package's provider.
+func (r *Registrar) AIProvider(name string, provider ai.TextProvider) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the AI provider has no name: give it a name, such as bedrock"))
+	case provider == nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI provider %s is nil: give it an ai.TextProvider value", name))
+	case !r.app && r.aiProviders[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI provider %s is already taken by another package", name))
+	default:
+		if r.aiProviders == nil {
+			r.aiProviders = map[string]ai.TextProvider{}
+		}
+		r.aiProviders[name] = provider
+	}
+}
+
+// AIDriver registers a named [ai.DriverFactory] that [ai.Driver] can construct
+// at runtime. A driver with the same name in [Options.AIDrivers] replaces the
+// package's driver.
+func (r *Registrar) AIDriver(name string, factory ai.DriverFactory) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the AI driver has no name: give it a name, such as bedrock"))
+	case factory == nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI driver %s is nil: give it an ai.DriverFactory function", name))
+	case !r.app && r.aiDrivers[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI driver %s is already taken by another package", name))
+	default:
+		if r.aiDrivers == nil {
+			r.aiDrivers = map[string]ai.DriverFactory{}
+		}
+		r.aiDrivers[name] = factory
 	}
 }
 
