@@ -316,6 +316,29 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	}
 }
 
+func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		event := `{"type":"response.output_text.delta","item_id":"msg_1","delta":"half an ans"}`
+		if strings.Contains(r.URL.Path, "/interactions") {
+			event = `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"half an ans"}}`
+		}
+		_, _ = io.WriteString(w, "data: "+event+"\n\n")
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	for name, target := range map[string]ai.ProviderTarget{
+		"openai": ai.OpenAI("key").BaseURL(srv.URL),
+		"gemini": ai.Gemini("key").BaseURL(srv.URL),
+	} {
+		res, err := ai.Prompt("Hi").Provider(target).Stream(client.Context()).Finish()
+		if providerErr, ok := errors.AsType[*ai.ProviderError](err); !ok || providerErr.Provider != name {
+			t.Errorf("%s: expected a ProviderError, got response %+v and error %v", name, res, err)
+		}
+	}
+}
+
 func TestProviderCompatibilityFixes(t *testing.T) {
 	client := newTestClient(t)
 

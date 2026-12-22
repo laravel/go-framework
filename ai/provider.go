@@ -92,7 +92,8 @@ type TextProvider interface {
 	DefaultModel(model Model) string
 	// GenerateText executes a single non-streaming model step.
 	GenerateText(ctx context.Context, req TextRequest) (TextStep, error)
-	// StreamText executes a single streaming model step.
+	// StreamText executes a single streaming model step. A sequence that ends
+	// without a [ChunkFinish] or an error fails the step as cut off.
 	StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error]
 }
 

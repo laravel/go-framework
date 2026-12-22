@@ -197,8 +197,6 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 		var (
 			responseID   string
 			model        = req.Model
-			usage        Usage
-			finishReason = FinishStop
 			hasToolCalls bool
 		)
 
@@ -319,29 +317,26 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				}
 
 			case "response.completed", "response.incomplete":
-				if rObj := mapField(payload, "response"); rObj != nil {
-					if id := stringField(rObj, "id"); id != "" {
-						responseID = id
-					}
-					if m := stringField(rObj, "model"); m != "" {
-						model = m
-					}
-					usage = parseResponsesUsage(mapField(rObj, "usage"))
-					finishReason = mapResponsesFinishReason(rObj, hasToolCalls)
+				rObj := mapField(payload, "response")
+				if id := stringField(rObj, "id"); id != "" {
+					responseID = id
 				}
+				if m := stringField(rObj, "model"); m != "" {
+					model = m
+				}
+				usage := parseResponsesUsage(mapField(rObj, "usage"))
+				if !yield(StreamChunk{Kind: ChunkUsage, Usage: &usage}, nil) {
+					return
+				}
+				yield(StreamChunk{
+					Kind:         ChunkFinish,
+					FinishReason: mapResponsesFinishReason(rObj, hasToolCalls),
+					ResponseID:   responseID,
+					Model:        model,
+				}, nil)
+				return
 			}
 		}
-
-		uCopy := usage
-		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
-			return
-		}
-		yield(StreamChunk{
-			Kind:         ChunkFinish,
-			FinishReason: finishReason,
-			ResponseID:   responseID,
-			Model:        model,
-		}, nil)
 	}
 }
 

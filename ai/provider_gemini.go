@@ -180,8 +180,6 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 		var (
 			model            = req.Model
 			responseID       string
-			usage            Usage
-			finishReason     = FinishStop
 			emittedCalls     = map[string]bool{}
 			finalInteraction map[string]any
 		)
@@ -226,7 +224,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				} else {
 					finalInteraction = payload
 				}
-				continue
+				break
 			}
 
 			if delta := mapField(payload, "delta"); delta != nil {
@@ -270,46 +268,45 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 			}
 		}
 
-		if finalInteraction != nil {
-			parsed := parseGeminiResponse(p.name, model, finalInteraction, nil)
-			if parsed.ResponseID != "" {
-				responseID = parsed.ResponseID
-			}
-			if parsed.Model != "" {
-				model = parsed.Model
-			}
-			usage = parsed.Usage
-			finishReason = parsed.FinishReason
-			for _, tc := range parsed.ToolCalls {
-				if !emittedCalls[tc.ID] {
-					emittedCalls[tc.ID] = true
-					c := tc
-					if !yield(StreamChunk{Kind: ChunkToolCall, ToolCall: &c}, nil) {
-						return
-					}
-				}
-			}
-			for _, rb := range parsed.ReplayBlocks {
-				r := rb
-				if !yield(StreamChunk{Kind: ChunkReplayBlock, ReplayBlock: &r}, nil) {
-					return
-				}
-			}
-			for _, cit := range parsed.Citations {
-				c := cit
-				if !yield(StreamChunk{Kind: ChunkCitation, Citation: &c}, nil) {
+		if finalInteraction == nil {
+			return
+		}
+
+		parsed := parseGeminiResponse(p.name, model, finalInteraction, nil)
+		if parsed.ResponseID != "" {
+			responseID = parsed.ResponseID
+		}
+		if parsed.Model != "" {
+			model = parsed.Model
+		}
+		for _, tc := range parsed.ToolCalls {
+			if !emittedCalls[tc.ID] {
+				emittedCalls[tc.ID] = true
+				c := tc
+				if !yield(StreamChunk{Kind: ChunkToolCall, ToolCall: &c}, nil) {
 					return
 				}
 			}
 		}
+		for _, rb := range parsed.ReplayBlocks {
+			r := rb
+			if !yield(StreamChunk{Kind: ChunkReplayBlock, ReplayBlock: &r}, nil) {
+				return
+			}
+		}
+		for _, cit := range parsed.Citations {
+			c := cit
+			if !yield(StreamChunk{Kind: ChunkCitation, Citation: &c}, nil) {
+				return
+			}
+		}
 
-		uCopy := usage
-		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
+		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &parsed.Usage}, nil) {
 			return
 		}
 		yield(StreamChunk{
 			Kind:         ChunkFinish,
-			FinishReason: finishReason,
+			FinishReason: parsed.FinishReason,
 			ResponseID:   responseID,
 			Model:        model,
 		}, nil)
