@@ -137,6 +137,15 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 		return 0, err
 	}
 
+	onDuplicateKey := conn.dialect == MySQL || conn.dialect == MariaDB
+	if onDuplicateKey && len(update) == 0 {
+		// The first assignment makes the unique match check, so one that
+		// changes nothing keeps it.
+		column := slices.Sorted(maps.Keys(rows[0]))[0]
+		current := conn.quote(q.into(conn.dialect) + "." + column)
+		update = []upsertSet{{column, Expr{SQL: current}}}
+	}
+
 	sets := make([]string, len(update))
 	for i, set := range update {
 		value, err := conn.operand(set.value)
@@ -147,16 +156,11 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 		if err != nil {
 			return 0, err
 		}
+		if onDuplicateKey && i == 0 {
+			value.SQL = q.requireUniqueMatch(conn, value.SQL, unique, rows[0])
+		}
 		sets[i] = conn.quote(set.column) + " = " + value.SQL
 		args = append(args, value.Args...)
-	}
-
-	if conn.dialect == MySQL || conn.dialect == MariaDB {
-		column := slices.Sorted(maps.Keys(rows[0]))[0]
-		if len(update) > 0 {
-			column = update[0].column
-		}
-		sets = slices.Insert(sets, 0, q.requireUniqueMatch(conn, column, unique, rows[0]))
 	}
 
 	switch {
@@ -173,11 +177,11 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 	return affected(ctx, conn, sql, args)
 }
 
-// requireUniqueMatch returns an assignment that sets column to itself when the
-// existing row matches the incoming one on unique, and fails the upsert when it
-// doesn't. MySQL and MariaDB run an upsert's update for a duplicate in any
-// unique index, and can't name the one it's for.
-func (q *Query) requireUniqueMatch(conn *DB, column string, unique []string, row Values) string {
+// requireUniqueMatch returns an expression that is value when the existing row
+// matches the incoming one on unique, and fails the upsert when it doesn't.
+// MySQL and MariaDB run an upsert's update for a duplicate in any unique index,
+// and can't name the one it's for.
+func (q *Query) requireUniqueMatch(conn *DB, value string, unique []string, row Values) string {
 	table := q.into(conn.dialect) + "."
 	matches := make([]string, len(unique))
 	for i, name := range unique {
@@ -192,8 +196,8 @@ func (q *Query) requireUniqueMatch(conn *DB, column string, unique []string, row
 
 	// exp overflows, and MySQL's error repeats the expression, so the driver
 	// recognizes the text as a unique violation.
-	return fmt.Sprintf("%s = case when %s then %s when exp(1000 + length('%s')) then null end",
-		conn.quote(column), strings.Join(matches, " and "), conn.quote(table+column), dbpool.UpsertMismatch)
+	return fmt.Sprintf("case when %s or exp(1000 + length('%s')) then %s end",
+		strings.Join(matches, " and "), dbpool.UpsertMismatch, value)
 }
 
 // mysqlUpsertAlias names the incoming row of a MySQL upsert, which MySQL
