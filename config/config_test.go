@@ -77,6 +77,8 @@ func TestDefault(t *testing.T) {
 			FromAddress: "hello@example.com",
 			FromName:    "Laravel",
 			SES:         config.SES{},
+			Tries:       3,
+			Backoff:     []time.Duration{10 * time.Second, time.Minute},
 		},
 		SMS:     config.SMS{Sender: "log"},
 		Hashing: config.Hashing{Rounds: 12},
@@ -293,6 +295,8 @@ func TestFromEnv(t *testing.T) {
 		"DB_QUEUE_FAILED_TABLE":        "app_failed_jobs",
 		"MAIL_QUEUE_CONNECTION":        "sync",
 		"MAIL_QUEUE":                   "mail",
+		"MAIL_TRIES":                   "8",
+		"MAIL_BACKOFF":                 "10, 60,600",
 		"SMS_SENDER":                   "Telnyx",
 		"SMS_FROM":                     "+15555550100",
 		"SMS_QUEUE_CONNECTION":         "sync",
@@ -424,6 +428,8 @@ func TestFromEnv(t *testing.T) {
 			SES:             config.SES{Region: "eu-west-1", Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, ConfigurationSet: "transactional"},
 			QueueConnection: "sync",
 			Queue:           "mail",
+			Tries:           8,
+			Backoff:         []time.Duration{10 * time.Second, time.Minute, 10 * time.Minute},
 		},
 		SMS: config.SMS{
 			Sender:          "telnyx",
@@ -559,6 +565,8 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		"LOG_CHANNEL":       "stderr,slack",
 		"BCRYPT_ROUNDS":     "40",
 		"DB_TIME_PRECISION": "9",
+		"MAIL_TRIES":        "0",
+		"MAIL_BACKOFF":      "10,1m",
 	})
 
 	cfg := config.FromEnv(env)
@@ -580,6 +588,8 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		`config: LOG_LEVEL is set to "verbose", which isn't a log level`,
 		`config: LOG_CHANNEL is set to "stderr,slack", which isn't a list of the log channels stderr, stdout, daily, and laravel-cloud-socket`,
 		`config: BCRYPT_ROUNDS is set to "40", which isn't a whole number from 4 to 31`,
+		`config: MAIL_TRIES is set to "0", which isn't a whole number from 1 up`,
+		`config: MAIL_BACKOFF is set to "10,1m", which isn't a list of whole seconds separated by commas, such as 10,60,600`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Err() = %v\nwant it to contain %q", err, want)
