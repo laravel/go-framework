@@ -1335,6 +1335,50 @@ func TestUpsertSetComputesValuesFromTheIncomingAndCurrentRow(t *testing.T) {
 	})
 }
 
+func TestUpsertFailsWhenARowMatchesAnotherUniqueIndex(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_products", func(table *db.Blueprint) {
+			table.ID()
+			table.String("sku").Nullable().Unique()
+			table.String("slug").Unique()
+			table.Integer("price")
+		})
+		products := db.Table("dbtest_products")
+		if err := products.Insert(ctx, db.Values{"sku": "RED", "slug": "tee", "price": 20}, db.Values{"sku": nil, "slug": "mug", "price": 10}); err != nil {
+			t.Fatal(err)
+		}
+
+		sku := []string{"sku"}
+		for name, upsert := range map[string]func() (int64, error){
+			"a new sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "RED", "slug": "tee", "price": 25}, {"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+			"a null sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": nil, "slug": "mug", "price": 30}}, sku, nil)
+			},
+			"nothing to update": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{})
+			},
+			"a sku left to its default": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+		} {
+			if affected, err := upsert(); !db.IsUniqueViolation(err) {
+				t.Errorf("%s: the upsert returned %d, %v, want a unique violation", name, affected, err)
+			}
+		}
+
+		prices, err := products.OrderBy("id").Pluck[int64](ctx, "price")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]int64{20, 10}, prices); diff != "" {
+			t.Errorf("prices after the failed upserts differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestIncrementTakesIntegersFloatsAndDecimals(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

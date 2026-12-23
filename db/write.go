@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/internal/dbpool"
 	"go.laravel.com/numeric"
 )
 
@@ -106,6 +107,7 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 // can distinguish them from incoming columns. An empty set leaves conflicting
 // rows unchanged.
 func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, set Values) (int64, error) {
+	rows = resolveRows(rows)
 	set, _ = resolveValues(set)
 	sets := make([]upsertSet, 0, len(set))
 	for _, column := range slices.Sorted(maps.Keys(set)) {
@@ -127,6 +129,9 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 	if len(rows) == 0 {
 		return 0, nil
 	}
+	if len(unique) == 0 {
+		return 0, errors.New("db: an upsert needs at least one unique column")
+	}
 	sql, args, err := q.insertSQL(conn, "insert into", rows)
 	if err != nil {
 		return 0, err
@@ -146,23 +151,49 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 		args = append(args, value.Args...)
 	}
 
+	if conn.dialect == MySQL || conn.dialect == MariaDB {
+		column := slices.Sorted(maps.Keys(rows[0]))[0]
+		if len(update) > 0 {
+			column = update[0].column
+		}
+		sets = slices.Insert(sets, 0, q.requireUniqueMatch(conn, column, unique, rows[0]))
+	}
+
 	switch {
-	case len(update) == 0 && (conn.dialect == MySQL || conn.dialect == MariaDB):
-		// MySQL can't do nothing on a duplicate, but setting a column to
-		// itself changes nothing.
-		noop := conn.quote(slices.Sorted(maps.Keys(rows[0]))[0])
-		sql += " on duplicate key update " + noop + " = " + noop
-	case len(update) == 0:
-		sql += " on conflict (" + conn.quoteAll(unique) + ") do nothing"
 	case conn.dialect == MySQL:
 		sql += " as " + conn.quote(mysqlUpsertAlias) + " on duplicate key update " + strings.Join(sets, ", ")
 	case conn.dialect == MariaDB:
 		sql += " on duplicate key update " + strings.Join(sets, ", ")
+	case len(update) == 0:
+		sql += " on conflict (" + conn.quoteAll(unique) + ") do nothing"
 	default:
 		sql += " on conflict (" + conn.quoteAll(unique) + ") do update set " + strings.Join(sets, ", ")
 	}
 
 	return affected(ctx, conn, sql, args)
+}
+
+// requireUniqueMatch returns an assignment that sets column to itself when the
+// existing row matches the incoming one on unique, and fails the upsert when it
+// doesn't. MySQL and MariaDB run an upsert's update for a duplicate in any
+// unique index, and can't name the one it's for.
+func (q *Query) requireUniqueMatch(conn *DB, column string, unique []string, row Values) string {
+	table := q.into(conn.dialect) + "."
+	matches := make([]string, len(unique))
+	for i, name := range unique {
+		incoming := conn.excludedSQL(name)
+		if _, inserted := row[name]; !inserted {
+			// MySQL's alias has only the inserted columns, not one left to
+			// its default or generated.
+			incoming = "values(" + conn.quote(name) + ")"
+		}
+		matches[i] = conn.quote(table+name) + " = " + incoming
+	}
+
+	// exp overflows, and MySQL's error repeats the expression, so the driver
+	// recognizes the text as a unique violation.
+	return fmt.Sprintf("%s = case when %s then %s when exp(1000 + length('%s')) then null end",
+		conn.quote(column), strings.Join(matches, " and "), conn.quote(table+column), dbpool.UpsertMismatch)
 }
 
 // mysqlUpsertAlias names the incoming row of a MySQL upsert, which MySQL
@@ -192,22 +223,24 @@ func (d *DB) resolveExcluded(expr Expr) (Expr, error) {
 	}
 	args := slices.Clone(expr.Args)
 	for i, arg := range args {
-		column, ok := arg.(excluded)
-		if !ok {
-			continue
-		}
-		switch d.dialect {
-		case MySQL:
-			args[i] = Expr{SQL: d.quote(mysqlUpsertAlias + "." + string(column))}
-		case MariaDB:
-			args[i] = Expr{SQL: "values(" + d.quote(string(column)) + ")"}
-		default:
-			args[i] = Expr{SQL: d.quote("excluded." + string(column))}
+		if column, ok := arg.(excluded); ok {
+			args[i] = Expr{SQL: d.excludedSQL(string(column))}
 		}
 	}
 	sql, args, err := expand(expr.SQL, args)
 
 	return Expr{SQL: sql, Args: args}, err
+}
+
+func (d *DB) excludedSQL(column string) string {
+	switch d.dialect {
+	case MySQL:
+		return d.quote(mysqlUpsertAlias + "." + column)
+	case MariaDB:
+		return "values(" + d.quote(column) + ")"
+	default:
+		return d.quote("excluded." + column)
+	}
 }
 
 func (q *Query) insert(ctx context.Context, verb, suffix string, rows []Values) (int64, error) {
