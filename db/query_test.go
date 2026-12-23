@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"slices"
@@ -489,6 +490,66 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		}
 		if len(themes) != 3 || themes[0] != nil || themes[1] == nil || *themes[1] != "null" || themes[2] != nil {
 			t.Errorf("themes are %v, want nil, null, and nil", themes)
+		}
+	})
+}
+
+func TestJSONPathWritesCreateMissingAndNullParents(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_json_parents", func(table *db.Blueprint) {
+			table.ID()
+			table.JSON("options").Nullable()
+		})
+		rows := db.Table("dbtest_json_parents").On(conn)
+
+		tests := []struct {
+			name    string
+			options any
+			values  db.Values
+			want    string
+		}{
+			{"a null object", `{"theme":"dark","mail":null}`, db.Values{"options->mail->digest": true}, `{"theme":"dark","mail":{"digest":true}}`},
+			{"a null document", `null`, db.Values{"options->theme": "dark"}, `{"theme":"dark"}`},
+			{"a null array", `{"tags":null}`, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
+			{"a missing array", `{"theme":"dark"}`, db.Values{"options->tags[0]": "go"}, `{"theme":"dark","tags":["go"]}`},
+			{"an array in a null column", nil, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
+			{"a missing element", `{"items":[{"sku":"a"}]}`, db.Values{"options->items[1]->qty": 2}, `{"items":[{"sku":"a"},{"qty":2}]}`},
+			{
+				"parents that hold values",
+				`{"mail":{"push":true,"rate":1.5},"items":[{"sku":"a"}]}`,
+				db.Values{"options->mail->digest": true, "options->mail->from": "Taylor", "options->items[0]->meta->note": "x"},
+				`{"mail":{"push":true,"rate":1.5,"digest":true,"from":"Taylor"},"items":[{"sku":"a","meta":{"note":"x"}}]}`,
+			},
+			{"a parent written by the same update", `{"mail":null}`, db.Values{"options->mail": map[string]any{"push": true}, "options->mail->digest": true}, `{"mail":{"push":true,"digest":true}}`},
+		}
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				if _, err := rows.Delete(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := rows.Insert(ctx, db.Values{"options": test.options}); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := rows.Update(ctx, test.values); err != nil || n != 1 {
+					t.Fatalf("Update matched %d (%v), want 1", n, err)
+				}
+
+				stored, err := rows.Value[string](ctx, "options")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got, want any
+				if err := json.Unmarshal([]byte(stored), &got); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal([]byte(test.want), &want); err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Errorf("the stored document differs (-want +got):\n%s", diff)
+				}
+			})
 		}
 	})
 }

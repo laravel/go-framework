@@ -372,59 +372,104 @@ func (q *Query) WhereJSONLength(column, operator string, length int) *Query {
 }
 
 // jsonAssignment returns the SQL that sets the keys of one JSON column, as
-// in column = json_set(coalesce(column, '{}'), path, value), and the values it
-// binds.
+// in column = json_set(column, path, value), and the values it binds. The
+// writes are sorted by path, so the writes under one parent are adjacent.
 func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []any, error) {
+	sql, args, err := d.jsonDocument(column, 0, writes)
+
+	return d.Quote(column) + " = " + sql, args, err
+}
+
+// jsonDocument returns the SQL for the document that the first depth steps of
+// every write lead to, with the writes in it. It sets each nested document
+// whole, because the databases' JSON functions don't create a missing parent.
+func (d Dialect) jsonDocument(column string, depth int, writes []jsonWrite) (string, []any, error) {
+	var document string
 	var args []any
-	var sb strings.Builder
-	switch d {
-	case Postgres:
-		sb.WriteString(strings.Repeat("jsonb_set(", len(writes)) + "coalesce(" + d.Quote(column) + "::jsonb, '{}'::jsonb)")
-		for _, w := range writes {
-			sb.WriteString(", '{")
-			for i, step := range w.steps {
-				if i > 0 {
-					sb.WriteString(",")
-				}
-				if step.key == "" {
-					sb.WriteString(strconv.Itoa(step.index))
-				} else {
-					sb.WriteString(`"` + step.key + `"`)
-				}
-			}
-			sb.WriteString("}', ")
-			value, more, err := jsonValue(w.value, "?", "to_jsonb(", ")")
-			if err != nil {
-				return "", nil, err
-			}
-			sb.WriteString(value + ")")
-			args = append(args, more...)
+	for len(writes) > 0 && len(writes[0].steps) == depth {
+		var err error
+		if document, args, err = d.jsonWritten(writes[0].value); err != nil {
+			return "", nil, err
 		}
-	default:
-		empty, placeholder := "json_object()", "json_extract(?, '$')"
-		if d == SQLite {
-			empty, placeholder = "'{}'", "json(?)"
-		}
-		sb.WriteString("json_set(coalesce(" + d.Quote(column) + ", " + empty + ")")
-		for _, w := range writes {
-			sb.WriteString(", " + pathLiteral(w.steps) + ", ")
-			value, more, err := jsonValue(w.value, placeholder, "", "")
-			if err != nil {
-				return "", nil, err
-			}
-			sb.WriteString(value)
-			args = append(args, more...)
-		}
-		sb.WriteString(")")
+		writes = writes[1:]
+	}
+	if document == "" {
+		document = d.jsonContainer(column, writes[0].steps[:depth], writes[0].steps[depth])
 	}
 
-	return d.Quote(column) + " = " + sb.String(), args, nil
+	for len(writes) > 0 {
+		step := writes[0].steps[depth : depth+1]
+		siblings := 1
+		for siblings < len(writes) && writes[siblings].steps[depth] == step[0] {
+			siblings++
+		}
+		value, more, err := d.jsonDocument(column, depth+1, writes[:siblings])
+		if err != nil {
+			return "", nil, err
+		}
+		if d == Postgres {
+			document = "jsonb_set(" + document + ", " + postgresPath(step) + ", " + value + ")"
+		} else {
+			document = "json_set(" + document + ", " + pathLiteral(step) + ", " + value + ")"
+		}
+		args = append(args, more...)
+		writes = writes[siblings:]
+	}
+
+	return document, args, nil
+}
+
+// jsonContainer returns the SQL for the object or array at path that holds
+// next, or for an empty one when path is missing or holds a JSON null.
+func (d Dialect) jsonContainer(column string, path []jsonStep, next jsonStep) string {
+	empty := "'{}'"
+	if next.key == "" {
+		empty = "'[]'"
+	}
+
+	switch d {
+	case Postgres:
+		return "coalesce(nullif(" + d.Quote(column) + "::jsonb #> " + postgresPath(path) + ", 'null'::jsonb), " + empty + "::jsonb)"
+	case SQLite:
+		return "coalesce(nullif(" + d.Quote(column) + " -> " + pathLiteral(path) + ", 'null'), " + empty + ")"
+	}
+	value := "json_extract(" + d.Quote(column) + ", " + pathLiteral(path) + ")"
+
+	return "case when json_type(" + value + ") <> json_type('null') then " + value + " else json_extract(" + empty + ", '$') end"
+}
+
+// postgresPath writes the path that PostgreSQL's jsonb_set and #> take, such
+// as '{"languages",0}'.
+func postgresPath(steps []jsonStep) string {
+	parts := make([]string, len(steps))
+	for i, step := range steps {
+		if step.key == "" {
+			parts[i] = strconv.Itoa(step.index)
+		} else {
+			parts[i] = `"` + step.key + `"`
+		}
+	}
+
+	return "'{" + strings.Join(parts, ",") + "}'"
 }
 
 // A jsonWrite is a value an update writes at a path in a JSON column.
 type jsonWrite struct {
 	steps []jsonStep
 	value any
+}
+
+// jsonWritten returns the SQL for a value an update writes into a JSON
+// document, and the values it binds.
+func (d Dialect) jsonWritten(value any) (string, []any, error) {
+	switch d {
+	case Postgres:
+		return jsonValue(value, "?", "to_jsonb(", ")")
+	case SQLite:
+		return jsonValue(value, "json(?)", "", "")
+	}
+
+	return jsonValue(value, "json_extract(?, '$')", "", "")
 }
 
 // jsonValue returns the SQL for a value written into a JSON document: an
