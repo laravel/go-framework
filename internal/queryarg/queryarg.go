@@ -6,9 +6,13 @@ import (
 	"strings"
 )
 
-// DropsRows reports whether query, a *db.Query, leaves out matching rows with
-// Distinct, Limit, or Offset. Package db sets it.
-var DropsRows func(query any) bool
+// Distinct reports whether query, a *db.Query, returns only unique rows.
+// Package db sets it.
+var Distinct func(query any) bool
+
+// Limited reports whether query, a *db.Query, has a Limit or an Offset.
+// Package db sets it.
+var Limited func(query any) bool
 
 // Timestamp returns the single ordering column, defaulting to created_at.
 func Timestamp(method string, column []string) string {

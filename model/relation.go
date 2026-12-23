@@ -1008,11 +1008,15 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 // aggregate of column to read, with the key to group them by, which matches
 // each row with its parent, and the name the rows give column. The rows of a
 // distinct or limited q come from a subquery, so the aggregate reads only the
-// rows that q keeps.
+// rows that q keeps. A limited q keeps its order, which picks those rows.
 func (r *relation) aggregatedRows(parent, related *schema, q *db.Query, column string) (rows *db.Query, key, value string) {
 	remote := r.keys(parent, related).remote
-	if !queryarg.DropsRows(q) {
-		return q.Reselect().Reorder(), remote, column
+	limited := queryarg.Limited(q)
+	if !limited {
+		q = q.Reorder()
+	}
+	if !limited && !queryarg.Distinct(q) {
+		return q.Reselect(), remote, column
 	}
 
 	columns := []string{related.table + "." + related.key.Column, remote + " as laravel_parent"}
@@ -1022,7 +1026,7 @@ func (r *relation) aggregatedRows(parent, related *schema, q *db.Query, column s
 		column = "laravel_value"
 	}
 
-	return db.TableSub(q.Reselect(columns...).Reorder(), "laravel_related"), "laravel_parent", column
+	return db.TableSub(q.Reselect(columns...), "laravel_related"), "laravel_parent", column
 }
 
 // OrderByCount sorts models by their related row count on relation in
@@ -1115,7 +1119,7 @@ func (b *Builder[T]) orderByAggregate(relation, fn, column, direction string) *B
 		alias += "_" + column
 		operand = related.column(column)
 	}
-	rows, key, operand := r.aggregatedRows(s, related, r.rows(s, related, nil).WhereNotNull(k.remote), operand)
+	rows, key, operand := r.aggregatedRows(s, related, r.rows(s, related, nil).WhereNotNull(k.remote).LimitPer(k.remote), operand)
 	aggregates := rows.Select(key+" as laravel_parent", fn+"("+operand+") as laravel_aggregate").GroupBy(key)
 	q := b.query.LeftJoinSub(aggregates, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 

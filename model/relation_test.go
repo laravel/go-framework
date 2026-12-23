@@ -720,6 +720,76 @@ func TestALimitInARelationshipFilterAppliesToEachParent(t *testing.T) {
 	})
 }
 
+// NewestArticlesUser reads its two newest articles through a limited scope.
+type NewestArticlesUser struct {
+	ID   int64
+	Name string
+
+	Newest      []Article `model:"has_many,foreign_key=user_id,scope=TwoNewest"`
+	NewestCount int       `model:"count"`
+	NewestVotes int64     `model:"sum=newest.votes"`
+	NewestTop   int64     `model:"max=newest.votes"`
+}
+
+func (NewestArticlesUser) TableName() string { return "modeltest_users" }
+
+func (Article) TwoNewest(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Latest("id").Limit(2)
+}
+
+func TestAggregatesOfALimitedRelationshipReadEachParentsLimitedRows(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		// Taylor's two newest articles have 3 votes, fewer than Abigail's 5,
+		// and his older ones have 60.
+		for _, votes := range []int64{1, 2} {
+			if err := model.Create(ctx, &Article{UserID: b.taylor.ID, Title: "New", Votes: votes}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		users, err := model.Query[NewestArticlesUser]().
+			WithCount("newest").
+			WithSum("newest", "votes").
+			WithMax("newest", "votes").
+			OrderBySumDesc("newest", "votes").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []NewestArticlesUser{
+			{ID: b.abigail.ID, Name: "Abigail", NewestCount: 1, NewestVotes: 5, NewestTop: 5},
+			{ID: b.taylor.ID, Name: "Taylor", NewestCount: 2, NewestVotes: 3, NewestTop: 2},
+			{ID: b.nuno.ID, Name: "Nuno"},
+		}
+		if diff := cmp.Diff(want, users); diff != "" {
+			t.Errorf("users by the votes of their newest articles differ (-want +got):\n%s", diff)
+		}
+
+		books, music := int64(1), int64(2)
+		seedSections(t, conn,
+			Section{ID: books, Name: "Books"},
+			Section{ID: music, Name: "Music"},
+			Section{ID: 3, ParentID: &books, Name: "Poetry"},
+			Section{ID: 4, ParentID: &music, Name: "Jazz"},
+		)
+		sections, err := model.Query[Section]().WithExists("first_child").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parents []string
+		for _, section := range sections {
+			if section.HasFirstChild {
+				parents = append(parents, section.Name)
+			}
+		}
+		if diff := cmp.Diff([]string{"Books", "Music"}, parents); diff != "" {
+			t.Errorf("sections with a first child differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestFilteredRelationshipsHoldTheRowsTheirScopeKeeps(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -2364,9 +2434,16 @@ type Section struct {
 	Parent      *Section  `model:"belongs_to,foreign_key=parent_id"`
 	Children    []Section `model:"has_many,foreign_key=parent_id"`
 	LatestChild *Section  `model:"has_one,foreign_key=parent_id,of_many=latest"`
+
+	FirstChild    []Section `model:"has_many,foreign_key=parent_id,scope=First"`
+	HasFirstChild bool      `model:"exists=first_child"`
 }
 
 func (Section) TableName() string { return "modeltest_sections" }
+
+func (Section) First(q *model.Builder[Section]) *model.Builder[Section] {
+	return q.OrderBy("id").Limit(1)
+}
 
 func TestOrderBySortsByASubqueryOrARelationshipCount(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
