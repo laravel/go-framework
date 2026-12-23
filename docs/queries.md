@@ -23,6 +23,8 @@
 - [Inserts](#inserts)
     - [Upserts](#upserts)
 - [Updates](#updates)
+    - [Update or insert](#update-or-insert)
+    - [Updating from another source](#updating-from-another-source)
 - [Deletes](#deletes)
 - [Connections and transactions](#connections-and-transactions)
     - [Pessimistic locking](#pessimistic-locking)
@@ -935,6 +937,11 @@ To update a single field inside a JSON column without overwriting the rest of th
 _, err := db.Table("users").WhereEq("id", 1).Update(ctx, db.Values{"options->theme": "dark"})
 ```
 
+Table-level updates and deletes can't include joins, groups, ordering, or limits, and return an error if they do. If you need to constrain a write using those clauses, filter by a subquery like `WhereIn("id", db.Table(...))` instead.
+
+<a name="update-or-insert"></a>
+### Update or insert
+
 If you want to update an existing record or insert it if no matching record exists, use `UpdateOrInsert`. The first `db.Values` argument defines the attributes used to locate an existing row, and the second provides the values to update or insert:
 
 ```go
@@ -945,6 +952,9 @@ err := db.Table("users").UpdateOrInsert(ctx,
 ```
 
 Because `UpdateOrInsert` checks for a matching row before writing, two concurrent requests may both insert. Prefer [`Upsert`](#upserts) when you need atomic conflict handling.
+
+<a name="updating-from-another-source"></a>
+### Updating from another source
 
 Sometimes each row needs a different new value, and those values come from another table or query. For example, a store that processes a day of returns at once needs to add a different quantity to each product's stock. Use `UpdateFrom` to update every product in one statement. Pass it the source of the values, a function that pairs its rows with the table's rows, and the values to set:
 
@@ -979,8 +989,6 @@ _, err := db.Table("products").UpdateFrom(ctx,
 	db.Values{"stock": db.Raw("counted.stock")},
 )
 ```
-
-Table-level updates and deletes can't include joins, groups, ordering, or limits, and return an error if they do. If you need to constrain a write using those clauses, filter by a subquery like `WhereIn("id", db.Table(...))` instead.
 
 <a name="deletes"></a>
 ## Deletes
@@ -1070,6 +1078,9 @@ func Withdraw(ctx context.Context, id, amount int64) error {
 
 Locking queries always run against the writer. SQLite doesn't support row-level locks, so both methods do nothing there, but because it permits only one writer at a time, you can safely retry contested transactions with [`db.TransactionWithAttempts`](database.md#handling-deadlocks).
 
+<a name="skipping-or-failing-on-locked-rows"></a>
+#### Skipping or failing on locked rows
+
 By default, a locking query waits until conflicting locks are released. Call `SkipLocked` to omit rows locked by other transactions, which is useful when multiple workers claim jobs from a shared table, or `NoWait` to fail immediately when a row is locked. For that error, `db.FailureOf` returns `db.LockTimeout`. Both methods lock the rows for update when the query has no lock of its own. On MySQL, both methods require MySQL 8.0 or later, and on MariaDB, they require MariaDB 10.6 or later:
 
 ```go
@@ -1079,6 +1090,9 @@ id, err := db.Table("exports").
 	SkipLocked().
 	Value[int64](ctx, "id")
 ```
+
+<a name="locking-specific-tables"></a>
+#### Locking specific tables
 
 When a query joins other tables, a lock covers the rows of every table it reads. If you only intend to change one of them, call `LockOnly` with that table's name or alias, so other transactions may still lock the rest. For example, this query locks an order but not its customer. On MySQL, `LockOnly` requires MySQL 8.0 or later, and MariaDB locks the rows of every table regardless:
 
@@ -1091,6 +1105,9 @@ status, err := db.Table("orders as o").
 	LockOnly("o").
 	Value[string](ctx, "o.status")
 ```
+
+<a name="non-key-updates"></a>
+#### Non-key updates
 
 On PostgreSQL, `LockForUpdate` also makes other transactions wait before they insert a row whose foreign key references the locked row, such as a new order for a locked customer. If you won't change the locked row's key or delete the row, use `LockForNoKeyUpdate` to let those inserts through. MySQL and MariaDB have no such lock, so there it works like `LockForUpdate`:
 
