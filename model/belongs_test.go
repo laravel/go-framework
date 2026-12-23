@@ -199,6 +199,20 @@ func TestUpdateWritesOneKeyOfAJSONColumn(t *testing.T) {
 			t.Errorf("after the query update, Abigail's preferences are %+v", fresh.Preferences.V)
 		}
 
+		// So does an update that reads another source, whose columns share the model's names.
+		if _, err := db.Table("modeltest_members").On(conn).Update(ctx, db.Values{"updated_at": nil}); err != nil {
+			t.Fatal(err)
+		}
+		n, err := model.Query[Member]().WhereEq("name", "Abigail").UpdateFrom(ctx, "modeltest_members as source", func(q *db.Query) *db.Query {
+			return q.WhereColumn("source.id", "<>", "modeltest_members.id")
+		}, db.Values{"preferences->theme": db.Raw("source.name")})
+		if err != nil || n != 1 {
+			t.Fatalf("UpdateFrom = (%d, %v), want 1 row", n, err)
+		}
+		if fresh, _ := model.Fresh(ctx, &other); fresh.Preferences.V != (Settings{Theme: "Taylor Otwell"}) || fresh.UpdatedAt == nil {
+			t.Errorf("after UpdateFrom, Abigail is %+v", fresh)
+		}
+
 		defer func() {
 			if recover() == nil {
 				t.Error("a JSON path on a column the model doesn't have didn't panic")

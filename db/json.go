@@ -371,10 +371,10 @@ func (q *Query) WhereJSONLength(column, operator string, length int) *Query {
 	})
 }
 
-// jsonAssignment returns the SQL that sets the keys of one JSON column, as
-// in column = json_set(coalesce(column, '{}'), path, value), and the values it
-// binds.
-func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []any, error) {
+// jsonDocument returns the SQL for the JSON document in column with writes at
+// its keys, as in json_set(coalesce(column, '{}'), path, value), and the values
+// it binds.
+func (d Dialect) jsonDocument(column string, writes []jsonWrite) (string, []any, error) {
 	var args []any
 	var sb strings.Builder
 	switch d {
@@ -418,7 +418,7 @@ func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []an
 		sb.WriteString(")")
 	}
 
-	return d.Quote(column) + " = " + sb.String(), args, nil
+	return sb.String(), args, nil
 }
 
 // A jsonWrite is a value an update writes at a path in a JSON column.

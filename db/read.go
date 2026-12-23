@@ -544,12 +544,24 @@ func (q *Query) writeLock(sb *strings.Builder, d Dialect) {
 		return
 	}
 	switch {
-	case q.lock == "update":
+	case q.lock == "no key update" && d == Postgres:
+		sb.WriteString(" for no key update")
+	case q.lock != "share":
 		sb.WriteString(" for update")
 	case d == MariaDB:
 		sb.WriteString(" lock in share mode")
 	default:
 		sb.WriteString(" for share")
+	}
+	if d != MariaDB {
+		for i, table := range q.lockTables {
+			if i == 0 {
+				sb.WriteString(" of ")
+			} else {
+				sb.WriteString(", ")
+			}
+			d.writeQuotedPart(sb, table)
+		}
 	}
 	if q.wait != "" {
 		sb.WriteByte(' ')

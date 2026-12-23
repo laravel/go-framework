@@ -500,10 +500,22 @@ func (b *Builder[T]) LockForUpdate() *Builder[T] {
 	return b.withLock(b.query.LockForUpdate())
 }
 
+// LockForNoKeyUpdate locks selected rows for an update that doesn't change
+// their keys, as described by [db.Query.LockForNoKeyUpdate].
+func (b *Builder[T]) LockForNoKeyUpdate() *Builder[T] {
+	return b.withLock(b.query.LockForNoKeyUpdate())
+}
+
 // SharedLock acquires a shared row lock on selected rows until the current
 // transaction ends, preventing concurrent updates.
 func (b *Builder[T]) SharedLock() *Builder[T] {
 	return b.withLock(b.query.SharedLock())
+}
+
+// LockOnly locks only the rows of tables instead of the rows of every table the
+// query joins, as described by [db.Query.LockOnly].
+func (b *Builder[T]) LockOnly(tables ...string) *Builder[T] {
+	return b.withLock(b.query.LockOnly(tables...))
 }
 
 // SkipLocked skips rows already locked by another transaction (SKIP LOCKED),
@@ -817,16 +829,36 @@ func oneByOne[T any](pages iter.Seq2[[]T, error]) iter.Seq2[T, error] {
 // updated_at, Update sets updated_at automatically.
 func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error) {
 	ctx = b.context(ctx)
-	values = resolveValues(values)
-	if len(values) == 0 {
-		return 0, nil
-	}
-	values, err := b.schema.wrapping(b.schema.touched(ctx, values))
+	values, err := b.updating(ctx, values)
 	if err != nil {
 		return 0, err
 	}
 
 	return b.query.Update(ctx, values)
+}
+
+// UpdateFrom updates every matching row directly in the database like
+// [Builder.Update], with values that can read the rows of from, as described by
+// [db.Query.UpdateFrom]. Column names inside on are not checked against T.
+func (b *Builder[T]) UpdateFrom(ctx context.Context, from any, on func(q *db.Query) *db.Query, values db.Values) (int64, error) {
+	ctx = b.context(ctx)
+	values, err := b.updating(ctx, values)
+	if err != nil {
+		return 0, err
+	}
+
+	return b.query.UpdateFrom(ctx, from, on, values)
+}
+
+// updating returns the values an update writes, with updated_at, or no values
+// when values has none.
+func (b *Builder[T]) updating(ctx context.Context, values db.Values) (db.Values, error) {
+	values = resolveValues(values)
+	if len(values) == 0 {
+		return nil, nil
+	}
+
+	return b.schema.wrapping(b.schema.touched(ctx, values))
 }
 
 // Increment atomically adds by to column on every matching row directly in the

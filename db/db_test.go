@@ -628,6 +628,70 @@ func TestUpdatesSetColumnsNamedWithTheirTable(t *testing.T) {
 	})
 }
 
+func TestUpdateFromReadsTheRowsOfAnotherSource(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		for _, table := range []string{"dbtest_products", "dbtest_returns"} {
+			create(t, conn, table, func(table *db.Blueprint) {
+				table.ID()
+				table.BigInteger("product_id").Nullable()
+				table.BigInteger("stock")
+				table.JSON("options").Nullable()
+			})
+		}
+		products := db.Table("dbtest_products as p").On(conn)
+		for id := range 4 {
+			if err := products.Insert(ctx, db.Values{"id": id + 1, "stock": 10, "options": `{"size": 3}`}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, returned := range [][2]int{{1, 2}, {1, 3}, {2, 4}, {4, 1}} {
+			if err := db.Table("dbtest_returns").On(conn).Insert(ctx, db.Values{"product_id": returned[0], "stock": returned[1]}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stock := func(want ...int64) {
+			t.Helper()
+			got, err := products.OrderBy("id").Pluck[int64](ctx, "stock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("stock differs (-want +got):\n%s", diff)
+			}
+		}
+
+		// Both sources have stock and options columns.
+		returned := db.Table("dbtest_returns as r").
+			Select("product_id").
+			SelectRaw("sum(stock) as stock, max(id) as options").
+			Where("stock", ">", 1).
+			GroupBy("product_id")
+		n, err := products.Where("p.id", "=", 1).OrWhere("p.id", ">", 2).UpdateFrom(ctx, returned, func(q *db.Query) *db.Query {
+			return q.WhereColumn("r.product_id", "=", "p.id")
+		}, db.Values{"stock": db.Raw("p.stock + r.stock"), "options->restocked": 1})
+		if err != nil || n != 1 {
+			t.Fatalf("UpdateFrom a query = (%d, %v), want 1 row", n, err)
+		}
+		stock(15, 10, 10, 10)
+		sizes, err := products.Where("options->restocked", "=", 1).Pluck[int64](ctx, "options->size")
+		if diff := cmp.Diff([]int64{3}, sizes); err != nil || diff != "" {
+			t.Errorf("the restocked product's size differs (%v) (-want +got):\n%s", err, diff)
+		}
+
+		if conn.Dialect() == db.Postgres {
+			counts := db.Raw("unnest(?::bigint[], ?::bigint[]) as counted (id, stock)", []int64{3, 4}, []int64{7, 8})
+			n, err := products.UpdateFrom(ctx, counts, func(q *db.Query) *db.Query {
+				return q.WhereColumn("counted.id", "=", "p.id")
+			}, db.Values{"stock": db.Raw("counted.stock")})
+			if err != nil || n != 2 {
+				t.Fatalf("UpdateFrom unnest = (%d, %v), want 2 rows", n, err)
+			}
+			stock(15, 10, 7, 8)
+		}
+	})
+}
+
 func TestChunkingByIDSurvivesDeletingTheRowsItReads(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1558,6 +1622,44 @@ func TestSkipLockedClaimsRowsThatNoOtherTransactionLocked(t *testing.T) {
 		}
 		if _, err := posts(other).NoWait().First[Post](ctx); db.FailureOf(err) != db.LockTimeout {
 			t.Errorf("NoWait on the locked Hello returned %v, want a LockTimeout failure", err)
+		}
+	})
+}
+
+func TestLockOnlyLeavesTheRowsOfJoinedTablesUnlocked(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if d := conn.Dialect(); d == db.SQLite || d == db.MariaDB {
+			t.Skip("it can't lock only some tables")
+		}
+		ctx := conn.Context(t.Context())
+		begin := func() *db.DB {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(ctx) })
+			return tx
+		}
+
+		authors := db.Table("dbtest_posts as p").On(begin()).Join("dbtest_users as u", "u.id", "=", "p.user_id").LockOnly("u")
+		if names, err := authors.LockForNoKeyUpdate().Pluck[string](ctx, "u.name"); err != nil || len(names) != 3 {
+			t.Fatalf("the locked query read %v (%v), want 3 names", names, err)
+		}
+
+		other := begin()
+		if ids, err := db.Table("dbtest_posts").On(other).NoWait().Pluck[int64](ctx, "id"); err != nil || len(ids) != 3 {
+			t.Errorf("locking the joined posts returned %v (%v), want 3 unlocked rows", ids, err)
+		}
+		if conn.Dialect() == db.Postgres {
+			if _, err := other.Exec(ctx, "set local lock_timeout = '1s'"); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Table("dbtest_posts").On(other).Insert(ctx, db.Values{"user_id": 1, "title": "New"}); err != nil {
+				t.Errorf("inserting a row that references the locked user: %v", err)
+			}
+		}
+		if _, err := db.Table("dbtest_users").On(other).NoWait().Pluck[int64](ctx, "id"); db.FailureOf(err) != db.LockTimeout {
+			t.Errorf("locking the locked user returned %v, want a LockTimeout failure", err)
 		}
 	})
 }

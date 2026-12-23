@@ -946,6 +946,40 @@ err := db.Table("users").UpdateOrInsert(ctx,
 
 Because `UpdateOrInsert` checks for a matching row before writing, two concurrent requests may both insert. Prefer [`Upsert`](#upserts) when you need atomic conflict handling.
 
+Sometimes each row needs a different new value, and those values come from another table or query. For example, a store that processes a day of returns at once needs to add a different quantity to each product's stock. Use `UpdateFrom` to update every product in one statement. Pass it the source of the values, a function that pairs its rows with the table's rows, and the values to set:
+
+```go
+returned := db.Table("returns as r").
+	Select("product_id").
+	SelectRaw("sum(quantity) as quantity").
+	WhereNull("processed_at").
+	GroupBy("product_id")
+
+updated, err := db.Table("products").UpdateFrom(ctx, returned,
+	func(q *db.Query) *db.Query {
+		return q.WhereColumn("r.product_id", "=", "products.id")
+	},
+	db.Values{"stock": db.Raw("products.stock + r.quantity")},
+)
+```
+
+The source may be a query, whose rows you read under its table's name or alias, or the name of a table. Products without a matching row keep their stock. Because the statement reads two sources, qualify each column you read with its table, as in `products.stock`. The source should have at most one row for each row you update, so group it first when it could have more. Model queries provide `UpdateFrom` too, and it sets the model's `updated_at` column.
+
+If the new values are already in your application, such as the counts from a warehouse scan, you may pass them as a `db.Raw` source instead. On PostgreSQL, `unnest` turns slices into rows:
+
+```go
+ids := []int64{1, 2, 3}
+counts := []int64{40, 12, 0}
+
+_, err := db.Table("products").UpdateFrom(ctx,
+	db.Raw("unnest(?::bigint[], ?::bigint[]) as counted (id, stock)", ids, counts),
+	func(q *db.Query) *db.Query {
+		return q.WhereColumn("counted.id", "=", "products.id")
+	},
+	db.Values{"stock": db.Raw("counted.stock")},
+)
+```
+
 Table-level updates and deletes can't include joins, groups, ordering, or limits, and return an error if they do. If you need to constrain a write using those clauses, filter by a subquery like `WhereIn("id", db.Table(...))` instead.
 
 <a name="deletes"></a>
@@ -1044,6 +1078,27 @@ id, err := db.Table("exports").
 	OrderBy("id").
 	SkipLocked().
 	Value[int64](ctx, "id")
+```
+
+When a query joins other tables, a lock covers the rows of every table it reads. If you only intend to change one of them, call `LockOnly` with that table's name or alias, so other transactions may still lock the rest. For example, this query locks an order but not its customer. On MySQL, `LockOnly` requires MySQL 8.0 or later, and MariaDB locks the rows of every table regardless:
+
+```go
+status, err := db.Table("orders as o").
+	Join("customers as c", "c.id", "=", "o.customer_id").
+	WhereEq("o.id", 42).
+	WhereEq("c.active", true).
+	LockForUpdate().
+	LockOnly("o").
+	Value[string](ctx, "o.status")
+```
+
+On PostgreSQL, `LockForUpdate` also makes other transactions wait before they insert a row whose foreign key references the locked row, such as a new order for a locked customer. If you won't change the locked row's key or delete the row, use `LockForNoKeyUpdate` to let those inserts through. MySQL and MariaDB have no such lock, so there it works like `LockForUpdate`:
+
+```go
+credit, err := db.Table("customers").
+	WhereEq("id", 7).
+	LockForNoKeyUpdate().
+	Value[int64](ctx, "credit")
 ```
 
 <a name="debugging"></a>

@@ -361,7 +361,7 @@ func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	if len(values) == 0 {
 		return 0, nil
 	}
-	statement, args, err := q.updateSQL(conn, values)
+	statement, args, err := q.updateSQL(conn, values, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -369,9 +369,71 @@ func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	return affected(ctx, conn, statement, args)
 }
 
+// UpdateFrom updates matching rows like [Query.Update], with values that can
+// read the rows of from, and returns the number of matched rows. from is a
+// table such as "returns as r", a [*Query] whose rows read under its table's
+// name or alias, or a raw [Expr] such as a call to unnest. on pairs those rows
+// with the table's rows, as in [Query.JoinOn], and a row without a pair doesn't
+// change:
+//
+//	returned := db.Table("returns as r").Select("product_id").SelectRaw("sum(quantity) as quantity").GroupBy("product_id")
+//	n, err := db.Table("products").UpdateFrom(ctx, returned, func(q *db.Query) *db.Query {
+//		return q.WhereColumn("r.product_id", "=", "products.id")
+//	}, db.Values{"stock": db.Raw("products.stock + r.quantity")})
+//
+// Name the table of each column that on, the values, and the query's conditions
+// read. When several rows of from match one row, the database picks which of
+// them to use.
+func (q *Query) UpdateFrom(ctx context.Context, from any, on func(q *Query) *Query, values Values) (int64, error) {
+	conn := q.conn(ctx)
+	values, _ = resolveValues(values)
+	if len(values) == 0 {
+		return 0, nil
+	}
+	source, err := updateSource(conn, from)
+	if err != nil {
+		return 0, err
+	}
+	inner := on(&Query{table: q.table})
+	if inner.err != nil {
+		return 0, inner.err
+	}
+	if len(inner.wheres) == 0 {
+		return 0, errors.New("db: UpdateFrom needs a condition that pairs the rows: add one in the function")
+	}
+	statement, args, err := q.updateSQL(conn, values, &updateFrom{source: source, on: inner.wheres})
+	if err != nil {
+		return 0, err
+	}
+
+	return affected(ctx, conn, statement, args)
+}
+
+// An updateFrom is the source an update reads besides its own table, and the
+// conditions that pair the rows of the two.
+type updateFrom struct {
+	source Expr
+	on     []condition
+}
+
+// updateSource returns the SQL for the source that UpdateFrom reads.
+func updateSource(conn *DB, from any) (Expr, error) {
+	switch from := from.(type) {
+	case string:
+		return Expr{SQL: conn.quote(from)}, nil
+	case *Query:
+		return subquery(from, unqualified(from.alias()))(conn)
+	case Expr:
+		return from, from.err
+	}
+
+	return Expr{}, fmt.Errorf("db: UpdateFrom reads a table's name, a *db.Query, or a db.Raw expression, but it was given %T", from)
+}
+
 // updateSQL returns the update statement that sets values on the matching
-// rows.
-func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
+// rows. An update that reads from too joins it to the table on MySQL and
+// MariaDB, and lists it after the values on PostgreSQL and SQLite.
+func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []any, error) {
 	// Writes to the keys of one JSON column set the column once.
 	var writes map[string][]jsonWrite
 	var paths map[string]jsonPath
@@ -403,9 +465,26 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 	sb.Grow(len(q.table) + len(columns)*20 + 32)
 	sb.WriteString("update ")
 	d.writeQuoted(&sb, q.table)
-	sb.WriteString(" set ")
 
 	args := make([]any, 0, len(columns)+len(q.wheres))
+	// The columns of from may share a name with the table's, so name the table.
+	// PostgreSQL and SQLite take it where a value reads the column, but not on
+	// the column that set names.
+	var read, set string
+	if from != nil {
+		read = q.alias() + "."
+		if d == MySQL || d == MariaDB {
+			set = read
+			on, onArgs, err := conditionSQL(conn, from.on)
+			if err != nil {
+				return "", nil, err
+			}
+			sb.WriteString(" inner join " + from.source.SQL + " on " + on)
+			args = append(append(args, from.source.Args...), onArgs...)
+		}
+	}
+	sb.WriteString(" set ")
+
 	first := true
 	for _, column := range columns {
 		if paths != nil {
@@ -413,7 +492,7 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 				if writes[path.column] == nil {
 					continue
 				}
-				sql, more, err := d.jsonAssignment(path.column, writes[path.column])
+				sql, more, err := d.jsonDocument(read+path.column, writes[path.column])
 				if err != nil {
 					return "", nil, err
 				}
@@ -422,6 +501,8 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 					sb.WriteString(", ")
 				}
 				first = false
+				d.writeQuoted(&sb, set+path.column)
+				sb.WriteString(" = ")
 				sb.WriteString(sql)
 				args = append(args, more...)
 				continue
@@ -431,12 +512,19 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 			sb.WriteString(", ")
 		}
 		first = false
-		d.writeQuoted(&sb, unqualified(column))
+		d.writeQuoted(&sb, set+unqualified(column))
 		sb.WriteString(" = ")
 		var err error
 		if args, err = writeOperand(&sb, args, conn, values[column]); err != nil {
 			return "", nil, err
 		}
+	}
+
+	if from != nil && set == "" {
+		sb.WriteString(" from " + from.source.SQL)
+		args = append(args, from.source.Args...)
+		q = q.grouped().clone()
+		q.wheres = append([]condition{{boolean: "and", sql: parenthesized(from.on)}}, q.wheres...)
 	}
 
 	return q.writeSQL(conn, sb.String(), args)
@@ -648,7 +736,7 @@ func (q *Query) UpdateReturningInto(ctx context.Context, dst any, values Values)
 	if len(values) == 0 {
 		return errors.New("db: UpdateReturning needs at least one column to update")
 	}
-	sql, args, err := q.updateSQL(conn, values)
+	sql, args, err := q.updateSQL(conn, values, nil)
 	if err != nil {
 		return err
 	}
