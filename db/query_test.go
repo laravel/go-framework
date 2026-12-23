@@ -419,6 +419,38 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 	})
 }
 
+func TestWritingANullExpressionAtAJSONPathKeepsTheDocument(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_profiles", func(table *db.Blueprint) {
+			table.ID()
+			table.String("nickname").Nullable()
+			table.JSON("options").Nullable()
+		})
+		profiles := db.Table("dbtest_profiles").On(conn)
+		err := profiles.Insert(ctx,
+			db.Values{"nickname": nil, "options": `{"theme": "dark", "nickname": "old"}`},
+			db.Values{"nickname": "Jess", "options": `{"theme": "dark", "nickname": "old"}`},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		n, err := profiles.Update(ctx, db.Values{"options->nickname": db.Raw("nickname"), "options->size": 5})
+		if err != nil || n != 2 {
+			t.Fatalf("Update matched %d (%v), want 2", n, err)
+		}
+
+		kept := profiles.Where("options->theme", "=", "dark").Where("options->size", "=", 5)
+		if n, err := kept.WhereJSONContainsKey("options->nickname").WhereNull("options->nickname").Count(ctx); err != nil || n != 1 {
+			t.Errorf("%d documents kept their keys with a null nickname (%v), want 1", n, err)
+		}
+		if n, err := kept.Where("options->nickname", "=", "Jess").Count(ctx); err != nil || n != 1 {
+			t.Errorf("%d documents kept their keys with the nickname Jess (%v), want 1", n, err)
+		}
+	})
+}
+
 func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

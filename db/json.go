@@ -393,7 +393,7 @@ func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []an
 				}
 			}
 			sb.WriteString("}', ")
-			value, more, err := jsonValue(w.value, "?", "to_jsonb(", ")")
+			value, more, err := jsonValue(w.value, "?", "coalesce(to_jsonb(", "), 'null'::jsonb)")
 			if err != nil {
 				return "", nil, err
 			}
