@@ -12,9 +12,10 @@ import (
 	"go.laravel.com/str"
 )
 
-// JSON preserves loaded null relationships in responses, including models
-// nested in slices, maps, and other models.
-var JSON = json.WithMarshalers(json.MarshalToFunc(marshal))
+// JSON holds the options that encode responses. It sorts map keys, so equal
+// values encode to the same bytes, and preserves loaded null relationships,
+// including models nested in slices, maps, and other models.
+var JSON = json.JoinOptions(json.Deterministic(true), json.WithMarshalers(json.MarshalToFunc(marshal)))
 
 type tracked interface{ RelationLoaded(string) bool }
 

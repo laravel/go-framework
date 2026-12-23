@@ -71,7 +71,7 @@ func (j *JSON[T]) Scan(src any) error {
 
 // MarshalJSON encodes V directly as JSON.
 func (j JSON[T]) MarshalJSON() ([]byte, error) {
-	return json.Marshal(j.V)
+	return json.Marshal(j.V, json.Deterministic(true))
 }
 
 // UnmarshalJSON decodes data directly into V.

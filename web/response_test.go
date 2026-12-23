@@ -17,8 +17,10 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"go.laravel.com/config"
+	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/viewset"
+	"go.laravel.com/pagination"
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
@@ -535,4 +537,34 @@ func TestBackOnlyFollowsReferersOnTheApplicationsOrigin(t *testing.T) {
 		AssertHeader("Location", "https://app.example.com/settings")
 	proxied.WithHeader("Referer", "http://example.com/settings").Get("/theme/dark").
 		AssertHeader("Location", "https://app.example.com/")
+}
+
+func TestJSONResponsesHaveTheSameBytesEveryTime(t *testing.T) {
+	settings := map[string]string{"locale": "en", "theme": "dark", "timezone": "UTC"}
+	c := client(t, func(r *web.Request) *web.Response {
+		switch r.URL.Path {
+		case "/invalid":
+			return web.Invalid("title", "The title field is required.")
+		case "/paginated":
+			return web.JSON(pagination.New([]map[string]string{settings}, 1, pagination.Page{}))
+		case "/column":
+			return web.JSON(db.NewJSON(settings))
+		case "/streamed":
+			return web.StreamJSON(func(yield func(map[string]string, error) bool) { yield(settings, nil) })
+		case "/events":
+			return web.StreamEvents(func(send func(web.Event) error) error { return send(web.Event{Data: settings}) })
+		}
+
+		return web.JSON(settings)
+	})
+
+	for _, path := range []string{"/", "/invalid", "/paginated", "/column", "/streamed", "/events"} {
+		want := c.GetJSON(path).Body
+		for range 100 {
+			if got := c.GetJSON(path).Body; got != want {
+				t.Errorf("GET %s returned %s, then %s", path, want, got)
+				break
+			}
+		}
+	}
 }
