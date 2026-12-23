@@ -29,6 +29,8 @@ if err := auth.Authorize(r, policies.UpdatePost(&post)); err != nil {
 }
 ```
 
+If an API client uses a [personal access token](api-authentication.md#checking-scopes), you may also check its scopes in the policy. For example, the author of a post may edit it in the browser while a script using their read-only token may only view it.
+
 <a name="writing-policies"></a>
 ## Writing policies
 

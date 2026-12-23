@@ -65,7 +65,7 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 	verified, loggedIn := currentOf(r.Context()).emailVerified()
 	switch {
 	case !loggedIn:
-		return web.Fail(ErrUnauthenticated)
+		return web.Fail(currentOf(r).unauthenticated())
 	case verified:
 		return next(r)
 	case r.ExpectsJSON() || !urls.Has(r, "verification.notice"):
@@ -163,8 +163,8 @@ func (m RequestGuard[U]) Handle(r *web.Request, next web.Next) *web.Response {
 		}
 	}
 
-	if user, acting := actingAs[U](r.Context()); acting {
-		if user == nil && !m.optional {
+	if g, acting := actingAs[U](r.Context()); acting {
+		if g.currentUser() == nil && !m.optional {
 			return web.Fail(ErrUnauthenticated)
 		}
 

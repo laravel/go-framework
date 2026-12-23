@@ -95,6 +95,10 @@ func (a *appScope) Users(user reflect.Type) (any, bool) {
 	return users, ok
 }
 
+func (a *appScope) AccessTokens() (reflect.Type, string) {
+	return a.app.tokenOwner, a.app.tokenPrefix
+}
+
 func (a *appScope) Services() []any {
 	return a.app.services
 }

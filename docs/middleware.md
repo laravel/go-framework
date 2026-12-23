@@ -336,7 +336,9 @@ A new Laravel application comes with several middleware already registered. Some
 | `StartSession` | `web` | Loads the [session](session.md) before the request and saves it after. |
 | `ValidateCSRFToken` | `web` | Rejects cross-site requests that change state, as [CSRF protection](csrf.md) explains. |
 
-The `api` group is empty. New applications also append two middleware to the `web` group in `bootstrap/app.go`. [`auth.Session`](authentication.md#the-session-middleware) finds the signed-in user, and [`inertia.Middleware`](inertia.md#the-inertia-middleware) renders your Inertia pages.
+New applications also append two middleware to the `web` group in `bootstrap/app.go`. [`auth.Session`](authentication.md#the-session-middleware) finds the signed-in user, and [`inertia.Middleware`](inertia.md#the-inertia-middleware) renders your Inertia pages.
+
+The `api` group starts empty. If you enable [API authentication](api-authentication.md), Laravel checks the request for credentials before running any middleware you add to the group.
 
 <a name="customizing-the-defaults"></a>
 ### Customizing the defaults

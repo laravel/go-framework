@@ -453,6 +453,13 @@ func (route *Route) stack() web.Stack {
 		stack.Prepend(web.HandlePrecognitiveRequests{})
 	}
 	stack.Remove(route.without...)
+	for i, m := range stack {
+		if scoped, ok := m.(interface {
+			ForRoute(web.Stack) web.Middleware
+		}); ok {
+			stack[i] = scoped.ForRoute(stack)
+		}
+	}
 
 	return stack
 }
