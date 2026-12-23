@@ -11,7 +11,7 @@ import (
 
 // Build the API guard from the final web stack, including application replacements...
 func (m *Middleware) configureAPI() (reflect.Type, string, error) {
-	if !m.StatefulAPI && m.Tokens == nil {
+	if !m.StatefulAPI && !m.Tokens {
 		return nil, "", nil
 	}
 
@@ -46,16 +46,16 @@ func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 		}
 		cookies = web.Stack{encrypt, start, csrf}
 	}
-	api, owner := guard.APIGuard(m.Tokens != nil, cookies)
+	api, owner := guard.APIGuard(m.Tokens, cookies)
 	m.API.Prepend(api)
-	if m.Tokens == nil {
+	if !m.Tokens {
 		return nil, "", nil
 	}
-	for _, c := range m.Tokens.Prefix {
+	for _, c := range m.TokenPrefix {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~+/", c)) {
 			return nil, "", errors.New("laravel: a token prefix may contain only ASCII letters, digits, and -._~+/")
 		}
 	}
 
-	return owner, m.Tokens.Prefix, nil
+	return owner, m.TokenPrefix, nil
 }

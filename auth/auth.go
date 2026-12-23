@@ -6,8 +6,8 @@
 //
 //	m.Web.Append(auth.Session[models.User]{})
 //
-// To accept personal access tokens on API routes, set m.Tokens to
-// &auth.TokenConfig{} and migrate the table with [CreateTokensTable].
+// To accept personal access tokens on API routes, set m.Tokens to true
+// and migrate the table with [CreateTokensTable].
 // Set m.StatefulAPI to true to accept the browser's session on API routes.
 // Both use the same [Authenticate] middleware as web routes.
 //

@@ -25,12 +25,11 @@ import (
 
 func browserAPI(tokens bool) laravel.Options {
 	o := tokenOptions()
+	configure := o.Middleware
 	o.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
-		m.Web.Append(auth.Session[User]{})
+		configure(m, cfg)
+		m.Tokens = tokens
 		m.StatefulAPI = true
-		if tokens {
-			m.Tokens = &auth.TokenConfig{}
-		}
 		m.Replace(middleware.HandleCORS{Paths: []string{"v1/*"}, AllowedOrigins: []string{"https://app.example.com"}, AllowCredentials: true})
 	}
 	o.Routes.Web = func(route *routing.Router, cfg *config.Config) {
@@ -95,7 +94,7 @@ func TestStatefulAPIWorksWithoutTokensOrTheirTable(t *testing.T) {
 	client.Post("/login", url.Values{"email": {user.Email}, "password": {"secret"}}).AssertRedirect("/dashboard")
 	client.Get("/v1/orders").AssertOK()
 	client.WithToken("unknown").Get("/v1/me").AssertUnauthorized().AssertHeaderMissing("WWW-Authenticate")
-	if _, err := auth.CreateToken(client.Context(), &user, "Phone"); err == nil || !strings.Contains(err.Error(), "m.Tokens") {
+	if _, err := auth.CreateToken(client.Context(), &user, "Phone"); err == nil || !strings.Contains(err.Error(), "m.Tokens = true") {
 		t.Fatalf("disabled token issuance: %v", err)
 	}
 }
@@ -279,7 +278,7 @@ func TestAPIConfigurationRejectsMissingMiddlewareAndInvalidPrefixes(t *testing.T
 		"append auth.Session": func(m *laravel.Middleware) { m.Web.Remove(auth.Session[User]{}) },
 		"single auth.Session": func(m *laravel.Middleware) { m.Web.Append(auth.Session[User]{}) },
 		"ValidateCSRFToken":   func(m *laravel.Middleware) { m.Web.Remove(middleware.ValidateCSRFToken{}) },
-		"token prefix":        func(m *laravel.Middleware) { m.Tokens.Prefix = "invalid prefix" },
+		"token prefix":        func(m *laravel.Middleware) { m.TokenPrefix = "invalid prefix" },
 	} {
 		o := browserAPI(true)
 		configure := o.Middleware

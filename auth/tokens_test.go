@@ -33,7 +33,8 @@ func tokenOptions() laravel.Options {
 	o.Migrations = append(o.Migrations, db.Migration{Name: "0002_create_personal_access_tokens_table", Run: auth.CreateTokensTable})
 	o.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
 		m.Web.Append(auth.Session[User]{})
-		m.Tokens = &auth.TokenConfig{Prefix: "acme_"}
+		m.Tokens = true
+		m.TokenPrefix = "acme_"
 	}
 	o.Routes.APIPrefix = "v1"
 	o.Routes.API = func(route *routing.Router, cfg *config.Config) {
@@ -214,7 +215,7 @@ func TestTokensBelongToTheConfiguredUserTypeWithUUIDKeys(t *testing.T) {
 	}}}
 	o.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
 		m.Web.Append(auth.Session[account]{})
-		m.Tokens = &auth.TokenConfig{}
+		m.Tokens = true
 	}
 	o.Routes.API = func(route *routing.Router, cfg *config.Config) {
 		route.Middleware(auth.Authenticate{}).Get("/account", func(r *web.Request) *web.Response {

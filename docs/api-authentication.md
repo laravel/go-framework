@@ -30,16 +30,17 @@ Inspired by GitHub's personal access tokens, Laravel lets each user generate mul
 <a name="getting-started"></a>
 ## Getting started
 
-To enable personal access tokens, set `m.Tokens` inside the `Middleware` function in `bootstrap/app.go` alongside your [session middleware](authentication.md#the-session-middleware). Tokens automatically reuse your existing [database connection](database.md#configuration) and user provider:
+To enable personal access tokens, set `m.Tokens` to `true` inside the `Middleware` function in `bootstrap/app.go` alongside your [session middleware](authentication.md#the-session-middleware). Tokens automatically reuse your existing [database connection](database.md#configuration) and user provider:
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 	m.Web.Append(auth.Session[models.User]{})
-	m.Tokens = &auth.TokenConfig{Prefix: "acme_"}
+	m.Tokens = true
+	m.TokenPrefix = "acme_"
 },
 ```
 
-The `Prefix` field is optional. A distinctive prefix lets you configure a secret scanner to recognize tokens that someone accidentally commits to a repository. Changing the prefix only affects new tokens.
+The `TokenPrefix` field is optional. A distinctive prefix lets you configure a secret scanner to recognize tokens that someone accidentally commits to a repository. Changing the prefix only affects new tokens.
 
 <a name="the-tokens-table"></a>
 ### The tokens table

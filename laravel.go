@@ -37,7 +37,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/ai"
-	"go.laravel.com/auth"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
@@ -1037,9 +1036,13 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
-	// Tokens accepts personal access tokens on API routes for the web
-	// [auth.Session] user type. Set it to &auth.TokenConfig{} to enable it.
-	Tokens *auth.TokenConfig
+	// Tokens enables personal access tokens on API routes for the user type
+	// registered with [go.laravel.com/auth.Session] on web routes.
+	Tokens bool
+	// TokenPrefix identifies new tokens to secret scanners. It may contain
+	// ASCII letters, digits, and -._~+/. Changing it leaves existing tokens
+	// valid. Laravel ignores it when Tokens is false.
+	TokenPrefix string
 	// StatefulAPI lets API routes use the web session and CSRF protection
 	// when a browser sends its cookies without an Authorization header.
 	StatefulAPI bool

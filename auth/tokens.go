@@ -18,14 +18,6 @@ import (
 
 const tokensTable = "personal_access_tokens"
 
-// TokenConfig enables personal access tokens on API routes when assigned to
-// laravel.Middleware.Tokens. Tokens belong to the web [Session]'s user type.
-type TokenConfig struct {
-	// Prefix identifies new tokens to secret scanners. It may contain ASCII
-	// letters, digits, and -._~+/. Changing it leaves existing tokens valid.
-	Prefix string
-}
-
 // CreateTokensTable creates personal_access_tokens for users with integer IDs.
 // Register it as a migration after the users table.
 func CreateTokensTable(ctx context.Context) error {
@@ -157,7 +149,7 @@ func tokenPrefix[U Authenticatable](ctx context.Context) (string, error) {
 	app := scope.Get[interface{ AccessTokens() (reflect.Type, string) }](ctx, "auth.CreateToken")
 	owner, prefix := app.AccessTokens()
 	if owner == nil {
-		return "", errors.New("auth: enable personal access tokens by setting m.Tokens = &auth.TokenConfig{} in bootstrap/app.go")
+		return "", errors.New("auth: enable personal access tokens by setting m.Tokens = true in bootstrap/app.go")
 	}
 	if owner != reflect.TypeFor[U]() {
 		return "", fmt.Errorf("auth: personal access tokens belong to %s, not %s", owner, typeName[U]())
