@@ -397,9 +397,7 @@ func TestUsersSeeTheirDashboard(t *testing.T) {
 }
 ```
 
-To test an API route with a read-only token, you may [limit the user's scopes](api-authentication.md#testing) with `client.ActingAs(&user).WithScopes("orders:read")`. This lets you check which actions the user may perform without issuing a token.
-
-To check who is logged in after a login, registration, or logout request, use `AssertAuthenticated`, `AssertAuthenticatedAs(&user)`, or `AssertGuest`. They read the session that the request left, so a request sent with `ActingAs` counts as a guest's unless your handler logs a user in. A user from your factory has the password `password`:
+To check who is logged in after a login, registration, or logout request, use `AssertAuthenticated`, `AssertAuthenticatedAs(&user)`, or `AssertGuest`. They read the session that the request left, so a request sent with `ActingAs` counts as a guest's unless your handler logs the user in. A user from your factory has the password `password`:
 
 ```go
 client.Post("/login", url.Values{"email": {user.Email}, "password": {"password"}}).
