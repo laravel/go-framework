@@ -379,6 +379,17 @@ If you don't know your load balancer's address (for example, behind a cloud load
 
 On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts the proxy that calls your application there, as `"*"` does.
 
+By default, Laravel believes every `X-Forwarded-*` header that a trusted proxy sends, including `X-Forwarded-Host`, which replaces the request's host. Some proxies set `X-Forwarded-For` themselves but pass `X-Forwarded-Host` along exactly as the visitor sent it, so a visitor could choose the host in the URLs your application generates. If your proxy does this, list the headers it sets in `m.ForwardedHeaders`:
+
+```go
+Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+	m.Proxies = []string{"10.0.0.0/8"}
+	m.ForwardedHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto"}
+},
+```
+
+Laravel removes the forwarded headers you leave out from every request. In this example, `r.IP()` still returns the visitor's address, while `r.Host` stays the host your proxy sent in the `Host` header.
+
 > [!WARNING]
 > If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the CDN's address. List the networks of every proxy instead, so Laravel skips them all and finds the visitor.
 

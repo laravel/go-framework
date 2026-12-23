@@ -530,6 +530,7 @@ func New(options Options) (*App, error) {
 		connections[name] = other.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	}
 	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
+	proxies, forwardedHeadersErr := proxies.WithHeaders(m.ForwardedHeaders...)
 
 	router := newRouter(cfg, m, packages, options)
 	public := cfg.App.PublicPath()
@@ -602,6 +603,7 @@ func New(options Options) (*App, error) {
 		cacheErr,
 		sessionsErr,
 		proxiesErr,
+		forwardedHeadersErr,
 		routesErr,
 		hiddenByHealth(router, health),
 		authguard.CheckPages(router.Lookup),
@@ -1038,6 +1040,10 @@ type Middleware struct {
 	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
 	// Laravel Cloud, Proxies defaults to "*".
 	Proxies []string
+	// ForwardedHeaders lists the headers Laravel trusts from Proxies, such as
+	// X-Forwarded-For and X-Forwarded-Proto. Laravel removes the other forwarded
+	// headers from every request. When empty, Laravel trusts them all.
+	ForwardedHeaders []string
 }
 
 // Replace substitutes replacement for every middleware of the same type,

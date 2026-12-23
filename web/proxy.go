@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -12,8 +13,9 @@ import (
 // addresses, schemes, and hosts via X-Forwarded-* headers. The zero value
 // trusts no proxies and strips forwarded headers from every incoming request.
 type Proxies struct {
-	all      bool
-	networks []netip.Prefix
+	all            bool
+	networks       []netip.Prefix
+	ignoredHeaders []string
 }
 
 // ParseProxies parses IP addresses and CIDR networks (such as "10.0.0.0/8")
@@ -43,6 +45,33 @@ func ParseProxies(proxies ...string) (Proxies, error) {
 	return trusted, nil
 }
 
+// WithHeaders returns a copy of p that trusts only the named forwarded headers,
+// such as X-Forwarded-For, and strips the others from every request. Without
+// names, it trusts them all. It returns an error if a name isn't Forwarded or
+// an X-Forwarded-* header that Laravel knows.
+func (p Proxies) WithHeaders(names ...string) (Proxies, error) {
+	p.ignoredHeaders = nil
+	if len(names) == 0 {
+		return p, nil
+	}
+
+	trusted := make([]string, 0, len(names))
+	for _, name := range names {
+		header := http.CanonicalHeaderKey(strings.TrimSpace(name))
+		if !slices.Contains(forwardedHeaders, header) {
+			return Proxies{}, fmt.Errorf("web: %q isn't a forwarded header: use %s", name, strings.Join(forwardedHeaders, ", "))
+		}
+		trusted = append(trusted, header)
+	}
+	for _, header := range forwardedHeaders {
+		if !slices.Contains(trusted, header) {
+			p.ignoredHeaders = append(p.ignoredHeaders, header)
+		}
+	}
+
+	return p, nil
+}
+
 func (p Proxies) trusts(address netip.Addr) bool {
 	if p.all {
 		return true
@@ -66,8 +95,9 @@ var forwardedHeaders = []string{
 }
 
 // apply works out the visitor's address and scheme, and the request's host.
-// Forwarded headers from a peer that isn't a trusted proxy are removed, so
-// nothing later can believe them by mistake.
+// Forwarded headers that the application doesn't trust, or that come from a
+// peer that isn't a trusted proxy, are removed, so nothing later can believe
+// them by mistake.
 func (p Proxies) apply(hr *http.Request) (ip string, secure bool) {
 	peer, isAddress := peerAddress(hr.RemoteAddr)
 	ip, secure = hr.RemoteAddr, hr.TLS != nil
@@ -75,11 +105,16 @@ func (p Proxies) apply(hr *http.Request) (ip string, secure bool) {
 		ip = peer.String()
 	}
 
-	if !isAddress || !p.trusts(peer) {
-		for _, name := range forwardedHeaders {
-			delete(hr.Header, name)
-		}
-	} else {
+	trusted := isAddress && p.trusts(peer)
+	untrustedHeaders := p.ignoredHeaders
+	if !trusted {
+		untrustedHeaders = forwardedHeaders
+	}
+	for _, name := range untrustedHeaders {
+		delete(hr.Header, name)
+	}
+
+	if trusted {
 		if client, ok := p.client(hr.Header.Values("X-Forwarded-For"), peer); ok {
 			ip = client.String()
 		}
