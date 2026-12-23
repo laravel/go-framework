@@ -451,7 +451,7 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 			continue
 		}
 
-		bind := func(value any) any { return value }
+		bind := d.castJSON
 		if strings.Contains(c.column, "->") {
 			values := c.values
 			if c.kind == condCompare {

@@ -818,7 +818,7 @@ func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
 			return Expr{SQL: left.SQL + " is not null", Args: left.Args}, nil
 		}
 	}
-	operand, err := conn.operand(value)
+	operand, err := conn.operand(conn.dialect.castJSON(value))
 
 	return Expr{SQL: left.SQL + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
 }

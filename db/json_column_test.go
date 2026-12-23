@@ -4,6 +4,8 @@ import (
 	"encoding/json/v2"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"go.laravel.com/db"
 )
 
@@ -74,6 +76,49 @@ func TestJSONColumnsBindScanAndEncodeTheirValue(t *testing.T) {
 		}
 		if len(decoded) != 2 || decoded[0].Preferences.V.Theme != "dark" || decoded[0].Steps.V[0] != "Log in" {
 			t.Errorf("the accounts decode as %+v", decoded)
+		}
+	})
+}
+
+func TestJSONColumnsCompareWithJSONValues(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		create(t, conn, "jsontest_tickets", func(table *db.Blueprint) {
+			table.ID()
+			table.String("name")
+			table.JSONB("steps")
+		})
+		ctx := conn.Context(t.Context())
+		tickets := db.Table("jsontest_tickets").On(conn)
+		login, billing := db.NewJSON([]string{"Log in"}), db.NewJSON([]string{"Open", "Billing"})
+		err := tickets.Insert(ctx,
+			db.Values{"name": "login", "steps": login},
+			db.Values{"name": "billing", "steps": billing},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cases := []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{"equal", tickets.Where("steps", "=", billing), []string{"billing"}},
+			{"equal to a pointer", tickets.Where("steps", "=", &billing), []string{"billing"}},
+			{"not equal", tickets.Where("steps", "!=", billing), []string{"login"}},
+			{"in", tickets.WhereIn("steps", []any{billing, db.NewJSON([]string{})}), []string{"billing"}},
+			{"not in", tickets.WhereNotIn("steps", []any{billing, db.NewJSON([]string{})}), []string{"login"}},
+			{"distinct", tickets.WhereDistinctFrom("steps", billing), []string{"login"}},
+			{"a subquery", tickets.WhereSub(db.Table("jsontest_tickets").Select("steps").Where("name", "=", "login"), "=", login), []string{"login", "billing"}},
+		}
+		for _, c := range cases {
+			names, err := c.query.OrderBy("id").Pluck[string](ctx, "name")
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if diff := cmp.Diff(c.want, names); diff != "" {
+				t.Errorf("%s: names differ (-want +got):\n%s", c.name, diff)
+			}
 		}
 	})
 }

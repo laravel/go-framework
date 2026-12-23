@@ -164,10 +164,10 @@ func pathLiteral(steps []jsonStep) string {
 // numbers and booleans as JSON on PostgreSQL, whose ->> reads text, and
 // booleans as true and false on MySQL, whose JSON functions return text.
 func (d Dialect) compared(column string, values ...any) (string, func(any) any, error) {
-	same := func(value any) any { return value }
 	if !strings.Contains(column, "->") {
-		return d.Quote(column), same, nil
+		return d.Quote(column), d.castJSON, nil
 	}
+	same := func(value any) any { return value }
 	path, err := parseColumn(column)
 	if err != nil {
 		return "", nil, err
@@ -196,6 +196,16 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 	}
 
 	return d.jsonText(path), same, nil
+}
+
+// castJSON returns value as it compares with a whole column. MySQL compares a
+// JSON column with bound text as a JSON string, so a [JSON] value needs a cast.
+func (d Dialect) castJSON(value any) any {
+	if _, ok := value.(jsonDocument); ok && d == MySQL && !isNilValue(value) {
+		return Expr{SQL: "cast(? as json)", Args: []any{value}}
+	}
+
+	return value
 }
 
 // jsonScalar reports whether value is a number or a boolean.
