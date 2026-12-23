@@ -818,9 +818,10 @@ func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
 			return Expr{SQL: left.SQL + " is not null", Args: left.Args}, nil
 		}
 	}
-	operand, err := conn.operand(conn.dialect.castJSON(value))
+	sql, bind := conn.dialect.comparedWhole(left.SQL, value)
+	operand, err := conn.operand(bind(value))
 
-	return Expr{SQL: left.SQL + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
+	return Expr{SQL: sql + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
 }
 
 // WhereDistinctFrom filters rows where column differs from value using

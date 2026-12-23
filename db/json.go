@@ -165,7 +165,8 @@ func pathLiteral(steps []jsonStep) string {
 // booleans as true and false on MySQL, whose JSON functions return text.
 func (d Dialect) compared(column string, values ...any) (string, func(any) any, error) {
 	if !strings.Contains(column, "->") {
-		return d.Quote(column), d.castJSON, nil
+		left, bind := d.comparedWhole(d.Quote(column), values...)
+		return left, bind, nil
 	}
 	same := func(value any) any { return value }
 	path, err := parseColumn(column)
@@ -196,6 +197,42 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 	}
 
 	return d.jsonText(path), same, nil
+}
+
+// comparedWhole returns left as it compares with values, and the function
+// that binds each value. MariaDB stores JSON as text, so two equal documents
+// match only once both are normalized.
+func (d Dialect) comparedWhole(left string, values ...any) (string, func(any) any) {
+	if !d.normalizesJSON(values) {
+		return left, d.castJSON
+	}
+
+	return "json_normalize(" + left + ")", func(value any) any {
+		if isNilValue(value) {
+			return value
+		}
+		return Expr{SQL: "json_normalize(?)", Args: []any{value}}
+	}
+}
+
+// normalizesJSON reports whether a comparison with values normalizes JSON:
+// on MariaDB, when every value that isn't nil is a [JSON].
+func (d Dialect) normalizesJSON(values []any) bool {
+	if d != MariaDB {
+		return false
+	}
+	found := false
+	for _, value := range values {
+		if isNilValue(value) {
+			continue
+		}
+		if _, ok := value.(jsonDocument); !ok {
+			return false
+		}
+		found = true
+	}
+
+	return found
 }
 
 // castJSON returns value as it compares with a whole column. MySQL compares a

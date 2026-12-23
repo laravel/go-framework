@@ -451,8 +451,16 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 			continue
 		}
 
+		if c.kind == condIn && d.normalizesJSON(c.values) {
+			var err error
+			if args, err = writeJSONIn(sb, args, conn, c); err != nil {
+				return nil, err
+			}
+			continue
+		}
+
 		bind := d.castJSON
-		if strings.Contains(c.column, "->") {
+		if strings.Contains(c.column, "->") || d == MariaDB {
 			values := c.values
 			if c.kind == condCompare {
 				values = []any{c.value}
@@ -502,6 +510,35 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 		}
 		sb.WriteByte(')')
 	}
+
+	return args, nil
+}
+
+// writeJSONIn writes an IN of [JSON] values as one comparison per value.
+// MariaDB servers without the fix for MDEV-37640 crash on json_normalize in
+// an IN list.
+func writeJSONIn(sb *strings.Builder, args []any, conn *DB, c condition) ([]any, error) {
+	left, bind, err := conn.dialect.compared(c.column, c.values...)
+	if err != nil {
+		return nil, err
+	}
+	operator, connective := " = ", " or "
+	if c.op == "not in" {
+		operator, connective = " <> ", " and "
+	}
+
+	sb.WriteByte('(')
+	for i, value := range c.values {
+		if i > 0 {
+			sb.WriteString(connective)
+		}
+		sb.WriteString(left)
+		sb.WriteString(operator)
+		if args, err = writeOperand(sb, args, conn, bind(value)); err != nil {
+			return nil, err
+		}
+	}
+	sb.WriteByte(')')
 
 	return args, nil
 }
