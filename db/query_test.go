@@ -1246,6 +1246,57 @@ func TestAggregatesOfASubqueryNameColumnsWithATable(t *testing.T) {
 	})
 }
 
+func TestAggregatesOfAJSONPathCompareNumbersAsNumbers(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_products", func(table *db.Blueprint) {
+			table.ID()
+			table.JSON("stats")
+		})
+		products := db.Table("dbtest_products").On(conn)
+		err := products.Insert(ctx,
+			db.Values{"stats": `{"sold": 9, "rating": 4.5, "released": "2026-01-02"}`},
+			db.Values{"stats": `{"sold": 10, "rating": 3.5, "released": "2025-11-30"}`},
+			db.Values{"stats": `{"sold": 100, "rating": 4, "released": "2025-02-01"}`},
+			db.Values{"stats": `{"sold": null}`},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sold := products.Select("stats->sold")
+		for _, c := range []struct {
+			name  string
+			query *db.Query
+			fn    func(*db.Query, context.Context, string) (int64, error)
+			want  int64
+		}{
+			{"max", products, (*db.Query).Max[int64], 100},
+			{"min", products, (*db.Query).Min[int64], 9},
+			{"sum", products, (*db.Query).Sum[int64], 119},
+			{"limited max", products.OrderBy("id").Limit(3), (*db.Query).Max[int64], 100},
+			{"limited sum", products.OrderBy("id").Limit(3), (*db.Query).Sum[int64], 119},
+			{"grouped min", products.GroupBy("stats->sold"), (*db.Query).Min[int64], 9},
+			{"union max", sold.Where("id", "<", 3).Union(sold.Where("id", "=", 3)), (*db.Query).Max[int64], 100},
+			{"locked max", products.LockForUpdate(), (*db.Query).Max[int64], 100},
+		} {
+			if got, err := c.fn(c.query, ctx, "stats->sold"); err != nil || got != c.want {
+				t.Errorf("%s = %d (%v), want %d", c.name, got, err, c.want)
+			}
+		}
+
+		if rating, err := products.Avg[float64](ctx, "stats->rating"); err != nil || rating != 4 {
+			t.Errorf("avg = %v (%v), want 4", rating, err)
+		}
+		if released, err := products.Max[string](ctx, "stats->released"); err != nil || released != "2026-01-02" {
+			t.Errorf("max of a string = %q (%v), want 2026-01-02", released, err)
+		}
+		if most, err := products.Select("max(stats->sold) as most").Having("max(stats->sold)", ">", 50).Get[int64](ctx); err != nil || !slices.Equal(most, []int64{100}) {
+			t.Errorf("selected max = %v (%v), want [100]", most, err)
+		}
+	})
+}
+
 func TestPluckAndValueReadOneColumnOfAUnion(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

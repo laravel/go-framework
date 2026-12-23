@@ -860,6 +860,7 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 	conn := q.conn(ctx)
 	c := q.clone()
 	c.orders, c.keys = nil, nil
+	number := isNumber(reflect.TypeOf(dst))
 
 	// outer is the aggregate over c's rows as a subquery, or "" when c
 	// selects the aggregate itself.
@@ -868,7 +869,7 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 	case len(q.groups) > 0 || len(q.havings) > 0 || q.distinct || q.hasLimit || q.offset > 0 || len(q.unions) > 0:
 		c.orders = q.orders
 		var err error
-		if outer, err = c.derivedAggregate(ctx, conn, format, column); err != nil {
+		if outer, err = c.derivedAggregate(ctx, conn, format, column, number); err != nil {
 			return err
 		}
 	case q.lock != "" && conn.dialect != SQLite:
@@ -883,15 +884,14 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 		}
 		value := conn.dialect.Quote("laravel_value")
 		c.columns = []selected{unnamed(fixed(columnSQL + " as " + value))}
-		outer = fmt.Sprintf(format, value)
+		outer = conn.dialect.aggregateSelected(format, column, value, number)
 	default:
 		fn := format
 		if column != "" {
-			columnSQL, err := conn.dialect.column(column)
-			if err != nil {
+			var err error
+			if fn, err = conn.dialect.aggregateColumn(format, column); err != nil {
 				return err
 			}
-			fn = fmt.Sprintf(format, columnSQL)
 		}
 		c.columns = []selected{unnamed(fixed(fn))}
 	}
@@ -911,13 +911,28 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 	return scanOne(rows, dst, source{table: q.table})
 }
 
+// aggregateSelected returns the aggregate of value, the column of a subquery
+// that selects source. A JSON path in source reads as text there, so its min
+// and max compare numbers when the caller reads a number.
+func (d Dialect) aggregateSelected(format, source, value string, number bool) string {
+	if !strings.Contains(source, "->") || strings.HasPrefix(format, "count(") || extreme(format) && !number {
+		return fmt.Sprintf(format, value)
+	}
+	sql := d.aggregateNumbers(format, value)
+	if extreme(format) {
+		return d.numberText(sql)
+	}
+
+	return sql
+}
+
 // derivedAggregate sets the columns of q, a query whose rows an aggregate
 // reads as a derived table, and returns the aggregate of column over them.
 // The derived table names each column once, and the aggregate reads the
 // column that the query selects for column: posts.id, not users.id. A
 // column the query doesn't select is added when that keeps the rows the
 // aggregate reads the same.
-func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column string) (string, error) {
+func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column string, number bool) (string, error) {
 	d := conn.dialect
 	if column == "" && len(q.columns) == 0 && !q.distinct && len(q.unions) == 0 {
 		// A row or group counts once whatever it reads, and reading
@@ -935,25 +950,21 @@ func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 		return format, nil
 	}
 
-	byName := func(name string) (string, error) {
-		sql, err := d.column(name)
-		return fmt.Sprintf(format, sql), err
-	}
 	i, added := q.unionIndex(column), false
 	// Max, min, and a count of distinct values are the same however many
 	// times a value repeats.
-	repeatable := strings.HasPrefix(format, "max(") || strings.HasPrefix(format, "min(") || strings.HasPrefix(format, "count(distinct")
+	repeatable := extreme(format) || strings.HasPrefix(format, "count(distinct")
 	unqualified := qualifier(column) == ""
 	switch {
 	case i >= 0:
 	case q.unnamedItems():
 		// The column may be an alias of raw SQL, such as "sum(votes) as
 		// votes", which the rows name without a table.
-		return byName(withoutTable(column))
+		return d.aggregateColumn(format, withoutTable(column))
 	case len(q.unions) > 0 && (covered || unqualified):
 		// Each query of the union reads the same columns, which the
 		// union's rows name without a table.
-		return byName(withoutTable(column))
+		return d.aggregateColumn(format, withoutTable(column))
 	case len(q.unions) > 0:
 		return "", fmt.Errorf("db: the aggregate reads %s from the rows of a union, but the union doesn't select it: select it in each query", column)
 	case covered || !q.distinct && len(q.groups) == 0 || slices.Contains(q.groups, column) ||
@@ -969,7 +980,7 @@ func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 		q.columns = append(q.columns, named(column))
 		i, added = len(q.columns)-1, true
 	case unqualified:
-		return byName(column)
+		return d.aggregateColumn(format, column)
 	default:
 		return "", fmt.Errorf("db: the aggregate reads %s from the query's distinct or grouped rows, but the query doesn't select it: select it", column)
 	}
@@ -981,7 +992,7 @@ func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 		q.columns[i] = q.columns[i].as("laravel_value")
 	}
 
-	return byName(q.columns[i].output())
+	return d.aggregateSelected(format, q.columns[i].source(), d.Quote(q.columns[i].output()), number), nil
 }
 
 // withoutTable returns column without its table, as votes for posts.votes,

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/numeric"
 )
 
 // A jsonPath is a column, and a path into the JSON document it holds, as
@@ -111,6 +113,72 @@ func (d Dialect) jsonb(p jsonPath) string {
 	return "(" + d.Quote(p.column) + "::jsonb" + arrows(p.steps, false) + ")"
 }
 
+// aggregatePath returns the SQL that format, such as max(%s), computes over a
+// JSON path. Min and max compare JSON numbers as numbers and other values as
+// text, and return text, except on SQLite, which returns its own value.
+func (d Dialect) aggregatePath(format string, p jsonPath) string {
+	text := d.jsonText(p)
+	if d == SQLite || strings.HasPrefix(format, "count(") {
+		return fmt.Sprintf(format, text)
+	}
+	if !extreme(format) {
+		return d.aggregateNumbers(format, text)
+	}
+
+	value := "json_extract(" + d.document(p) + ")"
+	isNumber := "json_type(" + value + ") in ('INTEGER', 'DOUBLE')"
+	switch d {
+	case MySQL:
+		return "json_unquote(" + fmt.Sprintf(format, "case when json_type("+value+") <> json_type('null') then "+value+" end") + ")"
+	case Postgres:
+		isNumber = "jsonb_typeof(" + d.jsonb(p) + ") = 'number'"
+	}
+	numbers := d.aggregateNumbers(format, "case when "+isNumber+" then "+text+" end")
+
+	return "coalesce(" + d.numberText(numbers) + ", " + fmt.Sprintf(format, text) + ")"
+}
+
+// aggregateNumbers returns the SQL that format computes over text that holds
+// numbers. MySQL and MariaDB already add and average text as numbers.
+func (d Dialect) aggregateNumbers(format, text string) string {
+	switch {
+	case d == Postgres:
+		text = "(" + text + ")::numeric"
+	case d != SQLite && extreme(format):
+		text = "cast(" + text + " as decimal(65, 30))"
+	}
+
+	return fmt.Sprintf(format, text)
+}
+
+// numberText returns the SQL that writes a number from aggregateNumbers as
+// text, without the zeros that pad a decimal on MySQL and MariaDB, so a whole
+// number scans into an integer.
+func (d Dialect) numberText(number string) string {
+	switch d {
+	case Postgres:
+		return number + "::text"
+	case MySQL, MariaDB:
+		return "trim(trailing '.' from trim(trailing '0' from " + number + "))"
+	}
+
+	return number
+}
+
+// extreme reports whether format computes a min or a max.
+func extreme(format string) bool {
+	return strings.HasPrefix(format, "min(") || strings.HasPrefix(format, "max(")
+}
+
+// isNumber reports whether t, or the type it points to, is a number.
+func isNumber(t reflect.Type) bool {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t != nil && (numberKind(t.Kind()) || t == reflect.TypeFor[numeric.Decimal]())
+}
+
 // document returns the SQL for the JSON document at p's path, for a
 // function that takes one, such as json_length.
 func (d Dialect) document(p jsonPath) string {
@@ -200,8 +268,14 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 
 // jsonScalar reports whether value is a number or a boolean.
 func jsonScalar(value any) bool {
-	switch reflect.ValueOf(value).Kind() {
-	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+	kind := reflect.ValueOf(value).Kind()
+
+	return kind == reflect.Bool || numberKind(kind)
+}
+
+func numberKind(kind reflect.Kind) bool {
+	switch kind {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
 		return true
 	}

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1173,7 +1174,7 @@ func (q *Query) having(boolean, column, operator string, value any) *Query {
 
 	c := q.clone()
 	c.havings = append(c.havings, condition{boolean: boolean, sql: func(conn *DB) (Expr, error) {
-		left, err := conn.dialect.aggregated(column)
+		left, err := conn.dialect.aggregated(column, value)
 		if err != nil {
 			return Expr{}, err
 		}
@@ -1191,19 +1192,20 @@ var aggregate = regexp.MustCompile(`(?i)^(count|sum|avg|min|max)\(\s*(distinct\s
 func (d Dialect) selected(name string) (string, error) {
 	if strings.Contains(name, "(") {
 		if expr, alias, ok := cutAlias(name); ok {
-			sql, err := d.aggregated(expr)
+			sql, err := d.aggregated(expr, nil)
 			return sql + " as " + d.quotePart(alias), err
 		}
 
-		return d.aggregated(name)
+		return d.aggregated(name, nil)
 	}
 
 	return d.column(name)
 }
 
 // aggregated returns the SQL for a column, or for an aggregate of one, as
-// [Query.Having] takes it.
-func (d Dialect) aggregated(column string) (string, error) {
+// [Query.Having] takes it. The min or max of a JSON path is a number when
+// it's compared with one.
+func (d Dialect) aggregated(column string, value any) (string, error) {
 	m := aggregate.FindStringSubmatch(strings.TrimSpace(column))
 	if m == nil {
 		return d.column(column)
@@ -1215,12 +1217,27 @@ func (d Dialect) aggregated(column string) (string, error) {
 		}
 		return "count(*)", nil
 	}
-	sql, err := d.column(inner)
 	if distinct != "" {
-		sql = "distinct " + sql
+		distinct = "distinct "
+	}
+	format := function + "(" + distinct + "%s)"
+	if strings.Contains(inner, "->") && extreme(format) && isNumber(reflect.TypeOf(value)) {
+		text, err := d.column(inner)
+		return d.aggregateNumbers(format, text), err
 	}
 
-	return function + "(" + sql + ")", err
+	return d.aggregateColumn(format, inner)
+}
+
+// aggregateColumn returns the SQL that format, such as max(%s), computes over
+// a column, which may have a JSON path.
+func (d Dialect) aggregateColumn(format, column string) (string, error) {
+	path, err := parseColumn(column)
+	if len(path.steps) > 0 {
+		return d.aggregatePath(format, path), err
+	}
+
+	return fmt.Sprintf(format, d.Quote(column)), err
 }
 
 // OrderBy appends an ascending ORDER BY clause on column. Additional calls
