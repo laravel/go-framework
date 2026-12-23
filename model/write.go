@@ -303,10 +303,10 @@ func Save[T any](ctx context.Context, m *T) error {
 // If every entry in values matches m's current fields, Update runs no query,
 // skips hooks, and dispatches no event. A value that shares a map, slice, or
 // pointer with m's field is always written, since changing it in place
-// changes the field too. Update returns an error if m has a zero ID, or
-// [*db.NotFoundError] if the row no longer exists. If *T implements
-// [UpdatingHook], Updating runs before the write, and Update dispatches an
-// [Updated] event afterward.
+// changes the field too. Update returns an error if m has a
+// zero ID, or [*db.NotFoundError] if the row no longer exists. If *T
+// implements [UpdatingHook], Updating runs before the write, and Update
+// dispatches an [Updated] event afterward.
 func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	s := writeSchema[T]("Update")
 	v := reflect.ValueOf(m).Elem()
