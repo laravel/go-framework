@@ -719,8 +719,7 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	case query != nil:
 		sub, _ = query(sub)
 	}
-	rows, key, _ := r.aggregatedRows(s, related, sub, "*")
-	sub = existsSubquery(s.table+"."+k.local, rows.Select(key+" as laravel_key"))
+	sub = existsSubquery(s.table+"."+k.local, r.keyedRows(s, related, sub))
 	if exists {
 		return q.WhereExists(sub)
 	}
@@ -980,8 +979,7 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 		sub, _ = query(sub)
 	}
 	local := s.table + "." + k.local
-	rows, key, _ := r.aggregatedRows(s, related, sub, "*")
-	keyed := rows.Select(key + " as laravel_key")
+	keyed := r.keyedRows(s, related, sub)
 	// A count condition that only zero meets matches the same rows as
 	// DoesntHave, and one that every count but zero meets the same rows as
 	// Has, so neither groups the related rows.
@@ -992,7 +990,8 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 		return q.WhereExists(existsSubquery(local, keyed))
 	}
 
-	counted := rows.WhereNotNull(key).GroupBy(key)
+	rows, key, _ := r.aggregatedRows(s, related, sub.WhereNotNull(k.remote), "*")
+	counted := rows.GroupBy(key)
 	// A model without related rows has none in the subquery's groups, so
 	// when zero compares, the condition keeps the models outside the groups
 	// whose count doesn't.
@@ -1002,6 +1001,19 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	failing := counted.Select(key+" as laravel_key").HavingRaw("count(*) "+counts[operator]+" ?", count)
 
 	return q.WhereNotExists(existsSubquery(local, failing))
+}
+
+// keyedRows returns a query of the laravel_key of q's rows, the related rows
+// of r, for existsSubquery. The keys of a limited q come from a subquery, since
+// a distinct q that selects only the key would limit keys instead of rows.
+func (r *relation) keyedRows(parent, related *schema, q *db.Query) *db.Query {
+	if queryarg.Limited(q) {
+		rows, key, _ := r.aggregatedRows(parent, related, q, "*")
+
+		return rows.Select(key + " as laravel_key")
+	}
+
+	return q.Reselect(r.keys(parent, related).remote + " as laravel_key").Reorder()
 }
 
 // aggregatedRows returns a query of q's rows, the related rows of r, for an

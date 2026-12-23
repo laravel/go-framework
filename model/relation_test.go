@@ -720,7 +720,8 @@ func TestALimitInARelationshipFilterAppliesToEachParent(t *testing.T) {
 	})
 }
 
-// NewestArticlesUser reads its two newest articles through a limited scope.
+// NewestArticlesUser reads its two newest articles, and its commented articles
+// before the newest one, through limited scopes.
 type NewestArticlesUser struct {
 	ID   int64
 	Name string
@@ -729,6 +730,10 @@ type NewestArticlesUser struct {
 	NewestCount int       `model:"count"`
 	NewestVotes int64     `model:"sum=newest.votes"`
 	NewestTop   int64     `model:"max=newest.votes"`
+
+	Earlier      []Article `model:"has_many,foreign_key=user_id,scope=EarlierCommented"`
+	EarlierVotes int64     `model:"sum=earlier.votes"`
+	HasEarlier   bool      `model:"exists=earlier"`
 }
 
 func (NewestArticlesUser) TableName() string { return "modeltest_users" }
@@ -737,14 +742,25 @@ func (Article) TwoNewest(q *model.Builder[Article]) *model.Builder[Article] {
 	return q.Latest("id").Limit(2)
 }
 
+func (a Article) EarlierCommented(q *model.Builder[Article]) *model.Builder[Article] {
+	return a.Commented(q).Latest("id").Offset(1)
+}
+
 func TestAggregatesOfALimitedRelationshipReadEachParentsLimitedRows(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 		b := related(t, conn)
 		// Taylor's two newest articles have 3 votes, fewer than Abigail's 5,
-		// and his older ones have 60.
+		// and his older ones have 60. Only Hello and the newest have comments.
+		var newest Article
 		for _, votes := range []int64{1, 2} {
-			if err := model.Create(ctx, &Article{UserID: b.taylor.ID, Title: "New", Votes: votes}); err != nil {
+			newest = Article{UserID: b.taylor.ID, Title: "New", Votes: votes}
+			if err := model.Create(ctx, &newest); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := model.Create(ctx, &Comment{ArticleID: newest.ID, UserID: b.nuno.ID, Body: "First"}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -753,6 +769,8 @@ func TestAggregatesOfALimitedRelationshipReadEachParentsLimitedRows(t *testing.T
 			WithCount("newest").
 			WithSum("newest", "votes").
 			WithMax("newest", "votes").
+			WithSum("earlier", "votes").
+			WithExists("earlier").
 			OrderBySumDesc("newest", "votes").
 			Get(ctx)
 		if err != nil {
@@ -760,7 +778,7 @@ func TestAggregatesOfALimitedRelationshipReadEachParentsLimitedRows(t *testing.T
 		}
 		want := []NewestArticlesUser{
 			{ID: b.abigail.ID, Name: "Abigail", NewestCount: 1, NewestVotes: 5, NewestTop: 5},
-			{ID: b.taylor.ID, Name: "Taylor", NewestCount: 2, NewestVotes: 3, NewestTop: 2},
+			{ID: b.taylor.ID, Name: "Taylor", NewestCount: 2, NewestVotes: 3, NewestTop: 2, EarlierVotes: 10, HasEarlier: true},
 			{ID: b.nuno.ID, Name: "Nuno"},
 		}
 		if diff := cmp.Diff(want, users); diff != "" {

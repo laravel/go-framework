@@ -316,6 +316,11 @@ func correlatedAggregate(ctx context.Context, parent *schema, r *relation, relat
 		if a.query != nil {
 			q, _ = a.query(q)
 		}
+		// Selecting 1 makes every row of a distinct query the same, so a limit or
+		// an offset would count one row.
+		if queryarg.Limited(q) && queryarg.Distinct(q) {
+			return nil, false, false
+		}
 		if shadows {
 			return existsSubquery(outerLocal, q.LimitPer(k.remote).Reselect(k.remote+" as laravel_key").Reorder()), true, true
 		}
