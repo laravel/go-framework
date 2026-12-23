@@ -274,7 +274,8 @@ func (s *schema) create(ctx context.Context, v reflect.Value) error {
 //
 // If *T implements [UpdatingHook], Updating runs first. Save then dispatches
 // an [Updated] event; when listeners are registered, Save locks and reads the
-// previous row in the same transaction to populate [Updated.Changes].
+// previous row in the same transaction to populate [Updated.Changes]. A
+// rollback puts m's fields back as [Update] describes.
 func Save[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Save")
 	v := reflect.ValueOf(m).Elem()
@@ -316,6 +317,9 @@ func Save[T any](ctx context.Context, m *T) error {
 // zero ID, or [*db.NotFoundError] if the row no longer exists. If *T
 // implements [UpdatingHook], Updating runs before the write, and Update
 // dispatches an [Updated] event afterward.
+//
+// If ctx's transaction or savepoint rolls back, the fields that Update wrote go
+// back to the values they had before it.
 func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	s := writeSchema[T]("Update")
 	v := reflect.ValueOf(m).Elem()
@@ -892,6 +896,7 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 	if returned == nil {
 		returned = s.columnNames
 	}
+	s.restoreOnRollback(ctx, v, returned)
 	query = query.Select(returned...)
 	if returns(conn) {
 		return query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
@@ -901,6 +906,31 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 	}
 
 	return query.FirstInto(ctx, v.Addr().Interface())
+}
+
+// restoreOnRollback puts back the fields of columns if the transaction that ctx
+// is in rolls back, so the model that v holds matches its row again. A variable
+// that has since been given another row's model keeps that model's values.
+func (s *schema) restoreOnRollback(ctx context.Context, v reflect.Value, columns []string) {
+	if !db.InTransaction(ctx) {
+		return
+	}
+	key := s.keyOf(v)
+	before := make([]reflect.Value, len(columns))
+	for i, column := range columns {
+		current := s.field(column).Value(v)
+		before[i] = reflect.New(current.Type()).Elem()
+		before[i].Set(current)
+	}
+
+	modelstate.OnRollback(ctx, func() {
+		if !reflect.DeepEqual(s.keyOf(v), key) {
+			return
+		}
+		for i, column := range columns {
+			s.field(column).Value(v).Set(before[i])
+		}
+	})
 }
 
 func (s *schema) quotedColumns(conn *db.DB) string {

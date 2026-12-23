@@ -1202,6 +1202,8 @@ func Vote(r *web.Request) *web.Response {
 
 Any call that passes `r` instead of `ctx` runs outside the transaction and will not roll back on error.
 
+When a transaction or savepoint rolls back, the fields that `model.Update`, `model.Save`, `model.Increment`, and `model.Decrement` wrote go back to the values they had before the write, so `post.Votes` above holds the stored count again. The same happens before [`db.TransactionWithAttempts`](database.md#handling-deadlocks) runs your function again.
+
 <a name="serializing-models"></a>
 ## Serializing models
 

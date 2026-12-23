@@ -603,6 +603,62 @@ func TestUpdateWritesOnlyTheColumnsThatChange(t *testing.T) {
 	})
 }
 
+func TestUpdateWritesAgainAfterARollback(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		post := find(t, conn, "hello")
+		publish := func(ctx context.Context) error {
+			return model.Update(ctx, &post, db.Values{"status": "published"})
+		}
+
+		attempts := 0
+		err := db.TransactionWithAttempts(ctx, 2, func(ctx context.Context) error {
+			attempts++
+			if err := publish(ctx); err != nil {
+				return err
+			}
+			if attempts == 1 {
+				return &db.QueryError{SQL: "update", Err: errors.New("deadlock"), Failure: db.Deadlock}
+			}
+			return nil
+		})
+		if stored := find(t, conn, "hello"); err != nil || attempts != 2 || stored.Status != "published" {
+			t.Errorf("after %d attempts (%v) the stored status is %q, want published after 2", attempts, err, stored.Status)
+		}
+
+		// The outer transaction renames the post twice around a savepoint that
+		// is released and one that fails.
+		failed := errors.New("failed")
+		rename := func(ctx context.Context, title string) {
+			if err := model.Update(ctx, &post, db.Values{"title": title}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			_ = db.Transaction(ctx, func(ctx context.Context) error {
+				rename(ctx, "Released")
+				return nil
+			})
+			rename(ctx, "Outer")
+			_ = db.Transaction(ctx, func(ctx context.Context) error {
+				rename(ctx, "Failed")
+				return failed
+			})
+			if post.Title != "Outer" {
+				t.Errorf("after the savepoint failed the title is %q, want Outer", post.Title)
+			}
+			return failed
+		})
+		if err != failed || post.Title != "Hello" {
+			t.Errorf("after the rollback (%v) the title is %q, want Hello", err, post.Title)
+		}
+		rename(ctx, "Outer")
+		if stored := find(t, conn, "hello"); stored.Title != "Outer" {
+			t.Errorf("the stored title is %q, want Outer", stored.Title)
+		}
+	})
+}
+
 func TestIncrementAddsInTheDatabase(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
