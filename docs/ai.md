@@ -1311,15 +1311,12 @@ type RefundInput struct {
 
 var IssueRefund = ai.Function("issue_refund", "Issue a refund for an order.",
 	func(ctx context.Context, in RefundInput) (map[string]any, error) {
-		refundable, err := db.Table("orders").
-			WhereEq("id", in.OrderID).
-			WhereEq("user_id", auth.ID(ctx)).
-			Value[float64](ctx, "refundable_amount")
+		order, err := model.Find[models.Order](ctx, in.OrderID)
 		if err != nil {
 			return nil, err
 		}
-		if in.Amount > refundable {
-			return nil, errors.New("the refund is more than the order allows")
+		if err := auth.Authorize(ctx, policies.RefundOrder(&order)); err != nil {
+			return nil, err
 		}
 
 		return processRefund(ctx, in.OrderID, in.Amount)
@@ -1331,7 +1328,7 @@ var IssueRefund = ai.Function("issue_refund", "Issue a refund for an order.",
 
 Laravel re-evaluates approval predicates after `RepairToolCall` runs, so repaired arguments can never bypass a conditional approval check.
 
-Approval asks someone to confirm a tool call, but it doesn't check whether they're allowed to make it. Anyone who can submit the decisions can run the tool, so enforce permissions and limits inside the tool itself. For example, `issue_refund` only finds orders that belong to the logged-in user, and it refuses to refund more than the order allows. If a particular person must sign off, such as a finance manager, collect the decision on a route that only they can use. To learn more, check out the section on [combining approvals with workflows](#combining-approvals-with-workflows).
+Approving a tool call doesn't check that the user is allowed to perform the action, so authorize the action inside the tool, as you would in a route handler. In this example, the `RefundOrder` policy decides whether the user may refund the order. To learn more about writing policies, check out the [authorization guide](authorization.md#writing-policies).
 
 <a name="inspecting-and-resuming-approvals"></a>
 ### Inspecting and resuming approvals
@@ -1364,8 +1361,6 @@ decisions = ai.Deny(callID, "Order is past the 30-day refund window.")
 // Or approve and skip future prompts for this tool in the resumed turn:
 decisions = ai.AlwaysApprove(callID)
 ```
-
-Laravel runs the tool with the edited arguments without calling the `NeedsApprovalWhen` function again. Accept edits only from reviewers you trust to choose the arguments.
 
 Laravel validates the entire `Decisions` set against every pending call before executing any approved tool. If a call ID is missing, unknown, or the token was tampered with, Laravel returns `*ai.ApprovalMismatchError` (HTTP `409 Conflict`) without executing a single tool.
 
@@ -1404,29 +1399,16 @@ func StartRefundChat(r *web.Request) *web.Response {
 }
 ```
 
-Next, add a second route where users confirm the actions they asked the agent to take. Read whether the user approved or denied each call, build the `ai.Decisions`, and pass them to `agent.Resume(conversationID, decisions, owner)` to execute approved tools and continue the agent loop:
+Next, add a second route that accepts the user's decisions for the paused conversation. Read whether the user approved each call, build the `ai.Decisions`, and pass them to `agent.Resume(conversationID, decisions, owner)` to execute approved tools and continue the agent loop:
 
 ```go
 type DecideRefundInput struct {
-	Decisions []Confirmation `json:"decisions"`
+	Decisions map[string]bool `json:"decisions"`
 }
 
 func (f *DecideRefundInput) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Decisions, rule.Required),
-	)
-}
-
-type Confirmation struct {
-	CallID string `json:"call_id"`
-	Action string `json:"action"`
-	Reason string `json:"reason"`
-}
-
-func (c *Confirmation) Rules() validation.Rules {
-	return validation.For(c,
-		rule.Field(&c.CallID, rule.Required),
-		rule.Field(&c.Action, rule.Required, rule.In("approve", "deny")),
 	)
 }
 
@@ -1437,11 +1419,11 @@ func DecideRefund(r *web.Request) *web.Response {
 	}
 
 	decisions := ai.NewDecisions()
-	for _, confirmation := range in.Decisions {
-		if confirmation.Action == "approve" {
-			decisions = decisions.Approve(confirmation.CallID)
+	for callID, approved := range in.Decisions {
+		if approved {
+			decisions = decisions.Approve(callID)
 		} else {
-			decisions = decisions.Deny(confirmation.CallID, confirmation.Reason)
+			decisions = decisions.Deny(callID, "The user declined.")
 		}
 	}
 
@@ -1460,25 +1442,16 @@ func DecideRefund(r *web.Request) *web.Response {
 }
 ```
 
-When `res.Response()` returns `awaiting_approval`, your frontend renders the pending calls and posts the user's choices back to the decision endpoint:
+When `res.Response()` returns `awaiting_approval`, your frontend renders the pending calls and posts the user's choices back to the decision endpoint, with `true` or `false` for each tool call ID:
 
 ```json
 {
-	"decisions": [
-		{
-			"call_id": "call_abc",
-			"action": "approve"
-		},
-		{
-			"call_id": "call_def",
-			"action": "deny",
-			"reason": "Order is past the 30-day refund window."
-		}
-	]
+	"decisions": {
+		"call_abc": true,
+		"call_def": false
+	}
 }
 ```
-
-The handler reads its own `Confirmation` type because `ai.Decisions` also accepts `arguments` and the `always_approve` action from JSON, which would let the browser replace the tool's arguments or skip later approvals. Bind `ai.Decisions` directly only on routes for trusted reviewers.
 
 For stateless flows without conversation tables, bind `approval_token` into an `ai.ApprovalToken` field (or call `ai.ParseApprovalToken(raw)`) and resume with `agent.ContinueWith(token, decisions).Run(r)`:
 
@@ -1556,7 +1529,7 @@ func ApproveRefund(r *web.Request) *web.Response {
 }
 ```
 
-Because a wait token is an identifier rather than a secret, protect the approval route with [authorization](authorization.md) or a [signed URL](urls.md#signed-urls). Once `workflow.Resume` delivers the decision, Laravel wakes the workflow, replays the stored `"propose"` result without calling the model again, and runs `"complete"` to finish the agent turn. Because `issue_refund` reads `auth.ID(ctx)`, store the user's ID on the workflow struct and attach it inside each step with `auth.WithUser`.
+Because a wait token is an identifier rather than a secret, protect the approval route with [authorization](authorization.md) or a [signed URL](urls.md#signed-urls). Once `workflow.Resume` delivers the decision, Laravel wakes the workflow, replays the stored `"propose"` result without calling the model again, and runs `"complete"` to finish the agent turn. Because `issue_refund` authorizes the logged-in user, store the user's ID on the workflow struct and attach it inside each step with `auth.WithUser`.
 
 <a name="images"></a>
 ## Images
