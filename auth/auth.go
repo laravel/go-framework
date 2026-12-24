@@ -55,9 +55,17 @@ type current interface {
 	attempt(ctx context.Context, login, password string, remember bool, throttle *loginThrottle) error
 	logout(ctx context.Context) error
 	logoutCurrentDevice(ctx context.Context) error
+	confirmPassword(ctx context.Context, password string) error
+	logoutOtherDevices(ctx context.Context, password string) error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(password string) bool
 	emailVerified() (verified, loggedIn bool)
+	completeTwoFactorChallenge(ctx context.Context, code string) error
+	enableTwoFactor(ctx context.Context) error
+	pendingTwoFactor(ctx context.Context) (*TwoFactorSetup, error)
+	confirmTwoFactor(ctx context.Context, code string) error
+	regenerateRecoveryCodes(ctx context.Context) error
+	disableTwoFactor(ctx context.Context) error
 }
 
 // User returns a copy of the authenticated user from ctx, or nil if the

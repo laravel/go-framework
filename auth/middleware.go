@@ -1,10 +1,14 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+	"time"
 
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
@@ -74,6 +78,82 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 	rememberIntended(r)
 
 	return web.RedirectRoute("verification.notice")
+}
+
+const defaultPasswordConfirmationLifetime = 3 * time.Hour
+
+// RequirePassword is a middleware that requires the authenticated user to have
+// confirmed their password recently before accessing a sensitive route:
+//
+//	route.Get("/settings/security", security.Show).Middleware(auth.RequirePassword{})
+//	route.Delete("/account", account.Destroy).Middleware(auth.RequirePassword{Within: 15 * time.Minute})
+//
+// Guests fail with [ErrUnauthenticated]. Users whose confirmation is missing
+// or older than [RequirePassword.Within] (three hours by default) redirect to
+// the route named "password.confirm", while JSON requests or applications
+// without that route receive HTTP 423 Locked.
+//
+// For GET requests, RequirePassword saves the requested URL so
+// [RedirectIntended] returns there after confirmation. For non-GET requests,
+// it saves the request's Referer header when it is on the application's origin,
+// or clears any stale intended URL otherwise.
+type RequirePassword struct {
+	// Within is how long a password confirmation remains valid. A non-positive
+	// duration defaults to three hours.
+	Within time.Duration
+}
+
+// Handle checks that the user is signed in and confirmed their password within
+// [RequirePassword.Within] before calling next.
+func (m RequirePassword) Handle(r *web.Request, next web.Next) *web.Response {
+	if err := Authenticated(r); err != nil {
+		return web.Fail(err)
+	}
+	if !r.HasSession() {
+		return web.Fail(fmt.Errorf("auth: RequirePassword needs a session: use it on routes with StartSession and auth.Session"))
+	}
+
+	within := m.Within
+	if within <= 0 {
+		within = defaultPasswordConfirmationLifetime
+	}
+
+	if confirmedAt, ok := r.Session().Value[time.Time](passwordConfirmedAtKey); ok && !confirmedAt.IsZero() {
+		age := scope.Now(r).Sub(confirmedAt)
+		if age >= 0 && age < within {
+			return next(r)
+		}
+	}
+
+	if r.ExpectsJSON() || !urls.Has(r, passwordConfirmRoute) {
+		return web.Fail(&web.Error{Status: http.StatusLocked, Message: "Password confirmation required."})
+	}
+
+	if r.Method == http.MethodGet {
+		r.Session().Put(intendedKey, r.FullURL())
+	} else if form := sameOriginReferer(r); form != "" {
+		r.Session().Put(intendedKey, form)
+	} else {
+		r.Session().Forget(intendedKey)
+	}
+
+	return web.RedirectRoute(passwordConfirmRoute)
+}
+
+func sameOriginReferer(r *web.Request) string {
+	referer := r.Header.Get("Referer")
+	if referer == "" {
+		return ""
+	}
+	if strings.HasPrefix(referer, r.Root()+"/") {
+		return referer
+	}
+	if strings.HasPrefix(referer, "/") && !strings.HasPrefix(referer, "//") &&
+		!strings.HasPrefix(referer, `/\`) && !strings.ContainsAny(referer, "\t\r\n") {
+		return referer
+	}
+
+	return ""
 }
 
 // Via returns a [RequestGuard] middleware that authenticates each request by

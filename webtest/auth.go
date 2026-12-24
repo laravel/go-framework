@@ -2,6 +2,7 @@ package webtest
 
 import (
 	"go.laravel.com/auth"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/session"
 )
 
@@ -50,6 +51,33 @@ func (res *Response) AssertGuest() *Response {
 	}
 
 	return res
+}
+
+// TwoFactorCode returns the current six-digit authenticator code for a pending
+// two-factor setup started during the initial request (for example, after
+// posting to the setup route). It reads the encrypted setup payload from the
+// response's session and evaluates the code on the application's clock, so it
+// follows [laraveltest.Client.Travel]. It fails the test if the response has
+// no session or no pending two-factor setup.
+func (res *Response) TwoFactorCode() string {
+	res.t.Helper()
+
+	s, ok := res.session()
+	if !ok {
+		return ""
+	}
+	payload, ok := s.Value[string]("auth.two_factor_setup")
+	if !ok || payload == "" {
+		res.fail("the response has no pending two-factor setup in the session")
+		return ""
+	}
+	code, err := hooks.PendingTwoFactorCode(res.sent().Request, payload)
+	if err != nil {
+		res.fail("couldn't compute the pending two-factor setup code: %v", err)
+		return ""
+	}
+
+	return code
 }
 
 // loggedIn returns the ID of the user logged in to the session, or "" for

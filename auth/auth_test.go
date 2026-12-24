@@ -1457,7 +1457,8 @@ func TestPasswordResetUsesEmailWhenSessionLoginsUseUsername(t *testing.T) {
 			client.PostJSON("/login", map[string]string{"username": "taylor@laravel.com", "password": "secret"}).
 				AssertStatus(http.StatusUnprocessableEntity)
 			client.PostJSON("/login", map[string]string{"username": "taylor@laravel.com", "password": "secret"}).
-				AssertStatus(http.StatusUnprocessableEntity).
+				AssertStatus(http.StatusTooManyRequests).
+				AssertHeaderPresent("Retry-After").
 				AssertInvalidMessage("username", "Too many login attempts. Please try again in 60 seconds.")
 			client.PostJSON("/login", map[string]string{"username": "taylor_otwell", "password": "secret"}).
 				AssertOK().AssertSee("signed in")

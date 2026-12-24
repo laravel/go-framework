@@ -52,3 +52,8 @@ const (
 // FactoryRelation returns the relationship name a factory needs to load
 // after creating its models. Package model sets it.
 var FactoryRelation func(owner, related reflect.Type, method FactoryMethod, name []string) string
+
+// PendingTwoFactorCode decrypts an encrypted two-factor setup payload from a
+// test response's session and computes the current six-digit code on ctx's
+// clock. Package auth sets it.
+var PendingTwoFactorCode func(ctx context.Context, encrypted string) (string, error)

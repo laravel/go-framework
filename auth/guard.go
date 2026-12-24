@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -43,9 +44,12 @@ const (
 	defaultRememberLifetime = 400 * 24 * time.Hour
 	// fingerprintKey is the session key of the logged-in user's password
 	// fingerprint, next to [session.UserIDKey].
-	fingerprintKey = "_auth.web.fingerprint"
-	failed         = "These credentials do not match our records."
+	fingerprintKey   = "_auth.web.fingerprint"
+	failed           = "These credentials do not match our records."
+	incorrectPassMsg = "The provided password is incorrect."
 )
+
+var defaultLoginLimit = rate.PerMinute(5)
 
 // Session is a middleware that authenticates users through the HTTP session.
 // Append it to the web middleware group after StartSession, parameterized by
@@ -154,36 +158,44 @@ func sessionGuard[U Authenticatable](ctx context.Context) (*guard[U], error) {
 //
 //	return auth.RedirectIntended("/dashboard")
 //
+// Attempt limits password checks to five attempts per minute for each login
+// and [web.Request.IPNetwork], ignoring case, accents, and surrounding
+// whitespace, and clears the count when the password matches. Use
+// [AttemptThrottled] to change that limit.
+//
 // If credentials do not match, Attempt returns a [*web.InputError] with "These
 // credentials do not match our records." attached to [Session.Username]
 // ("email" by default), so browsers redirect back to the login form. Checking a
 // wrong password takes the same time as an unknown identifier.
 //
-// On success, Attempt regenerates the session ID and upgrades the stored
-// password hash if its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt
-// returns an error on routes without [Session], and panics if r has no
-// authentication guard.
+// When the matched user has confirmed two-factor authentication, Attempt
+// starts a pending challenge in the session and returns [ErrTwoFactorRequired]
+// without signing them in. On success without two-factor authentication,
+// Attempt regenerates the session ID and upgrades the stored password hash if
+// its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt returns an error
+// on routes without [Session], and panics if r has no authentication guard.
 func Attempt(r *web.Request, login, password string, remember bool) error {
-	return currentOf(r.Context()).attempt(r.Context(), login, password, remember, nil)
+	return AttemptThrottled(r, login, password, remember, defaultLoginLimit)
 }
 
-// AttemptThrottled signs the user in like [Attempt], limiting attempts per
-// login and [web.Request.IPNetwork]. The limit ignores case, accents, and surrounding
-// whitespace in login. The user provider still receives the original login.
+// AttemptThrottled signs the user in like [Attempt], overriding the default
+// five-attempts-per-minute limit for each login and [web.Request.IPNetwork].
+// Different limits count attempts separately.
 //
 //	err := auth.AttemptThrottled(
 //		r,
 //		form.Email,
 //		form.Password,
 //		form.Remember,
-//		rate.PerMinute(5),
+//		rate.PerMinute(3),
 //	)
 //	if err != nil {
 //		return web.Fail(err)
 //	}
 //
-// An exhausted limit returns a [*web.InputError] on [Session.Username] before
-// checking the password. A successful login clears the limit. Cache errors
+// An exhausted limit redirects browser requests back with a field error on
+// [Session.Username] and responds with HTTP 429 JSON for API clients before
+// checking the password. Matching credentials clear the limit. Cache errors
 // are returned to the caller, including errors clearing the limit after login.
 func AttemptThrottled(r *web.Request, login, password string, remember bool, limit rate.Limit) error {
 	throttle := &loginThrottle{ip: r.IP(), network: r.IPNetwork(), limit: limit}
@@ -198,34 +210,56 @@ type loginThrottle struct {
 }
 
 // Validate verifies login and password and returns the matching user without
-// starting a session, or nil if the credentials do not match. Pair Validate
-// with [Login] when you need custom handling for failed attempts or multi-step
-// sign-in flows. Validate upgrades outdated password hashes and works on both
-// session and stateless routes using the application's configured [Users]
-// provider.
+// starting a session or two-factor challenge, or nil if the credentials do not
+// match. Pair Validate with [LoginWithTwoFactor] for custom web sign-in flows,
+// or with [VerifyTwoFactor] and [CreateToken] for mobile APIs.
+//
+// Validate enforces the same five-attempts-per-minute rate limit as [Attempt],
+// upgrades outdated password hashes, and works on both session and stateless
+// routes using the application's configured [Users] provider.
 func Validate[U Authenticatable](r *web.Request, login, password string) (*U, error) {
 	var a accounts[U]
+	username := "email"
 	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.users != nil {
 		a = g.accounts
+		username = cmp.Or(g.username, "email")
 	} else {
 		a = accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}
 	}
 
+	key, err := limitLogin(r.Context(), login, r.IP(), r.IPNetwork(), username, defaultLoginLimit)
+	if err != nil {
+		return nil, err
+	}
+
 	user, valid, err := a.validate(r.Context(), login, password)
-	if !valid {
+	if err != nil || !valid {
+		return nil, err
+	}
+	if err := rate.Clear(r.Context(), key); err != nil {
 		return nil, err
 	}
 
 	return user, nil
 }
 
-// Login authenticates an existing user into the session without checking a
-// password, such as immediately after registration or social login. When
-// remember is true, Login also issues a remember cookie. It returns an error
-// on routes without [Session], and panics if r has no authentication guard for
-// type U.
+// Login authenticates an existing user into the session immediately without
+// checking a password or two-factor code, such as right after registration or
+// social login. When remember is true, Login also issues a remember cookie.
+// To require a two-factor challenge for enrolled users, use
+// [LoginWithTwoFactor]. It returns an error on routes without [Session], and
+// panics if r has no authentication guard for type U.
 func Login[U Authenticatable](r *web.Request, user *U, remember bool) error {
-	return guardOf[U](r.Context()).login(r.Context(), user, remember)
+	return guardOf[U](r.Context()).login(r.Context(), user, remember, false)
+}
+
+// LoginWithTwoFactor authenticates an existing user into the session like
+// [Login], except that users who have confirmed two-factor authentication
+// receive [ErrTwoFactorRequired] and must complete a challenge before signing
+// in. Use it in custom login flows (such as after [Validate] or
+// [ResetPassword]) where enrolled users should still enter a code.
+func LoginWithTwoFactor[U Authenticatable](r *web.Request, user *U, remember bool) error {
+	return guardOf[U](r.Context()).login(r.Context(), user, remember, true)
 }
 
 // Logout signs the current user out, rotates their remember token to
@@ -255,13 +289,36 @@ func CheckPassword(r *web.Request, password string) bool {
 	return currentOf(r.Context()).checkPassword(password)
 }
 
+// ConfirmPassword verifies that password matches the authenticated user's
+// current password and records the confirmation timestamp in the session for
+// routes protected by [RequirePassword]. It returns [ErrUnauthenticated] for a
+// guest, a [*web.InputError] on "password" when the password is incorrect, an
+// error on routes without [Session], and panics if r has no authentication
+// guard.
+func ConfirmPassword(r *web.Request, password string) error {
+	return currentOf(r.Context()).confirmPassword(r.Context(), password)
+}
+
+// LogoutOtherDevices verifies that password matches the authenticated user's
+// current password, rehashes and stores it so other browser sessions and
+// remember cookies stop working, and keeps the current session signed in.
+// Personal access tokens stay valid. It dispatches [OtherDevicesLoggedOut]
+// without dispatching [PasswordUpdated]. It returns [ErrUnauthenticated] for a
+// guest, a [*web.InputError] on "password" when the password is incorrect, an
+// error on routes without [Session], and panics if r has no authentication
+// guard.
+func LogoutOtherDevices(r *web.Request, password string) error {
+	return currentOf(r.Context()).logoutOtherDevices(r.Context(), password)
+}
+
 // UpdatePassword hashes password and stores it for the authenticated user,
 // even if it matches their current password. The new hash invalidates all
 // sessions and remember cookies except the current session and its cookie.
 // When called from a session, stores that track sessions by user ID also
 // delete the user's other sessions immediately. Personal access tokens stay
-// valid. UpdatePassword requires a session or a personal access token and
-// panics if r has no authentication guard.
+// valid. UpdatePassword dispatches both [OtherDevicesLoggedOut] and
+// [PasswordUpdated]. UpdatePassword requires a session or a personal access
+// token and panics if r has no authentication guard.
 func UpdatePassword(r *web.Request, password string) error {
 	return currentOf(r.Context()).updatePassword(r.Context(), password)
 }
@@ -493,21 +550,40 @@ func (g *guard[U]) userID() string {
 	return (*user).AuthIdentifier()
 }
 
+func limitLogin(ctx context.Context, login, ip, network, field string, limit rate.Limit) (string, error) {
+	key := "login:" + limit.String() + ":" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + network
+	if _, err := rate.Attempt(ctx, key, limit); err != nil {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+			hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: ip, RetryAfter: tooMany.RetryAfter})
+
+			seconds := max(int(math.Ceil(tooMany.RetryAfter.Seconds())), 1)
+			message := lang.Choice(ctx, seconds, "Too many login attempts. Please try again in :seconds second.", "Too many login attempts. Please try again in :seconds seconds.", "seconds", seconds)
+
+			return "", &web.Error{
+				Status:  http.StatusTooManyRequests,
+				Message: message,
+				Header:  tooMany.Header(),
+				Err: &web.InputError{
+					Fields: validation.Errors{{Field: field, Messages: []string{message}}},
+				},
+			}
+		}
+
+		return "", err
+	}
+
+	return key, nil
+}
+
 func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool, throttle *loginThrottle) error {
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
 	}
 	var key string
 	if throttle != nil {
-		key = "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + throttle.network
-		if _, err := rate.Attempt(ctx, key, throttle.limit); err != nil {
-			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-				hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})
-
-				seconds := max(int(math.Ceil(tooMany.RetryAfter.Seconds())), 1)
-
-				return tooMany.On(g.username, lang.Choice(ctx, seconds, "Too many login attempts. Please try again in :seconds second.", "Too many login attempts. Please try again in :seconds seconds.", "seconds", seconds))
-			}
+		var err error
+		key, err = limitLogin(ctx, login, throttle.ip, throttle.network, g.username, throttle.limit)
+		if err != nil {
 			return err
 		}
 	}
@@ -525,21 +601,32 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 
 		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{lang.Get(ctx, failed)}}}}
 	}
-	if err := g.login(ctx, user, remember); err != nil {
-		return err
-	}
 	if throttle != nil {
-		return rate.Clear(ctx, key)
+		if err := rate.Clear(ctx, key); err != nil {
+			return err
+		}
 	}
 
-	return nil
+	return g.login(ctx, user, remember, true)
 }
 
-func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
+func (g *guard[U]) login(ctx context.Context, user *U, remember, withTwoFactor bool) error {
 	if err := g.requireSession("Login"); err != nil {
 		return err
 	}
 
+	g.session.Forget(passwordConfirmedAtKey)
+	g.session.Forget(twoFactorSetupKey)
+	g.session.Forget(twoFactorChallengeKey)
+
+	if withTwoFactor && userHasTwoFactor(user) {
+		return g.beginChallenge(ctx, user, remember)
+	}
+
+	return g.completeLogin(ctx, user, remember)
+}
+
+func (g *guard[U]) completeLogin(ctx context.Context, user *U, remember bool) error {
 	if remember {
 		token := (*user).AuthRememberToken()
 		if token == "" {
@@ -570,10 +657,14 @@ func (g *guard[U]) logout(ctx context.Context) error {
 		return err
 	}
 	// A new remember token logs out the user's remember cookies on every
-	// device.
+	// device while keeping any two-factor disablement generation prefix.
 	user := g.currentUser()
 	if user != nil {
-		if err := g.users.UpdateRememberToken(ctx, user, newToken()); err != nil {
+		token, err := rotateRememberToken(user)
+		if err != nil {
+			return err
+		}
+		if err := g.users.UpdateRememberToken(ctx, user, token); err != nil {
 			return err
 		}
 	}
@@ -615,38 +706,86 @@ func (g *guard[U]) checkPassword(password string) bool {
 	return user != nil && hash.Check(password, (*user).AuthPassword())
 }
 
-func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
-	if token, _ := g.credential(); g.session == nil && token == nil {
-		return g.requireSession("UpdatePassword")
-	}
-	user := g.currentUser()
-	if user == nil {
+func (g *guard[U]) verifyPassword(ctx context.Context, password string) error {
+	if g.currentUser() == nil {
 		return ErrUnauthenticated
 	}
-	hashed, err := g.hasher.Make(password)
+	if !g.checkPassword(password) {
+		return &web.InputError{Fields: validation.Errors{{Field: "password", Messages: []string{lang.Get(ctx, incorrectPassMsg)}}}}
+	}
+
+	return nil
+}
+
+func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
+	if err := g.requireSession("ConfirmPassword"); err != nil {
+		return err
+	}
+	if err := g.verifyPassword(ctx, password); err != nil {
+		return err
+	}
+	g.session.Put(passwordConfirmedAtKey, scope.Now(ctx).UTC())
+
+	return nil
+}
+
+func (g *guard[U]) logoutOtherDevices(ctx context.Context, password string) error {
+	if err := g.requireSession("LogoutOtherDevices"); err != nil {
+		return err
+	}
+	if err := g.verifyPassword(ctx, password); err != nil {
+		return err
+	}
+	_, err := g.replacePassword(ctx, password)
+
+	return err
+}
+
+func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
+	fresh, err := g.replacePassword(ctx, password)
 	if err != nil {
 		return err
 	}
+	if fresh != nil {
+		hooks.DispatchReported(ctx, PasswordUpdated[U]{User: *fresh})
+	}
+
+	return nil
+}
+
+func (g *guard[U]) replacePassword(ctx context.Context, password string) (*U, error) {
+	if token, _ := g.credential(); g.session == nil && token == nil {
+		return nil, g.requireSession("UpdatePassword")
+	}
+	user := g.currentUser()
+	if user == nil {
+		return nil, ErrUnauthenticated
+	}
+	hashed, err := g.hasher.Make(password)
+	if err != nil {
+		return nil, err
+	}
 	if err := g.users.UpdatePassword(ctx, user, hashed); err != nil {
-		return err
+		return nil, err
 	}
 
 	fresh, err := g.users.Find(db.Writer(ctx), (*user).AuthIdentifier())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if fresh == nil {
 		if g.session != nil {
-			return g.logout(ctx)
+			return nil, g.logout(ctx)
 		}
 		g.mu.Lock()
 		g.user, g.accessToken = nil, nil
 		g.mu.Unlock()
-		return nil
+
+		return nil, nil
 	}
 
 	if g.session != nil {
-		// The new fingerprint keeps this session logged in and ends the others...
+		// The new fingerprint keeps this session logged in and ends the others.
 		g.startSession(fresh)
 		g.session.DestroyOtherSessions((*fresh).AuthIdentifier())
 		if token := g.rememberToken(ctx, fresh); token != "" {
@@ -656,7 +795,7 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	g.set(fresh)
 	hooks.DispatchReported(ctx, OtherDevicesLoggedOut[U]{User: *fresh})
 
-	return nil
+	return fresh, nil
 }
 
 func (g *guard[U]) emailVerified() (verified, loggedIn bool) {
@@ -740,14 +879,16 @@ func (g *guard[U]) requireSession(operation string) error {
 	return fmt.Errorf("auth: %s needs a session, but this request uses a request guard or auth.WithUser instead of auth.Session", operation)
 }
 
-// fingerprint signs the user's password hash, so a session or remember
-// cookie stops working once the hash changes.
+// fingerprint signs the user's password hash and two-factor identity, so a
+// session or remember cookie stops working when the password changes or when
+// two-factor authentication is enabled or disabled, while remaining stable
+// when codes are consumed or recovery codes are regenerated.
 func (g *guard[U]) fingerprint(user *U) string {
-	return g.signer.sign((*user).AuthPassword())
+	return g.signer.signParts([]byte((*user).AuthPassword()), twoFactorIdentity(user))
 }
 
 func (g *guard[U]) fingerprintMatches(user *U, fingerprint string) bool {
-	return g.signer.verify((*user).AuthPassword(), fingerprint)
+	return g.signer.verifyParts(fingerprint, []byte((*user).AuthPassword()), twoFactorIdentity(user))
 }
 
 // A signer holds the application's keys, the current key first. It signs
@@ -765,9 +906,31 @@ func (s signer) verify(value, signature string) bool {
 	})
 }
 
+func (s signer) signParts(parts ...[]byte) string {
+	return hmacSHA256Parts(s[0], parts...)
+}
+
+func (s signer) verifyParts(signature string, parts ...[]byte) bool {
+	return slices.ContainsFunc(s, func(key []byte) bool {
+		return hmac.Equal([]byte(hmacSHA256Parts(key, parts...)), []byte(signature))
+	})
+}
+
 func hmacSHA256(key []byte, value string) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(value))
+
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func hmacSHA256Parts(key []byte, parts ...[]byte) string {
+	mac := hmac.New(sha256.New, key)
+	var length [4]byte
+	for _, part := range parts {
+		binary.BigEndian.PutUint32(length[:], uint32(len(part)))
+		mac.Write(length[:])
+		mac.Write(part)
+	}
 
 	return hex.EncodeToString(mac.Sum(nil))
 }

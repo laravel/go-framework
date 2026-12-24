@@ -608,6 +608,7 @@ func New(options Options) (*App, error) {
 		routesErr,
 		hiddenByHealth(router, health),
 		authguard.CheckPages(router.Lookup),
+		checkMiddlewarePages(m, router.Lookup),
 		commandsErr,
 		featureConnErr,
 		featuresErr,
@@ -1206,6 +1207,22 @@ func sessionStore(cfg *config.Config, conn *db.DB, connections map[string]*db.DB
 	default:
 		return nil, fmt.Errorf("laravel: SESSION_DRIVER is set to %q, which isn't a session driver: use %s, or replace the StartSession middleware with one that has your store", driver, storeNames([]string{"cookie", "file", "database", "redis", "memory"}, packages))
 	}
+}
+
+// checkMiddlewarePages lets middleware (such as auth.Session for
+// TwoFactorAuthenticatable users) verify required named routes at startup.
+func checkMiddlewarePages(m *Middleware, lookup func(name string) (urls.NamedRoute, bool)) error {
+	type pageChecker interface {
+		CheckPages(lookup func(name string) (urls.NamedRoute, bool)) error
+	}
+	var problems []error
+	for _, mw := range slices.Concat(m.Global, m.Web) {
+		if checker, ok := mw.(pageChecker); ok {
+			problems = append(problems, checker.CheckPages(lookup))
+		}
+	}
+
+	return errors.Join(problems...)
 }
 
 // keepsCookieSessions reports whether the middleware still has a

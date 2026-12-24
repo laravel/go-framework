@@ -60,6 +60,71 @@ func (c *Client) WithSession(data map[string]any) *Client {
 	return c
 }
 
+// PasswordConfirmed marks the client's password as confirmed at [Client.Now]
+// in the session so routes protected by [go.laravel.com/auth.RequirePassword]
+// allow the request without submitting the confirmation form first:
+//
+//	client.ActingAs(&user).PasswordConfirmed().Get("/settings/security").AssertOK()
+//
+// If the client already holds a session in its cookie jar, PasswordConfirmed
+// updates that session in place so any logged-in user or pending setup stays
+// intact. Otherwise it seeds a new session like [Client.WithSession].
+func (c *Client) PasswordConfirmed() *Client {
+	c.t.Helper()
+
+	switch {
+	case !c.sessions.found:
+		c.t.Fatal("laraveltest: PasswordConfirmed needs the StartSession middleware, which the web middleware group starts with")
+	case c.sessions.store == nil:
+		c.t.Fatal("laraveltest: PasswordConfirmed needs a session store, but SESSION_DRIVER is cookie: test with the memory driver, which laraveltest.Config sets")
+	}
+
+	confirmedAt := c.Now().UTC()
+	encrypter, err := crypt.New(c.cfg.App.Key, c.cfg.App.Cipher, c.cfg.App.PreviousKeys...)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+
+	if raw, ok := c.Client.Cookie(c.cfg.Session.Cookie); ok && raw != "" {
+		id := raw
+		if c.sessions.encrypted(c.cfg) {
+			decrypted, ok := cookie.Decrypt(encrypter, c.cfg.Session.Cookie, raw)
+			if !ok {
+				return c.WithSession(map[string]any{"auth.password_confirmed_at": confirmedAt})
+			}
+			id = decrypted
+		}
+		if session.ValidID(id) {
+			stored, err := c.sessions.store.Read(c.Context(), id)
+			if err != nil {
+				c.t.Fatal(err)
+			}
+			if stored != nil {
+				if c.cfg.Session.Encrypt {
+					plain, err := encrypter.DecryptString(string(stored))
+					if err != nil {
+						return c.WithSession(map[string]any{"auth.password_confirmed_at": confirmedAt})
+					}
+					stored = []byte(plain)
+				}
+				s := session.New(id, stored)
+				s.Put("auth.password_confirmed_at", confirmedAt)
+				payload := s.Encode()
+				if c.cfg.Session.Encrypt {
+					payload = []byte(encrypter.EncryptString(string(payload)))
+				}
+				if err := c.sessions.store.Write(c.Context(), id, payload, session.Write{Existing: true}); err != nil {
+					c.t.Fatal(err)
+				}
+
+				return c
+			}
+		}
+	}
+
+	return c.WithSession(map[string]any{"auth.password_confirmed_at": confirmedAt})
+}
+
 // sessionMiddleware is what WithSession needs to know about the
 // application's web middleware.
 type sessionMiddleware struct {
