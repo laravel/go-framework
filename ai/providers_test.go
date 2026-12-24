@@ -2,6 +2,7 @@ package ai_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -101,6 +102,91 @@ func TestAnthropicWireSyncStreamAndTokenNormalization(t *testing.T) {
 	if streamRes.Text != "Hello!" || streamRes.Usage.InputTokens != 55 || streamRes.Usage.OutputTokens != 7 {
 		t.Fatalf("unexpected stream result: text=%q usage=%+v", streamRes.Text, streamRes.Usage)
 	}
+}
+
+func TestAnthropicReplaysFallbackBlocksInPlace(t *testing.T) {
+	const fallback = `{"type":"fallback","from":{"model":"claude-fable-5"},"to":{"model":"claude-opus-4-8"},"trigger":{"type":"refusal","category":"cyber"}}`
+
+	replies := []string{
+		// The first model streams part of its answer before it declines.
+		"data: " + strings.Join([]string{
+			`{"type":"message_start","message":{"model":"claude-fable-5"}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"old"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text"}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Let me "}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_old","name":"ping"}}`,
+			`{"type":"content_block_stop","index":2}`,
+			`{"type":"content_block_start","index":3,"content_block":` + fallback + `}`,
+			`{"type":"content_block_stop","index":3}`,
+			`{"type":"content_block_start","index":4,"content_block":{"type":"thinking"}}`,
+			`{"type":"content_block_delta","index":4,"delta":{"type":"signature_delta","signature":"new"}}`,
+			`{"type":"content_block_stop","index":4}`,
+			`{"type":"content_block_start","index":5,"content_block":{"type":"text"}}`,
+			`{"type":"content_block_delta","index":5,"delta":{"type":"text_delta","text":"check."}}`,
+			`{"type":"content_block_stop","index":5}`,
+			`{"type":"content_block_start","index":6,"content_block":{"type":"tool_use","id":"toolu_new","name":"ping"}}`,
+			`{"type":"content_block_stop","index":6}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+			`{"type":"message_stop"}`,
+		}, "\n\ndata: ") + "\n\n",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}` + "\n\n",
+		// Without streaming, the fallback block always comes first.
+		`{"model":"claude-opus-4-8","stop_reason":"tool_use","content":[` + fallback + `,
+			{"type":"text","text":"Checking."},
+			{"type":"tool_use","id":"toolu_1","name":"ping","input":{}}]}`,
+		`{"stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}`,
+	}
+	type request struct {
+		Messages []struct {
+			Content jsontext.Value `json:"content"`
+		} `json:"messages"`
+	}
+	var sent []request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		_, _ = w.Write([]byte(replies[len(sent)]))
+		sent = append(sent, body)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	ping := ai.Function("ping", "Ping.", func(context.Context, struct{}) (string, error) { return "pong", nil })
+	prompt := ai.Prompt("Is it up?").Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL)).Tools(ping)
+
+	res, err := prompt.Stream(client.Context()).Finish()
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if step := res.Steps[0]; step.Text != "Let me check." || step.Model != "claude-opus-4-8" || len(step.ToolCalls) != 1 {
+		t.Fatalf("unexpected first step: %+v", step)
+	}
+	if _, err := prompt.Run(client.Context()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	assertJSON := func(got jsontext.Value, want string) {
+		t.Helper()
+		wantJSON := jsontext.Value(want)
+		if err := errors.Join(got.Canonicalize(), wantJSON.Canonicalize()); err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(wantJSON) {
+			t.Fatalf("replayed content:\n got %s\nwant %s", got, wantJSON)
+		}
+	}
+	assertJSON(sent[1].Messages[1].Content, `[{"type":"text","text":"Let me "},`+fallback+`,
+		{"type":"thinking","thinking":"","signature":"new"},
+		{"type":"text","text":"check."},
+		{"type":"tool_use","id":"toolu_new","name":"ping","input":{}}]`)
+	assertJSON(sent[3].Messages[1].Content, `[`+fallback+`,
+		{"type":"text","text":"Checking."},
+		{"type":"tool_use","id":"toolu_1","name":"ping","input":{}}]`)
 }
 
 func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {

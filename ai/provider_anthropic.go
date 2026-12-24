@@ -231,6 +231,10 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			model        = req.Model
 			usage        Usage
 			finishReason = FinishStop
+			text         strings.Builder
+			// A later fallback block changes these, so they are yielded once the message ends.
+			replayBlocks []ReplayBlock
+			toolCalls    []ToolCall
 		)
 
 		for ev, sseErr := range httpclient.Events(res.Body) {
@@ -278,14 +282,14 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 					name: stringField(cb, "name"),
 				}
 				blocks[idx] = st
-				if kind == "redacted_thinking" {
-					rb := ReplayBlock{
-						Provider: p.name,
-						Kind:     "redacted_thinking",
-						Data:     mustMarshalRaw(cb),
-					}
-					if !yield(StreamChunk{Kind: ChunkReplayBlock, ReplayBlock: &rb}, nil) {
-						return
+				switch kind {
+				case "redacted_thinking":
+					replayBlocks = append(replayBlocks, newAnthropicReplayBlock(p.name, cb))
+				case "fallback":
+					replayBlocks = handOffToFallback(p.name, cb, text.String(), replayBlocks)
+					toolCalls = nil
+					if m := stringField(mapField(cb, "to"), "model"); m != "" {
+						model = m
 					}
 				}
 
@@ -297,6 +301,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 				switch deltaType {
 				case "text_delta":
 					if t := stringField(delta, "text"); t != "" {
+						text.WriteString(t)
 						if !yield(StreamChunk{Kind: ChunkTextDelta, Delta: t}, nil) {
 							return
 						}
@@ -351,28 +356,18 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 					if rawArgs == "" {
 						rawArgs = "{}"
 					}
-					tc := ToolCall{
+					toolCalls = append(toolCalls, ToolCall{
 						ID:        st.id,
 						Name:      st.name,
 						Arguments: jsontext.Value(rawArgs),
-					}
-					if !yield(StreamChunk{Kind: ChunkToolCall, ToolCall: &tc}, nil) {
-						return
-					}
+					})
 				case "thinking":
 					if st.signature != "" {
-						rb := ReplayBlock{
-							Provider: p.name,
-							Kind:     "thinking",
-							Data: mustMarshalRaw(map[string]any{
-								"type":      "thinking",
-								"thinking":  st.thinking.String(),
-								"signature": st.signature,
-							}),
-						}
-						if !yield(StreamChunk{Kind: ChunkReplayBlock, ReplayBlock: &rb}, nil) {
-							return
-						}
+						replayBlocks = append(replayBlocks, newAnthropicReplayBlock(p.name, map[string]any{
+							"type":      "thinking",
+							"thinking":  st.thinking.String(),
+							"signature": st.signature,
+						}))
 					}
 				}
 				delete(blocks, idx)
@@ -393,6 +388,16 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			}
 		}
 
+		for _, rb := range replayBlocks {
+			if !yield(StreamChunk{Kind: ChunkReplayBlock, ReplayBlock: &rb}, nil) {
+				return
+			}
+		}
+		for _, tc := range toolCalls {
+			if !yield(StreamChunk{Kind: ChunkToolCall, ToolCall: &tc}, nil) {
+				return
+			}
+		}
 		uCopy := usage
 		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
 			return
@@ -443,18 +448,13 @@ func parseAnthropicResponse(provider, fallbackModel string, parsed map[string]an
 		case "thinking":
 			reasonBuf.WriteString(stringField(block, "thinking"))
 			if stringField(block, "signature") != "" {
-				step.ReplayBlocks = append(step.ReplayBlocks, ReplayBlock{
-					Provider: provider,
-					Kind:     "thinking",
-					Data:     mustMarshalRaw(block),
-				})
+				step.ReplayBlocks = append(step.ReplayBlocks, newAnthropicReplayBlock(provider, block))
 			}
 		case "redacted_thinking":
-			step.ReplayBlocks = append(step.ReplayBlocks, ReplayBlock{
-				Provider: provider,
-				Kind:     "redacted_thinking",
-				Data:     mustMarshalRaw(block),
-			})
+			step.ReplayBlocks = append(step.ReplayBlocks, newAnthropicReplayBlock(provider, block))
+		case "fallback":
+			step.ReplayBlocks = handOffToFallback(provider, block, textBuf.String(), step.ReplayBlocks)
+			step.ToolCalls = nil
 		case "tool_use":
 			step.ToolCalls = append(step.ToolCalls, ToolCall{
 				ID:        stringField(block, "id"),
@@ -466,6 +466,41 @@ func parseAnthropicResponse(provider, fallbackModel string, parsed map[string]an
 	step.Text = textBuf.String()
 	step.Reasoning = reasonBuf.String()
 	return step
+}
+
+func newAnthropicReplayBlock(provider string, block map[string]any) ReplayBlock {
+	return ReplayBlock{Provider: provider, Kind: stringField(block, "type"), Data: mustMarshalRaw(block)}
+}
+
+// handOffToFallback records a fallback block, where one model declined and
+// another continued its answer. Anthropic wants the block sent back between the
+// text of both models, without the declining model's thinking. The caller drops
+// the declining model's tool calls.
+func handOffToFallback(provider string, block map[string]any, text string, replayBlocks []ReplayBlock) []ReplayBlock {
+	var kept []ReplayBlock
+	for _, rb := range replayBlocks {
+		switch rb.Kind {
+		case "text":
+			text = strings.TrimPrefix(text, replayedAnthropicText(rb))
+			kept = append(kept, rb)
+		case "fallback":
+			kept = append(kept, rb)
+		}
+	}
+	if text != "" {
+		kept = append(kept, newAnthropicReplayBlock(provider, map[string]any{"type": "text", "text": text}))
+	}
+	return append(kept, newAnthropicReplayBlock(provider, block))
+}
+
+// replayedAnthropicText returns the part of a reply's text that rb already
+// contains, which is empty unless rb is a text block.
+func replayedAnthropicText(rb ReplayBlock) string {
+	var block struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(rb.Data, &block)
+	return block.Text
 }
 
 func parseAnthropicUsage(u map[string]any) Usage {
@@ -532,6 +567,7 @@ func encodeAnthropicMessages(provider string, messages []Message) []map[string]a
 			out = append(out, map[string]any{"role": "user", "content": content})
 
 		case RoleAssistant:
+			var replayed string
 			for _, part := range msg.Parts {
 				switch part.Kind {
 				case PartReplay:
@@ -539,11 +575,14 @@ func encodeAnthropicMessages(provider string, messages []Message) []map[string]a
 						var decoded any
 						if err := json.Unmarshal(part.Replay.Data, &decoded); err == nil {
 							content = append(content, decoded)
+							replayed += replayedAnthropicText(*part.Replay)
 						}
 					}
 				case PartText:
-					if part.Text != "" {
-						content = append(content, map[string]any{"type": "text", "text": part.Text})
+					text := strings.TrimPrefix(part.Text, replayed)
+					replayed = ""
+					if text != "" {
+						content = append(content, map[string]any{"type": "text", "text": text})
 					}
 				case PartToolCall:
 					if part.ToolCall != nil {
