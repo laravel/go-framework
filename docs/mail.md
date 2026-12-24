@@ -574,8 +574,6 @@ err := mail.To(customer).
 	Queue(r, mails.OrderShipped{Order: order})
 ```
 
-Laravel renders the email when you queue it, and encrypts it with your application key, so password reset links and other secrets are safe in the queue. When the provider rejects the email for good, such as for an address that doesn't exist, the job fails without another try, and `laravel queue:failed` lists it. Like every job, an email queued with a transaction's `ctx` waits for the [transaction](queues.md#jobs-and-database-transactions) to commit, and a rollback discards it.
-
 The email's content is fixed when you queue it, so a delayed email shows the order as it was then. When an email must show data as of sending, dispatch a [job](queues.md) of your own that loads the data and calls `Send`:
 
 ```go
