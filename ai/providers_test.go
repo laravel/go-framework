@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -101,6 +102,149 @@ func TestAnthropicWireSyncStreamAndTokenNormalization(t *testing.T) {
 	if streamRes.Text != "Hello!" || streamRes.Usage.InputTokens != 55 || streamRes.Usage.OutputTokens != 7 {
 		t.Fatalf("unexpected stream result: text=%q usage=%+v", streamRes.Text, streamRes.Usage)
 	}
+}
+
+func TestAnthropicTurnsWithWebSearchesGoBackUnchanged(t *testing.T) {
+	const (
+		paused    = `[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"Tulsa tax rate"}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com/tulsa","title":"Tulsa","encrypted_content":"EqgfCioIARgB","page_age":null}]}]`
+		callsTool = `[{"type":"text","text":"The rate is "},{"type":"text","text":"8.5%.","citations":[{"type":"web_search_result_location","url":"https://example.com/tulsa","title":"Tulsa","encrypted_index":"Eo8B","cited_text":"8.5%"}]},{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{"query":"Tulsa"}},{"type":"tool_use","id":"toolu_1","name":"save_note","input":{"text":"8.5%"}}]`
+		done      = `[{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":[]},{"type":"text","text":"Done."}]`
+	)
+	replies := []struct{ stopReason, content string }{{"pause_turn", paused}, {"tool_use", callsTool}, {"end_turn", done}}
+
+	type noteIn struct {
+		Text string `json:"text"`
+	}
+	saveNote := ai.Function("save_note", "Save a note", func(_ context.Context, in noteIn) (string, error) {
+		return "Saved: " + in.Text, nil
+	})
+	contentOf := func(t *testing.T, request map[string]any, message int) any {
+		t.Helper()
+		return request["messages"].([]any)[message].(map[string]any)["content"]
+	}
+	decode := func(t *testing.T, raw string) any {
+		t.Helper()
+		var v any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streaming=%t", streaming), func(t *testing.T) {
+			var requests []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.UnmarshalRead(r.Body, &body); err != nil {
+					t.Error(err)
+				}
+				reply := replies[len(requests)]
+				requests = append(requests, body)
+				if streaming {
+					writeAnthropicStream(t, w, reply.stopReason, reply.content)
+					return
+				}
+				fmt.Fprintf(w, `{"id":"msg_1","model":"m","stop_reason":%q,"content":%s}`, reply.stopReason, reply.content)
+			}))
+			defer srv.Close()
+
+			client := newTestClient(t)
+			pending := ai.Prompt("Find the tax rate in Tulsa.").
+				Provider(ai.Anthropic("key").BaseURL(srv.URL)).
+				Tools(ai.WebSearch(), saveNote)
+			run := func() (*ai.Response[string], error) { return pending.Run(client.Context()) }
+			if streaming {
+				run = pending.Stream(client.Context()).Finish
+			}
+			res, err := run()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if res.Text != "Done." || len(requests) != 3 {
+				t.Fatalf("text = %q after %d requests, want %q after 3", res.Text, len(requests), "Done.")
+			}
+			if got, want := contentOf(t, requests[2], 1), decode(t, paused); !reflect.DeepEqual(got, want) {
+				t.Errorf("paused turn went back as\n%v\nwant\n%v", got, want)
+			}
+			if got, want := contentOf(t, requests[2], 2), decode(t, callsTool); !reflect.DeepEqual(got, want) {
+				t.Errorf("tool turn went back as\n%v\nwant\n%v", got, want)
+			}
+		})
+	}
+}
+
+func TestAnthropicLeavesOutSearchesThatCanNoLongerBeAnswered(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		fmt.Fprint(w, `{"id":"msg_1","model":"m","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}`)
+	}))
+	defer srv.Close()
+
+	replay := func(data string) ai.ContentPart {
+		return ai.ReplayPart(ai.ReplayBlock{Provider: "anthropic", Data: []byte(data)})
+	}
+	_, err := ai.Prompt("Never mind.").
+		Provider(ai.Anthropic("key").BaseURL(srv.URL)).
+		Messages(
+			ai.Message{Role: ai.RoleAssistant, Parts: []ai.ContentPart{
+				replay(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_trimmed","content":[]}`),
+				replay(`{"type":"server_tool_use","id":"srvtoolu_unanswered","name":"web_search","input":{}}`),
+				ai.TextPart("I'll look."),
+			}},
+		).
+		Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "srvtoolu_") || !strings.Contains(body, "I'll look.") {
+		t.Fatalf("request kept a search Anthropic would reject: %s", body)
+	}
+}
+
+func writeAnthropicStream(t *testing.T, w http.ResponseWriter, stopReason, content string) {
+	t.Helper()
+	var blocks []map[string]any
+	if err := json.Unmarshal([]byte(content), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	send := func(event map[string]any) {
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Error(err)
+		}
+		fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+
+	for index, block := range blocks {
+		var deltas []map[string]any
+		switch block["type"] {
+		case "text":
+			deltas = append(deltas, map[string]any{"type": "text_delta", "text": block["text"]})
+			citations, _ := block["citations"].([]any)
+			for _, citation := range citations {
+				deltas = append(deltas, map[string]any{"type": "citations_delta", "citation": citation})
+			}
+			block = map[string]any{"type": "text", "text": ""}
+		case "tool_use", "server_tool_use":
+			input, err := json.Marshal(block["input"])
+			if err != nil {
+				t.Error(err)
+			}
+			deltas = append(deltas, map[string]any{"type": "input_json_delta", "partial_json": string(input)})
+			block["input"] = map[string]any{}
+		}
+		send(map[string]any{"type": "content_block_start", "index": index, "content_block": block})
+		for _, delta := range deltas {
+			send(map[string]any{"type": "content_block_delta", "index": index, "delta": delta})
+		}
+		send(map[string]any{"type": "content_block_stop", "index": index})
+	}
+	send(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason}})
+	send(map[string]any{"type": "message_stop"})
 }
 
 func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
