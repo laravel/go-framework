@@ -10,6 +10,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
+	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/session"
 	"go.laravel.com/str"
@@ -53,7 +54,7 @@ func (m StartSession) Handle(r *web.Request, next web.Next) *web.Response {
 		return next(r)
 	}
 
-	remember := r.Method == http.MethodGet && r.Route().URI != "" && !r.IsAJAX() && !r.IsPrefetch()
+	remember := r.Method == http.MethodGet && r.Route().URI != "" && !r.IsAJAX() && !r.IsPrefetch() && r.Value(authguard.StatefulAPI{}) == nil
 	url := r.FullURL()
 
 	res := next(r)

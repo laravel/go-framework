@@ -580,6 +580,7 @@ type run struct {
 	// ctx is the context of the check, whose language its messages are in.
 	ctx                      context.Context
 	groups                   []ruleGroupEntry
+	groupsByBase             map[jsontext.Pointer][]ruleGroupEntry
 	labels                   []scopedText
 	invalidMsgs              []scopedText
 	data                     map[string]any
@@ -636,6 +637,29 @@ func (r *run) field(ptr jsontext.Pointer) Field {
 		typ:        place.typ,
 		run:        r,
 	}
+}
+
+// rulesAt returns every rule that applies to the field at segments, whichever
+// enclosing struct declares it.
+func (r *run) rulesAt(segments []string) []Rule {
+	if r.groupsByBase == nil {
+		r.groupsByBase = make(map[jsontext.Pointer][]ruleGroupEntry)
+		for _, g := range r.groups {
+			base := pointerOf(g.base)
+			r.groupsByBase[base] = append(r.groupsByBase[base], g)
+		}
+	}
+
+	var rules []Rule
+	for depth := range segments {
+		for _, g := range r.groupsByBase[pointerOf(segments[:depth])] {
+			if matchesScopedPattern(g.base, g.pattern, segments) {
+				rules = append(rules, g.rules...)
+			}
+		}
+	}
+
+	return rules
 }
 
 // leftOut reports whether the input leaves out a [Sometimes] that holds

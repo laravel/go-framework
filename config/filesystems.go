@@ -82,6 +82,21 @@ type S3Disk struct {
 	// Timeout limits each S3 request, including sending the request body
 	// but excluding reads of a downloaded file. Zero sets no limit.
 	Timeout time.Duration
+	// ServerSideEncryption is the encryption to request for every file the disk
+	// writes or copies and for uploads through its temporary URLs, such as
+	// AES256 or aws:kms. When empty, the bucket's default applies.
+	ServerSideEncryption string
+	// KMSKeyID is the ID, ARN, or alias of the KMS key to encrypt files with.
+	// S3 accepts a key only when [S3Disk.ServerSideEncryption] is a KMS
+	// encryption, such as aws:kms. When empty, S3 uses the AWS managed key.
+	KMSKeyID string
+	// BucketKeyEnabled encrypts files with an S3 Bucket Key, which makes fewer
+	// requests to KMS. When false, the bucket's own setting applies.
+	BucketKeyEnabled bool
+	// StorageClass is the storage class of every file the disk writes or copies
+	// and of uploads through its temporary URLs, such as STANDARD_IA. When
+	// empty, S3 uses STANDARD.
+	StorageClass string
 }
 
 // AWSCredentials holds the keys used to sign requests to AWS services such as

@@ -267,6 +267,10 @@ func (q *Query) Distinct() *Query {
 
 func init() {
 	queryarg.Distinct = func(query any) bool { return query.(*Query).distinct }
+	queryarg.Limited = func(query any) bool {
+		q := query.(*Query)
+		return q.hasLimit || q.offset > 0
+	}
 }
 
 // SelectSub appends a scalar subquery to the select list under alias:

@@ -374,9 +374,8 @@ type Routes struct {
 	// application's [config.Config] so you can register routes conditionally
 	// by environment.
 	Web func(route *routing.Router, cfg *config.Config)
-	// API registers stateless routes mounted under [Routes.APIPrefix]. They
-	// run with the API middleware stack and render errors as JSON, including a
-	// JSON 404 for unmatched paths under the prefix.
+	// API registers routes under [Routes.APIPrefix]. They render errors as
+	// JSON and are stateless unless [Middleware.StatefulAPI] is enabled.
 	API func(route *routing.Router, cfg *config.Config)
 	// APIPrefix sets the URL path prefix for [Routes.API], such as /api/v1.
 	// When empty, it defaults to /api.
@@ -427,6 +426,8 @@ type App struct {
 	lottery      lottery.Results
 	passwordRule rule.PasswordRule
 	users        map[reflect.Type]any
+	tokenOwner   reflect.Type
+	tokenPrefix  string
 	services     []any
 	searcher     *search.Searcher
 	ai           *ai.Registry
@@ -531,6 +532,7 @@ func New(options Options) (*App, error) {
 	}
 	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
 
+	tokenOwner, tokenPrefix, apiErr := m.configureAPI()
 	router := newRouter(cfg, m, packages, options)
 	public := cfg.App.PublicPath()
 
@@ -601,6 +603,7 @@ func New(options Options) (*App, error) {
 		cacheLockConnErr,
 		cacheErr,
 		sessionsErr,
+		apiErr,
 		proxiesErr,
 		routesErr,
 		hiddenByHealth(router, health),
@@ -682,6 +685,8 @@ func New(options Options) (*App, error) {
 		lottery:      options.Lottery,
 		passwordRule: options.Password,
 		users:        users,
+		tokenOwner:   tokenOwner,
+		tokenPrefix:  tokenPrefix,
 		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
 		searcher:     searcher,
 		ai:           aiRegistry,
@@ -1031,6 +1036,16 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
+	// Tokens enables personal access tokens on API routes for the user type
+	// registered with [go.laravel.com/auth.Session] on web routes.
+	Tokens bool
+	// TokenPrefix identifies new tokens to secret scanners. It may contain
+	// ASCII letters, digits, and -._~+/. Changing it leaves existing tokens
+	// valid. Laravel ignores it when Tokens is false.
+	TokenPrefix string
+	// StatefulAPI lets API routes use the web session and CSRF protection
+	// when a browser sends its cookies without an Authorization header.
+	StatefulAPI bool
 	// Reverb runs on every request to reverb:start, including WebSocket
 	// upgrades, the publishing API, and /up. It starts empty.
 	Reverb web.Stack

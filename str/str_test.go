@@ -1,7 +1,9 @@
 package str_test
 
 import (
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.laravel.com/str"
@@ -102,8 +104,28 @@ func TestStrings(t *testing.T) {
 	}
 }
 
+func TestEnglishInflection(t *testing.T) {
+	data, err := os.ReadFile("testdata/english.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(data)) {
+		singular, plural, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if !ok {
+			t.Fatalf("invalid pair %q", line)
+		}
+		if got := str.Plural(singular); got != plural {
+			t.Errorf("Plural(%q) = %q, want %q", singular, got, plural)
+		}
+		if got := str.Singular(plural); got != singular {
+			t.Errorf("Singular(%q) = %q, want %q", plural, got, singular)
+		}
+	}
+}
+
 func TestPlurals(t *testing.T) {
 	plurals := map[string]string{
+		"":            "",
 		"post":        "posts",
 		"category":    "categories",
 		"movie":       "movies",
@@ -211,6 +233,14 @@ func TestPlurals(t *testing.T) {
 	}
 	if got := str.Plural("AP Is"); got != "AP Are" {
 		t.Errorf("Plural(%q) = %q, want %q", "AP Is", got, "AP Are")
+	}
+
+	for word, want := range map[string]string{
+		"monies": "money", "ceremonies": "ceremony", "regatta": "regatta", "axis": "axis", "lens": "lens",
+	} {
+		if got := str.Singular(word); got != want {
+			t.Errorf("Singular(%q) = %q, want %q", word, got, want)
+		}
 	}
 
 	for _, singular := range []string{"house", "bus", "mouse", "series", "address"} {

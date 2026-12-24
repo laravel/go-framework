@@ -6,6 +6,11 @@
 //
 //	m.Web.Append(auth.Session[models.User]{})
 //
+// To accept personal access tokens on API routes, set m.Tokens to true
+// and migrate the table with [CreateTokensTable].
+// Set m.StatefulAPI to true to accept the browser's session on API routes.
+// Both use the same [Authenticate] middleware as web routes.
+//
 // Handlers log users in with [Attempt] or [Login], inspect the current user
 // with r.User, and log users out with [Logout]. Code below the handler reads
 // the authenticated user from context with [User]. Protect routes with
@@ -44,6 +49,8 @@ type current interface {
 	authguard.Guard
 	userType() string
 	userID() string
+	credential() (*PersonalAccessToken, []string)
+	unauthenticated() error
 	viaRemember() bool
 	attempt(ctx context.Context, login, password string, remember bool, throttle *loginThrottle) error
 	logout(ctx context.Context) error
@@ -105,9 +112,11 @@ func ID(ctx context.Context) string {
 	return g.userID()
 }
 
-// Authenticated returns nil when a user is authenticated in ctx, or
-// [ErrUnauthenticated] for a guest. Use it in a form's Authorize method to
-// allow any signed-in user to submit the form:
+// Authenticated returns nil when a user is authenticated in ctx, or an error
+// matching [ErrUnauthenticated] for a guest. On routes accepting personal
+// access tokens, the error includes a Bearer challenge in WWW-Authenticate.
+// Use it in a form's Authorize method to allow any signed-in user to submit
+// the form:
 //
 //	func (UpdatePassword) Authorize(r *web.Request) error {
 //		return auth.Authenticated(r)
@@ -115,11 +124,12 @@ func ID(ctx context.Context) string {
 //
 // Authenticated panics if ctx has no authentication guard.
 func Authenticated(ctx context.Context) error {
-	if Check(ctx) {
+	g := currentOf(ctx)
+	if g.userID() != "" {
 		return nil
 	}
 
-	return ErrUnauthenticated
+	return g.unauthenticated()
 }
 
 // ErrUnauthenticated is returned when a guest attempts to access a resource
@@ -199,13 +209,9 @@ func WithUser[U Authenticatable](ctx context.Context, user *U) context.Context {
 	return authguard.With(ctx, &guard[U]{user: user, acting: true})
 }
 
-func actingAs[U Authenticatable](ctx context.Context) (*U, bool) {
+func actingAs[U Authenticatable](ctx context.Context) (*guard[U], bool) {
 	g, ok := authguard.Find(ctx).(*guard[U])
-	if !ok || !g.acting {
-		return nil, false
-	}
-
-	return g.currentUser(), true
+	return g, ok && g.acting
 }
 
 func typeName[U any]() string {

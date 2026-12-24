@@ -712,14 +712,14 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
 
-	sub := r.rows(s, related, nil)
+	sub := r.rows(s, related, nil).LimitPer(k.remote)
 	switch {
 	case len(path) > 1:
 		sub = related.has(sub, path[1:], true, query, of)
 	case query != nil:
 		sub, _ = query(sub)
 	}
-	sub = existsSubquery(s.table+"."+k.local, sub.Reselect(k.remote+" as laravel_key").Reorder())
+	sub = existsSubquery(s.table+"."+k.local, r.keyedRows(s, related, sub))
 	if exists {
 		return q.WhereExists(sub)
 	}
@@ -974,12 +974,12 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	}
 
 	k := r.keys(s, related)
-	sub := r.rows(s, related, nil)
+	sub := r.rows(s, related, nil).LimitPer(k.remote)
 	if query != nil {
 		sub, _ = query(sub)
 	}
 	local := s.table + "." + k.local
-	keyed := sub.Reselect(k.remote + " as laravel_key").Reorder()
+	keyed := r.keyedRows(s, related, sub)
 	// A count condition that only zero meets matches the same rows as
 	// DoesntHave, and one that every count but zero meets the same rows as
 	// Has, so neither groups the related rows.
@@ -1003,14 +1003,32 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	return q.WhereNotExists(existsSubquery(local, failing))
 }
 
+// keyedRows returns a query of the laravel_key of q's rows, the related rows
+// of r, for existsSubquery. The keys of a limited q come from a subquery, since
+// a distinct q that selects only the key would limit keys instead of rows.
+func (r *relation) keyedRows(parent, related *schema, q *db.Query) *db.Query {
+	if queryarg.Limited(q) {
+		rows, key, _ := r.aggregatedRows(parent, related, q, "*")
+
+		return rows.Select(key + " as laravel_key")
+	}
+
+	return q.Reselect(r.keys(parent, related).remote + " as laravel_key").Reorder()
+}
+
 // aggregatedRows returns a query of q's rows, the related rows of r, for an
 // aggregate of column to read, with the key to group them by, which matches
 // each row with its parent, and the name the rows give column. The rows of a
-// distinct q come from a subquery, so the aggregate reads each one once.
+// distinct or limited q come from a subquery, so the aggregate reads only the
+// rows that q keeps. A limited q keeps its order, which picks those rows.
 func (r *relation) aggregatedRows(parent, related *schema, q *db.Query, column string) (rows *db.Query, key, value string) {
 	remote := r.keys(parent, related).remote
-	if !queryarg.Distinct(q) {
-		return q.Reselect().Reorder(), remote, column
+	limited := queryarg.Limited(q)
+	if !limited {
+		q = q.Reorder()
+	}
+	if !limited && !queryarg.Distinct(q) {
+		return q.Reselect(), remote, column
 	}
 
 	columns := []string{related.table + "." + related.key.Column, remote + " as laravel_parent"}
@@ -1020,7 +1038,7 @@ func (r *relation) aggregatedRows(parent, related *schema, q *db.Query, column s
 		column = "laravel_value"
 	}
 
-	return db.TableSub(q.Reselect(columns...).Reorder(), "laravel_related"), "laravel_parent", column
+	return db.TableSub(q.Reselect(columns...), "laravel_related"), "laravel_parent", column
 }
 
 // OrderByCount sorts models by their related row count on relation in
@@ -1113,7 +1131,7 @@ func (b *Builder[T]) orderByAggregate(relation, fn, column, direction string) *B
 		alias += "_" + column
 		operand = related.column(column)
 	}
-	rows, key, operand := r.aggregatedRows(s, related, r.rows(s, related, nil).WhereNotNull(k.remote), operand)
+	rows, key, operand := r.aggregatedRows(s, related, r.rows(s, related, nil).WhereNotNull(k.remote).LimitPer(k.remote), operand)
 	aggregates := rows.Select(key+" as laravel_parent", fn+"("+operand+") as laravel_aggregate").GroupBy(key)
 	q := b.query.LeftJoinSub(aggregates, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 

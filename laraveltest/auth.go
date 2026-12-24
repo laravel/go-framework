@@ -6,6 +6,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/auth/social"
+	"go.laravel.com/internal/authguard"
 	"go.laravel.com/webtest"
 )
 
@@ -22,6 +23,23 @@ import (
 func (c *Client) ActingAs[U auth.Authenticatable](user *U) *Client {
 	return c.WithContext(func(ctx context.Context) context.Context {
 		return auth.WithUser(ctx, user)
+	})
+}
+
+// WithScopes limits the [Client.ActingAs] user to the given token scopes
+// without creating a token. A subsequent ActingAs grants every scope again.
+//
+//	client.ActingAs(&user).WithScopes("orders:read").PostJSON("/api/orders", nil).AssertForbidden()
+func (c *Client) WithScopes(names ...string) *Client {
+	scopes := append([]string{}, names...)
+	return c.WithContext(func(ctx context.Context) context.Context {
+		g, ok := authguard.Find(ctx).(interface {
+			WithScopes([]string) authguard.Guard
+		})
+		if !ok {
+			panic("laraveltest: call ActingAs before WithScopes")
+		}
+		return authguard.With(ctx, g.WithScopes(scopes))
 	})
 }
 
