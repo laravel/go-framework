@@ -185,8 +185,6 @@ cfg.Filesystems.Disks["uploads"] = config.S3Disk{
 
 If you'd rather use keys that S3 manages, set `ServerSideEncryption` to `AES256` and leave out `KMSKeyID` and `BucketKeyEnabled`. `BucketKeyEnabled` turns on an S3 Bucket Key, which lowers your KMS costs by making fewer requests to KMS.
 
-The disk applies these options to the files it writes and copies, and to [temporary upload URLs](#temporary-urls). For those URLs, the options are part of `upload.Header`, so S3 rejects an upload that leaves them out.
-
 <a name="aws-credentials"></a>
 #### AWS credentials
 
