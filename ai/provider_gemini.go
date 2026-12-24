@@ -472,14 +472,16 @@ func parseGeminiUsage(payload map[string]any) Usage {
 }
 
 func mapGeminiFinishReason(payload map[string]any, hasToolCalls bool) FinishReason {
+	status := stringField(payload, "status")
+	if status == "incomplete" {
+		return FinishLength
+	}
 	if hasToolCalls {
 		return FinishToolCalls
 	}
-	switch stringField(payload, "status") {
+	switch status {
 	case "completed":
 		return FinishStop
-	case "incomplete":
-		return FinishLength
 	case "requires_action":
 		return FinishToolCalls
 	case "failed":

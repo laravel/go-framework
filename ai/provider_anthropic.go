@@ -496,7 +496,7 @@ func mapAnthropicStopReason(reason string) FinishReason {
 		return FinishStop
 	case "tool_use":
 		return FinishToolCalls
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded":
 		return FinishLength
 	case "refusal":
 		return FinishContentFilter

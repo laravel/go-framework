@@ -403,6 +403,131 @@ func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
 	}
 }
 
+func TestToolCallsCutOffByTheTokenLimitDoNotRun(t *testing.T) {
+	type refund struct {
+		Summary string `json:"summary"`
+	}
+	type input struct {
+		OrderID *int `json:"order_id"`
+	}
+
+	const (
+		openAICall = `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"refund_order","arguments":"{}"}`
+		openAI     = `{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[` + openAICall + `]}`
+		chatCalls  = `{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"refund_order","arguments":"{}"}}]}`
+		gemini     = `{"id":"int_1","status":"incomplete","steps":[{"type":"function_call","id":"call_1","name":"refund_order","arguments":{}}]}`
+	)
+	anthropic := func(stopReason string) (string, []string) {
+		return `{"id":"msg_1","stop_reason":"` + stopReason + `","content":[{"type":"tool_use","id":"call_1","name":"refund_order","input":{}}]}`,
+			[]string{
+				`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"refund_order","input":{}}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"` + stopReason + `"}}`,
+				`{"type":"message_stop"}`,
+			}
+	}
+	maxTokens, maxTokensEvents := anthropic("max_tokens")
+	contextWindow, contextWindowEvents := anthropic("model_context_window_exceeded")
+
+	for name, test := range map[string]struct {
+		target ai.ProviderTarget
+		reply  string
+		events []string
+		// Gemini sends a call whole, so a client never sees its input start.
+		wholeCalls bool
+	}{
+		"anthropic":                {target: ai.Anthropic("key"), reply: maxTokens, events: maxTokensEvents},
+		"anthropic context window": {target: ai.Anthropic("key"), reply: contextWindow, events: contextWindowEvents},
+		"openai": {target: ai.OpenAI("key"), reply: openAI, events: []string{
+			`{"type":"response.output_item.added","item":` + openAICall + `}`,
+			`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{}"}`,
+			`{"type":"response.output_item.done","item":` + openAICall + `}`,
+			`{"type":"response.incomplete","response":` + openAI + `}`,
+		}},
+		"openai compatible": {
+			target: ai.OpenAICompatible("", "key").WithModel(ai.ModelID("llama-3.3")),
+			reply:  `{"choices":[{"message":` + chatCalls + `,"finish_reason":"length"}]}`,
+			events: []string{`{"choices":[{"delta":` + chatCalls + `,"finish_reason":"length"}]}`},
+		},
+		"gemini": {target: ai.Gemini("key"), reply: gemini, events: []string{
+			`{"event_type":"interaction.completed","interaction":` + gemini + `}`,
+		}, wholeCalls: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.UnmarshalRead(r.Body, &body)
+				requests = append(requests, body)
+				if len(requests)%2 == 0 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+					_, _ = io.WriteString(w, test.reply)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, event := range test.events {
+					fmt.Fprintf(w, "data: %s\n\n", event)
+				}
+			}))
+			defer srv.Close()
+
+			refundOrder := ai.Function("refund_order", "Refund an order, or the latest order when no ID is given.",
+				func(_ context.Context, in input) (string, error) {
+					t.Errorf("refunded %v", in.OrderID)
+					return "Refunded", nil
+				})
+			var steps []ai.Step
+			// The empty reply isn't a refund, so the agent asks again, which fails here.
+			prompt := ai.Output[refund](ai.Prompt("Refund order 4")).
+				Tools(refundOrder).
+				Provider(test.target.BaseURL(srv.URL)).
+				OnStepFinish(func(_ context.Context, step ai.Step) error {
+					steps = append(steps, step)
+					return nil
+				})
+			ctx := newTestClient(t).Context()
+
+			if _, err := prompt.Run(ctx); err == nil {
+				t.Error("the prompt succeeded")
+			}
+			var inputErrors []string
+			for event, err := range prompt.Stream(ctx).Events() {
+				if err != nil {
+					break
+				}
+				switch event.Kind {
+				case ai.StreamEventToolCall:
+					t.Errorf("the cut-off call was requested: %+v", event.ToolCall)
+				case ai.StreamEventToolInputError:
+					inputErrors = append(inputErrors, event.CallID)
+				}
+			}
+			if !test.wholeCalls && !slices.Equal(inputErrors, []string{"call_1"}) {
+				t.Errorf("input errors = %q", inputErrors)
+			}
+
+			if len(steps) != 2 {
+				t.Fatalf("ran %d steps, want 2", len(steps))
+			}
+			for _, step := range steps {
+				if step.FinishReason != ai.FinishLength || len(step.ToolCalls) > 0 {
+					t.Errorf("unexpected step: %+v", step)
+				}
+			}
+			for _, request := range []map[string]any{requests[1], requests[3]} {
+				history, _ := json.Marshal([]any{request["input"], request["messages"]})
+				if strings.Contains(string(history), "call_1") || strings.Contains(string(history), `{"role":"assistant"}`) {
+					t.Errorf("the next request replays the cut-off reply: %s", history)
+				}
+			}
+		})
+	}
+}
+
 func TestProviderCompatibilityFixes(t *testing.T) {
 	client := newTestClient(t)
 

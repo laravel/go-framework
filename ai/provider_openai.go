@@ -429,19 +429,18 @@ func parseResponsesUsage(u map[string]any) Usage {
 }
 
 func mapResponsesFinishReason(parsed map[string]any, hasToolCalls bool) FinishReason {
+	status := stringField(parsed, "status")
+	if status == "incomplete" && stringField(mapField(parsed, "incomplete_details"), "reason") != "content_filter" {
+		return FinishLength
+	}
 	if hasToolCalls {
 		return FinishToolCalls
 	}
-	switch stringField(parsed, "status") {
+	switch status {
 	case "completed":
 		return FinishStop
 	case "incomplete":
-		if details := mapField(parsed, "incomplete_details"); details != nil {
-			if stringField(details, "reason") == "content_filter" {
-				return FinishContentFilter
-			}
-		}
-		return FinishLength
+		return FinishContentFilter
 	case "failed":
 		return FinishError
 	default:
@@ -689,11 +688,15 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 				msgs = append(msgs, map[string]any{"role": "user", "content": parts})
 			}
 		case RoleAssistant:
-			m := map[string]any{"role": "assistant"}
-			if t := msg.Text(); t != "" {
-				m["content"] = t
+			text, calls := msg.Text(), msg.ToolCalls()
+			if text == "" && len(calls) == 0 {
+				continue
 			}
-			if calls := msg.ToolCalls(); len(calls) > 0 {
+			m := map[string]any{"role": "assistant"}
+			if text != "" {
+				m["content"] = text
+			}
+			if len(calls) > 0 {
 				tcList := make([]map[string]any, len(calls))
 				for i, tc := range calls {
 					tcList[i] = map[string]any{
