@@ -1189,8 +1189,6 @@ func (f *StoreBooking) Rules() validation.Rules {
 }
 ```
 
-Both fields must hold the same kind of value: two dates, two times of day (`15:04`), or two date-times. A date-time with a UTC offset doesn't compare with one that has none.
-
 <a name="formats"></a>
 ### Formats
 
