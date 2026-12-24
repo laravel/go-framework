@@ -301,7 +301,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 			}
 		}
 
-		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &parsed.Usage}, nil) {
+		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &parsed.Usage, RawUsage: parsed.RawUsage}, nil) {
 			return
 		}
 		yield(StreamChunk{
@@ -319,6 +319,7 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 		Model:      stringField(payload, "model"),
 		ResponseID: stringField(payload, "id"),
 		Usage:      parseGeminiUsage(payload),
+		RawUsage:   rawUsage(mapField(payload, "usage")),
 		Raw:        jsontext.Value(raw),
 	}
 	if step.Model == "" {

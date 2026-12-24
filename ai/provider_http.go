@@ -3,6 +3,7 @@ package ai
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -336,6 +337,13 @@ func mapField(m map[string]any, key string) map[string]any {
 	}
 	sub, _ := m[key].(map[string]any)
 	return sub
+}
+
+func rawUsage(usage map[string]any) jsontext.Value {
+	if len(usage) == 0 {
+		return nil
+	}
+	return mustMarshalRaw(usage)
 }
 
 func sliceField(m map[string]any, key string) []any {

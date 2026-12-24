@@ -45,6 +45,7 @@ type TextStep struct {
 	ReplayBlocks []ReplayBlock
 	Citations    []Citation
 	Usage        Usage
+	RawUsage     jsontext.Value
 	FinishReason FinishReason
 	ResponseID   string
 	Model        string
@@ -77,6 +78,7 @@ type StreamChunk struct {
 	Citation     *Citation
 	ReplayBlock  *ReplayBlock
 	Usage        *Usage
+	RawUsage     jsontext.Value
 	FinishReason FinishReason
 	ResponseID   string
 	Model        string

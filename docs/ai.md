@@ -552,6 +552,34 @@ cached := res.Usage.CacheReadTokens
 uncached := res.Usage.UncachedInputTokens()
 ```
 
+Some providers also report details that affect what a request costs but aren't token counts, such as Anthropic's `speed` and web search count. Each step's `RawUsage` holds the provider's own `usage` object as raw JSON, so you can decode any field the provider sends:
+
+```go
+for _, step := range res.Steps {
+	if step.RawUsage == nil {
+		continue
+	}
+
+	var usage struct {
+		Speed         string `json:"speed"`
+		ServerToolUse struct {
+			WebSearchRequests int `json:"web_search_requests"`
+		} `json:"server_tool_use"`
+	}
+	if err := json.Unmarshal(step.RawUsage, &usage); err != nil {
+		return web.Fail(err)
+	}
+
+	slog.InfoContext(r, "Step finished",
+		"step", step.Number,
+		"speed", usage.Speed,
+		"searches", usage.ServerToolUse.WebSearchRequests,
+	)
+}
+```
+
+`RawUsage` is `nil` when the provider reports no usage, and the keys inside it differ between providers.
+
 `res.Steps` records every completed model turn in order, while `res.StoppedBy` tells you why the loop ended (for example, `ai.StoppedNatural`, `ai.StoppedMaxSteps`, or `ai.StoppedAwaitingApproval`).
 
 <a name="returning-responses-from-handlers"></a>

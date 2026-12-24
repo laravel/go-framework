@@ -229,7 +229,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 		var (
 			responseID   string
 			model        = req.Model
-			usage        Usage
+			usage        = map[string]any{}
 			finishReason = FinishStop
 		)
 
@@ -264,9 +264,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 				if m := stringField(msgObj, "model"); m != "" {
 					model = m
 				}
-				if u := mapField(msgObj, "usage"); u != nil {
-					usage = parseAnthropicUsage(u)
-				}
+				mergeAnthropicUsage(usage, mapField(msgObj, "usage"))
 
 			case "content_block_start":
 				idx := int(uint64Field(payload, "index"))
@@ -382,19 +380,12 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 				if sr := stringField(delta, "stop_reason"); sr != "" {
 					finishReason = mapAnthropicStopReason(sr)
 				}
-				if u := mapField(payload, "usage"); u != nil {
-					if out := uint64Field(u, "output_tokens"); out > 0 {
-						usage.OutputTokens = out
-					}
-					if in := uint64Field(u, "input_tokens"); in > 0 {
-						usage = parseAnthropicUsage(u)
-					}
-				}
+				mergeAnthropicUsage(usage, mapField(payload, "usage"))
 			}
 		}
 
-		uCopy := usage
-		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
+		parsed := parseAnthropicUsage(usage)
+		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &parsed, RawUsage: rawUsage(usage)}, nil) {
 			return
 		}
 		yield(StreamChunk{
@@ -412,6 +403,7 @@ func parseAnthropicResponse(provider, fallbackModel string, parsed map[string]an
 		Model:        stringField(parsed, "model"),
 		ResponseID:   stringField(parsed, "id"),
 		Usage:        parseAnthropicUsage(mapField(parsed, "usage")),
+		RawUsage:     rawUsage(mapField(parsed, "usage")),
 		FinishReason: mapAnthropicStopReason(stringField(parsed, "stop_reason")),
 		Raw:          jsontext.Value(raw),
 	}
@@ -466,6 +458,22 @@ func parseAnthropicResponse(provider, fallbackModel string, parsed map[string]an
 	step.Text = textBuf.String()
 	step.Reasoning = reasonBuf.String()
 	return step
+}
+
+// mergeAnthropicUsage updates usage with the running totals a stream event reports.
+func mergeAnthropicUsage(usage, reported map[string]any) {
+	for key, value := range reported {
+		if value == nil {
+			continue
+		}
+		if details, ok := value.(map[string]any); ok {
+			if existing := mapField(usage, key); existing != nil {
+				mergeAnthropicUsage(existing, details)
+				continue
+			}
+		}
+		usage[key] = value
+	}
 }
 
 func parseAnthropicUsage(u map[string]any) Usage {

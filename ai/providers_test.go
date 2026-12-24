@@ -103,6 +103,55 @@ func TestAnthropicWireSyncStreamAndTokenNormalization(t *testing.T) {
 	}
 }
 
+func TestStepsKeepTheUsageObjectTheirProviderReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.UnmarshalRead(r.Body, &body)
+
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// The stream reports the speed when the message starts and counts the searches when it ends.
+			for _, event := range []string{
+				`{"type":"message_start","message":{"id":"msg_2","usage":{"input_tokens":10,"output_tokens":1,"speed":"fast","server_tool_use":{"web_search_requests":0}}}}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5,"server_tool_use":{"web_search_requests":3}}}`,
+				`{"type":"message_stop"}`,
+			} {
+				fmt.Fprintf(w, "data: %s\n\n", event)
+			}
+			return
+		}
+
+		fmt.Fprint(w, `{
+			"id": "msg_1",
+			"stop_reason": "end_turn",
+			"content": [{"type": "text", "text": "Hello"}],
+			"usage": {"input_tokens": 10, "output_tokens": 5, "speed": "fast", "server_tool_use": {"web_search_requests": 3}}
+		}`)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	prompt := ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL))
+	prompted, err := prompt.Run(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamed, err := prompt.Stream(client.Context()).Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"input_tokens":10,"output_tokens":5,"server_tool_use":{"web_search_requests":3},"speed":"fast"}`
+	for name, res := range map[string]*ai.Response[string]{"prompted": prompted, "streamed": streamed} {
+		got := res.Steps[0].RawUsage.Clone()
+		if err := got.Canonicalize(); err != nil || string(got) != want {
+			t.Errorf("%s: RawUsage = %s (%v), want %s", name, got, err, want)
+		}
+	}
+}
+
 func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	var seenAuth, seenPath string
 	var seenStore any

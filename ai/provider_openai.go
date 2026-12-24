@@ -325,8 +325,9 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				if m := stringField(rObj, "model"); m != "" {
 					model = m
 				}
-				usage := parseResponsesUsage(mapField(rObj, "usage"))
-				if !yield(StreamChunk{Kind: ChunkUsage, Usage: &usage}, nil) {
+				reported := mapField(rObj, "usage")
+				usage := parseResponsesUsage(reported)
+				if !yield(StreamChunk{Kind: ChunkUsage, Usage: &usage, RawUsage: rawUsage(reported)}, nil) {
 					return
 				}
 				yield(StreamChunk{
@@ -347,6 +348,7 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 		Model:      stringField(parsed, "model"),
 		ResponseID: stringField(parsed, "id"),
 		Usage:      parseResponsesUsage(mapField(parsed, "usage")),
+		RawUsage:   rawUsage(mapField(parsed, "usage")),
 		Raw:        jsontext.Value(raw),
 	}
 	if step.Model == "" {
@@ -806,6 +808,7 @@ func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextReq
 		Model:      stringField(parsed, "model"),
 		ResponseID: stringField(parsed, "id"),
 		Usage:      parseChatCompletionsUsage(mapField(parsed, "usage")),
+		RawUsage:   rawUsage(mapField(parsed, "usage")),
 		Raw:        jsontext.Value(raw),
 	}
 	if step.Model == "" {
@@ -852,7 +855,7 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 			calls        []*partialToolCall
 			responseID   string
 			model        = req.Model
-			usage        Usage
+			usage        map[string]any
 			finishReason = FinishStop
 		)
 
@@ -878,7 +881,7 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 				model = m
 			}
 			if u := mapField(payload, "usage"); u != nil {
-				usage = parseChatCompletionsUsage(u)
+				usage = u
 			}
 
 			for _, chRaw := range sliceField(payload, "choices") {
@@ -949,8 +952,8 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 			}
 		}
 
-		uCopy := usage
-		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &uCopy}, nil) {
+		parsed := parseChatCompletionsUsage(usage)
+		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &parsed, RawUsage: rawUsage(usage)}, nil) {
 			return
 		}
 		yield(StreamChunk{
