@@ -317,7 +317,7 @@ func TestProxiesAreTrustedOnlyWhenListed(t *testing.T) {
 	trusted := laraveltest.New(t, laravel.Options{
 		Routes: scheme,
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Proxies = []string{"*"}
+			m.TrustedProxies = []string{"*"}
 		},
 	}).WithHeader("X-Forwarded-Proto", "https")
 	trusted.Get("/scheme").AssertSee("https://")
@@ -336,8 +336,8 @@ func TestOnlyTheListedForwardedHeadersAreTrusted(t *testing.T) {
 			})
 		}},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Proxies = []string{"*"}
-			m.ForwardedHeaders = []string{"X-Forwarded-For", "x-forwarded-proto"}
+			m.TrustedProxies = []string{"*"}
+			m.TrustedHeaders = []string{"X-Forwarded-For", "x-forwarded-proto"}
 		},
 	})
 
@@ -460,14 +460,14 @@ func TestNewReportsWhatIsWrong(t *testing.T) {
 		{
 			name: "a proxy that isn't an address",
 			options: laravel.Options{Config: laraveltest.Config(), Middleware: func(m *laravel.Middleware, _ *config.Config) {
-				m.Proxies = []string{"load-balancer"}
+				m.TrustedProxies = []string{"load-balancer"}
 			}},
 			want: []string{"load-balancer"},
 		},
 		{
 			name: "a forwarded header that doesn't exist",
 			options: laravel.Options{Config: laraveltest.Config(), Middleware: func(m *laravel.Middleware, _ *config.Config) {
-				m.ForwardedHeaders = []string{"X-Forwarded-Fro"}
+				m.TrustedHeaders = []string{"X-Forwarded-Fro"}
 			}},
 			want: []string{"X-Forwarded-Fro"},
 		},

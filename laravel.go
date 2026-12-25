@@ -529,8 +529,8 @@ func New(options Options) (*App, error) {
 		}
 		connections[name] = other.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	}
-	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
-	proxies, forwardedHeadersErr := proxies.WithHeaders(m.ForwardedHeaders...)
+	proxies, proxiesErr := web.ParseProxies(m.TrustedProxies...)
+	proxies, trustedHeadersErr := proxies.WithHeaders(m.TrustedHeaders...)
 
 	router := newRouter(cfg, m, packages, options)
 	public := cfg.App.PublicPath()
@@ -603,7 +603,7 @@ func New(options Options) (*App, error) {
 		cacheErr,
 		sessionsErr,
 		proxiesErr,
-		forwardedHeadersErr,
+		trustedHeadersErr,
 		routesErr,
 		hiddenByHealth(router, health),
 		authguard.CheckPages(router.Lookup),
@@ -1024,7 +1024,7 @@ func useDefaultConnection(database *config.Database) error {
 //	Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 //		m.Web.Append(web.MiddlewareFunc(shareLocale))
 //		m.Replace(middleware.ValidateCSRFToken{Except: []string{"webhooks/*"}})
-//		m.Proxies = []string{"10.0.0.0/8"}
+//		m.TrustedProxies = []string{"10.0.0.0/8"}
 //	},
 type Middleware struct {
 	// Global runs on every incoming request before routing.
@@ -1036,14 +1036,14 @@ type Middleware struct {
 	// Reverb runs on every request to reverb:start, including WebSocket
 	// upgrades, the publishing API, and /up. It starts empty.
 	Reverb web.Stack
-	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
+	// TrustedProxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
 	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
-	// Laravel Cloud, Proxies defaults to "*".
-	Proxies []string
-	// ForwardedHeaders lists the headers Laravel trusts from Proxies, such as
+	// Laravel Cloud, TrustedProxies defaults to "*".
+	TrustedProxies []string
+	// TrustedHeaders lists the headers Laravel trusts from TrustedProxies, such as
 	// X-Forwarded-For and X-Forwarded-Proto. Laravel removes the other forwarded
 	// headers from every request. When empty, Laravel trusts them all.
-	ForwardedHeaders []string
+	TrustedHeaders []string
 }
 
 // Replace substitutes replacement for every middleware of the same type,
@@ -1083,7 +1083,7 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 		},
 	}
 	if cfg.App.Cloud {
-		m.Proxies = []string{"*"}
+		m.TrustedProxies = []string{"*"}
 	}
 
 	for _, change := range packages {

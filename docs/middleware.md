@@ -371,7 +371,7 @@ List your load balancer's IP addresses or networks in the `Middleware` option of
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.Proxies = []string{"10.0.0.0/8"}
+	m.TrustedProxies = []string{"10.0.0.0/8"}
 },
 ```
 
@@ -379,12 +379,12 @@ If you don't know your load balancer's address (for example, behind a cloud load
 
 On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts the proxy that calls your application there, as `"*"` does.
 
-By default, Laravel believes every `X-Forwarded-*` header that a trusted proxy sends, including `X-Forwarded-Host`, which replaces the request's host. Some proxies set `X-Forwarded-For` themselves but pass `X-Forwarded-Host` along exactly as the visitor sent it, so a visitor could choose the host in the URLs your application generates. If your proxy does this, list the headers it sets in `m.ForwardedHeaders`:
+By default, Laravel believes every `X-Forwarded-*` header that a trusted proxy sends, including `X-Forwarded-Host`, which replaces the request's host. Some proxies set `X-Forwarded-For` themselves but pass `X-Forwarded-Host` along exactly as the visitor sent it, so a visitor could choose the host in the URLs your application generates. If your proxy does this, list the headers it sets in `m.TrustedHeaders`:
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.Proxies = []string{"10.0.0.0/8"}
-	m.ForwardedHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto"}
+	m.TrustedProxies = []string{"10.0.0.0/8"}
+	m.TrustedHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto"}
 },
 ```
 
