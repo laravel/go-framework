@@ -98,6 +98,15 @@ type (
 // on a missing key. Check for it with [errors.Is].
 const Nil = goredis.Nil
 
+func storedBytes(cmd *StringCmd) ([]byte, error) {
+	value, err := cmd.Bytes()
+	if errors.Is(err, Nil) {
+		return nil, nil
+	}
+
+	return value, err
+}
+
 // Connections manages an application's named Redis clients. It creates each
 // client from config.Redis.Connections on first use, and each client opens
 // network connections on its first command. All methods on Connections are safe

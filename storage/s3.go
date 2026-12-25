@@ -166,15 +166,16 @@ func newCloud(cfg config.CloudDisk) (driver, error) {
 
 func (s *s3) base(region string) url.URL {
 	var base url.URL
-	switch {
-	case s.endpointURL != nil && s.pathStyle:
-		base = url.URL{Scheme: s.endpointURL.Scheme, Host: s.endpointURL.Host, Path: s.endpointURL.Path + "/" + s.bucket}
-	case s.endpointURL != nil:
-		base = url.URL{Scheme: s.endpointURL.Scheme, Host: s.bucket + "." + s.endpointURL.Host, Path: s.endpointURL.Path}
-	case s.pathStyle:
-		base = url.URL{Scheme: "https", Host: "s3." + region + ".amazonaws.com", Path: "/" + s.bucket}
-	default:
-		base = url.URL{Scheme: "https", Host: s.bucket + ".s3." + region + ".amazonaws.com"}
+	if endpoint := s.endpointURL; endpoint != nil {
+		base = url.URL{Scheme: endpoint.Scheme, Host: endpoint.Host, Path: endpoint.Path}
+	} else {
+		base = url.URL{Scheme: "https", Host: "s3." + region + ".amazonaws.com"}
+	}
+
+	if s.pathStyle {
+		base.Path += "/" + s.bucket
+	} else {
+		base.Host = s.bucket + "." + base.Host
 	}
 	base.RawPath = aws.Escape(base.Path, true)
 
@@ -214,9 +215,7 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	req.URL = s.object(region, key, query)
 	req.Host = req.URL.Host
 	req.ContentLength = length
-	for name, values := range header {
-		req.Header[name] = values
-	}
+	maps.Copy(req.Header, header)
 	if err := s.signer(region).Sign(ctx, req, aws.UnsignedPayload); err != nil {
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
@@ -283,7 +282,6 @@ func (s *s3) send(ctx context.Context, method, key string, query url.Values, hea
 	return res.Header, res.Body.Close()
 }
 
-// An s3Error is an error S3 answered with.
 type s3Error struct {
 	status  int
 	code    string
@@ -332,9 +330,8 @@ func (s *s3) open(ctx context.Context, key string) (*File, error) {
 	return &File{Metadata: s3Metadata(res.Header, res.ContentLength), path: key, content: object}, nil
 }
 
-// An s3Object reads an object as it's read. A Seek drops the response in
-// progress, and the next Read asks for the rest of the object from there,
-// as long as it hasn't changed since it was opened.
+// When S3 supplies an ETag, range requests use it to avoid mixing
+// different versions of the object after a seek.
 type s3Object struct {
 	s3     *s3
 	ctx    context.Context
@@ -531,8 +528,7 @@ func (s *s3) delete(ctx context.Context, key string) error {
 	return err
 }
 
-// deleteMany deletes keys in batches. A request that fails fails its own
-// batch, and the later batches are still sent.
+// A failed batch doesn't prevent later batches from being sent.
 func (s *s3) deleteMany(ctx context.Context, keys []string) []DeleteFailure {
 	var failures []DeleteFailure
 	for batch := range slices.Chunk(keys, maxDeletes) {
@@ -546,8 +542,6 @@ func (s *s3) deleteMany(ctx context.Context, keys []string) []DeleteFailure {
 	return failures
 }
 
-// deleteBatch deletes up to maxDeletes keys with one request, and returns the
-// keys that S3 refused to delete.
 func (s *s3) deleteBatch(ctx context.Context, keys []string) ([]DeleteFailure, error) {
 	type object struct{ Key string }
 	objects := make([]object, len(keys))
@@ -642,22 +636,24 @@ func (s *s3) listPrefix(ctx context.Context, prefix string, recursive, directori
 				return
 			}
 
-			if directories {
-				for _, common := range page.CommonPrefixes {
-					if !yield(strings.TrimSuffix(common.Prefix, "/"), nil) {
-						return
-					}
-					if recursive {
-						for nested, err := range s.listPrefix(ctx, common.Prefix, true, true) {
-							if !yield(nested, err) || err != nil {
-								return
-							}
-						}
-					}
-				}
-			} else {
+			if !directories {
 				for _, object := range page.Contents {
 					if !strings.HasSuffix(object.Key, "/") && !yield(object.Key, nil) {
+						return
+					}
+				}
+				continue
+			}
+
+			for _, common := range page.CommonPrefixes {
+				if !yield(strings.TrimSuffix(common.Prefix, "/"), nil) {
+					return
+				}
+				if !recursive {
+					continue
+				}
+				for nested, err := range s.listPrefix(ctx, common.Prefix, true, true) {
+					if !yield(nested, err) || err != nil {
 						return
 					}
 				}

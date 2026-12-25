@@ -139,8 +139,9 @@ func New(cfg config.Filesystems, basePath string, logger *slog.Logger) (*Disk, e
 	set := &disks{named: map[string]driver{}, basePath: basePath, logger: logger}
 	var problems []error
 
+	names := slices.Sorted(maps.Keys(cfg.Disks))
 	mounts := map[string]string{}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
+	for _, name := range names {
 		local, ok := cfg.Disks[name].(config.LocalDisk)
 		if !ok || local.Mount == "" {
 			continue
@@ -154,7 +155,7 @@ func New(cfg config.Filesystems, basePath string, logger *slog.Logger) (*Disk, e
 		mounts[local.Mount] = name
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
+	for _, name := range names {
 		if _, err := set.resolve(cfg.Disks, name, nil); err != nil {
 			problems = append(problems, fmt.Errorf("storage: %w", err))
 		}

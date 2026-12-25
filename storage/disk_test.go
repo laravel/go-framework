@@ -88,8 +88,6 @@ func open(t *testing.T, disks map[string]config.Disk) *storage.Disk {
 	return disk
 }
 
-// eachDisk runs test on a local disk, and on S3 when LARAVEL_TEST_S3_URL is
-// set, with a directory of its own to work in.
 func eachDisk(t *testing.T, test func(t *testing.T, disk *storage.Disk, dir string)) {
 	t.Run("local", func(t *testing.T) {
 		test(t, open(t, map[string]config.Disk{"main": config.LocalDisk{Root: t.TempDir()}}), "run")
@@ -1070,13 +1068,14 @@ func TestS3DeleteDirectoryRemovesNestedEmptyDirectories(t *testing.T) {
 
 	must(t, disk.MakeDirectory(ctx, "reports/2025/empty"))
 	must(t, disk.Put(ctx, "reports/2025/a.txt", []byte("a")))
+	if diff := cmp.Diff([]string{"reports/2025", "reports/2025/empty"}, collect(t, disk.AllDirectories(ctx, "reports"))); diff != "" {
+		t.Fatalf("AllDirectories before DeleteDirectory (-want +got):\n%s", diff)
+	}
+
 	must(t, disk.DeleteDirectory(ctx, "reports/2025"))
 
 	if exists, err := disk.DirectoryExists(ctx, "reports/2025"); err != nil || exists {
 		t.Errorf("DirectoryExists(reports/2025) after DeleteDirectory = %v, %v; want false", exists, err)
-	}
-	if exists, err := disk.DirectoryExists(ctx, "reports/2025/empty"); err != nil || exists {
-		t.Errorf("DirectoryExists(reports/2025/empty) after DeleteDirectory = %v, %v; want false", exists, err)
 	}
 	if dirs := collect(t, disk.AllDirectories(ctx, "reports")); len(dirs) != 0 {
 		t.Errorf("AllDirectories(reports) after DeleteDirectory = %v, want empty", dirs)

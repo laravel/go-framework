@@ -133,16 +133,18 @@ func (h tracingHook) startSpan(ctx context.Context, operation string) (context.C
 
 type spanKey struct{}
 
-// end ends the span, if any, marked as failed with err.
 func (s *commandSpan) end(err error) {
 	if s == nil {
 		return
 	}
+
 	s.mu.Lock()
-	if s.node != nil && !s.mixed {
-		s.SetAttributes(s.node.attributes()...)
-	}
+	node, mixed := s.node, s.mixed
 	s.mu.Unlock()
+
+	if node != nil && !mixed {
+		s.SetAttributes(node.attributes()...)
+	}
 	if _, ok := errors.AsType[goredis.Error](err); ok {
 		if errorType, _ := telemetry.Summary(err); errorType != "_OTHER" {
 			s.SetAttributes(attribute.String("db.response.status_code", errorType))
