@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/ai"
 )
@@ -400,6 +401,52 @@ func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
 		if providerErr, ok := errors.AsType[*ai.ProviderError](err); !ok || providerErr.Provider != name {
 			t.Errorf("%s: expected a ProviderError, got response %+v and error %v", name, res, err)
 		}
+	}
+}
+
+func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
+	answer := func(text string, delay time.Duration) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			reply := `{"id":"resp_1","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"` + text + `"}]}]}`
+			if strings.Contains(string(body), `"stream":true`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_ = http.NewResponseController(w).Flush()
+				reply = `data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"` + text + `"}` + "\n\n" +
+					`data: {"type":"response.completed","response":` + reply + `}` + "\n\n"
+			}
+			select {
+			case <-time.After(delay):
+				_, _ = io.WriteString(w, reply)
+			case <-r.Context().Done():
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	slow, fast := answer("slow", 5*time.Second), answer("fast", 0)
+
+	client := newTestClient(t)
+	prompt := ai.Prompt("Hi").Timeout(500 * time.Millisecond)
+	backup := prompt.Provider(ai.Failover(ai.OpenAI("key").BaseURL(slow.URL), ai.OpenAI("key").BaseURL(fast.URL)))
+
+	if res, err := backup.Run(client.Context()); err != nil || res.Output != "fast" {
+		t.Errorf("run: got response %+v and error %v", res, err)
+	}
+	if res, err := backup.Stream(client.Context()).Finish(); err != nil || res.Output != "fast" {
+		t.Errorf("stream: got response %+v and error %v", res, err)
+	}
+
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	backup = prompt.Provider(ai.Failover(ai.OpenAI("key").BaseURL(down.URL), ai.OpenAI("key").BaseURL(fast.URL)))
+	if res, err := backup.Stream(client.Context()).Finish(); err != nil || res.Output != "fast" {
+		t.Errorf("refused stream: got response %+v and error %v", res, err)
+	}
+
+	_, err := prompt.Provider(ai.OpenAI("key").BaseURL(slow.URL)).Run(client.Context())
+	if !errors.Is(err, ai.ErrCancelled) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("without a backup: got error %v", err)
 	}
 }
 

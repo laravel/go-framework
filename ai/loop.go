@@ -407,6 +407,7 @@ func executeRun[T any](
 			CacheToolDefinitions: cfg.cacheToolDefinitions,
 			ProviderOptions:      maps.Clone(cfg.providerOptions),
 			Headers:              maps.Clone(cfg.headers),
+			Timeout:              cfg.timeout,
 			PreviousSteps:        slices.Clone(steps),
 			TotalUsage:           totalUsage,
 		}
@@ -881,6 +882,7 @@ func runProviderStep[T any](
 			CacheToolDefinitions: ps.CacheToolDefinitions,
 			ProviderOptions:      ps.ProviderOptions,
 			Headers:              headers,
+			Timeout:              ps.Timeout,
 		}
 
 		stepStart := time.Now()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -186,7 +187,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 
 		for ev, sseErr := range httpclient.Events(res.Body) {
 			if sseErr != nil {
-				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: sseErr.Error(), Err: sseErr})
+				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: sseErr.Error(), Retryable: errors.Is(sseErr, errTimedOut), Err: sseErr})
 				return
 			}
 			data := strings.TrimSpace(ev.Data)
