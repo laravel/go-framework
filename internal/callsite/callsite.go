@@ -57,11 +57,14 @@ func Declared(fn any) string {
 // "". A value method of a pointer type, or a method an embedded field
 // promotes, is where its own type declares it, not a generated wrapper.
 func Method(typ reflect.Type, name string) string {
-	if method, ok := typ.MethodByName(name); !ok || !method.Func.IsValid() {
+	method, ok := typ.MethodByName(name)
+	if !ok || !method.Func.IsValid() {
 		return ""
-	} else if at := declared(method.Func.Pointer()); at != "" {
+	}
+	if at := declared(method.Func.Pointer()); at != "" {
 		return at
 	}
+
 	if typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 		if at := Method(typ, name); at != "" {
@@ -71,14 +74,17 @@ func Method(typ reflect.Type, name string) string {
 	if typ.Kind() != reflect.Struct {
 		return ""
 	}
+
 	for i := range typ.NumField() {
-		if field := typ.Field(i); field.Anonymous {
-			if at := Method(field.Type, name); at != "" {
-				return at
-			}
-			if at := Method(reflect.PointerTo(field.Type), name); at != "" {
-				return at
-			}
+		field := typ.Field(i)
+		if !field.Anonymous {
+			continue
+		}
+		if at := Method(field.Type, name); at != "" {
+			return at
+		}
+		if at := Method(reflect.PointerTo(field.Type), name); at != "" {
+			return at
 		}
 	}
 

@@ -73,7 +73,7 @@ func Continue(ctx context.Context, carrier propagation.TextMapCarrier) context.C
 // active span.
 func ContinueFromEnv(ctx context.Context) context.Context {
 	carrier := propagation.MapCarrier{}
-	for _, key := range []string{"traceparent", "tracestate"} {
+	for _, key := range Propagator.Fields() {
 		if value := os.Getenv(strings.ToUpper(key)); value != "" {
 			carrier[key] = value
 		}
@@ -102,7 +102,7 @@ func Env(ctx context.Context) []string {
 		return nil
 	}
 	env := make([]string, 0, len(carrier))
-	for _, key := range []string{"traceparent", "tracestate"} {
+	for _, key := range Propagator.Fields() {
 		if value := carrier[key]; value != "" {
 			env = append(env, strings.ToUpper(key)+"="+value)
 		}

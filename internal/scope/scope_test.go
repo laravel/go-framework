@@ -29,7 +29,6 @@ func TestNestedScopeWithResetsOuterFinisher(t *testing.T) {
 	outer, outerFinish := scope.WithFinish(scope.With(t.Context(), logged{}))
 	defer outerFinish.Close(outer)
 
-	// A new scope.With inside an active finish scope must not inherit the outer Finisher.
 	nested := scope.With(outer, logged{})
 	defer func() {
 		if r := recover(); r == nil {
@@ -41,24 +40,17 @@ func TestNestedScopeWithResetsOuterFinisher(t *testing.T) {
 
 func TestFinisherConcurrentRegistration(t *testing.T) {
 	ctx, finish := scope.WithFinish(scope.With(t.Context(), logged{}))
-	var mu sync.Mutex
 	var count int
+	callback := func(context.Context) error {
+		count++
+		return nil
+	}
 
 	var wg sync.WaitGroup
 	for i := range 16 {
 		wg.Go(func() {
-			scope.OnFinish(ctx, "test.OnFinish", ctx, func(context.Context) error {
-				mu.Lock()
-				count++
-				mu.Unlock()
-				return nil
-			})
-			scope.OnFinishFor(ctx, "test.OnFinishFor", i%4, ctx, func(context.Context) error {
-				mu.Lock()
-				count++
-				mu.Unlock()
-				return nil
-			})
+			scope.OnFinish(ctx, "test.OnFinish", ctx, callback)
+			scope.OnFinishFor(ctx, "test.OnFinishFor", i%4, ctx, callback)
 		})
 	}
 	wg.Wait()

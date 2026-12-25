@@ -42,7 +42,7 @@ func With(ctx context.Context, app any) context.Context {
 // the caller reads. It panics when ctx carries none, naming function, the
 // exported function that needed it.
 func Get[T any](ctx context.Context, function string) T {
-	app, ok := ctx.Value(key{}).(T)
+	app, ok := Find[T](ctx)
 	if !ok {
 		missing(function)
 	}

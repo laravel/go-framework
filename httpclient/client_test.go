@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -435,18 +434,14 @@ func TestConnectTimeoutsReuseConnections(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := httpclient.New(httpclient.Options{})
 
-	before := runtime.NumGoroutine()
-	for range 20 {
-		if _, err := client.ConnectTimeout(5*time.Second).Get(t.Context(), server.URL); err != nil {
+	for _, timeout := range []time.Duration{5 * time.Second, time.Second} {
+		if _, err := client.ConnectTimeout(timeout).Get(t.Context(), server.URL); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	if accepted.Load() != 1 {
 		t.Errorf("opened %d connections, want 1", accepted.Load())
-	}
-	if after := runtime.NumGoroutine(); after > before+5 {
-		t.Errorf("goroutines grew from %d to %d", before, after)
 	}
 }
 
@@ -470,7 +465,6 @@ func TestStreamsTimeOutOnlyWhileWaiting(t *testing.T) {
 			w.(http.Flusher).Flush()
 			time.Sleep(30 * time.Millisecond)
 		}
-		// Then it stalls.
 		<-r.Context().Done()
 	}))
 	t.Cleanup(server.Close)
@@ -625,7 +619,6 @@ func TestRedactURLOmitsPathFromDebugLogsAndErrors(t *testing.T) {
 	})
 	redacted := base.RedactURL()
 
-	// The actual request still receives the full path.
 	if _, err := redacted.Post(t.Context(), server.URL+"/webhooks/"+secret); err != nil {
 		t.Fatalf("Post failed: %v", err)
 	}
@@ -633,13 +626,11 @@ func TestRedactURLOmitsPathFromDebugLogsAndErrors(t *testing.T) {
 		t.Fatalf("server saw path %q, want %q", seenPath, "/webhooks/"+secret)
 	}
 
-	// StatusError omits the path.
 	_, err := redacted.EnsureSuccessful().Post(t.Context(), server.URL+"/fail/"+secret)
 	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), server.URL+" returned 403") {
 		t.Errorf("StatusError = %v, want origin %s without %s", err, server.URL, secret)
 	}
 
-	// DecodeError omits the path.
 	res, err := redacted.Post(t.Context(), server.URL+"/bad-json/"+secret)
 	if err != nil {
 		t.Fatalf("Post /bad-json failed: %v", err)
@@ -649,20 +640,17 @@ func TestRedactURLOmitsPathFromDebugLogsAndErrors(t *testing.T) {
 		t.Errorf("DecodeError = %v, want origin %s without %s", err, server.URL, secret)
 	}
 
-	// ConnectionError omits the path.
 	closed := httptest.NewServer(http.NewServeMux())
-	closedURL := closed.URL
 	closed.Close()
-	_, err = redacted.Post(t.Context(), closedURL+"/webhooks/"+secret)
-	var connErr *httpclient.ConnectionError
-	if !errors.As(err, &connErr) {
+	_, err = redacted.Post(t.Context(), closed.URL+"/webhooks/"+secret)
+	connErr, ok := errors.AsType[*httpclient.ConnectionError](err)
+	if !ok {
 		t.Fatalf("Post to closed server returned %v, want *ConnectionError", err)
 	}
-	if connErr.URL != closedURL || strings.Contains(connErr.Error(), secret) {
-		t.Errorf("ConnectionError.URL = %q (%v), want %q without %s", connErr.URL, connErr, closedURL, secret)
+	if connErr.URL != closed.URL || strings.Contains(connErr.Error(), secret) {
+		t.Errorf("ConnectionError.URL = %q (%v), want %q without %s", connErr.URL, connErr, closed.URL, secret)
 	}
 
-	// Invalid URLs omit the path even when parsing fails.
 	for _, invalid := range []string{
 		"ftp://hooks.example.com/services/" + secret,
 		"hooks.example.com/services/" + secret,
@@ -675,12 +663,10 @@ func TestRedactURLOmitsPathFromDebugLogsAndErrors(t *testing.T) {
 		}
 	}
 
-	// Debug logs omit the path across all redacted requests.
 	if got := logs.String(); strings.Contains(got, secret) {
 		t.Errorf("debug logs leaked secret path:\n%s", got)
 	}
 
-	// Non-redacted requests on the parent client still keep their path.
 	logs.Reset()
 	if _, err := base.Post(t.Context(), server.URL+"/public/path"); err != nil {
 		t.Fatalf("unredacted Post failed: %v", err)

@@ -56,17 +56,14 @@ func expand(rawURL string, params map[string]string) (string, error) {
 	var expanded strings.Builder
 	rest := rawURL
 	for {
-		start := strings.IndexByte(rest, '{')
-		if start < 0 {
+		prefix, tail, _ := strings.Cut(rest, "{")
+		placeholder, suffix, ok := strings.Cut(tail, "}")
+		if !ok {
 			break
 		}
-		length := strings.IndexByte(rest[start:], '}')
-		if length < 0 {
-			break
-		}
-		expanded.WriteString(rest[:start])
+		expanded.WriteString(prefix)
+		rest = suffix
 
-		placeholder := rest[start+1 : start+length]
 		name, reserved := strings.CutPrefix(placeholder, "+")
 		value, ok := params[name]
 		if !ok {
@@ -74,15 +71,14 @@ func expand(rawURL string, params map[string]string) (string, error) {
 		}
 		if reserved {
 			expanded.WriteString(escape(value, isReserved))
-		} else {
-			// Parsing resolves . and .. segments, even encoded, and an empty one changes the path.
-			if value == "" || value == "." || value == ".." {
-				return "", fmt.Errorf("httpclient: the URL parameter %s can't be %q", name, value)
-			}
-			expanded.WriteString(escape(value, isUnreserved))
+			continue
 		}
 
-		rest = rest[start+length+1:]
+		// Parsing resolves . and .. segments, even encoded, and an empty one changes the path.
+		if value == "" || value == "." || value == ".." {
+			return "", fmt.Errorf("httpclient: the URL parameter %s can't be %q", name, value)
+		}
+		expanded.WriteString(escape(value, isUnreserved))
 	}
 	expanded.WriteString(rest)
 

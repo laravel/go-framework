@@ -17,8 +17,6 @@ const (
 )
 
 type finishEntry struct {
-	key    any
-	hasKey bool
 	values context.Context
 	fn     func(context.Context) error
 }
@@ -50,7 +48,7 @@ func (c *finishContext) Value(k any) any {
 func WithFinish(ctx context.Context) (context.Context, *Finisher) {
 	f := &Finisher{}
 
-	return &finishContext{Context: ctx, finisher: f}, f
+	return WithFinisher(ctx, f), f
 }
 
 // WithFinisher returns a copy of ctx carrying f as its unit of work's
@@ -94,7 +92,7 @@ func registerFinish(ctx context.Context, function string, hasKey bool, entryKey 
 		panic(fmt.Sprintf("%s cannot register a callback after its unit of work has already finished; wait for spawned goroutines before returning or start independent work with laravel.Background", function))
 	}
 
-	entry := finishEntry{key: entryKey, hasKey: hasKey, values: values, fn: fn}
+	entry := finishEntry{values: values, fn: fn}
 	if hasKey {
 		if idx, exists := f.keys[entryKey]; exists {
 			f.entries[idx] = entry
