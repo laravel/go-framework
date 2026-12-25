@@ -3271,8 +3271,8 @@ func TestRelationshipAggregateQueryShapes(t *testing.T) {
 			t.Errorf("Get query did not inline correlated exists without group by: %s", sqls[0])
 		}
 		if mysqlLike {
-			if strings.Count(sqls[0], "limit ?") != 2 {
-				t.Errorf("MySQL/MariaDB should use ordered, limited queries for min/max subqueries: %s", sqls[0])
+			if strings.Count(sqls[0], "limit 1") != 2 {
+				t.Errorf("MySQL/MariaDB should use ordered limit 1 for min/max subqueries: %s", sqls[0])
 			}
 		} else if !strings.Contains(sqls[0], "min(") || !strings.Contains(sqls[0], "max(") {
 			t.Errorf("PostgreSQL/SQLite should use min()/max() correlated subqueries: %s", sqls[0])

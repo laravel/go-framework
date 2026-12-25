@@ -502,6 +502,16 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 			continue
 		}
 
+		if d == Postgres && bindsArray(c) {
+			if c.op == "not in" {
+				sb.WriteString(" <> all(?)")
+			} else {
+				sb.WriteString(" = any(?)")
+			}
+			args = append(args, array(c.values))
+			continue
+		}
+
 		sb.WriteByte(' ')
 		sb.WriteString(c.op)
 		sb.WriteString(" (")
@@ -517,6 +527,21 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 	}
 
 	return args, nil
+}
+
+// bindsArray reports whether PostgreSQL compares c, an IN, with one array
+// parameter, so that a list of any length is one prepared statement rather than
+// one for each length. A single value keeps its placeholder, which PostgreSQL
+// plans as column = $1, so an index can also put the rows in order.
+func bindsArray(c condition) bool {
+	return len(c.values) > 1 && !strings.Contains(c.column, "->") && !slices.ContainsFunc(c.values, func(value any) bool {
+		switch value.(type) {
+		case Expr, *Query, Vector, pendingVector:
+			return true
+		}
+
+		return false
+	})
 }
 
 // writeJSONIn writes an IN of [JSON] values as one comparison per value.
@@ -548,21 +573,30 @@ func writeJSONIn(sb *strings.Builder, args []any, conn *DB, c condition) ([]any,
 	return args, nil
 }
 
-// writeLimit writes the query's limit and offset, and returns args with their
-// values. Binding them makes every page of a query one prepared statement.
+// writeLimit writes the query's limit and offset, and returns args with the
+// values it binds. PostgreSQL binds the offset, so the pages of a query share a
+// prepared statement. The limit stays in the SQL, because it rarely changes and
+// PostgreSQL plans a limit it can see better. The other drivers don't keep
+// statements to share.
 func (q *Query) writeLimit(sb *strings.Builder, args []any, d Dialect) []any {
+	var numBuf [20]byte
 	switch {
 	case q.hasLimit:
-		sb.WriteString(" limit ?")
-		args = append(args, q.limit)
+		sb.WriteString(" limit ")
+		sb.Write(strconv.AppendInt(numBuf[:0], int64(q.limit), 10))
 	case q.offset > 0 && d == SQLite:
 		sb.WriteString(" limit -1")
 	case q.offset > 0 && (d == MySQL || d == MariaDB):
 		sb.WriteString(" limit 18446744073709551615")
 	}
-	if q.offset > 0 {
+	switch {
+	case q.offset <= 0:
+	case d == Postgres:
 		sb.WriteString(" offset ?")
 		args = append(args, q.offset)
+	default:
+		sb.WriteString(" offset ")
+		sb.Write(strconv.AppendInt(numBuf[:0], int64(q.offset), 10))
 	}
 
 	return args

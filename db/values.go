@@ -62,6 +62,9 @@ func (d *DB) bound(ctx context.Context, args []any) ([]any, error) {
 	return out, nil
 }
 
+// An array binds as one PostgreSQL array, each element as bindArg converts it.
+type array []any
+
 // bindArg converts arg for database binding and reports whether the value changed.
 func (d *DB) bindArg(ctx context.Context, arg any) (any, bool, error) {
 	switch v := arg.(type) {
@@ -84,6 +87,15 @@ func (d *DB) bindArg(ctx context.Context, arg any) (any, bool, error) {
 			return nil, true, nil
 		}
 		return d.bindTime(v.Time), true, nil
+	case array:
+		values := make([]any, len(v))
+		for i, value := range v {
+			var err error
+			if values[i], _, err = d.bindArg(ctx, value); err != nil {
+				return nil, true, err
+			}
+		}
+		return values, true, nil
 	case encryptedValue:
 		if rv := reflect.ValueOf(arg); rv.Kind() == reflect.Pointer && rv.IsNil() {
 			return nil, true, nil
