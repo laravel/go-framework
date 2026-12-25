@@ -151,22 +151,23 @@ func events(w http.ResponseWriter, r *signedRequest) {
 		return
 	}
 
-	name, _ := stringValue(body.Name)
-	socket, _ := stringValue(body.SocketID)
-	r.app.publish(name, body.Name, body.Data, channels, socket)
+	r.app.publish(&body, channels)
 
 	info, ok := stringValue(body.Info)
 	if !ok {
 		writeJSON(w, http.StatusOK, []byte("{}"))
 		return
 	}
-	details := r.app.info(channels, parseInfo(info))
+	want := parseInfo(info)
 	o := newObject([]byte(`{"channels":`))
-	for i, channel := range channels {
-		if slices.Index(channels, channel) == i {
-			o.key(channel)
-			o.b = append(o.b, details[i]...)
+	seen := make(map[string]bool, len(channels))
+	for _, channel := range channels {
+		if seen[channel] {
+			continue
 		}
+		seen[channel] = true
+		o.key(channel)
+		o.b = append(o.b, r.app.info(channel, want)...)
 	}
 	writeJSON(w, http.StatusOK, append(o.end(), '}'))
 }
@@ -214,14 +215,13 @@ func batchEvents(w http.ResponseWriter, r *signedRequest) {
 
 	results := make([][]byte, len(items))
 	answered := false
-	for i, item := range items {
-		name, _ := stringValue(item.Name)
+	for i := range items {
+		item := &items[i]
 		channel, _ := stringValue(item.Channel)
-		socket, _ := stringValue(item.SocketID)
-		channels := []string{channel}
-		r.app.publish(name, item.Name, item.Data, channels, socket)
+		r.app.publish(item, []string{channel})
 		if info, ok := stringValue(item.Info); ok {
-			results[i], answered = r.app.info(channels, parseInfo(info))[0], true
+			results[i] = r.app.info(channel, parseInfo(info))
+			answered = true
 		}
 	}
 
@@ -259,7 +259,7 @@ func channels(w http.ResponseWriter, r *signedRequest) {
 func channelDetails(w http.ResponseWriter, r *signedRequest) {
 	want := parseInfo(r.query.Get("info"))
 	want.occupied = true
-	writeJSON(w, http.StatusOK, r.app.info([]string{r.r.PathValue("channel")}, want)[0])
+	writeJSON(w, http.StatusOK, r.app.info(r.r.PathValue("channel"), want))
 }
 
 // channelUsers answers GET /apps/{app}/channels/{channel}/users with the user

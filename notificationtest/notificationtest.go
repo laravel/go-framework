@@ -99,14 +99,13 @@ func (s Sent[T]) Message[M any]() (M, bool) {
 // sent.Mailable[mail.Message](). It returns the zero value and false if no
 // email was sent or its mailable is not of type M.
 func (s Sent[T]) Mailable[M mail.Mailable]() (M, bool) {
-	if s.Mail != nil {
-		if m, ok := s.Mail.Mailable.(M); ok {
-			return m, true
-		}
+	if s.Mail == nil {
+		var zero M
+		return zero, false
 	}
-	var zero M
+	m, ok := s.Mail.Mailable.(M)
 
-	return zero, false
+	return m, ok
 }
 
 // Sent returns all recorded notifications of type T, with one entry per

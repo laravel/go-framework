@@ -142,7 +142,7 @@ func (a *app) with(name string, f func(*channel)) bool {
 // member's last connection leaves, and forgets the channel once it's empty.
 func (a *app) leave(socket string, ch *channel) {
 	ch.mu.Lock()
-	if left, _ := ch.unsubscribe(socket); left != nil {
+	if left := ch.unsubscribe(socket); left != nil {
 		ch.broadcast(memberRemoved(ch.name, left), "")
 	}
 	empty := ch.empty()
@@ -204,14 +204,14 @@ func (a *app) authorize(socket string, m *message) pusherError {
 	return 0
 }
 
-// publish sends an event the application published to the subscribers of
-// each channel, except the connection with the socket ID except. name and
-// data are JSON strings, as the application sent them.
-func (a *app) publish(event string, name, data jsontext.Value, channels []string, except string) {
+func (a *app) publish(e *event, channels []string) {
+	name, _ := stringValue(e.Name)
+	except, _ := stringValue(e.SocketID)
+
 	// Cache channels replay the application's events, not the server's own.
-	remembered := !strings.HasPrefix(event, "pusher_internal:")
+	remembered := !strings.HasPrefix(name, "pusher_internal:")
 	for _, target := range channels {
-		f := encodeEvent(name, data, target)
+		f := encodeEvent(e.Name, e.Data, target)
 		recipients := 0
 		if !a.with(target, func(ch *channel) {
 			if remembered {
@@ -222,23 +222,19 @@ func (a *app) publish(event string, name, data jsontext.Value, channels []string
 			continue
 		}
 
-		a.log.record(Activity{kind: published, event: event, channel: target, recipients: recipients})
+		a.log.record(Activity{kind: published, event: name, channel: target, recipients: recipients})
 	}
 }
 
-// info returns the details of each named channel.
-func (a *app) info(channels []string, want infoFields) [][]byte {
-	details := make([][]byte, len(channels))
-	for i, name := range channels {
-		if !a.with(name, func(ch *channel) { details[i] = ch.info(want) }) {
-			details[i] = vacantInfo(want)
-		}
+func (a *app) info(name string, want infoFields) []byte {
+	var details []byte
+	if !a.with(name, func(ch *channel) { details = ch.info(want) }) {
+		return vacantInfo(want)
 	}
 
 	return details
 }
 
-// A channelInfo is a channel's name and its details as a JSON object.
 type channelInfo struct {
 	name    string
 	details []byte

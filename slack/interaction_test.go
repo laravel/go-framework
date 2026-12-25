@@ -123,6 +123,12 @@ func clicked(element map[string]any, used map[string]any) map[string]any {
 	}
 }
 
+type postedPayload struct {
+	Blocks []struct {
+		Elements []map[string]any `json:"elements"`
+	} `json:"blocks"`
+}
+
 func TestButtonsAndMenusRunTheirActionsWithTheInteraction(t *testing.T) {
 	client := interactive(t)
 	api := httpclienttest.New(client).Respond("slack.com/api/*", slackAccepts).Respond("hooks.slack.com/actions/*", slackAccepts)
@@ -134,11 +140,6 @@ func TestButtonsAndMenusRunTheirActionsWithTheInteraction(t *testing.T) {
 	}}}}
 	if err := notification.Send(client.Context(), deployed{message}, team{slack.Route{Channel: "C0123"}}); err != nil {
 		t.Fatal(err)
-	}
-	type postedPayload struct {
-		Blocks []struct {
-			Elements []map[string]any `json:"elements"`
-		} `json:"blocks"`
 	}
 	posted, err := api.Sent()[0].JSON[postedPayload]()
 	if err != nil {
@@ -318,23 +319,29 @@ type note struct {
 
 func (note) Handle(context.Context, *slack.Interaction) error { return nil }
 
-func TestPickersOmitEmptyPlaceholder(t *testing.T) {
-	data, err := json.Marshal(slack.Message{Text: "Assign", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{
-		slack.UsersSelect{Action: assign{Incident: 7}},
-		slack.ConversationsSelect{Action: escalate{Incident: 7}},
-	}}}})
+func encodedElements(t *testing.T, elements ...slack.Element) []map[string]any {
+	t.Helper()
+	data, err := json.Marshal(slack.Message{Text: "Actions", Blocks: []slack.Block{slack.Actions{Elements: elements}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var posted struct {
-		Blocks []struct {
-			Elements []map[string]any `json:"elements"`
-		} `json:"blocks"`
-	}
+	var posted postedPayload
 	if err := json.Unmarshal(data, &posted); err != nil {
 		t.Fatal(err)
 	}
-	for _, element := range posted.Blocks[0].Elements {
+	if len(posted.Blocks) != 1 || len(posted.Blocks[0].Elements) != len(elements) {
+		t.Fatalf("expected one block with %d elements, got %s", len(elements), data)
+	}
+
+	return posted.Blocks[0].Elements
+}
+
+func TestPickersOmitEmptyPlaceholder(t *testing.T) {
+	elements := encodedElements(t,
+		slack.UsersSelect{Action: assign{Incident: 7}},
+		slack.ConversationsSelect{Action: escalate{Incident: 7}},
+	)
+	for _, element := range elements {
 		if _, ok := element["placeholder"]; ok {
 			t.Errorf("%s included placeholder %v, want it omitted when empty", element["type"], element["placeholder"])
 		}
@@ -342,31 +349,19 @@ func TestPickersOmitEmptyPlaceholder(t *testing.T) {
 }
 
 func TestElementsInOneBlockGetDifferentActionIDs(t *testing.T) {
-	data, err := json.Marshal(slack.Message{Text: "Refund", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{
+	elements := encodedElements(t,
 		slack.Button{Label: "Refund", Action: refund{1}},
 		slack.Button{Label: "Refund twice", Action: refund{2}},
 		slack.Overflow{Options: []slack.Option{{Label: "Refund", Action: refund{1}}}},
 		slack.Select{Placeholder: "Refund", Options: []slack.Option{{Label: "Refund", Action: refund{1}}}},
-	}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var posted struct {
-		Blocks []struct {
-			Elements []struct {
-				ActionID string `json:"action_id"`
-			} `json:"elements"`
-		} `json:"blocks"`
-	}
-	if err := json.Unmarshal(data, &posted); err != nil {
-		t.Fatal(err)
-	}
+	)
 	seen := map[string]bool{}
-	for _, element := range posted.Blocks[0].Elements {
-		seen[element.ActionID] = true
-	}
-	if len(seen) != 4 {
-		t.Errorf("the elements' action IDs are %+v, want four different IDs", posted.Blocks[0].Elements)
+	for _, element := range elements {
+		id, _ := element["action_id"].(string)
+		if id == "" || seen[id] {
+			t.Errorf("expected a distinct action ID for each element, got %+v", elements)
+		}
+		seen[id] = true
 	}
 }
 

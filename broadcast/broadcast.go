@@ -396,20 +396,24 @@ func checkEventMethods(event Event) error {
 		if typ.Implements(want.iface) {
 			continue
 		}
-		if m, ok := typ.MethodByName(want.name); ok {
-			errs = append(errs, fmt.Errorf("broadcast: the %s method of %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, typ, m.Type, want.signature))
+
+		receiver := typ
+		method, ok := receiver.MethodByName(want.name)
+		if !ok && ptr != nil {
+			receiver = ptr
+			method, ok = receiver.MethodByName(want.name)
+		}
+		if !ok {
 			continue
 		}
-		if ptr != nil {
-			if m, ok := ptr.MethodByName(want.name); ok {
-				if ptr.Implements(want.iface) {
-					errs = append(errs, fmt.Errorf("broadcast: the %s method of %s has a pointer receiver, so Laravel would ignore it: use a value receiver, or dispatch a *%s instead", want.name, typ, typ))
-				} else {
-					errs = append(errs, fmt.Errorf("broadcast: the %s method of *%s has signature %s, so Laravel would ignore it: declare it as %s", want.name, typ, m.Type, want.signature))
-				}
-			}
+
+		if receiver == ptr && ptr.Implements(want.iface) {
+			errs = append(errs, fmt.Errorf("broadcast: the %s method of %s has a pointer receiver, so Laravel would ignore it: use a value receiver, or dispatch a *%s instead", want.name, typ, typ))
+		} else {
+			errs = append(errs, fmt.Errorf("broadcast: the %s method of %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, receiver, method.Type, want.signature))
 		}
 	}
+
 	res := &eventMethodResult{err: errors.Join(errs...)}
 	eventMethodChecks.Store(typ, res)
 
@@ -698,7 +702,6 @@ func (b *Broadcaster) Authorize(socket string, channel Channel, member *Member) 
 	return reverb.grant(socket, channel.String(), channelData)
 }
 
-// A statusError is an error that responds with its status.
 type statusError struct {
 	status  int
 	message string
