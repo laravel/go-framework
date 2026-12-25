@@ -236,6 +236,10 @@ func (driver) Failure(err error) db.Failure {
 		return db.CheckViolation
 	case 2006, 2013, 1053, 1836, 1927, 4031:
 		return db.LostConnection
+	case 1690:
+		if strings.Contains(mysqlErr.Message, dbpool.UpsertMismatch) {
+			return db.UniqueViolation
+		}
 	}
 	// Error 1290 also covers unrelated options such as --secure-file-priv.
 	if dbpool.LostConnection(string(mysqlErr.SQLState[:]), mysqlErr.Message) {

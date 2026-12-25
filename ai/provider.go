@@ -45,11 +45,24 @@ type TextStep struct {
 	ReplayBlocks []ReplayBlock
 	Citations    []Citation
 	Usage        Usage
+	RawUsage     jsontext.Value
 	FinishReason FinishReason
 	ResponseID   string
 	Model        string
 	Provider     string
 	Raw          jsontext.Value
+}
+
+// dropCutOffToolCalls drops the tool calls of a reply that hit the output token
+// limit, since their arguments may be incomplete.
+func (s *TextStep) dropCutOffToolCalls() {
+	if s.FinishReason != FinishLength || len(s.ToolCalls) == 0 {
+		return
+	}
+	s.ToolCalls = nil
+	// Replay blocks can carry the dropped calls into the next request, where
+	// providers reject calls without results.
+	s.ReplayBlocks = nil
 }
 
 // StreamChunkKind identifies the variant emitted by a [TextProvider.StreamText]
@@ -77,6 +90,7 @@ type StreamChunk struct {
 	Citation     *Citation
 	ReplayBlock  *ReplayBlock
 	Usage        *Usage
+	RawUsage     jsontext.Value
 	FinishReason FinishReason
 	ResponseID   string
 	Model        string

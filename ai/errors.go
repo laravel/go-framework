@@ -26,6 +26,8 @@ type ProviderError struct {
 	// Retryable reports whether another provider in a failover chain may be
 	// tried for this error.
 	Retryable bool
+	// Usage holds token counts reported with an unusable classification response.
+	Usage *Usage
 	// Err is an optional underlying cause.
 	Err error
 }

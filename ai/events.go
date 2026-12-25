@@ -167,6 +167,7 @@ type ClassificationFailed struct {
 	Provider      string
 	Model         string
 	QuestionCount int
+	Usage         *Usage
 	Err           error
 	Duration      time.Duration
 }

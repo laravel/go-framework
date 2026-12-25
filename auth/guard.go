@@ -21,6 +21,7 @@ import (
 
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
+	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/hooks"
@@ -98,6 +99,9 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 		rememberFor = time.Second
 	}
 	g := &guard[U]{accounts: accounts, username: username, rememberFor: rememberFor, session: r.Session()}
+	if r.Value(authguard.StatefulAPI{}) == true {
+		g.challenge = "Bearer"
+	}
 	if sent, err := r.Cookie(rememberCookie); err == nil {
 		var parsed remembered
 		if json.Unmarshal([]byte(sent.Value), &parsed) == nil {
@@ -106,9 +110,10 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 	ctx := authguard.With(r.Context(), g)
 	ctx = context.WithValue(ctx, sessionKey{}, g)
-	if user, acting := actingAs[U](r.Context()); acting {
+	if test, acting := actingAs[U](r.Context()); acting {
 		g.acting = true
-		g.set(user)
+		g.user = test.currentUser()
+		_, g.testScopes = test.credential()
 	} else if err := g.load(ctx); err != nil {
 		return web.Fail(err)
 	}
@@ -200,7 +205,7 @@ type loginThrottle struct {
 // provider.
 func Validate[U Authenticatable](r *web.Request, login, password string) (*U, error) {
 	var a accounts[U]
-	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
+	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.users != nil {
 		a = g.accounts
 	} else {
 		a = accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}
@@ -250,14 +255,13 @@ func CheckPassword(r *web.Request, password string) bool {
 	return currentOf(r.Context()).checkPassword(password)
 }
 
-// UpdatePassword hashes password and stores it for the authenticated user. The
-// current session stays signed in while every other session and remember cookie
-// stops working. Session stores that track sessions by user ID (such as the
-// database driver) also delete the user's other sessions immediately. Calling
-// UpdatePassword with the user's current password still generates a new hash
-// and logs out other devices. It returns [ErrUnauthenticated] for a guest, an
-// error on routes without [Session], and panics if r has no authentication
-// guard.
+// UpdatePassword hashes password and stores it for the authenticated user,
+// even if it matches their current password. The new hash invalidates all
+// sessions and remember cookies except the current session and its cookie.
+// When called from a session, stores that track sessions by user ID also
+// delete the user's other sessions immediately. Personal access tokens stay
+// valid. UpdatePassword requires a session or a personal access token and
+// panics if r has no authentication guard.
 func UpdatePassword(r *web.Request, password string) error {
 	return currentOf(r.Context()).updatePassword(r.Context(), password)
 }
@@ -363,11 +367,14 @@ type guard[U Authenticatable] struct {
 	sent *remembered
 	// acting reports whether WithUser logged the user in, rather than the
 	// session or a request guard.
-	acting bool
+	acting    bool
+	challenge string
 
-	mu         sync.Mutex
-	user       *U
-	remembered bool
+	mu          sync.Mutex
+	user        *U
+	accessToken *PersonalAccessToken
+	testScopes  []string
+	remembered  bool
 	// token is the remember token this request's cookie holds, or "".
 	token string
 	// queued is the remember cookie this request sets or forgets, or nil.
@@ -548,6 +555,7 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 	copied := *user
 	g.mu.Lock()
 	g.user = &copied
+	g.testScopes = nil
 	g.remembered = false
 	g.mu.Unlock()
 
@@ -596,6 +604,7 @@ func (g *guard[U]) clearSession() {
 
 	g.mu.Lock()
 	g.user, g.token = nil, ""
+	g.testScopes = nil
 	g.remembered = false
 	g.mu.Unlock()
 }
@@ -607,8 +616,8 @@ func (g *guard[U]) checkPassword(password string) bool {
 }
 
 func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
-	if err := g.requireSession("UpdatePassword"); err != nil {
-		return err
+	if token, _ := g.credential(); g.session == nil && token == nil {
+		return g.requireSession("UpdatePassword")
 	}
 	user := g.currentUser()
 	if user == nil {
@@ -622,19 +631,27 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 		return err
 	}
 
-	fresh, err := g.users.Find(ctx, (*user).AuthIdentifier())
+	fresh, err := g.users.Find(db.Writer(ctx), (*user).AuthIdentifier())
 	if err != nil {
 		return err
 	}
 	if fresh == nil {
-		return g.logout(ctx)
+		if g.session != nil {
+			return g.logout(ctx)
+		}
+		g.mu.Lock()
+		g.user, g.accessToken = nil, nil
+		g.mu.Unlock()
+		return nil
 	}
 
-	// The new fingerprint keeps this session logged in and ends the others.
-	g.startSession(fresh)
-	g.session.DestroyOtherSessions((*fresh).AuthIdentifier())
-	if token := g.rememberToken(ctx, fresh); token != "" {
-		g.queueRememberCookie(ctx, fresh, token)
+	if g.session != nil {
+		// The new fingerprint keeps this session logged in and ends the others...
+		g.startSession(fresh)
+		g.session.DestroyOtherSessions((*fresh).AuthIdentifier())
+		if token := g.rememberToken(ctx, fresh); token != "" {
+			g.queueRememberCookie(ctx, fresh, token)
+		}
 	}
 	g.set(fresh)
 	hooks.DispatchReported(ctx, OtherDevicesLoggedOut[U]{User: *fresh})

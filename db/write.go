@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/internal/dbpool"
 	"go.laravel.com/numeric"
 )
 
@@ -106,6 +107,7 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 // can distinguish them from incoming columns. An empty set leaves conflicting
 // rows unchanged.
 func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, set Values) (int64, error) {
+	rows = resolveRows(rows)
 	set, _ = resolveValues(set)
 	sets := make([]upsertSet, 0, len(set))
 	for _, column := range slices.Sorted(maps.Keys(set)) {
@@ -127,9 +129,21 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 	if len(rows) == 0 {
 		return 0, nil
 	}
+	if len(unique) == 0 {
+		return 0, errors.New("db: an upsert needs at least one unique column")
+	}
 	sql, args, err := q.insertSQL(conn, "insert into", rows)
 	if err != nil {
 		return 0, err
+	}
+
+	onDuplicateKey := conn.dialect == MySQL || conn.dialect == MariaDB
+	if onDuplicateKey && len(update) == 0 {
+		// The first assignment makes the unique match check, so one that
+		// changes nothing keeps it.
+		column := slices.Sorted(maps.Keys(rows[0]))[0]
+		current := conn.quote(q.into(conn.dialect) + "." + column)
+		update = []upsertSet{{column, Expr{SQL: current}}}
 	}
 
 	sets := make([]string, len(update))
@@ -142,27 +156,48 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 		if err != nil {
 			return 0, err
 		}
+		if onDuplicateKey && i == 0 {
+			value.SQL = q.requireUniqueMatch(conn, value.SQL, unique, rows[0])
+		}
 		sets[i] = conn.quote(set.column) + " = " + value.SQL
 		args = append(args, value.Args...)
 	}
 
 	switch {
-	case len(update) == 0 && (conn.dialect == MySQL || conn.dialect == MariaDB):
-		// MySQL can't do nothing on a duplicate, but setting a column to
-		// itself changes nothing.
-		noop := conn.quote(slices.Sorted(maps.Keys(rows[0]))[0])
-		sql += " on duplicate key update " + noop + " = " + noop
-	case len(update) == 0:
-		sql += " on conflict (" + conn.quoteAll(unique) + ") do nothing"
 	case conn.dialect == MySQL:
 		sql += " as " + conn.quote(mysqlUpsertAlias) + " on duplicate key update " + strings.Join(sets, ", ")
 	case conn.dialect == MariaDB:
 		sql += " on duplicate key update " + strings.Join(sets, ", ")
+	case len(update) == 0:
+		sql += " on conflict (" + conn.quoteAll(unique) + ") do nothing"
 	default:
 		sql += " on conflict (" + conn.quoteAll(unique) + ") do update set " + strings.Join(sets, ", ")
 	}
 
 	return affected(ctx, conn, sql, args)
+}
+
+// requireUniqueMatch returns an expression that is value when the existing row
+// matches the incoming one on unique, and fails the upsert when it doesn't.
+// MySQL and MariaDB run an upsert's update for a duplicate in any unique index,
+// and can't name the one it's for.
+func (q *Query) requireUniqueMatch(conn *DB, value string, unique []string, row Values) string {
+	table := q.into(conn.dialect) + "."
+	matches := make([]string, len(unique))
+	for i, name := range unique {
+		incoming := conn.excludedSQL(name)
+		if _, inserted := row[name]; !inserted {
+			// MySQL's alias has only the inserted columns, not one left to
+			// its default or generated.
+			incoming = "values(" + conn.quote(name) + ")"
+		}
+		matches[i] = conn.quote(table+name) + " = " + incoming
+	}
+
+	// exp overflows, and MySQL's error repeats the expression, so the driver
+	// recognizes the text as a unique violation.
+	return fmt.Sprintf("case when %s or exp(1000 + length('%s')) then %s end",
+		strings.Join(matches, " and "), dbpool.UpsertMismatch, value)
 }
 
 // mysqlUpsertAlias names the incoming row of a MySQL upsert, which MySQL
@@ -192,22 +227,24 @@ func (d *DB) resolveExcluded(expr Expr) (Expr, error) {
 	}
 	args := slices.Clone(expr.Args)
 	for i, arg := range args {
-		column, ok := arg.(excluded)
-		if !ok {
-			continue
-		}
-		switch d.dialect {
-		case MySQL:
-			args[i] = Expr{SQL: d.quote(mysqlUpsertAlias + "." + string(column))}
-		case MariaDB:
-			args[i] = Expr{SQL: "values(" + d.quote(string(column)) + ")"}
-		default:
-			args[i] = Expr{SQL: d.quote("excluded." + string(column))}
+		if column, ok := arg.(excluded); ok {
+			args[i] = Expr{SQL: d.excludedSQL(string(column))}
 		}
 	}
 	sql, args, err := expand(expr.SQL, args)
 
 	return Expr{SQL: sql, Args: args}, err
+}
+
+func (d *DB) excludedSQL(column string) string {
+	switch d.dialect {
+	case MySQL:
+		return d.quote(mysqlUpsertAlias + "." + column)
+	case MariaDB:
+		return "values(" + d.quote(column) + ")"
+	default:
+		return d.quote("excluded." + column)
+	}
 }
 
 func (q *Query) insert(ctx context.Context, verb, suffix string, rows []Values) (int64, error) {
@@ -328,7 +365,7 @@ func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	if len(values) == 0 {
 		return 0, nil
 	}
-	statement, args, err := q.updateSQL(conn, values)
+	statement, args, err := q.updateSQL(conn, values, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -336,9 +373,71 @@ func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	return affected(ctx, conn, statement, args)
 }
 
+// UpdateFrom updates matching rows like [Query.Update], with values that can
+// read the rows of from, and returns the number of matched rows. from is a
+// table such as "returns as r", a [*Query] whose rows read under its table's
+// name or alias, or a raw [Expr] such as a call to unnest. on pairs those rows
+// with the table's rows, as in [Query.JoinOn], and a row without a pair doesn't
+// change:
+//
+//	returned := db.Table("returns as r").Select("product_id").SelectRaw("sum(quantity) as quantity").GroupBy("product_id")
+//	n, err := db.Table("products").UpdateFrom(ctx, returned, func(q *db.Query) *db.Query {
+//		return q.WhereColumn("r.product_id", "=", "products.id")
+//	}, db.Values{"stock": db.Raw("products.stock + r.quantity")})
+//
+// Name the table of each column that on, the values, and the query's conditions
+// read. When several rows of from match one row, the database picks which of
+// them to use.
+func (q *Query) UpdateFrom(ctx context.Context, from any, on func(q *Query) *Query, values Values) (int64, error) {
+	conn := q.conn(ctx)
+	values, _ = resolveValues(values)
+	if len(values) == 0 {
+		return 0, nil
+	}
+	source, err := updateSource(conn, from)
+	if err != nil {
+		return 0, err
+	}
+	inner := on(&Query{table: q.table})
+	if inner.err != nil {
+		return 0, inner.err
+	}
+	if len(inner.wheres) == 0 {
+		return 0, errors.New("db: UpdateFrom needs a condition that pairs the rows: add one in the function")
+	}
+	statement, args, err := q.updateSQL(conn, values, &updateFrom{source: source, on: inner.wheres})
+	if err != nil {
+		return 0, err
+	}
+
+	return affected(ctx, conn, statement, args)
+}
+
+// An updateFrom is the source an update reads besides its own table, and the
+// conditions that pair the rows of the two.
+type updateFrom struct {
+	source Expr
+	on     []condition
+}
+
+// updateSource returns the SQL for the source that UpdateFrom reads.
+func updateSource(conn *DB, from any) (Expr, error) {
+	switch from := from.(type) {
+	case string:
+		return Expr{SQL: conn.quote(from)}, nil
+	case *Query:
+		return subquery(from, unqualified(from.alias()))(conn)
+	case Expr:
+		return from, from.err
+	}
+
+	return Expr{}, fmt.Errorf("db: UpdateFrom reads a table's name, a *db.Query, or a db.Raw expression, but it was given %T", from)
+}
+
 // updateSQL returns the update statement that sets values on the matching
-// rows.
-func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
+// rows. An update that reads from too joins it to the table on MySQL and
+// MariaDB, and lists it after the values on PostgreSQL and SQLite.
+func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []any, error) {
 	// Writes to the keys of one JSON column set the column once.
 	var writes map[string][]jsonWrite
 	var paths map[string]jsonPath
@@ -370,9 +469,26 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 	sb.Grow(len(q.table) + len(columns)*20 + 32)
 	sb.WriteString("update ")
 	d.writeQuoted(&sb, q.table)
-	sb.WriteString(" set ")
 
 	args := make([]any, 0, len(columns)+len(q.wheres))
+	// The columns of from may share a name with the table's, so name the table.
+	// PostgreSQL and SQLite take it where a value reads the column, but not on
+	// the column that set names.
+	var read, set string
+	if from != nil {
+		read = q.alias() + "."
+		if d == MySQL || d == MariaDB {
+			set = read
+			on, onArgs, err := conditionSQL(conn, from.on)
+			if err != nil {
+				return "", nil, err
+			}
+			sb.WriteString(" inner join " + from.source.SQL + " on " + on)
+			args = append(append(args, from.source.Args...), onArgs...)
+		}
+	}
+	sb.WriteString(" set ")
+
 	first := true
 	for _, column := range columns {
 		if paths != nil {
@@ -380,7 +496,7 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 				if writes[path.column] == nil {
 					continue
 				}
-				sql, more, err := d.jsonAssignment(path.column, writes[path.column])
+				sql, more, err := d.jsonDocument(read+path.column, 0, writes[path.column])
 				if err != nil {
 					return "", nil, err
 				}
@@ -389,6 +505,8 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 					sb.WriteString(", ")
 				}
 				first = false
+				d.writeQuoted(&sb, set+path.column)
+				sb.WriteString(" = ")
 				sb.WriteString(sql)
 				args = append(args, more...)
 				continue
@@ -398,12 +516,19 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 			sb.WriteString(", ")
 		}
 		first = false
-		d.writeQuoted(&sb, unqualified(column))
+		d.writeQuoted(&sb, set+unqualified(column))
 		sb.WriteString(" = ")
 		var err error
 		if args, err = writeOperand(&sb, args, conn, values[column]); err != nil {
 			return "", nil, err
 		}
+	}
+
+	if from != nil && set == "" {
+		sb.WriteString(" from " + from.source.SQL)
+		args = append(args, from.source.Args...)
+		q = q.grouped().clone()
+		q.wheres = append([]condition{{boolean: "and", sql: parenthesized(from.on)}}, q.wheres...)
 	}
 
 	return q.writeSQL(conn, sb.String(), args)
@@ -580,6 +705,7 @@ func (q *Query) InsertReturning[T any](ctx context.Context, rows ...Values) (T, 
 // InsertReturningInto inserts rows and scans the stored rows into dst,
 // following the same scanning rules as [Query.InsertReturning].
 func (q *Query) InsertReturningInto(ctx context.Context, dst any, rows ...Values) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	if len(rows) == 0 {
 		return errors.New("db: InsertReturning needs at least one row")
@@ -610,12 +736,13 @@ func (q *Query) UpdateReturning[T any](ctx context.Context, values Values) (T, e
 // updated rows into dst, following the same scanning rules as
 // [Query.UpdateReturning].
 func (q *Query) UpdateReturningInto(ctx context.Context, dst any, values Values) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	values, _ = resolveValues(values)
 	if len(values) == 0 {
 		return errors.New("db: UpdateReturning needs at least one column to update")
 	}
-	sql, args, err := q.updateSQL(conn, values)
+	sql, args, err := q.updateSQL(conn, values, nil)
 	if err != nil {
 		return err
 	}
@@ -700,6 +827,7 @@ func (q *Query) DeleteReturning[T any](ctx context.Context) (T, error) {
 // DeleteReturningInto deletes matching rows and scans the deleted rows into
 // dst, following the same scanning rules as [Query.DeleteReturning].
 func (q *Query) DeleteReturningInto(ctx context.Context, dst any) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	sql, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
 	if err != nil {

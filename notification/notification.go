@@ -203,9 +203,10 @@ func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N]
 // and MAIL_QUEUE unless overridden with [Notifier.OnConnection] or
 // [Notifier.OnQueue]. Package-channel payloads are encoded as JSON, encrypted
 // with the application key, and sent to the connection and queue configured on
-// the [Channel] or the default queue unless overridden. Each job retries up to
-// three times and stops retrying immediately if the channel returns an error
-// whose Permanent() bool method returns true.
+// the [Channel] or the default queue unless overridden. Workers try emails as
+// MAIL_TRIES and MAIL_BACKOFF say, and other messages up to three times. They
+// stop immediately if the channel returns an error whose Permanent() bool
+// method returns true.
 //
 // If pushing a job fails, Queue returns that error while earlier jobs remain
 // queued. Queue panics under the same conditions as [Notifier.Send].

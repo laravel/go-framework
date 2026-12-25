@@ -96,6 +96,7 @@ const (
 	FinishToolCalls     FinishReason = "tool_calls"
 	FinishLength        FinishReason = "length"
 	FinishContentFilter FinishReason = "content_filter"
+	FinishContinue      FinishReason = "continue" // the provider paused a long turn, and the next step resumes it
 	FinishError         FinishReason = "error"
 	FinishOther         FinishReason = "other"
 )
@@ -163,8 +164,8 @@ type Citation struct {
 	EndIndex   *int   `json:"end_index,omitzero"`
 }
 
-// ReplayBlock preserves an opaque provider-specific block (such as Anthropic
-// redacted thinking or Gemini thought signatures) across multi-turn replays.
+// ReplayBlock preserves an opaque provider-specific block (such as an
+// Anthropic web search result or Gemini thought signature) across multi-turn replays.
 type ReplayBlock struct {
 	Provider string         `json:"provider"`
 	Kind     string         `json:"kind"`

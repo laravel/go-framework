@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.laravel.com/config"
+	"go.laravel.com/str"
 )
 
 type typeSafeProvider struct {
@@ -24,7 +25,7 @@ func newTypeSafeProvider(name string, cfg config.AITypeSafe, client *http.Client
 		cfg.BaseURL = "https://api.typesafe.ai/v1"
 	}
 	if cfg.ClassificationModel == "" {
-		cfg.ClassificationModel = "jev-1.14"
+		cfg.ClassificationModel = "jev-1.14.0"
 	}
 	return &typeSafeProvider{name: name, cfg: cfg, client: client}
 }
@@ -36,15 +37,39 @@ func (p *typeSafeProvider) Classify(ctx context.Context, req ClassificationReque
 	if p.cfg.APIKey == "" {
 		return nil, fmt.Errorf("ai: provider %q has no TYPESAFE_API_KEY configured", p.name)
 	}
-	body, err := encodeEvaluateBody(p.name, req)
+	body, err := classificationBody(p.name, req)
 	if err != nil {
 		return nil, err
 	}
-	endpoint := trimTrailingSlash(p.cfg.BaseURL) + "/evaluate"
-	return sendEvaluateRequest(ctx, p.client, p.name, endpoint, p.cfg.APIKey, p.cfg.Headers, req, body)
+	if len(req.Input.Attachments) > 0 {
+		assets := make(map[string]any, len(req.Input.Attachments))
+		refs := make([]string, 0, len(req.Input.Attachments))
+		for _, att := range req.Input.Attachments {
+			if att.Data == "" {
+				return nil, &UnsupportedAttachmentError{Provider: p.name, Message: "TypeSafe requires image contents instead of a remote URL"}
+			}
+			var format string
+			switch strings.ToLower(att.MediaType) {
+			case "image/png":
+				format = "png"
+			case "image/jpeg", "image/jpg":
+				format = "jpg"
+			default:
+				return nil, &UnsupportedAttachmentError{Provider: p.name, Message: "TypeSafe requires a PNG or JPEG image"}
+			}
+			ref := str.UUID()
+			assets[ref] = map[string]string{"type": "image", "format": format, "data_base64": att.Data}
+			refs = append(refs, ref)
+		}
+		body["assets"] = assets
+		body["state"] = map[string]any{"input": body["state"], "images": refs}
+		req.Headers = mergeHeaders(req.Headers, map[string]string{"TypeSafe-Danger-Zone-Images": "true"})
+	}
+	endpoint := trimTrailingSlash(p.cfg.BaseURL) + "/systemone"
+	return sendClassificationRequest(ctx, p.client, p.name, endpoint, p.cfg.APIKey, p.cfg.Headers, req, body)
 }
 
-func sendEvaluateRequest(
+func sendClassificationRequest(
 	ctx context.Context,
 	client *http.Client,
 	provider string,
@@ -67,7 +92,7 @@ func sendEvaluateRequest(
 	return parseClassificationResponse(provider, req.Model, req.Questions, payload)
 }
 
-func encodeEvaluateBody(provider string, req ClassificationRequest) (map[string]any, error) {
+func classificationBody(provider string, req ClassificationRequest) (map[string]any, error) {
 	body := maps.Clone(req.ProviderOptions)
 	if body == nil {
 		body = map[string]any{}
@@ -75,30 +100,11 @@ func encodeEvaluateBody(provider string, req ClassificationRequest) (map[string]
 	body["model"] = req.Model
 	body["state"] = req.Input.StateValue()
 
-	if len(req.Input.Attachments) > 0 {
-		if len(req.Input.Attachments) > 32 {
-			return nil, &ProviderError{
-				Provider: provider,
-				Message:  fmt.Sprintf("provider %q accepts at most 32 images per classification request (got %d)", provider, len(req.Input.Attachments)),
-			}
+	if len(req.Input.Attachments) > 32 {
+		return nil, &ProviderError{
+			Provider: provider,
+			Message:  fmt.Sprintf("provider %q accepts at most 32 images per classification request (got %d)", provider, len(req.Input.Attachments)),
 		}
-		images := make([]string, 0, len(req.Input.Attachments))
-		for _, att := range req.Input.Attachments {
-			if !strings.HasPrefix(att.MediaType, "image/") {
-				return nil, &ProviderError{
-					Provider: provider,
-					Message:  fmt.Sprintf("provider %q only supports image attachments for classification (got %q)", provider, att.MediaType),
-				}
-			}
-			if att.Data != "" {
-				images = append(images, "data:"+att.MediaType+";base64,"+att.Data)
-			} else if att.URL != "" {
-				images = append(images, att.URL)
-			} else {
-				return nil, fmt.Errorf("ai: classification attachment was not resolved before encoding")
-			}
-		}
-		body["images"] = images
 	}
 
 	body["questions"] = encodeQuestionsMap(req.Questions)
@@ -151,6 +157,25 @@ func encodeQuestionsMap(questions []Question) map[string]any {
 }
 
 func parseClassificationResponse(provider, requestedModel string, questions []Question, payload map[string]any) (*ClassificationProviderResponse, error) {
+	var usage Usage
+	u := mapField(payload, "usage")
+	usage.InputTokens = firstUint64Field(u, "input_tokens", "total_input_tokens", "prompt_tokens", "total_tokens")
+	usage.OutputTokens = firstUint64Field(u, "output_tokens", "total_output_tokens")
+	answers, err := parseClassificationAnswers(provider, questions, payload)
+	if err != nil {
+		if len(u) > 0 {
+			err.Usage = &usage
+		}
+		return nil, err
+	}
+	model := stringField(payload, "model")
+	if model == "" {
+		model = requestedModel
+	}
+	return &ClassificationProviderResponse{Answers: answers, Usage: usage, Model: model}, nil
+}
+
+func parseClassificationAnswers(provider string, questions []Question, payload map[string]any) (ClassificationAnswers, *ProviderError) {
 	answersObj := mapField(payload, "answers")
 	if answersObj == nil {
 		return nil, &ProviderError{Provider: provider, Message: "classification response missing `answers` object"}
@@ -184,25 +209,10 @@ func parseClassificationResponse(provider, requestedModel string, questions []Qu
 		}
 	}
 
-	var usage Usage
-	if u := mapField(payload, "usage"); u != nil {
-		usage.InputTokens = firstUint64Field(u, "input_tokens", "total_input_tokens", "prompt_tokens", "total_tokens")
-		usage.OutputTokens = firstUint64Field(u, "output_tokens", "total_output_tokens")
-	}
-
-	model := stringField(payload, "model")
-	if model == "" {
-		model = requestedModel
-	}
-
-	return &ClassificationProviderResponse{
-		Answers: parsed,
-		Usage:   usage,
-		Model:   model,
-	}, nil
+	return parsed, nil
 }
 
-func parseBooleanAnswer(provider, key string, raw map[string]any) (BooleanAnswer, error) {
+func parseBooleanAnswer(provider, key string, raw map[string]any) (BooleanAnswer, *ProviderError) {
 	prob, ok := firstFloat64Field(raw, "noul", "probability", "value")
 	if !ok {
 		return BooleanAnswer{}, &ProviderError{Provider: provider, Message: fmt.Sprintf("boolean answer %q missing numeric `noul` / `probability` field", key)}
@@ -213,7 +223,7 @@ func parseBooleanAnswer(provider, key string, raw map[string]any) (BooleanAnswer
 	return NewBooleanAnswer(prob), nil
 }
 
-func parseChoiceAnswer(provider, key string, raw map[string]any) (ChoiceAnswer, error) {
+func parseChoiceAnswer(provider, key string, raw map[string]any) (ChoiceAnswer, *ProviderError) {
 	choice := stringField(raw, "choice")
 	if choice == "" {
 		choice = stringField(raw, "value")
@@ -250,7 +260,7 @@ func parseChoiceAnswer(provider, key string, raw map[string]any) (ChoiceAnswer, 
 	}, nil
 }
 
-func parseScoreAnswer(provider, key string, requestedLevels []string, raw map[string]any) (ScoreAnswer, error) {
+func parseScoreAnswer(provider, key string, requestedLevels []string, raw map[string]any) (ScoreAnswer, *ProviderError) {
 	score, ok := firstFloat64Field(raw, "score", "value")
 	if !ok {
 		return ScoreAnswer{}, &ProviderError{Provider: provider, Message: fmt.Sprintf("score answer %q missing numeric `score` field", key)}

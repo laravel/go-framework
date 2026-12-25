@@ -373,3 +373,36 @@ func TestAnEventsInertiaPropsJoinItsPayload(t *testing.T) {
 		t.Errorf("Reverb received (-want +got):\n%s", diff)
 	}
 }
+
+type badBroadcastWithEvent struct{ OrderID int64 }
+
+func (e badBroadcastWithEvent) BroadcastOn() []broadcast.Channel {
+	return []broadcast.Channel{broadcast.Public("orders")}
+}
+
+func (e badBroadcastWithEvent) BroadcastWith() map[string]any {
+	return map[string]any{"order_id": e.OrderID}
+}
+
+type pointerBroadcastWhenEvent struct{ OrderID int64 }
+
+func (e pointerBroadcastWhenEvent) BroadcastOn() []broadcast.Channel {
+	return []broadcast.Channel{broadcast.Public("orders")}
+}
+
+func (e *pointerBroadcastWhenEvent) BroadcastWhen() bool { return false }
+
+func TestBroadcasterRejectsIgnoredOptionalMethods(t *testing.T) {
+	settings, published := reverb(t, http.StatusOK)
+	b := broadcaster(settings)
+
+	if err := b.Event(t.Context(), badBroadcastWithEvent{OrderID: 1}); err == nil || !strings.Contains(err.Error(), "BroadcastWith") || !strings.Contains(err.Error(), "declare it as BroadcastWith() any") {
+		t.Errorf("badBroadcastWithEvent error = %v, want BroadcastWith signature error", err)
+	}
+	if err := b.Event(t.Context(), pointerBroadcastWhenEvent{OrderID: 1}); err == nil || !strings.Contains(err.Error(), "BroadcastWhen") || !strings.Contains(err.Error(), "pointer receiver") {
+		t.Errorf("pointerBroadcastWhenEvent error = %v, want BroadcastWhen pointer-receiver error", err)
+	}
+	if got := published(); len(got) != 0 {
+		t.Errorf("Reverb received %+v, want nothing published", got)
+	}
+}

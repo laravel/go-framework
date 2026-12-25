@@ -1,7 +1,12 @@
 package ai_test
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"os"
 	"strings"
 	"testing"
@@ -180,6 +185,32 @@ func TestLiveMediaEmbeddingsAndClassificationGauntlet(t *testing.T) {
 			t.Fatalf("unexpected Nova response: %d vectors", len(res.Embeddings))
 		}
 		t.Logf("[laravel-cloud nova] model=%s dims=%d", res.Model, len(res.Embeddings[0]))
+	})
+
+	t.Run("classification/typesafe", func(t *testing.T) {
+		key := os.Getenv("TYPESAFE_API_KEY")
+		if key == "" {
+			t.Skip("TYPESAFE_API_KEY unset")
+		}
+		provider := ai.TypeSafe(key)
+		billing, err := ai.Classify("I was charged twice for the same order.").Decide("Is this a billing issue?").Provider(provider).Run(ctx)
+		if err != nil || !billing.Result.IsTrue() || billing.Usage.InputTokens == 0 {
+			t.Fatalf("billing classification: %+v, %v", billing, err)
+		}
+
+		for _, c := range []color.RGBA{{R: 255, A: 255}, {B: 255, A: 255}} {
+			img := image.NewRGBA(image.Rect(0, 0, 320, 320))
+			draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, img); err != nil {
+				t.Fatal(err)
+			}
+			res, err := ai.Classify("Check this upload").Attach(ai.FromBytes(buf.Bytes(), "image/png")).
+				Decide("Is the image mostly red?").Provider(provider).Run(ctx)
+			if err != nil || res.Result.IsTrue() != (c.R == 255) {
+				t.Fatalf("image %v: %+v, %v", c, res, err)
+			}
+		}
 	})
 
 	t.Run("classification/laravel-cloud", func(t *testing.T) {

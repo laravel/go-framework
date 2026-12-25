@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"slices"
@@ -521,6 +522,66 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		}
 		if len(themes) != 3 || themes[0] != nil || themes[1] == nil || *themes[1] != "null" || themes[2] != nil {
 			t.Errorf("themes are %v, want nil, null, and nil", themes)
+		}
+	})
+}
+
+func TestJSONPathWritesCreateMissingAndNullParents(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_json_parents", func(table *db.Blueprint) {
+			table.ID()
+			table.JSON("options").Nullable()
+		})
+		rows := db.Table("dbtest_json_parents").On(conn)
+
+		tests := []struct {
+			name    string
+			options any
+			values  db.Values
+			want    string
+		}{
+			{"a null object", `{"theme":"dark","mail":null}`, db.Values{"options->mail->digest": true}, `{"theme":"dark","mail":{"digest":true}}`},
+			{"a null document", `null`, db.Values{"options->theme": "dark"}, `{"theme":"dark"}`},
+			{"a null array", `{"tags":null}`, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
+			{"a missing array", `{"theme":"dark"}`, db.Values{"options->tags[0]": "go"}, `{"theme":"dark","tags":["go"]}`},
+			{"an array in a null column", nil, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
+			{"a missing element", `{"items":[{"sku":"a"}]}`, db.Values{"options->items[1]->qty": 2}, `{"items":[{"sku":"a"},{"qty":2}]}`},
+			{
+				"parents that hold values",
+				`{"mail":{"push":true,"rate":1.5},"items":[{"sku":"a"}]}`,
+				db.Values{"options->mail->digest": true, "options->mail->from": "Taylor", "options->items[0]->meta->note": "x"},
+				`{"mail":{"push":true,"rate":1.5,"digest":true,"from":"Taylor"},"items":[{"sku":"a","meta":{"note":"x"}}]}`,
+			},
+			{"a parent written by the same update", `{"mail":null}`, db.Values{"options->mail": map[string]any{"push": true}, "options->mail->digest": true}, `{"mail":{"push":true,"digest":true}}`},
+		}
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				if _, err := rows.Delete(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := rows.Insert(ctx, db.Values{"options": test.options}); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := rows.Update(ctx, test.values); err != nil || n != 1 {
+					t.Fatalf("Update matched %d (%v), want 1", n, err)
+				}
+
+				stored, err := rows.Value[string](ctx, "options")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got, want any
+				if err := json.Unmarshal([]byte(stored), &got); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal([]byte(test.want), &want); err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Errorf("the stored document differs (-want +got):\n%s", diff)
+				}
+			})
 		}
 	})
 }
@@ -1363,6 +1424,79 @@ func TestUpsertSetComputesValuesFromTheIncomingAndCurrentRow(t *testing.T) {
 
 		if _, err := views.Where("path", "=", db.Excluded("path")).Count(ctx); err == nil || !strings.Contains(err.Error(), "only for Query.UpsertSet") {
 			t.Errorf("Excluded outside an upsert failed with %v, want an error naming UpsertSet", err)
+		}
+	})
+}
+
+func TestUpsertFailsWhenARowMatchesAnotherUniqueIndex(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_products", func(table *db.Blueprint) {
+			table.ID()
+			table.String("sku").Nullable().Unique()
+			table.String("slug").Unique()
+			table.Integer("price")
+		})
+		products := db.Table("dbtest_products")
+		if err := products.Insert(ctx, db.Values{"sku": "RED", "slug": "tee", "price": 20}, db.Values{"sku": nil, "slug": "mug", "price": 10}); err != nil {
+			t.Fatal(err)
+		}
+
+		sku := []string{"sku"}
+		for name, upsert := range map[string]func() (int64, error){
+			"a new sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "RED", "slug": "tee", "price": 25}, {"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+			"a null sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": nil, "slug": "mug", "price": 30}}, sku, nil)
+			},
+			"nothing to update": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{})
+			},
+			"a sku left to its default": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+		} {
+			if affected, err := upsert(); !db.IsUniqueViolation(err) {
+				t.Errorf("%s: the upsert returned %d, %v, want a unique violation", name, affected, err)
+			}
+		}
+
+		prices, err := products.OrderBy("id").Pluck[int64](ctx, "price")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]int64{20, 10}, prices); diff != "" {
+			t.Errorf("prices after the failed upserts differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestUpsertReplacesTextAndJSONColumns(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_pages", func(table *db.Blueprint) {
+			table.String("slug").Unique()
+			table.Text("body")
+			table.JSON("meta")
+		})
+		pages := db.Table("dbtest_pages")
+		if err := pages.Insert(ctx, db.Values{"slug": "home", "body": "short", "meta": `{"size": 1}`}); err != nil {
+			t.Fatal(err)
+		}
+
+		rows := []db.Values{{"slug": "home", "body": "a much longer body", "meta": `{"size": 200}`}}
+		for _, column := range []string{"body", "meta"} {
+			if _, err := pages.Upsert(ctx, rows, []string{"slug"}, []string{column}); err != nil {
+				t.Errorf("upserting %s: %v", column, err)
+			}
+		}
+
+		if body, err := pages.Value[string](ctx, "body"); err != nil || body != "a much longer body" {
+			t.Errorf("the body is %q (%v), want the incoming one", body, err)
+		}
+		if matched, err := pages.Where("meta->size", "=", 200).Count(ctx); err != nil || matched != 1 {
+			t.Errorf("%d rows have the incoming meta (%v), want 1", matched, err)
 		}
 	})
 }

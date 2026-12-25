@@ -3,11 +3,17 @@
 package modelstate
 
 import (
+	"context"
 	"database/sql"
 	"reflect"
 	"slices"
 	"weak"
 )
+
+// OnRollback runs restore if the transaction or savepoint that ctx is in ends
+// without committing. It needs a ctx that db.InTransaction reports true for.
+// Package db sets it.
+var OnRollback func(ctx context.Context, restore func())
 
 // Model records which relationships Laravel loaded and which connection
 // returned the row. Embed it as a value in a model struct.

@@ -740,6 +740,76 @@ func TestSimilaritySearchToolAndSimilarToWithPostgres(t *testing.T) {
 	}
 }
 
+func TestTypeSafeClassification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer ts-test" {
+			t.Errorf("unexpected TypeSafe request to %s", r.URL.Path)
+		}
+		var body struct {
+			Model string `json:"model"`
+			State struct {
+				Input  map[string]string `json:"input"`
+				Images []string          `json:"images"`
+			} `json:"state"`
+			Assets map[string]map[string]string `json:"assets"`
+			Images []string                     `json:"images"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		if body.Model != "jev-1.14.0" || body.State.Input["text"] != "Check this upload" || body.State.Input["category"] != "photo" {
+			t.Errorf("unexpected model or state: %+v", body)
+		}
+		if r.Header.Get("TypeSafe-Danger-Zone-Images") != "true" || body.Images != nil || len(body.Assets) != 2 || len(body.State.Images) != 2 {
+			t.Errorf("unexpected image request: %+v", body)
+		} else {
+			for i, format := range []string{"png", "jpg"} {
+				asset := body.Assets[body.State.Images[i]]
+				if asset["type"] != "image" || asset["format"] != format || asset["data_base64"] != base64.StdEncoding.EncodeToString([]byte(format)) {
+					t.Errorf("unexpected asset %d: %+v", i, asset)
+				}
+			}
+		}
+		_, _ = w.Write([]byte(`{"answers":{"safe":{"noul":0.97}},"usage":{"input_tokens":64}}`))
+	}))
+	defer srv.Close()
+
+	res, err := ai.Classify("Check this upload").Context(map[string]any{"category": "photo"}).
+		Attach(ai.FromBytes([]byte("png"), "image/png")).Attach(ai.FromBytes([]byte("jpg"), "image/jpeg")).
+		Boolean("safe", "Is this content safe?").Provider(ai.TypeSafe("ts-test").BaseURL(srv.URL + "/v1/")).Run(newTestClient(t).Context())
+	if err != nil || res.Usage.InputTokens != 64 {
+		t.Fatalf("TypeSafe response: %+v, %v", res, err)
+	}
+}
+
+func TestClassificationFailurePreservesUsage(t *testing.T) {
+	var failed []ai.ClassificationFailed
+	client := newTestClient(t, func(o *laravel.Options) {
+		o.Listeners = []laravel.Listener{laravel.Listen(func(_ context.Context, event ai.ClassificationFailed) error {
+			failed = append(failed, event)
+			return nil
+		})}
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("TypeSafe-Danger-Zone-Images") != "" {
+			t.Error("text request enabled images")
+		}
+		_, _ = w.Write([]byte(`{"answers":{"billing":{"noul":0.98}},"usage":{"input_tokens":120,"output_tokens":3}}`))
+	}))
+	defer srv.Close()
+
+	_, err := ai.Classify("I was charged twice.").
+		Boolean("billing", "Is this about billing?").Boolean("urgent", "Is this urgent?").
+		Provider(ai.TypeSafe("ts-test").BaseURL(srv.URL)).Run(client.Context())
+	want := ai.Usage{InputTokens: 120, OutputTokens: 3}
+	if e, ok := errors.AsType[*ai.ProviderError](err); !ok || e.Usage == nil || *e.Usage != want {
+		t.Fatalf("expected a provider error with usage, got %v", err)
+	}
+	if len(failed) != 1 || failed[0].Usage == nil || *failed[0].Usage != want || failed[0].QuestionCount != 2 {
+		t.Fatalf("unexpected classification failures: %+v", failed)
+	}
+}
+
 func TestLaravelCloudAndTypeSafeGatewayGuards(t *testing.T) {
 	var hits atomic.Int32
 	var lastPath string
@@ -764,7 +834,7 @@ func TestLaravelCloudAndTypeSafeGatewayGuards(t *testing.T) {
 	cloud := func() ai.ProviderTarget { return ai.LaravelCloud("lc-gw-key").BaseURL(srv.URL) }
 
 	// 1. Criteria keys are sent as "true" / "false", and both clef and jev models hit /v1/cloudflare/v1/evaluate.
-	for _, model := range []string{"cloudflare/clef-2", "jev-1.14"} {
+	for _, model := range []string{"cloudflare/clef-2", "jev-1.14.0"} {
 		_, err := ai.Classify("I want my money back").
 			BooleanWithCriteria("refund", "Is this a refund request?", "Asks for money back", "General inquiry").
 			Provider(cloud()).

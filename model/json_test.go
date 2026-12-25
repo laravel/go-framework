@@ -3,12 +3,16 @@ package model_test
 import (
 	"context"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 )
@@ -164,6 +168,93 @@ func TestWritesTakeThePlainValueOfAJSONColumn(t *testing.T) {
 		}
 		if !slices.Equal(stillFresh.Tags.V, []string{"queried"}) {
 			t.Errorf("failed update left tags=%v", stillFresh.Tags.V)
+		}
+	})
+}
+
+type Workspace struct {
+	ID       int64
+	Settings db.JSON[map[string]any]
+	Roles    db.JSON[[]string]
+	Plan     *string
+	LastIP   netip.Addr
+	SeenAt   time.Time
+}
+
+func (Workspace) TableName() string { return "modeltest_workspaces" }
+
+func TestUpdateWritesAValueChangedInPlace(t *testing.T) {
+	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(func() error) ([]string, error)) {
+		ctx := conn.Context(t.Context())
+		if err := conn.Schema().DropIfExists(ctx, "modeltest_workspaces"); err != nil {
+			t.Fatal(err)
+		}
+		err := conn.Schema().Create(ctx, "modeltest_workspaces", func(table *db.Blueprint) {
+			table.ID()
+			table.JSON("settings")
+			table.JSON("roles")
+			table.String("plan").Nullable()
+			table.String("last_ip")
+			table.Timestamp("seen_at")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		workspace := Workspace{
+			Settings: db.NewJSON(map[string]any{"mail": map[string]any{"digest": "daily"}}),
+			Roles:    db.NewJSON([]string{"owner", "billing"}),
+			Plan:     new("free"),
+			LastIP:   netip.MustParseAddr("203.0.113.7"),
+			SeenAt:   time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		}
+		if err := model.Create(ctx, &workspace); err != nil {
+			t.Fatal(err)
+		}
+		var updates []model.Updated[Workspace]
+		ctx = withEvents(ctx, []event.Listener{
+			event.Listen(func(_ context.Context, e model.Updated[Workspace]) error {
+				updates = append(updates, e)
+				return nil
+			}),
+		})
+
+		settings := maps.Clone(workspace.Settings.V)
+		settings["mail"].(map[string]any)["digest"] = "weekly"
+		roles := workspace.Roles.V
+		slices.Sort(roles)
+		plan := workspace.Plan
+		*plan = "pro"
+		if err := model.Update(ctx, &workspace, db.Values{"settings": settings, "roles": roles, "plan": plan}); err != nil {
+			t.Fatal(err)
+		}
+
+		stored, err := model.Fresh(ctx, &workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(map[string]any{"mail": map[string]any{"digest": "weekly"}}, stored.Settings.V); diff != "" {
+			t.Errorf("the stored settings differ (-want +got):\n%s", diff)
+		}
+		if !slices.Equal(stored.Roles.V, []string{"billing", "owner"}) || *stored.Plan != "pro" {
+			t.Errorf("the row holds roles %v and plan %q, want [billing owner] and pro", stored.Roles.V, *stored.Plan)
+		}
+		if len(updates) != 1 {
+			t.Fatalf("Update dispatched %d events, want 1", len(updates))
+		}
+		if change, ok := updates[0].Changed("roles"); !ok || !slices.Equal(change.Old.(db.JSON[[]string]).V, []string{"owner", "billing"}) {
+			t.Errorf("the event's roles change is %+v (%v), want the stored roles as Old", change, ok)
+		}
+
+		// Equal values built apart from the model still skip the UPDATE.
+		queries, err := capture(func() error {
+			return model.Update(ctx, &workspace, db.Values{
+				"settings": map[string]any{"mail": map[string]any{"digest": "weekly"}},
+				"last_ip":  netip.MustParseAddr("203.0.113.7"),
+				"seen_at":  workspace.SeenAt,
+			})
+		})
+		if err != nil || len(queries) != 0 {
+			t.Errorf("unchanged values ran %v (%v), want no queries", queries, err)
 		}
 	})
 }

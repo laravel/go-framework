@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 )
@@ -639,9 +641,16 @@ func (d *DB) Observe() (*TransactionObserver, bool) {
 	return d.tx.frame.observe(), true
 }
 
+func init() {
+	modelstate.OnRollback = func(ctx context.Context, restore func()) {
+		inside(ctx).tx.frame.onRollback(restore)
+	}
+}
+
 // A frame is a transaction's or a savepoint's work and observers waiting for
-// the transaction to finish. A savepoint's frame hands its AfterCommit work to
-// its parent when it's released and receives its final outcome from its parent.
+// the transaction to finish. A savepoint's frame hands its AfterCommit work and
+// restores to its parent when it's released and receives its final outcome from
+// its parent.
 type frame struct {
 	parent *frame
 	writes atomic.Pointer[scope.DatabaseWrites]
@@ -651,6 +660,7 @@ type frame struct {
 	outcome  TransactionOutcome
 	done     chan struct{}
 	work     []work
+	restores []func()
 	children []*frame
 }
 
@@ -731,6 +741,14 @@ func (f *frame) hold(w work) (now bool, err error) {
 	return false, errors.New("db: AfterCommit needs a transaction that hasn't rolled back")
 }
 
+// onRollback keeps restore until the transaction ends, and runs it unless the
+// transaction commits.
+func (f *frame) onRollback(restore func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restores = append(f.restores, restore)
+}
+
 // publishWrites passes a savepoint's write to its parent before the parent
 // can resume. Only the outermost commit publishes it to the request.
 func (f *frame) publishWrites() {
@@ -746,8 +764,9 @@ func (f *frame) publishWrites() {
 	}
 }
 
-// release marks a savepoint frame as released and hands its AfterCommit work to
-// its parent. Observers remain pending until an enclosing transaction finishes.
+// release marks a savepoint frame as released and hands its AfterCommit work and
+// restores to its parent. Observers remain pending until an enclosing
+// transaction finishes.
 func (f *frame) release() error {
 	if f == nil {
 		return nil
@@ -756,9 +775,14 @@ func (f *frame) release() error {
 	f.mu.Lock()
 	held := f.work
 	f.work = nil
+	restores := f.restores
+	f.restores = nil
 	f.state = released
 	f.mu.Unlock()
 
+	for _, restore := range restores {
+		f.parent.onRollback(restore)
+	}
 	for _, w := range held {
 		now, err := f.parent.hold(w)
 		if err == nil && now {
@@ -786,6 +810,7 @@ func (f *frame) commit() error {
 	}
 	held := f.work
 	f.work = nil
+	f.restores = nil
 	f.state = finished
 	f.outcome = TransactionCommitted
 	children := f.children
@@ -809,8 +834,9 @@ func (f *frame) commit() error {
 	return nil
 }
 
-// finish resolves the frame and its released descendants with outcome and
-// discards any held AfterCommit work, unless the frame has already finished.
+// finish resolves the frame and its released descendants with outcome,
+// discards any held AfterCommit work, and restores what the transaction
+// changed in memory, latest first, unless the frame has already finished.
 func (f *frame) finish(outcome TransactionOutcome) {
 	if f == nil {
 		return
@@ -828,15 +854,22 @@ func (f *frame) finish(outcome TransactionOutcome) {
 	f.state = finished
 	f.outcome = effective
 	f.work = nil
+	restores := f.restores
+	f.restores = nil
 	children := f.children
 	f.children = nil
 	done := f.done
 	f.mu.Unlock()
 
-	if done != nil {
-		close(done)
-	}
 	for _, child := range children {
 		child.finish(effective)
+	}
+	if effective != TransactionCommitted {
+		for _, restore := range slices.Backward(restores) {
+			restore()
+		}
+	}
+	if done != nil {
+		close(done)
 	}
 }

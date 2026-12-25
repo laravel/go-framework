@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -1133,10 +1134,15 @@ func runClassification(ctx context.Context, opts classifyOptions) (*Classificati
 
 		if callErr != nil {
 			endSpan(span, callErr)
+			var usage *Usage
+			if providerErr, ok := errors.AsType[*ProviderError](callErr); ok {
+				usage = providerErr.Usage
+			}
 			dispatchEvent(spanCtx, ClassificationFailed{
 				Provider:      cand.provider.Name(),
 				Model:         model,
 				QuestionCount: len(req.Questions),
+				Usage:         usage,
 				Err:           callErr,
 				Duration:      time.Since(started),
 			})

@@ -3,12 +3,9 @@ package routing
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
-
-	"go.laravel.com/web"
 )
 
 // Constraint reports whether a captured route parameter value is valid for a
@@ -16,8 +13,8 @@ import (
 //
 //	route.Get("/users/{user}", users.Show).Where("user", routing.Number)
 //
-// When a parameter fails its constraint, the router responds with 404 Not
-// Found before running the route's middleware or handler. Omitted optional
+// When a parameter fails its constraint, the route doesn't match, and the
+// request continues as one for an unknown path does. Omitted optional
 // parameters are not checked.
 type Constraint func(value string) bool
 
@@ -112,8 +109,7 @@ func (rt *Router) Where(name string, constraint Constraint) *Router {
 }
 
 // Where restricts the route's parameter name to values accepted by constraint.
-// Requests with non-matching values receive 404 Not Found before the route's
-// middleware or handler runs:
+// The route doesn't match requests with other values:
 //
 //	route.Get("/users/{user}", users.Show).Where("user", routing.Number)
 //
@@ -150,23 +146,13 @@ func (route *Route) checkWheres(params []string) error {
 	return nil
 }
 
-// constrained returns handler behind the route's constraints, or handler
-// itself when it has none. The constraints run before the route's
-// middleware, so a value that doesn't fit is a 404 as an unknown path is.
-func (route *Route) constrained(handler web.Handler) web.Handler {
-	if len(route.wheres) == 0 {
-		return handler
-	}
+// wheresOn returns the route's constraints on params. A router's constraints
+// may name parameters that the route doesn't have.
+func (route *Route) wheresOn(params []string) map[string]Constraint {
+	wheres := maps.Clone(route.wheres)
+	maps.DeleteFunc(wheres, func(name string, _ Constraint) bool { return !slices.Contains(params, name) })
 
-	return func(r *web.Request) *web.Response {
-		for name, fits := range route.wheres {
-			if value := r.PathValue(name); value != "" && !fits(value) {
-				return web.Abort(http.StatusNotFound)
-			}
-		}
-
-		return handler(r)
-	}
+	return wheres
 }
 
 // every reports whether value is non-empty and accepts holds for each of its

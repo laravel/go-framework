@@ -534,6 +534,60 @@ func declare(c Command) (*flag.FlagSet, *commandOptions) {
 	return flags, options
 }
 
+type commandMethod struct {
+	name      string
+	iface     reflect.Type
+	signature string
+}
+
+var optionalCommandMethods = []commandMethod{
+	{"Flags", reflect.TypeFor[flagged](), "Flags(flags *flag.FlagSet)"},
+	{"Arguments", reflect.TypeFor[interface{ Arguments() []Argument }](), "Arguments() []laravel.Argument"},
+	{"Isolation", reflect.TypeFor[isolatable](), "Isolation(args []string) console.Isolation"},
+	{"Signals", reflect.TypeFor[interface{ Signals() []os.Signal }](), "Signals() []os.Signal"},
+	{"Aliases", reflect.TypeFor[interface{ Aliases() []string }](), "Aliases() []string"},
+	{"LongRunning", reflect.TypeFor[interface{ LongRunning() bool }](), "LongRunning() bool"},
+	{"WithTicks", reflect.TypeFor[interface{ WithTicks() bool }](), "WithTicks() bool"},
+}
+
+// checkCommandMethods reports optional command methods that Laravel would
+// ignore because of a wrong signature, a pointer receiver on a value command,
+// or WithTicks without LongRunning.
+func checkCommandMethods(c Command, from string) error {
+	typ := reflect.TypeOf(c)
+	var ptr reflect.Type
+	if typ.Kind() != reflect.Pointer {
+		ptr = reflect.PointerTo(typ)
+	}
+
+	var errs []error
+	for _, want := range optionalCommandMethods {
+		if typ.Implements(want.iface) {
+			continue
+		}
+		if m, ok := typ.MethodByName(want.name); ok {
+			errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), typ, from, m.Type, want.signature))
+			continue
+		}
+		if ptr != nil {
+			if m, ok := ptr.MethodByName(want.name); ok {
+				if ptr.Implements(want.iface) {
+					errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has a pointer receiver, so Laravel would ignore it: register a *%s instead, or use a value receiver", want.name, c.Name(), typ, from, typ))
+				} else {
+					errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (*%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), typ, from, m.Type, want.signature))
+				}
+			}
+		}
+	}
+	if _, ok := c.(interface{ WithTicks() bool }); ok {
+		if _, ok := c.(interface{ LongRunning() bool }); !ok {
+			errs = append(errs, fmt.Errorf("laravel: command %s (%s) from %s defines WithTicks without LongRunning, so ticks would never run: declare LongRunning() bool returning true", c.Name(), typ, from))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
 // checkFlags reports a command whose options can't be declared or conflict
 // with an option Laravel adds.
 func checkFlags(c Command, from string) (err error) {
@@ -594,6 +648,10 @@ func checkCommands(packages, application []Command, builtIn []Command) ([]Comman
 			return fmt.Errorf("laravel: %s has a command named %s, which another command already has", from, name)
 		case at < 0 && find(commands, name) != nil:
 			return fmt.Errorf("laravel: %s has a command named %s, which is another command's alias", from, name)
+		}
+
+		if err := checkCommandMethods(c, from); err != nil {
+			return err
 		}
 
 		var taken []error

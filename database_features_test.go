@@ -14,6 +14,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
@@ -259,6 +260,12 @@ type appTestUser struct {
 }
 
 func (appTestUser) TableName() string { return "apptest_users" }
+
+func (u appTestUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (appTestUser) AuthPassword() string { return "" }
+
+func (appTestUser) AuthRememberToken() string { return "" }
 
 type appTestTeam struct {
 	ID         int64
@@ -742,6 +749,50 @@ func TestPreventStaleDatabaseReadsAcrossRequests(t *testing.T) {
 		client.Post("/posts?edit="+edit, nil).AssertOK().AssertExactJSON(want("Original"))
 	}
 	client.Post("/posts?edit=savepoint", nil).AssertOK().AssertExactJSON(want("Committed"))
+}
+
+func TestPreventStaleDatabaseReadsRunsBeforeSessionAuthentication(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "writer.sqlite")
+	cfg.Database.ReadHosts = []string{"sqlite://" + filepath.Join(t.TempDir(), "replica.sqlite")}
+	for _, endpoint := range []string{cfg.Database.URL, cfg.Database.ReadHosts[0]} {
+		conn, err := db.Open(db.Config{URL: endpoint}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		createFeatureTables(t, conn)
+	}
+
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg, Drivers: []db.Driver{sqlite.Driver},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[appTestUser]{})
+			m.Web.Append(middleware.PreventStaleDatabaseReads{})
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Post("/register", func(r *web.Request) *web.Response {
+				user := appTestUser{Email: "new@example.com"}
+				if err := model.Create(r, &user); err != nil {
+					return web.Fail(err)
+				}
+				if err := auth.Login(r, &user, false); err != nil {
+					return web.Fail(err)
+				}
+
+				return web.Redirect("/profile")
+			})
+			route.Get("/profile", func(r *web.Request) *web.Response {
+				if user := r.User[appTestUser](); user != nil {
+					return web.Text(user.Email)
+				}
+
+				return web.Text("Guest")
+			})
+		}},
+	}).Freeze()
+
+	client.Post("/register", nil).AssertOK().AssertSee("new@example.com")
 }
 
 func TestTheSessionLotteryDecidesWhenExpiredSessionsAreRemoved(t *testing.T) {

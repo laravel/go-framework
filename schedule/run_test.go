@@ -324,6 +324,49 @@ func TestOnOneRunnerRunsOnTheFirstServerOnly(t *testing.T) {
 	})
 }
 
+// slowLockStore answers each lock request late, after the lock is taken.
+type slowLockStore struct{ *cache.MemoryStore }
+
+func (s slowLockStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	defer time.Sleep(50 * time.Millisecond)
+
+	return s.MemoryStore.AcquireLock(ctx, name, owner, ttl)
+}
+
+func TestOnOneRunnerWithoutOverlappingRunsEachRepeatOnceTheLockIsFree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := cache.NewMemoryStore()
+		var ran recorder
+		server := func(name string, store cache.Store) (*Schedule, *Task) {
+			s := newSchedule(store, nil, nil)
+			task := s.Call("report", func(context.Context) error { ran.add(name + time.Now().Format(":05")); return nil }).
+				EveryTwentySeconds().OnOneRunner().WithoutOverlapping()
+
+			return s, task
+		}
+		a, task := server("a", store)
+		b, _ := server("b", slowLockStore{store})
+
+		// The previous minute's run ends between b's and a's first repeats, so
+		// a wins the minute, and b reaches each later repeat first.
+		toMinute(t, "2026-10-06 12:00")
+		if ok, err := a.Cache().Lock(task.overlapKey(), 20*time.Second+5*time.Millisecond).Acquire(t.Context()); err != nil || !ok {
+			t.Fatalf("Acquire = %t, %v", ok, err)
+		}
+		var both sync.WaitGroup
+		both.Go(func() { b.Run(t.Context(), nil) })
+		both.Go(func() {
+			time.Sleep(10 * time.Millisecond)
+			a.Run(t.Context(), nil)
+		})
+		both.Wait()
+
+		if ran.String() != "a:20 a:40" {
+			t.Errorf("ran %q, want a's run at each repeat after the lock is free", ran.String())
+		}
+	})
+}
+
 func TestUseCacheSharesTheLocksOfServersWithCachesOfTheirOwn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		shared := cache.New(cache.NewMemoryStore(), "")

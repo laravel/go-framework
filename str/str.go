@@ -23,11 +23,8 @@ package str
 
 import (
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/gertd/go-pluralize"
 )
 
 // Title capitalizes the first letter of each word in s. For example,
@@ -145,8 +142,6 @@ func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var pluralizer = sync.OnceValue(pluralize.NewClient)
-
 // Plural returns the English plural form of word, such as "categories" for
 // "category" or "children" for "child". Words that are already plural,
 // uncountable words such as "sheep", and words ending in a non-ASCII letter
@@ -162,27 +157,33 @@ func Plural(word string, count ...int) string {
 		return word
 	}
 
-	return inflect(word, true)
+	return plurals().inflect(word)
 }
 
 // Singular returns the English singular form of word. For example,
 // Singular("people") returns "person", and Singular("blog_posts") returns
 // "blog_post".
 func Singular(word string) string {
-	return inflect(word, false)
+	return singulars().inflect(word)
 }
 
 // inflect changes the last word of a name, and keeps its case.
-func inflect(name string, plural bool) string {
+func (rules inflections) inflect(name string) string {
 	words := split(name)
 	if len(words) == 0 {
 		return name
 	}
 	last := words[len(words)-1]
+	if strings.ContainsAny(name, "- ") && rules.words[strings.ToLower(name)] != "" {
+		last = name
+	}
 	i := strings.LastIndex(name, last)
+	if last[len(last)-1] >= utf8.RuneSelf || rules.plural && i+len(last) != len(name) {
+		return name
+	}
 
 	if stem, ok := strings.CutSuffix(last, "s"); ok && isAcronym(stem) {
-		if plural {
+		if rules.plural {
 			return name
 		}
 
@@ -190,14 +191,12 @@ func inflect(name string, plural bool) string {
 	}
 
 	lower := strings.ToLower(last)
-	var changed string
-	if plural {
-		changed = pluralizer().Plural(lower)
-	} else {
-		changed = pluralizer().Singular(lower)
+	changed := rules.change(lower)
+	if changed == lower {
+		return name
 	}
 
-	if plural && changed == lower+"s" && isAcronym(last) && strings.ContainsFunc(name, unicode.IsLower) {
+	if rules.plural && changed == lower+"s" && isAcronym(last) && strings.ContainsFunc(name, unicode.IsLower) {
 		return name[:i] + last + "s" + name[i+len(last):]
 	}
 

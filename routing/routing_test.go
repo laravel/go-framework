@@ -305,6 +305,7 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 		Destroy: say("destroy", "blog_post"),
 	})
 	router.Resource("people", routing.Resource{Show: say("show", "person")})
+	router.Resource("caches", routing.Resource{Show: say("show", "cache")})
 	router.Resource("news", routing.Resource{Show: say("show", "news")})
 	router.Resource("statuses", routing.Resource{Show: say("show", "status")})
 	router.Resource("categories", routing.Resource{Show: say("show", "slug"), Parameter: "slug"})
@@ -334,6 +335,7 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 		"PUT|PATCH /blog-posts/{blog_post} blog-posts.update",
 		"DELETE /blog-posts/{blog_post} blog-posts.destroy",
 		"GET|HEAD /people/{person} people.show",
+		"GET|HEAD /caches/{cache} caches.show",
 		"GET|HEAD /news/{news} news.show",
 		"GET|HEAD /statuses/{status} statuses.show",
 		"GET|HEAD /categories/{slug} categories.show",
@@ -760,6 +762,50 @@ func TestConstraintsAnswerValuesThatDontFitWithA404(t *testing.T) {
 	}
 	on("acme.example.com").AssertSee("account account=acme")
 	on("acme1.example.com").AssertNotFound()
+}
+
+func TestAValueThatDoesntFitContinuesAsAnUnknownPath(t *testing.T) {
+	public := t.TempDir()
+	if err := os.WriteFile(filepath.Join(public, "robots.txt"), []byte("robots file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	router := routing.New()
+	router.Static(public)
+	tenants := router.Domain("{account}.example.com").Where("account", routing.Matches(`[a-z]+-co`))
+	tenants.Get("/", say("tenant", "account"))
+	tenants.Fallback(say("tenant fallback", "account"))
+	router.Get("/", say("home", "account"))
+	router.Get("/{page}", say("page", "page")).Where("page", routing.In("about", "pricing"))
+	router.Post("/{form}", say("form", "form")).Where("form", routing.In("contact"))
+	localized := router.Where("locale", routing.In("en", "fr"))
+	localized.Prefix("/{locale}").Fallback(say("localized fallback", "locale"))
+	localized.Fallback(say("fallback", "fallback"))
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := kernel(handler, router)
+	k.Public = public
+	client := webtest.New(t, k)
+
+	client.Get("http://acme-co.example.com/").AssertSee("tenant account=acme-co")
+	client.Get("http://acme-co.example.com/missing").AssertSee("tenant fallback account=acme-co")
+	client.Get("http://www.example.com/").AssertOK().AssertSee("home account=")
+	client.Get("http://www.example.com/a/b").AssertOK().AssertSee("fallback fallback=a/b")
+
+	client.Get("/about").AssertSee("page page=about")
+	client.Get("/robots.txt").AssertOK().AssertSee("robots file")
+	client.Get("/missing").AssertOK().AssertSee("fallback fallback=missing")
+	client.Get("/fr/missing").AssertSee("localized fallback locale=fr")
+	client.Get("/contact").AssertOK().AssertSee("fallback fallback=contact")
+	client.Post("/about", nil).AssertNotFound()
+	client.Delete("/about").AssertStatus(http.StatusMethodNotAllowed).AssertHeader("Allow", "GET, HEAD")
+
+	api := serve(t, func(route *routing.Router) {
+		route.JSON().Get("/api/users/{user}", say("user", "user")).Where("user", routing.Number)
+	})
+	api.Get("/api/users/taylor").AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
+	api.Post("/api/users/taylor", nil).AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
 }
 
 func TestAConstraintOnAMissingParameterStopsTheApplication(t *testing.T) {

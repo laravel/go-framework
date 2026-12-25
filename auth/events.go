@@ -45,9 +45,9 @@ type LoggedIn[U any] struct {
 	Remember bool
 }
 
-// UserAuthenticated is dispatched when [Session] loads a user from the
-// session and after an explicit login. A remember cookie that restores the
-// session dispatches only [LoggedIn].
+// UserAuthenticated is dispatched after an explicit login and when a session
+// or personal access token authenticates a request. A remember cookie that
+// restores the session dispatches only [LoggedIn].
 type UserAuthenticated[U any] struct {
 	User U
 }
