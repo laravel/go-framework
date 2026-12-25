@@ -608,7 +608,7 @@ func New(options Options) (*App, error) {
 		routesErr,
 		hiddenByHealth(router, health),
 		authguard.CheckPages(router.Lookup),
-		checkMiddlewarePages(m, router.Lookup),
+		checkMiddlewarePages(m, len(packages.web) > 0 || options.Routes.Web != nil, router.Lookup),
 		commandsErr,
 		featureConnErr,
 		featuresErr,
@@ -1211,12 +1211,19 @@ func sessionStore(cfg *config.Config, conn *db.DB, connections map[string]*db.DB
 
 // checkMiddlewarePages lets middleware (such as auth.Session for
 // TwoFactorAuthenticatable users) verify required named routes at startup.
-func checkMiddlewarePages(m *Middleware, lookup func(name string) (urls.NamedRoute, bool)) error {
+// Middleware in m.Web is checked only when web routes are mounted, so
+// token-only APIs can keep auth.Session in m.Web to configure API tokens
+// without registering browser challenge routes.
+func checkMiddlewarePages(m *Middleware, hasWebRoutes bool, lookup func(name string) (urls.NamedRoute, bool)) error {
 	type pageChecker interface {
 		CheckPages(lookup func(name string) (urls.NamedRoute, bool)) error
 	}
+	stack := m.Global
+	if hasWebRoutes {
+		stack = slices.Concat(m.Global, m.Web)
+	}
 	var problems []error
-	for _, mw := range slices.Concat(m.Global, m.Web) {
+	for _, mw := range stack {
 		if checker, ok := mw.(pageChecker); ok {
 			problems = append(problems, checker.CheckPages(lookup))
 		}

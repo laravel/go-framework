@@ -1186,6 +1186,28 @@ func TestTwoFactorUserRequiresNamedChallengeRouteAtStartup(t *testing.T) {
 	}
 }
 
+func TestTwoFactorTokenOnlyAppBootsWithoutChallengeRoute(t *testing.T) {
+	opts := tfOptions()
+	opts.Routes.Web = nil
+
+	client := laraveltest.New(t, opts, laraveltest.RefreshDatabase)
+	acct := newAccount(t)
+	creds, err := auth.GenerateTwoFactorCredentials(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTFUser(t, client, acct, &creds)
+
+	res := client.PostJSON("/api/tokens", map[string]string{
+		"email":       acct.email,
+		"password":    acct.passcode,
+		"device_name": "iPhone",
+		"code":        creds.CurrentCode(client.Context()),
+	}).AssertOK()
+	token := res.JSON[map[string]string]()["token"]
+	client.WithToken(token).Get("/api/me").AssertOK().AssertJSONPath("email", acct.email)
+}
+
 func TestPasswordConfirmationAndLogoutOtherDevices(t *testing.T) {
 	client := laraveltest.New(t, tfOptions(), laraveltest.RefreshDatabase).WithoutRedirects()
 	client.Freeze()

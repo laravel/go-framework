@@ -64,7 +64,7 @@ To check whether a user has enabled two-factor authentication, call `auth.HasTwo
 <a name="challenging-users-at-login"></a>
 ## Challenging users at login
 
-Your [login handler](authentication.md#attempting-a-login) stays the same. When a user has enabled two-factor authentication, `auth.Attempt` redirects them to your challenge page. The user remains a guest until they enter a valid code.
+Your [login handler](authentication.md#attempting-a-login) stays the same. When a user has enabled two-factor authentication, `auth.Attempt` starts a pending challenge and returns `auth.ErrTwoFactorRequired` while keeping the user a guest until they enter a valid code. Returning `web.Fail(err)` redirects browser requests to your `two-factor.challenge` route or responds with `{"two_factor": true}` for JSON requests. If your handler inspects non-nil errors to log or count failed sign-ins, check `errors.Is(err, auth.ErrTwoFactorRequired)` so a pending challenge isn't treated as a failed login.
 
 Calling `auth.Login` directly signs the user in immediately. If you sign a user in manually, such as in a [password reset handler](passwords.md#logging-the-user-in-after-a-reset), use `auth.LoginWithTwoFactor(r, user, false)` to ask for a code when the user has enabled two-factor authentication.
 
@@ -322,9 +322,10 @@ import (
 	"testing"
 
 	"go.laravel.com/auth"
-	"go.laravel.com/db"
+	"go.laravel.com/crypt"
 
 	"app/database/factories"
+	"app/models"
 	"app/tests"
 )
 
@@ -336,8 +337,8 @@ func TestALoginRequiresBothFactors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	user := client.Create(factories.User, db.Values{
-		"two_factor": credentials,
+	user := client.Create(factories.User, func(u *models.User) {
+		u.TwoFactor = new(crypt.NewEncrypted(credentials))
 	})
 
 	client.Post("/login", url.Values{"email": {user.Email}, "password": {"password"}}).
