@@ -570,6 +570,7 @@ func (d *DB) Select[T any](ctx context.Context, query string, args ...any) ([]T,
 // which must be a pointer to a slice of structs or scalar values. SelectInto
 // panics if dst is not a pointer to a slice.
 func (d *DB) SelectInto(ctx context.Context, dst any, query string, args ...any) error {
+	checkSlicePointer(dst)
 	rows, err := d.query(ctx, statementHold, query, args)
 	if err != nil {
 		return err
@@ -594,6 +595,7 @@ func (d *DB) SelectOne[T any](ctx context.Context, query string, args ...any) (T
 // dst, which must be a pointer to a struct or scalar value. If no row matches,
 // SelectOneInto returns a [*NotFoundError], which maps to HTTP 404.
 func (d *DB) SelectOneInto(ctx context.Context, dst any, query string, args ...any) error {
+	checkRowPointer(dst, "scanning a row")
 	rows, err := d.query(ctx, statementHold, query, args)
 	if err != nil {
 		return err
@@ -613,6 +615,9 @@ func (d *DB) SelectOneInto(ctx context.Context, dst any, query string, args ...a
 // SelectSets returns an error if the query produces fewer result sets than
 // len(dsts), and ignores any extra result sets beyond len(dsts).
 func (d *DB) SelectSets(ctx context.Context, dsts []any, query string, args ...any) error {
+	for _, dst := range dsts {
+		checkSlicePointer(dst)
+	}
 	rows, err := d.query(ctx, statementHold, query, args)
 	if err != nil {
 		return err

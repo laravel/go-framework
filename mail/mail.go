@@ -40,6 +40,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 	"uuid"
 
 	"go.laravel.com/config"
@@ -106,9 +107,10 @@ type Views interface {
 // [New].
 //
 // Builder methods such as [Mailer.To], [Mailer.CC], [Mailer.BCC],
-// [Mailer.Use], [Mailer.Locale], [Mailer.OnConnection], [Mailer.OnQueue], and [Mailer.Delay]
-// return a modified copy without mutating the receiver, so a mailer can be
-// shared safely across goroutines.
+// [Mailer.Use], [Mailer.Locale], [Mailer.OnConnection], [Mailer.OnQueue],
+// [Mailer.Delay], [Mailer.Tries], and [Mailer.Backoff] return a modified copy
+// without mutating the receiver, so a mailer can be shared safely across
+// goroutines.
 type Mailer struct {
 	// app is nil in a mailer that [To] or [Use] started, until a ctx gives
 	// it the application's.
@@ -122,6 +124,10 @@ type Mailer struct {
 	// locale is the language that [Mailer.Locale] chose, or "".
 	locale    string
 	placement placement
+	// tries and backoff are how [Mailer.Queue] retries, or zero for the
+	// application's defaults.
+	tries   int
+	backoff []time.Duration
 }
 
 // app is what every mailer of an application shares.

@@ -28,6 +28,7 @@ const (
 	StreamEventReasoningDelta  StreamEventKind = "reasoning_delta"
 	StreamEventReasoningEnd    StreamEventKind = "reasoning_end"
 	StreamEventToolInputDelta  StreamEventKind = "tool_input_delta"
+	StreamEventToolInputError  StreamEventKind = "tool_input_error"
 	StreamEventToolCall        StreamEventKind = "tool_call"
 	StreamEventToolProgress    StreamEventKind = "tool_progress"
 	StreamEventToolResult      StreamEventKind = "tool_result"
@@ -50,6 +51,7 @@ type StreamEvent[T any] struct {
 	CallID           string            `json:"call_id,omitzero"`
 	ToolName         string            `json:"tool_name,omitzero"`
 	Data             jsontext.Value    `json:"data,omitzero"`
+	Error            string            `json:"error,omitzero"`
 	ToolCall         *ToolCall         `json:"tool_call,omitzero"`
 	ToolResult       *ToolResult       `json:"tool_result,omitzero"`
 	Citation         *Citation         `json:"citation,omitzero"`
@@ -316,6 +318,16 @@ func (s *Stream[T]) Vercel() *web.Response {
 					}); err != nil {
 						return err
 					}
+				case StreamEventToolInputError:
+					if err := sendPart(map[string]any{
+						"type":       "tool-input-error",
+						"toolCallId": ev.CallID,
+						"toolName":   ev.ToolName,
+						"input":      ev.Data,
+						"errorText":  ev.Error,
+					}); err != nil {
+						return err
+					}
 				case StreamEventToolCall:
 					if ev.ToolCall != nil {
 						if err := ensureToolInputStart(ev.ToolCall.ID, ev.ToolCall.Name); err != nil {
@@ -493,6 +505,20 @@ func (s *Stream[T]) AGUI() *web.Response {
 						"type":       "TOOL_CALL_ARGS",
 						"toolCallId": ev.CallID,
 						"delta":      ev.Delta,
+					}); err != nil {
+						return err
+					}
+				case StreamEventToolInputError:
+					delete(streamedCalls, ev.CallID)
+					if err := sendFrame(map[string]any{"type": "TOOL_CALL_END", "toolCallId": ev.CallID}); err != nil {
+						return err
+					}
+					if err := sendFrame(map[string]any{
+						"type":       "TOOL_CALL_RESULT",
+						"messageId":  "tool-" + ev.CallID,
+						"toolCallId": ev.CallID,
+						"content":    ev.Error,
+						"role":       "tool",
 					}); err != nil {
 						return err
 					}

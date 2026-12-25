@@ -13,6 +13,25 @@ import (
 	"time"
 )
 
+// errTimedOut is the cause of a request's context when the request's own
+// timeout passes, rather than the caller's context ending.
+var errTimedOut = fmt.Errorf("%w: %w", ErrCancelled, context.DeadlineExceeded)
+
+// sendError describes a request that got no response. Another provider may be
+// tried unless the caller's context ended.
+func sendError(ctx context.Context, provider string, err error) error {
+	if ctx.Err() != nil && context.Cause(ctx) != errTimedOut {
+		return fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
+	}
+
+	return &ProviderError{
+		Provider:  provider,
+		Message:   err.Error(),
+		Retryable: true,
+		Err:       err,
+	}
+}
+
 func doJSONRequest(
 	ctx context.Context,
 	client *http.Client,
@@ -24,7 +43,7 @@ func doJSONRequest(
 ) ([]byte, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		ctx, cancel = context.WithTimeoutCause(ctx, timeout, errTimedOut)
 		defer cancel()
 	}
 
@@ -45,15 +64,7 @@ func doJSONRequest(
 
 	res, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
-		}
-		return nil, &ProviderError{
-			Provider:  provider,
-			Message:   err.Error(),
-			Retryable: true,
-			Err:       err,
-		}
+		return nil, sendError(ctx, provider, err)
 	}
 	defer res.Body.Close()
 
@@ -87,7 +98,7 @@ func doRawRequest(
 ) ([]byte, http.Header, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		ctx, cancel = context.WithTimeoutCause(ctx, timeout, errTimedOut)
 		defer cancel()
 	}
 
@@ -104,15 +115,7 @@ func doRawRequest(
 
 	res, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
-		}
-		return nil, nil, &ProviderError{
-			Provider:  provider,
-			Message:   err.Error(),
-			Retryable: true,
-			Err:       err,
-		}
+		return nil, nil, sendError(ctx, provider, err)
 	}
 	defer res.Body.Close()
 
@@ -155,7 +158,7 @@ func openSSERequest(
 ) (*http.Response, context.CancelFunc, error) {
 	cancel := func() {}
 	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		ctx, cancel = context.WithTimeoutCause(ctx, timeout, errTimedOut)
 	}
 
 	payload, err := json.Marshal(body)
@@ -177,16 +180,8 @@ func openSSERequest(
 
 	res, err := client.Do(req)
 	if err != nil {
-		cancel()
-		if ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("%w: %v", ErrCancelled, ctx.Err())
-		}
-		return nil, nil, &ProviderError{
-			Provider:  provider,
-			Message:   err.Error(),
-			Retryable: true,
-			Err:       err,
-		}
+		defer cancel()
+		return nil, nil, sendError(ctx, provider, err)
 	}
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {

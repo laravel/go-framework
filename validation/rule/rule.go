@@ -72,6 +72,7 @@ type Check struct {
 	boundA       uint64
 	boundB       uint64
 	stringList   []string
+	layouts      []string
 }
 
 // Message returns a copy of c that reports text instead of the rule's default

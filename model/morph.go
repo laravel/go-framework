@@ -166,12 +166,13 @@ func (s *schema) hasMorphOn(conn *db.DB, q *db.Query, r *relation, exists bool, 
 	}
 	keys := func(m morphModel) *db.Query {
 		related := schemaFor(m.typ)
-		sub := db.Table(related.table)
+		key := related.table + "." + related.key.Column
+		sub := db.Table(related.table).LimitPer(key)
 		if query != nil {
 			sub, _ = query(sub)
 		}
 
-		return sub.Reselect(related.table + "." + related.key.Column + " as laravel_key").Reorder()
+		return sub.Reselect(key + " as laravel_key").Reorder()
 	}
 
 	if exists {
@@ -231,7 +232,8 @@ func (s *schema) loadMorph(ctx context.Context, models []reflect.Value, r *relat
 			continue
 		}
 		related := schemaFor(m.typ)
-		q := related.baseQuery.WhereIn(related.table+"."+related.key.Column, keys[m.name])
+		key := related.table + "." + related.key.Column
+		q := related.baseQuery.WhereIn(key, keys[m.name]).LimitPer(key)
 		var nested loading
 		if query := g.queryFor(m.typ); query != nil {
 			q, nested = query(q)

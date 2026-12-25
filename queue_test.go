@@ -1867,3 +1867,45 @@ func TestQueueClearAsksInProductionUnlessForced(t *testing.T) {
 		AssertErrorOutputMissing("production").
 		AssertErrorOutputContains("queue connection `unknown` isn't defined")
 }
+
+type badJobNameJob struct{}
+
+func (badJobNameJob) Handle(context.Context) error { return nil }
+func (badJobNameJob) JobName() int                 { return 1 }
+
+type badJobOptionsJob struct{}
+
+func (badJobOptionsJob) Handle(context.Context) error { return nil }
+func (badJobOptionsJob) JobOptions() string           { return "default" }
+
+type badDebounceIDJob struct{}
+
+func (badDebounceIDJob) Handle(context.Context) error { return nil }
+func (badDebounceIDJob) DebounceID() int              { return 1 }
+
+type pointerOptionsJob struct{}
+
+func (pointerOptionsJob) Handle(context.Context) error { return nil }
+func (*pointerOptionsJob) JobOptions() queue.Options   { return queue.Options{Tries: 3} }
+
+func TestNewRejectsIgnoredJobMethods(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Jobs: []any{
+			badJobNameJob{},
+			badJobOptionsJob{},
+			badDebounceIDJob{},
+			pointerOptionsJob{},
+		},
+	})
+	for _, want := range []string{
+		"badJobNameJob.JobName has the wrong signature",
+		"badJobOptionsJob.JobOptions has the wrong signature",
+		"badDebounceIDJob.DebounceID has the wrong signature",
+		"pointerOptionsJob.JobOptions has a pointer receiver",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
+	}
+}

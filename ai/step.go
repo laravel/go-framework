@@ -48,6 +48,7 @@ type PendingStep struct {
 	CacheToolDefinitions bool
 	ProviderOptions      map[string]any
 	Headers              map[string]string
+	Timeout              time.Duration
 	PreviousSteps        []Step
 	TotalUsage           Usage
 }

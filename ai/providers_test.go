@@ -2,15 +2,18 @@ package ai_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/ai"
 )
@@ -150,6 +153,244 @@ func TestStepsKeepTheUsageObjectTheirProviderReported(t *testing.T) {
 			t.Errorf("%s: RawUsage = %s (%v), want %s", name, got, err, want)
 		}
 	}
+}
+
+func TestAnthropicReplaysFallbackBlocksInPlace(t *testing.T) {
+	const (
+		fallback     = `{"type":"fallback","from":{"model":"claude-fable-5"},"to":{"model":"claude-opus-4-8"},"trigger":{"type":"refusal","category":"cyber"}}`
+		search       = `{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"status"}}`
+		searchResult = `{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}`
+	)
+
+	replies := []string{
+		// The first model streams part of its answer before it declines.
+		"data: " + strings.Join([]string{
+			`{"type":"message_start","message":{"model":"claude-fable-5"}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"old"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text"}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Let me "}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_old","name":"ping"}}`,
+			`{"type":"content_block_stop","index":2}`,
+			`{"type":"content_block_start","index":3,"content_block":` + search + `}`,
+			`{"type":"content_block_stop","index":3}`,
+			`{"type":"content_block_start","index":4,"content_block":` + searchResult + `}`,
+			`{"type":"content_block_stop","index":4}`,
+			`{"type":"content_block_start","index":5,"content_block":{"type":"server_tool_use","id":"srvtoolu_unanswered","name":"web_search","input":{}}}`,
+			`{"type":"content_block_stop","index":5}`,
+			`{"type":"content_block_start","index":6,"content_block":` + fallback + `}`,
+			`{"type":"content_block_stop","index":6}`,
+			`{"type":"content_block_start","index":7,"content_block":{"type":"thinking"}}`,
+			`{"type":"content_block_delta","index":7,"delta":{"type":"signature_delta","signature":"new"}}`,
+			`{"type":"content_block_stop","index":7}`,
+			`{"type":"content_block_start","index":8,"content_block":{"type":"text"}}`,
+			`{"type":"content_block_delta","index":8,"delta":{"type":"text_delta","text":"check."}}`,
+			`{"type":"content_block_stop","index":8}`,
+			`{"type":"content_block_start","index":9,"content_block":{"type":"tool_use","id":"toolu_new","name":"ping"}}`,
+			`{"type":"content_block_stop","index":9}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+			`{"type":"message_stop"}`,
+		}, "\n\ndata: ") + "\n\n",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}` + "\n\n",
+		// Without streaming, the fallback block always comes first.
+		`{"model":"claude-opus-4-8","stop_reason":"tool_use","content":[` + fallback + `,
+			{"type":"text","text":"Checking."},
+			{"type":"tool_use","id":"toolu_1","name":"ping","input":{}}]}`,
+		`{"stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}`,
+	}
+	type request struct {
+		Messages []struct {
+			Content jsontext.Value `json:"content"`
+		} `json:"messages"`
+	}
+	var sent []request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		_, _ = w.Write([]byte(replies[len(sent)]))
+		sent = append(sent, body)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	ping := ai.Function("ping", "Ping.", func(context.Context, struct{}) (string, error) { return "pong", nil })
+	prompt := ai.Prompt("Is it up?").Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL)).Tools(ping)
+
+	res, err := prompt.Stream(client.Context()).Finish()
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if step := res.Steps[0]; step.Text != "Let me check." || step.Model != "claude-opus-4-8" || len(step.ToolCalls) != 1 {
+		t.Fatalf("unexpected first step: %+v", step)
+	}
+	if _, err := prompt.Run(client.Context()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	assertJSON := func(got jsontext.Value, want string) {
+		t.Helper()
+		wantJSON := jsontext.Value(want)
+		if err := errors.Join(got.Canonicalize(), wantJSON.Canonicalize()); err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(wantJSON) {
+			t.Fatalf("replayed content:\n got %s\nwant %s", got, wantJSON)
+		}
+	}
+	assertJSON(sent[1].Messages[1].Content, `[{"type":"text","text":"Let me "},`+search+`,`+searchResult+`,`+fallback+`,
+		{"type":"thinking","thinking":"","signature":"new"},
+		{"type":"text","text":"check."},
+		{"type":"tool_use","id":"toolu_new","name":"ping","input":{}}]`)
+	assertJSON(sent[3].Messages[1].Content, `[`+fallback+`,
+		{"type":"text","text":"Checking."},
+		{"type":"tool_use","id":"toolu_1","name":"ping","input":{}}]`)
+}
+
+func TestAnthropicTurnsWithWebSearchesGoBackUnchanged(t *testing.T) {
+	const (
+		paused    = `[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"Tulsa tax rate"}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com/tulsa","title":"Tulsa","encrypted_content":"EqgfCioIARgB","page_age":null}]}]`
+		callsTool = `[{"type":"text","text":"The rate is "},{"type":"text","text":"8.5%.","citations":[{"type":"web_search_result_location","url":"https://example.com/tulsa","title":"Tulsa","encrypted_index":"Eo8B","cited_text":"8.5%"}]},{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{"query":"Tulsa"}},{"type":"tool_use","id":"toolu_1","name":"save_note","input":{"text":"8.5%"}}]`
+		done      = `[{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":[]},{"type":"text","text":"Done."}]`
+	)
+	replies := []struct{ stopReason, content string }{{"pause_turn", paused}, {"tool_use", callsTool}, {"end_turn", done}}
+
+	type noteIn struct {
+		Text string `json:"text"`
+	}
+	saveNote := ai.Function("save_note", "Save a note", func(_ context.Context, in noteIn) (string, error) {
+		return "Saved: " + in.Text, nil
+	})
+	contentOf := func(t *testing.T, request map[string]any, message int) any {
+		t.Helper()
+		return request["messages"].([]any)[message].(map[string]any)["content"]
+	}
+	decode := func(t *testing.T, raw string) any {
+		t.Helper()
+		var v any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streaming=%t", streaming), func(t *testing.T) {
+			var requests []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.UnmarshalRead(r.Body, &body); err != nil {
+					t.Error(err)
+				}
+				reply := replies[len(requests)]
+				requests = append(requests, body)
+				if streaming {
+					writeAnthropicStream(t, w, reply.stopReason, reply.content)
+					return
+				}
+				fmt.Fprintf(w, `{"id":"msg_1","model":"m","stop_reason":%q,"content":%s}`, reply.stopReason, reply.content)
+			}))
+			defer srv.Close()
+
+			client := newTestClient(t)
+			pending := ai.Prompt("Find the tax rate in Tulsa.").
+				Provider(ai.Anthropic("key").BaseURL(srv.URL)).
+				Tools(ai.WebSearch(), saveNote)
+			run := func() (*ai.Response[string], error) { return pending.Run(client.Context()) }
+			if streaming {
+				run = pending.Stream(client.Context()).Finish
+			}
+			res, err := run()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if res.Text != "Done." || len(requests) != 3 {
+				t.Fatalf("text = %q after %d requests, want %q after 3", res.Text, len(requests), "Done.")
+			}
+			if got, want := contentOf(t, requests[2], 1), decode(t, paused); !reflect.DeepEqual(got, want) {
+				t.Errorf("paused turn went back as\n%v\nwant\n%v", got, want)
+			}
+			if got, want := contentOf(t, requests[2], 2), decode(t, callsTool); !reflect.DeepEqual(got, want) {
+				t.Errorf("tool turn went back as\n%v\nwant\n%v", got, want)
+			}
+		})
+	}
+}
+
+func TestAnthropicLeavesOutSearchesThatCanNoLongerBeAnswered(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		fmt.Fprint(w, `{"id":"msg_1","model":"m","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}`)
+	}))
+	defer srv.Close()
+
+	replay := func(data string) ai.ContentPart {
+		return ai.ReplayPart(ai.ReplayBlock{Provider: "anthropic", Data: []byte(data)})
+	}
+	_, err := ai.Prompt("Never mind.").
+		Provider(ai.Anthropic("key").BaseURL(srv.URL)).
+		Messages(
+			ai.Message{Role: ai.RoleAssistant, Parts: []ai.ContentPart{
+				replay(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_trimmed","content":[]}`),
+				replay(`{"type":"server_tool_use","id":"srvtoolu_unanswered","name":"web_search","input":{}}`),
+				ai.TextPart("I'll look."),
+			}},
+		).
+		Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "srvtoolu_") || !strings.Contains(body, "I'll look.") {
+		t.Fatalf("request kept a search Anthropic would reject: %s", body)
+	}
+}
+
+func writeAnthropicStream(t *testing.T, w http.ResponseWriter, stopReason, content string) {
+	t.Helper()
+	var blocks []map[string]any
+	if err := json.Unmarshal([]byte(content), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	send := func(event map[string]any) {
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Error(err)
+		}
+		fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+
+	for index, block := range blocks {
+		var deltas []map[string]any
+		switch block["type"] {
+		case "text":
+			deltas = append(deltas, map[string]any{"type": "text_delta", "text": block["text"]})
+			citations, _ := block["citations"].([]any)
+			for _, citation := range citations {
+				deltas = append(deltas, map[string]any{"type": "citations_delta", "citation": citation})
+			}
+			block = map[string]any{"type": "text", "text": ""}
+		case "tool_use", "server_tool_use":
+			input, err := json.Marshal(block["input"])
+			if err != nil {
+				t.Error(err)
+			}
+			deltas = append(deltas, map[string]any{"type": "input_json_delta", "partial_json": string(input)})
+			block["input"] = map[string]any{}
+		}
+		send(map[string]any{"type": "content_block_start", "index": index, "content_block": block})
+		for _, delta := range deltas {
+			send(map[string]any{"type": "content_block_delta", "index": index, "delta": delta})
+		}
+		send(map[string]any{"type": "content_block_stop", "index": index})
+	}
+	send(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason}})
+	send(map[string]any{"type": "message_stop"})
 }
 
 func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
@@ -449,6 +690,177 @@ func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
 		if providerErr, ok := errors.AsType[*ai.ProviderError](err); !ok || providerErr.Provider != name {
 			t.Errorf("%s: expected a ProviderError, got response %+v and error %v", name, res, err)
 		}
+	}
+}
+
+func TestToolCallsCutOffByTheTokenLimitDoNotRun(t *testing.T) {
+	type refund struct {
+		Summary string `json:"summary"`
+	}
+	type input struct {
+		OrderID *int `json:"order_id"`
+	}
+
+	const (
+		openAICall = `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"refund_order","arguments":"{}"}`
+		openAI     = `{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[` + openAICall + `]}`
+		chatCalls  = `{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"refund_order","arguments":"{}"}}]}`
+		gemini     = `{"id":"int_1","status":"incomplete","steps":[{"type":"function_call","id":"call_1","name":"refund_order","arguments":{}}]}`
+	)
+	anthropic := func(stopReason string) (string, []string) {
+		return `{"id":"msg_1","stop_reason":"` + stopReason + `","content":[{"type":"tool_use","id":"call_1","name":"refund_order","input":{}}]}`,
+			[]string{
+				`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"refund_order","input":{}}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"` + stopReason + `"}}`,
+				`{"type":"message_stop"}`,
+			}
+	}
+	maxTokens, maxTokensEvents := anthropic("max_tokens")
+	contextWindow, contextWindowEvents := anthropic("model_context_window_exceeded")
+
+	for name, test := range map[string]struct {
+		target ai.ProviderTarget
+		reply  string
+		events []string
+		// Gemini sends a call whole, so a client never sees its input start.
+		wholeCalls bool
+	}{
+		"anthropic":                {target: ai.Anthropic("key"), reply: maxTokens, events: maxTokensEvents},
+		"anthropic context window": {target: ai.Anthropic("key"), reply: contextWindow, events: contextWindowEvents},
+		"openai": {target: ai.OpenAI("key"), reply: openAI, events: []string{
+			`{"type":"response.output_item.added","item":` + openAICall + `}`,
+			`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{}"}`,
+			`{"type":"response.output_item.done","item":` + openAICall + `}`,
+			`{"type":"response.incomplete","response":` + openAI + `}`,
+		}},
+		"openai compatible": {
+			target: ai.OpenAICompatible("", "key").WithModel(ai.ModelID("llama-3.3")),
+			reply:  `{"choices":[{"message":` + chatCalls + `,"finish_reason":"length"}]}`,
+			events: []string{`{"choices":[{"delta":` + chatCalls + `,"finish_reason":"length"}]}`},
+		},
+		"gemini": {target: ai.Gemini("key"), reply: gemini, events: []string{
+			`{"event_type":"interaction.completed","interaction":` + gemini + `}`,
+		}, wholeCalls: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.UnmarshalRead(r.Body, &body)
+				requests = append(requests, body)
+				if len(requests)%2 == 0 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+					_, _ = io.WriteString(w, test.reply)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, event := range test.events {
+					fmt.Fprintf(w, "data: %s\n\n", event)
+				}
+			}))
+			defer srv.Close()
+
+			refundOrder := ai.Function("refund_order", "Refund an order, or the latest order when no ID is given.",
+				func(_ context.Context, in input) (string, error) {
+					t.Errorf("refunded %v", in.OrderID)
+					return "Refunded", nil
+				})
+			var steps []ai.Step
+			// The empty reply isn't a refund, so the agent asks again, which fails here.
+			prompt := ai.Output[refund](ai.Prompt("Refund order 4")).
+				Tools(refundOrder).
+				Provider(test.target.BaseURL(srv.URL)).
+				OnStepFinish(func(_ context.Context, step ai.Step) error {
+					steps = append(steps, step)
+					return nil
+				})
+			ctx := newTestClient(t).Context()
+
+			if _, err := prompt.Run(ctx); err == nil {
+				t.Error("the prompt succeeded")
+			}
+			var inputErrors []string
+			for event, err := range prompt.Stream(ctx).Events() {
+				if err != nil {
+					break
+				}
+				switch event.Kind {
+				case ai.StreamEventToolCall:
+					t.Errorf("the cut-off call was requested: %+v", event.ToolCall)
+				case ai.StreamEventToolInputError:
+					inputErrors = append(inputErrors, event.CallID)
+				}
+			}
+			if !test.wholeCalls && !slices.Equal(inputErrors, []string{"call_1"}) {
+				t.Errorf("input errors = %q", inputErrors)
+			}
+
+			if len(steps) != 2 {
+				t.Fatalf("ran %d steps, want 2", len(steps))
+			}
+			for _, step := range steps {
+				if step.FinishReason != ai.FinishLength || len(step.ToolCalls) > 0 {
+					t.Errorf("unexpected step: %+v", step)
+				}
+			}
+			for _, request := range []map[string]any{requests[1], requests[3]} {
+				history, _ := json.Marshal([]any{request["input"], request["messages"]})
+				if strings.Contains(string(history), "call_1") || strings.Contains(string(history), `{"role":"assistant"}`) {
+					t.Errorf("the next request replays the cut-off reply: %s", history)
+				}
+			}
+		})
+	}
+}
+
+func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
+	answer := func(text string, delay time.Duration) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			reply := `{"id":"resp_1","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"` + text + `"}]}]}`
+			if strings.Contains(string(body), `"stream":true`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_ = http.NewResponseController(w).Flush()
+				reply = `data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"` + text + `"}` + "\n\n" +
+					`data: {"type":"response.completed","response":` + reply + `}` + "\n\n"
+			}
+			select {
+			case <-time.After(delay):
+				_, _ = io.WriteString(w, reply)
+			case <-r.Context().Done():
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	slow, fast := answer("slow", 5*time.Second), answer("fast", 0)
+
+	client := newTestClient(t)
+	prompt := ai.Prompt("Hi").Timeout(500 * time.Millisecond)
+	backup := prompt.Provider(ai.Failover(ai.OpenAI("key").BaseURL(slow.URL), ai.OpenAI("key").BaseURL(fast.URL)))
+
+	if res, err := backup.Run(client.Context()); err != nil || res.Output != "fast" {
+		t.Errorf("run: got response %+v and error %v", res, err)
+	}
+	if res, err := backup.Stream(client.Context()).Finish(); err != nil || res.Output != "fast" {
+		t.Errorf("stream: got response %+v and error %v", res, err)
+	}
+
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	backup = prompt.Provider(ai.Failover(ai.OpenAI("key").BaseURL(down.URL), ai.OpenAI("key").BaseURL(fast.URL)))
+	if res, err := backup.Stream(client.Context()).Finish(); err != nil || res.Output != "fast" {
+		t.Errorf("refused stream: got response %+v and error %v", res, err)
+	}
+
+	_, err := prompt.Provider(ai.OpenAI("key").BaseURL(slow.URL)).Run(client.Context())
+	if !errors.Is(err, ai.ErrCancelled) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("without a backup: got error %v", err)
 	}
 }
 
