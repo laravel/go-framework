@@ -72,7 +72,7 @@ func TestEveryEntryPointCarriesTheApplication(t *testing.T) {
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/orders", func(r *web.Request) *web.Response {
 				s.record(r, "handler")
-				r.OnFinish(func() { s.record(r, "on finish") })
+				r.AfterResponse(func() { s.record(r, "after response") })
 				r.Background(func(ctx context.Context) error {
 					s.record(ctx, "background")
 
@@ -117,7 +117,7 @@ func TestEveryEntryPointCarriesTheApplication(t *testing.T) {
 	client.Attempt(scopedJob{Key: t.Name()}).AssertSucceeded()
 	s.record(client.Context(), "client")
 
-	want := []string{"background", "client", "command", "handler", "job", "listener", "on finish", "schedule", "scheduled task", "seeder"}
+	want := []string{"after response", "background", "client", "command", "handler", "job", "listener", "schedule", "scheduled task", "seeder"}
 	if got := slices.Sorted(func(yield func(string) bool) {
 		for entry, name := range s.seen {
 			if name == "Scoped" && !yield(entry) {

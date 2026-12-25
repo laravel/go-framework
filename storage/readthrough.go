@@ -9,6 +9,7 @@ import (
 	"iter"
 	"log/slog"
 	"os"
+	"slices"
 
 	"go.laravel.com/config"
 )
@@ -101,6 +102,19 @@ func (t *readThrough) delete(ctx context.Context, path string) error {
 	}
 
 	return t.primary.delete(ctx, path)
+}
+
+// deleteMany keeps the primary's copy of a file that the fallback couldn't
+// delete, as delete does.
+func (t *readThrough) deleteMany(ctx context.Context, paths []string) []DeleteFailure {
+	failures := t.fallback.deleteMany(ctx, paths)
+	kept := make(map[string]bool, len(failures))
+	for _, failure := range failures {
+		kept[failure.Path] = true
+	}
+	deleted := slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return kept[path] })
+
+	return append(failures, t.primary.deleteMany(ctx, deleted)...)
 }
 
 func (t *readThrough) list(ctx context.Context, directory string, recursive, directories bool) iter.Seq2[string, error] {

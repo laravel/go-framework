@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -116,6 +117,21 @@ func (s kernelScope) ReportFailure(ctx context.Context, err error, attrs ...any)
 	s.k.Report(s.request.WithContext(ctx), err, attrs...)
 }
 
+func (s kernelScope) RunFinish(ctx context.Context, fn func(context.Context) error) {
+	err := func() (err error) {
+		defer func() {
+			if value := recover(); value != nil {
+				err = recovered(value)
+			}
+		}()
+
+		return fn(ctx)
+	}()
+	if err != nil && !(ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrShutdown) && (errors.Is(err, ctx.Err()) || errors.Is(err, ErrShutdown))) {
+		s.Report(ctx, err)
+	}
+}
+
 func (k *Kernel) logger() *slog.Logger {
 	if k.Logger != nil {
 		return k.Logger
@@ -125,12 +141,12 @@ func (k *Kernel) logger() *slog.Logger {
 }
 
 // ServeHTTP implements [http.Handler], wrapping hr into a [*Request], running
-// k.Handler, writing the response, and running registered [Request.OnFinish]
-// cleanup callbacks.
+// k.Handler, draining finish callbacks, writing the response, and running
+// registered [Request.AfterResponse] cleanup callbacks.
 func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	started := time.Now()
 	hr, span := k.startSpan(hr)
-	r := k.request(hr)
+	r, written := k.request(hr, w)
 	status := http.StatusInternalServerError
 	spanStatus := status
 	// Outside local development, the platform's access logs already record
@@ -141,17 +157,29 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	}
 
 	defer func() {
+		// Finish any callbacks registered during a streamed response before
+		// canceling the request context. For non-streamed responses this is
+		// already closed and returns immediately.
+		r.state.finisher.Close(r.Context())
+
 		// Cleanup happens after the visitor has the response, so it stays
 		// out of the duration.
-		elapsed := time.Since(started)
+		logger := k.logger()
+		logEnabled := logger.Enabled(r.Context(), level)
+		var elapsed time.Duration
+		if logEnabled {
+			elapsed = time.Since(started)
+		}
 		r.state.cancel()
 		r.state.finish(w)
 		r.state.captured.record(func() { r.state.captured.answered = true })
 
-		k.logger().Log(r.Context(), level, fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, status),
-			"status", status,
-			"duration_ms", float64(elapsed.Microseconds())/1000,
-		)
+		if logEnabled {
+			logger.Log(r.Context(), level, fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, status),
+				"status", status,
+				"duration_ms", float64(elapsed.Microseconds())/1000,
+			)
+		}
 		endSpan(span, r, spanStatus)
 	}()
 
@@ -176,12 +204,20 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		res = k.renderError(r, err, 0)
 	}
 
-	if res.Header.Get(RequestIDHeader) == "" {
-		res.Header.Set(RequestIDHeader, r.ID())
+	if vals := res.Header[RequestIDHeader]; len(vals) == 0 || vals[0] == "" {
+		res.Header[RequestIDHeader] = []string{r.ID()}
 	}
 
-	written := &statusWriter{ResponseWriter: w}
-	res.write(written, r)
+	if res.stream == nil {
+		r.state.finisher.Close(r.Context())
+		written.end()
+	} else {
+		r.state.finisher.Drain(r.Context())
+	}
+	func() {
+		defer written.end()
+		res.write(written, r)
+	}()
 	status = cmp.Or(written.status, res.status())
 	spanStatus = status
 	// The visitor may also leave after the handler has returned, part way
@@ -189,7 +225,7 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	// when it notices, but a file sent with sendfile fails without telling
 	// it, so the writer notices too. Keep a 5xx status on the span so a
 	// server error isn't masked as a client disconnect.
-	if ctx := hr.Context(); written.left || ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
+	if ctx := hr.Context(); written.left || !written.owed && ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
 		status = statusClientClosed
 		if spanStatus < http.StatusInternalServerError {
 			spanStatus = statusClientClosed
@@ -204,6 +240,70 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	left   bool
+	body   *connBody
+	stream *connBody
+	duplex bool
+	reads  bool
+	owed   bool
+}
+
+func (w *statusWriter) begin() {
+	if w.body != nil && !w.duplex && w.body.unread() {
+		w.duplex = true
+		_ = http.NewResponseController(w.ResponseWriter).EnableFullDuplex()
+	}
+}
+
+// net/http only watches for client disconnects once the HTTP/1 body reaches EOF.
+func (w *statusWriter) settle() {
+	if w.body != nil && !w.reads && w.body.brief() {
+		w.end()
+	}
+}
+
+func (w *statusWriter) end() {
+	if w.stream != nil {
+		w.stream.release()
+		w.stream = nil
+	}
+	if w.body == nil {
+		return
+	}
+	w.body.finish()
+	if w.owed = w.body.owed(); w.owed {
+		w.Header().Set("Connection", "close")
+	}
+	w.body = nil
+}
+
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.body = nil
+	}
+
+	return conn, rw, err
+}
+
+func (w *statusWriter) SetReadDeadline(deadline time.Time) error {
+	if w.body != nil {
+		w.body.waitUntil(deadline)
+	}
+	if w.stream != nil {
+		w.stream.waitUntil(deadline)
+	}
+
+	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(deadline)
+}
+
+func (w *statusWriter) EnableFullDuplex() error {
+	if err := http.NewResponseController(w.ResponseWriter).EnableFullDuplex(); err != nil {
+		return err
+	}
+	w.duplex = true
+	w.reads = true
+
+	return nil
 }
 
 // sent notes a write to the connection that failed.
@@ -217,6 +317,9 @@ func (w *statusWriter) WriteHeader(status int) {
 	if w.status == 0 && status >= 200 {
 		w.status = status
 	}
+	if status >= 200 {
+		w.begin()
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -224,6 +327,7 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	w.begin()
 	n, err := w.ResponseWriter.Write(p)
 	w.sent(err)
 
@@ -235,15 +339,30 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	w.begin()
 	n, err := io.Copy(w.ResponseWriter, src)
 	w.sent(err)
 
 	return n, err
 }
 
+// FlushError flushes the underlying writer and reports any write error, so
+// [http.ResponseController.Flush] doesn't lose disconnect errors behind Flush.
+func (w *statusWriter) FlushError() error {
+	w.begin()
+	w.settle()
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	w.sent(err)
+
+	return err
+}
+
 // Flush supports handlers that ask the writer itself to flush.
 func (w *statusWriter) Flush() {
-	http.NewResponseController(w.ResponseWriter).Flush()
+	_ = w.FlushError()
 }
 
 // Unwrap lets [http.ResponseController] reach the connection, to hijack it
@@ -259,57 +378,106 @@ func (k *Kernel) isHealthCheck(r *http.Request) bool {
 const healthy = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application up</title>
 <style>html{min-height:100%;background:linear-gradient(oklch(84.5% 0.143 164.978),#fff)}</style></head><body></body></html>`
 
+// requestAlloc packs the per-request heap objects allocated by Kernel.request
+// into one allocation. Pointer fields on state (cleanup, limits) continue to
+// share identity across Within state copies.
+type requestAlloc struct {
+	req      Request
+	state    state
+	cleanup  cleanup
+	finisher scope.Finisher
+	limits   Limits
+	body     connBody
+	written  statusWriter
+}
+
 // request wraps a standard request in the state the pipeline shares.
-func (k *Kernel) request(hr *http.Request) *Request {
+func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *statusWriter) {
 	cfg := k.config()
 	id := requestID(hr.Header)
-	ctx, cancel := context.WithCancel(hr.Context())
-	ctx = loghandler.WithRequestID(ctx, id)
-	if cloudID := hr.Header.Get("Cloud-Request-ID"); isReasonableID(cloudID) {
-		ctx = cloud.WithRequestID(ctx, cloudID)
-	}
-	// The kernel copies the server's request once, then changes its own
-	// copy in place.
-	hr = hr.WithContext(ctx)
-	ip, secure := k.Proxies.apply(hr)
-	k.trimTrailingSlashes(hr)
-	root := scheme(secure) + "://" + hr.Host
-	setContext(hr, head.NewContext(ctx, k.Head, head.Page{Name: cfg.App.Name, Root: root, URL: hr.URL}))
-
-	cookies := hr.Cookies()
-	for _, c := range cookies {
-		c.Value = cookie.Unescape(c.Value)
-	}
-
-	st := &state{
-		kernel:   k,
-		id:       id,
-		ip:       ip,
-		secure:   secure,
-		cancel:   cancel,
-		cleanup:  &cleanup{},
-		pipeline: pipeline{cookies: cookies},
-
-		limits: &Limits{
+	alloc := &requestAlloc{
+		limits: Limits{
 			Body:    2 << 20,
 			Uploads: 16 << 20,
 			Fields:  cfg.Server.MaxInputVars,
 			Files:   cfg.Server.MaxFileUploads,
 		},
+		written: statusWriter{ResponseWriter: w},
 	}
-
-	if hr.Body != nil && hr.Body != http.NoBody {
-		hr.Body = newLimitedBody(hr, st.limits)
-	}
-
-	r := &Request{Request: hr, state: st}
-	if k.Scope != nil {
-		setContext(hr, k.Scope(r))
+	hasBody := hr.Body != nil && hr.Body != http.NoBody
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if hasBody && hr.ProtoMajor == 1 {
+		ctx, cancel = alloc.body.context(hr.Context())
 	} else {
-		setContext(hr, scope.With(r.Context(), kernelScope{k: k, request: r}))
+		ctx, cancel = context.WithCancel(hr.Context())
+	}
+	ctx = loghandler.WithRequestID(ctx, id)
+	if vals := hr.Header["Cloud-Request-Id"]; len(vals) > 0 && isReasonableID(vals[0]) {
+		ctx = cloud.WithRequestID(ctx, vals[0])
+	}
+	// The kernel copies the server's request once, then changes its own
+	// copy in place.
+	hrCopy := *hr
+	hr = &hrCopy
+	ip, secure := k.Proxies.apply(hr)
+	k.trimTrailingSlashes(hr)
+	root := scheme(secure) + "://" + hr.Host
+	ctx = head.NewContext(ctx, k.Head, head.Page{Name: cfg.App.Name, Root: root, URL: hr.URL})
+	setContext(hr, ctx)
+
+	var cookies []*http.Cookie
+	if len(hr.Header["Cookie"]) > 0 {
+		cookies = hr.Cookies()
+		for _, c := range cookies {
+			c.Value = cookie.Unescape(c.Value)
+		}
 	}
 
-	return r
+	st := &alloc.state
+	st.kernel = k
+	st.id = id
+	st.ip = ip
+	st.secure = secure
+	st.host = hr.Host
+	st.root = root
+	st.cancel = cancel
+	st.cleanup = &alloc.cleanup
+	st.finisher = &alloc.finisher
+	st.limits = &alloc.limits
+	st.pipeline = pipeline{cookies: cookies}
+
+	if hasBody {
+		body := &alloc.body
+		body.body = hr.Body
+		body.conn = http.NewResponseController(w)
+		body.timeout = cfg.Server.BodyTimeout
+		body.continues = strings.EqualFold(strings.TrimSpace(hr.Header.Get("Expect")), "100-continue")
+		body.stream = hr.ProtoMajor > 1
+		body.left = hr.ContentLength
+		if server, ok := hr.Context().Value(http.ServerContextKey).(*http.Server); ok && server.ReadTimeout > 0 {
+			alloc.body.until = time.Now().Add(server.ReadTimeout)
+		}
+		if hr.ProtoMajor == 1 {
+			alloc.written.body = &alloc.body
+		} else {
+			alloc.written.stream = &alloc.body
+		}
+		hr.Body = &alloc.body
+		st.body = newLimitedBody(hr, st.limits)
+		hr.Body = st.body
+	}
+
+	r := &alloc.req
+	r.Request = hr
+	r.state = st
+	if k.Scope != nil {
+		setContext(hr, scope.WithFinisher(k.Scope(r), &alloc.finisher))
+	} else {
+		setContext(hr, scope.WithFinisher(scope.With(r.Context(), kernelScope{k: k, request: r}), &alloc.finisher))
+	}
+
+	return r, &alloc.written
 }
 
 // setContext points hr, a request the kernel owns, at ctx. Unlike
@@ -357,14 +525,16 @@ func RequestID(ctx context.Context) string {
 // requestID keeps the ID a load balancer gave the request, so one ID follows
 // it through every service, and makes a new one otherwise.
 func requestID(header http.Header) string {
-	if id := header.Get(RequestIDHeader); isReasonableID(id) {
-		return id
+	if vals := header[RequestIDHeader]; len(vals) > 0 && isReasonableID(vals[0]) {
+		return vals[0]
 	}
 
 	var id [16]byte
 	rand.Read(id[:])
+	var dst [32]byte
+	hex.Encode(dst[:], id[:])
 
-	return hex.EncodeToString(id[:])
+	return string(dst[:])
 }
 
 // isReasonableID reports whether a client's ID is safe to log. An ID with

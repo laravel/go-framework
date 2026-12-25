@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/pagination"
 )
 
@@ -15,7 +16,7 @@ import (
 //
 // Missing or invalid page numbers default to page 1, and an invalid cursor
 // reads from the first page. Generated pagination links are rooted at
-// [Request.FullURL].
+// [Request.FullURL], and their labels are in the request's language.
 func (r *Request) Page(size int) pagination.Page {
 	return r.page("page", "cursor", "", size)
 }
@@ -35,5 +36,8 @@ func (r *Request) page(numberParam, cursorParam, name string, size int) paginati
 	cursor, _ := pagination.ParseCursor(query.Get(cursorParam))
 	link, _ := url.Parse(r.FullURL())
 
-	return pagination.Page{Number: max(number, 1), Size: size, Cursor: cursor, Name: name, URL: link}
+	return pagination.Page{
+		Number: max(number, 1), Size: size, Cursor: cursor, Name: name, URL: link,
+		PreviousLabel: translations.Text(r, "Previous"), NextLabel: translations.Text(r, "Next"),
+	}
 }

@@ -15,7 +15,6 @@
 package viewset
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -30,10 +29,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"text/template/parse"
-	"time"
 
 	texttemplate "text/template"
 
+	"go.laravel.com/internal/reload"
 	"go.laravel.com/internal/viewrequest"
 )
 
@@ -157,7 +156,7 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 	}
 	t.Funcs(funcs)
 	for _, f := range c.text.closure(name) {
-		for _, tree := range f.ordered() {
+		for _, tree := range f.trees {
 			if _, err := t.AddParseTree(tree.Name, tree); err != nil {
 				return err
 			}
@@ -167,7 +166,6 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 	return t.ExecuteTemplate(w, name, data)
 }
 
-// funcs returns every function a view may call, bound to ctx.
 func (s *Set) funcs(ctx context.Context) template.FuncMap {
 	funcs := s.helpers(ctx)
 	if s.options.Funcs != nil {
@@ -177,7 +175,6 @@ func (s *Set) funcs(ctx context.Context) template.FuncMap {
 	return funcs
 }
 
-// helpers returns the framework's view functions, bound to ctx.
 func (s *Set) helpers(ctx context.Context) template.FuncMap {
 	funcs := template.FuncMap{}
 	if s.options.Helpers != nil {
@@ -197,7 +194,7 @@ func (s *Set) load() (*compiled, error) {
 	if !s.options.Reload {
 		return c, nil
 	}
-	stamp := fingerprint(s.options.App)
+	stamp := reload.Fingerprint(s.options.App)
 	if c != nil && stamp == c.stamp {
 		return c, c.err
 	}
@@ -214,26 +211,6 @@ func (s *Set) load() (*compiled, error) {
 	return c, c.err
 }
 
-// fingerprint describes the files of fsys, so a change to one changes it.
-func fingerprint(fsys fs.FS) string {
-	if fsys == nil {
-		return ""
-	}
-	var stamp strings.Builder
-	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return nil
-		}
-		if info, err := entry.Info(); err == nil {
-			fmt.Fprintf(&stamp, "%s %d %s\n", name, info.Size(), info.ModTime().Format(time.RFC3339Nano))
-		}
-
-		return nil
-	})
-
-	return stamp.String()
-}
-
 // compiled is every view, parsed, or the error that kept them from
 // parsing.
 type compiled struct {
@@ -246,30 +223,12 @@ type compiled struct {
 // A library is the parsed files of one kind, HTML or text, by name.
 type library map[string]*file
 
-// A file is one view's parse trees: its own, named after it, and its
-// {{define}} blocks.
+// A file holds a view's {{define}} blocks in name order, then its own tree.
 type file struct {
-	name  string
-	trees map[string]*parse.Tree
+	trees []*parse.Tree
 	refs  []string
 }
 
-// ordered returns the file's blocks, then its own tree, in a fixed order.
-func (f *file) ordered() []*parse.Tree {
-	var trees []*parse.Tree
-	for _, name := range slices.Sorted(maps.Keys(f.trees)) {
-		if name != f.name {
-			trees = append(trees, f.trees[name])
-		}
-	}
-	if tree := f.trees[f.name]; tree != nil {
-		trees = append(trees, tree)
-	}
-
-	return trees
-}
-
-// compile parses every view.
 func (s *Set) compile() *compiled {
 	sources, err := s.sources()
 	if err != nil {
@@ -291,8 +250,8 @@ func (s *Set) compile() *compiled {
 			errs = append(errs, fmt.Errorf("view: %s doesn't parse: %w", src.path, err))
 			continue
 		}
-		f := &file{name: src.name, trees: trees}
-		for _, tree := range f.ordered() {
+		f := &file{trees: trees}
+		for _, tree := range trees {
 			f.refs = append(f.refs, references(tree.Root)...)
 		}
 		lib[src.name] = f
@@ -337,7 +296,6 @@ func (s *Set) sources() (map[string]source, error) {
 	return sources, errors.Join(errs...)
 }
 
-// A source is one view's file.
 type source struct {
 	name, ext, path string
 	text            string
@@ -370,22 +328,22 @@ func collect(fsys fs.FS, prefix string, sources map[string]source) error {
 	})
 }
 
-// parseTrees parses a view's file into its parse trees, by name. HTML views
-// parse as text/template does too: html/template escapes a tree only when
-// it executes.
-func parseTrees(src source, funcs texttemplate.FuncMap) (map[string]*parse.Tree, error) {
+// HTML views also parse as text/template: html/template escapes a tree
+// only when it executes.
+func parseTrees(src source, funcs texttemplate.FuncMap) ([]*parse.Tree, error) {
 	t, err := texttemplate.New(src.name).Funcs(funcs).Parse(src.text)
 	if err != nil {
 		return nil, err
 	}
-	trees := map[string]*parse.Tree{}
+	var blocks []*parse.Tree
 	for _, x := range t.Templates() {
-		if x.Tree != nil {
-			trees[x.Name()] = x.Tree
+		if x != t {
+			blocks = append(blocks, x.Tree)
 		}
 	}
+	slices.SortFunc(blocks, func(a, b *parse.Tree) int { return cmp.Compare(a.Name, b.Name) })
 
-	return trees, nil
+	return append(blocks, t.Tree), nil
 }
 
 // references returns the names that a tree may include: those of the
@@ -484,7 +442,6 @@ type clone struct {
 	scope *viewrequest.Scope
 }
 
-// view returns the HTML view named name, building its set the first time.
 func (c *compiled) view(name string) (*view, error) {
 	if v, ok := c.views.Load(name); ok {
 		return v.(*view), nil
@@ -495,7 +452,7 @@ func (c *compiled) view(name string) (*view, error) {
 
 	pristine := template.New(name)
 	for _, f := range c.html.closure(name) {
-		for _, tree := range f.ordered() {
+		for _, tree := range f.trees {
 			if _, err := pristine.AddParseTree(tree.Name, tree.Copy()); err != nil {
 				return nil, err
 			}
@@ -506,7 +463,6 @@ func (c *compiled) view(name string) (*view, error) {
 	return v.(*view), nil
 }
 
-// clone returns an idle clone of v, making one when there's none.
 func (s *Set) clone(v *view) *clone {
 	if c, ok := v.pool.Get().(*clone); ok {
 		return c
@@ -517,7 +473,7 @@ func (s *Set) clone(v *view) *clone {
 	c := &clone{t: t, scope: &viewrequest.Scope{}}
 	funcs := s.helpers(c.scope)
 	funcs["render"] = func(name string, data any) (template.HTML, error) {
-		var html bytes.Buffer
+		var html strings.Builder
 		err := t.ExecuteTemplate(&html, name, data)
 
 		return template.HTML(html.String()), err
@@ -527,7 +483,6 @@ func (s *Set) clone(v *view) *clone {
 	return c
 }
 
-// missingView returns an error for a view that wasn't registered.
 func missingView(kind, name, ext string) error {
 	if namespace, _, ok := strings.Cut(name, "::"); ok {
 		return fmt.Errorf("view: there's no %sview named %s: check the views registered for the %s namespace", kind, name, namespace)

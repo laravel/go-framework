@@ -21,13 +21,31 @@ const (
 	csrfCookieHeader = "X-XSRF-TOKEN"
 )
 
+type csrfTokenMismatch struct{}
+
+func (csrfTokenMismatch) Error() string   { return "CSRF token mismatch." }
+func (csrfTokenMismatch) StatusCode() int { return http.StatusForbidden }
+func (csrfTokenMismatch) Header() http.Header {
+	return http.Header{"X-Csrf-Error": {"token-mismatch"}}
+}
+
+// ErrCSRFTokenMismatch is the HTTP 403 error returned by [ValidateCSRFToken]
+// when a state-changing request does not pass origin verification and its CSRF
+// token is missing or does not match the session's token. Its response includes
+// the X-CSRF-Error: token-mismatch header so frontend clients can tell it apart
+// from other 403 responses. Match it with [errors.Is] in [web.Errors.Render] or
+// [web.Errors.Respond] to handle expired forms without catching other 403
+// responses, such as authorization denials.
+var ErrCSRFTokenMismatch error = csrfTokenMismatch{}
+
 // ValidateCSRFToken protects your application against cross-site request
 // forgery by verifying that state-changing requests originate from your own
 // pages. GET, HEAD, and OPTIONS requests always pass. Other requests pass when
 // the browser sends a matching Sec-Fetch-Site header, or when the request
 // carries the session's CSRF token in the _token form field, the X-CSRF-TOKEN
 // header, or the X-XSRF-TOKEN header (populated from the XSRF-TOKEN cookie).
-// Requests that fail token validation receive a 419 response.
+// Requests that fail token validation receive a 403 [ErrCSRFTokenMismatch]
+// response with an X-CSRF-Error: token-mismatch header.
 //
 // ValidateCSRFToken depends on the session and must run inside [StartSession].
 // For routes handled by a standard [http.Handler], ValidateCSRFToken does not
@@ -47,9 +65,9 @@ type ValidateCSRFToken struct {
 	AllowSameSite bool
 }
 
-// Handle verifies the request's origin or CSRF token before calling next, then
-// attaches the refreshed XSRF-TOKEN cookie to the response unless OriginOnly
-// is set. It returns a 500 error if no session is attached to r.
+// Handle verifies the request's origin or CSRF token before calling next.
+// It refreshes the XSRF-TOKEN cookie unless OriginOnly is set or the request
+// is precognitive. It returns a 500 error if no session is attached to r.
 func (m ValidateCSRFToken) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
 		return web.Fail(errors.New("middleware: ValidateCSRFToken needs a session: it must run inside the StartSession middleware"))
@@ -60,7 +78,7 @@ func (m ValidateCSRFToken) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	res := next(r)
-	if m.OriginOnly {
+	if m.OriginOnly || r.IsPrecognitive() {
 		return res
 	}
 
@@ -90,7 +108,7 @@ func (m ValidateCSRFToken) check(r *web.Request) error {
 		return err
 	}
 	if sent == "" || subtle.ConstantTimeCompare([]byte(sent), []byte(r.Session().Token())) != 1 {
-		return &web.Error{Status: 419, Message: "CSRF token mismatch."}
+		return ErrCSRFTokenMismatch
 	}
 
 	return nil

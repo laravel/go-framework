@@ -223,9 +223,16 @@ func TestAssertInertiaMatchesLeavesTopLevelPropsOpen(t *testing.T) {
 		io.WriteString(w, `<script type="application/json" data-page="app">{"component":"Users/Index","props":{"errors":{},"users":[{"id":1,"name":"Taylor","password":"secret"}]}}</script>`)
 	})
 
-	webtest.New(t, page).Get("/users").AssertInertiaMatches(func(props *webtest.JSON) {
-		props.Count("users", 1).First("users", func(user *webtest.JSON) { user.Equals("name", "Taylor").Etc() })
-	})
+	webtest.New(t, page).Get("/users").
+		AssertPropCount("users", 1).
+		AssertPropCount("users.0", 3).
+		AssertInertiaMatches(func(props *webtest.JSON) {
+			props.First("users", func(user *webtest.JSON) { user.Equals("name", "Taylor").Etc() })
+		})
+
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/users").AssertPropCount("users", 2)
+	}, `want "users" in the Inertia page's props to have 2 items, but it has 1`)
 
 	wantFailures(t, func(t testing.TB) {
 		webtest.New(t, page).Get("/users").AssertInertiaMatches(func(props *webtest.JSON) {
@@ -268,6 +275,91 @@ func TestAssertSeeInOrderFindsTextsAsWrittenOrEscaped(t *testing.T) {
 	wantFailures(t, func(t testing.TB) {
 		webtest.New(t, page).Get("/").AssertSeeInOrder("Abigail", "Otwell").AssertSeeHTML("O'Brien")
 	}, `"Otwell" isn't after those before it`, `body doesn't contain "O'Brien"`)
+}
+
+const teamPage = `<?xml version="1.0"?>
+<!DOCTYPE html>
+<title>Team</title>
+<h1>Taylor
+    <em>Otwell</em></h1>
+<p>O&#039;Reilly&nbsp;&amp; Sons</p>
+<p>1 < 2 and a <3 b</p>
+<p>Hello&#8195;World &times; 2</p>
+<!-- Draft > hidden -->
+<a title="a > b">Link</a>
+<p>&lt;b&gt;bold&lt;/b&gt;</p>
+<p>One</p><p>Two</p>
+<script>let total = 1;</script>
+`
+
+func TestAssertSeeTextIgnoresTagsAndNormalizesReferencesAndWhitespace(t *testing.T) {
+	page := body(teamPage)
+
+	webtest.New(t, page).Get("/").
+		AssertSeeText("Taylor Otwell").
+		AssertSeeText("Taylor   Otwell").
+		AssertSeeText("O'Reilly & Sons").
+		AssertSeeText("1 < 2 and a <3 b").
+		AssertSeeText("Hello World × 2").
+		AssertSeeText("Link").
+		AssertSeeText("<b>bold</b>").
+		AssertSeeText("OneTwo").
+		AssertSeeText("Team").
+		AssertSeeText("let total = 1;").
+		AssertSeeText("").
+		AssertSeeText("   ")
+
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/").
+			AssertSeeText("Taylor Swift").
+			AssertSeeText("One Two")
+	},
+		`body doesn't contain the text "Taylor Swift"`,
+		`body doesn't contain the text "One Two"`,
+	)
+}
+
+func TestAssertDontSeeTextChecksVisibleText(t *testing.T) {
+	page := body(teamPage)
+
+	webtest.New(t, page).Get("/").
+		AssertDontSeeText("Taylor Swift").
+		AssertDontSeeText("Draft").
+		AssertDontSeeText("hidden").
+		AssertDontSeeText("DOCTYPE").
+		AssertDontSeeText("xml version").
+		AssertDontSeeText("a > b").
+		AssertDontSeeText(`b">`).
+		AssertDontSeeText("<em>").
+		AssertDontSeeText("").
+		AssertDontSeeText(" ")
+
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/").AssertDontSeeText("Taylor Otwell")
+	}, `body contains the text "Taylor Otwell"`)
+
+	webtest.New(t, body("<p>Shown</p><!-- never closed <p>Hidden</p>")).Get("/").
+		AssertSeeText("Shown").
+		AssertDontSeeText("Hidden")
+	webtest.New(t, body(`<p>Shown</p><a title="never closed>Hidden</a>`)).Get("/").
+		AssertSeeText("Shown").
+		AssertDontSeeText("Hidden")
+}
+
+func TestAssertSeeTextInOrderSearchesAfterEachPreviousMatch(t *testing.T) {
+	page := body(teamPage)
+
+	webtest.New(t, page).Get("/").
+		AssertSeeTextInOrder("Taylor Otwell", "", "   ", "O'Reilly", "Link")
+
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/").
+			AssertSeeTextInOrder("Link", "Taylor Otwell").
+			AssertSeeTextInOrder("Taylor", "Taylor")
+	},
+		`"Taylor Otwell" isn't after those before it`,
+		`"Taylor" isn't after those before it`,
+	)
 }
 
 func TestTheHeaderAssertionsReadTheHeaders(t *testing.T) {
@@ -338,6 +430,12 @@ type member struct {
 	RememberToken string
 }
 
+func (m member) AuthIdentifier() string { return fmt.Sprint(m.ID) }
+
+func (m member) AuthPassword() string { return m.Password }
+
+func (m member) AuthRememberToken() string { return m.RememberToken }
+
 // members finds the one member, Taylor.
 type members struct{}
 
@@ -353,6 +451,9 @@ func (members) Find(_ context.Context, id string) (*member, error) {
 }
 
 func (m members) FindForLogin(ctx context.Context, _ string) (*member, error) {
+	return m.Find(ctx, "7")
+}
+func (m members) FindByEmail(ctx context.Context, _ string) (*member, error) {
 	return m.Find(ctx, "7")
 }
 func (members) UpdatePassword(context.Context, *member, string) error      { return nil }

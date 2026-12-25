@@ -39,7 +39,7 @@ If you use Inertia's [server-side rendering](inertia.md#server-side-rendering), 
 <a name="what-goes-on-the-server"></a>
 ## What goes on the server
 
-The binary holds your Go code and your views, but your application still reads a few directories while it runs. Put these next to the binary on your server:
+The binary holds your Go code, your views, and your [translations](localization.md), but your application still reads a few directories while it runs. Put these next to the binary on your server:
 
 - `public/`, which holds the assets that `npm run build` writes to `public/build/`
 - `storage/`, which your application writes to, such as for uploads and log files
@@ -107,11 +107,11 @@ Most production servers sit behind a load balancer that handles HTTPS. Tell Lara
 ```go
 // bootstrap/app.go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.Proxies = []string{"10.0.0.0/8"}
+	m.TrustedProxies = []string{"10.0.0.0/8"}
 },
 ```
 
-Not sure what to put in that list? The [trusting proxies](middleware.md#trusting-proxies) section of the middleware guide explains which addresses to list, and when it's safe to trust every proxy instead.
+Not sure what to put in that list? The [trusting proxies](middleware.md#trusting-proxies) section of the middleware guide explains which addresses to list, and when trusting the calling proxy with `"*"` is enough instead.
 
 <a name="health-checks"></a>
 ### Health checks
@@ -121,7 +121,7 @@ Load balancers and uptime monitors often need a way to tell whether your applica
 <a name="limiting-connections"></a>
 ### Limiting connections
 
-By default, Laravel accepts up to 8,192 concurrent TCP connections (including idle keep-alive connections and open [event streams](responses.md#event-streams)) so a sudden traffic spike or flood of slow clients can't exhaust your server's memory. Once the server reaches that limit, new connections wait until an open one closes.
+By default, Laravel accepts up to 8,192 concurrent TCP connections (including idle keep-alive connections and open [event streams](responses.md#event-streams)) so a sudden traffic spike can't exhaust your server's memory. Once the server reaches that limit, new connections wait until an open one closes. So that slow clients can't hold those connections, Laravel closes a connection whose request headers take longer than 10 seconds, and ends a request whose body stops arriving for 60 seconds.
 
 The default works well for most applications, though you may adjust it with the `SERVER_MAX_CONNECTIONS` environment variable:
 
@@ -130,6 +130,14 @@ SERVER_MAX_CONNECTIONS=2048
 ```
 
 Lower the limit on memory-constrained servers, such as a 512 MB container, or raise it if your application holds thousands of long-lived connections open at once. You may also set `SERVER_MAX_CONNECTIONS=0` to disable the limit.
+
+If clients upload request bodies with long pauses, such as large uploads over unreliable mobile networks, you may give them more time with the `SERVER_BODY_TIMEOUT` environment variable, in seconds:
+
+```ini
+SERVER_BODY_TIMEOUT=120
+```
+
+Setting `SERVER_BODY_TIMEOUT=0` removes the limit, letting a client that stops sending its body hold a connection until the request's [timeout](routing.md#timeouts) ends it. That timeout doesn't cover a form's body, which Laravel reads before it matches a route, so keep the limit unless a proxy in front of your server enforces its own.
 
 <a name="running-migrations"></a>
 ## Running migrations

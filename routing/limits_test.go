@@ -1,9 +1,14 @@
 package routing_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +35,41 @@ func TestTheClosestLimitWins(t *testing.T) {
 	client.Post("/any", url.Values{"note": {strings.Repeat("a", 4<<20)}}).AssertOK()
 	client.Post("/default", form).AssertOK()
 	client.Post("/default", url.Values{"note": {strings.Repeat("a", 2<<20)}}).AssertStatus(http.StatusRequestEntityTooLarge)
+}
+
+func TestJSONKeyBudgetScalesWithBodyLimit(t *testing.T) {
+	readJSON := func(r *web.Request) *web.Response {
+		if _, err := r.JSON[map[string]any](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("ok")
+	}
+	client := serve(t, func(route *routing.Router) {
+		route.Post("/default", say("ok"))
+		route.Post("/default-json", readJSON)
+		route.Post("/large", say("ok")).Limits(web.Limits{Body: 10 << 20})
+		route.Post("/unlimited", say("ok")).Limits(web.Limits{Body: web.NoLimit})
+		route.Post("/tight", say("ok")).Limits(web.Limits{Body: 64 << 10})
+	})
+
+	underLongKey := func(keyLen, items int) map[string]any {
+		values := make([]int, items)
+		return map[string]any{strings.Repeat("k", keyLen): values}
+	}
+
+	// Default Body limit (2 MiB) caps cumulative JSON key bytes at 20 MiB.
+	client.PostJSON("/default", underLongKey(64<<10, 320)).AssertStatus(http.StatusRequestEntityTooLarge)
+	client.PostJSON("/default-json", underLongKey(64<<10, 320)).AssertStatus(http.StatusRequestEntityTooLarge)
+	client.PostJSON("/default", underLongKey(64<<10, 300)).AssertOK()
+
+	// Raising or removing Limits.Body scales or removes the JSON key budget.
+	client.PostJSON("/large", underLongKey(64<<10, 320)).AssertOK()
+	client.PostJSON("/unlimited", underLongKey(64<<10, 320)).AssertOK()
+
+	// Lowering Limits.Body tightens the JSON key budget (64 KiB -> 640 KiB keys).
+	client.PostJSON("/tight", underLongKey(16<<10, 50)).AssertStatus(http.StatusRequestEntityTooLarge)
+	client.PostJSON("/tight", underLongKey(16<<10, 30)).AssertOK()
 }
 
 func TestMiddlewareReadsInputUnderTheRoutesLimits(t *testing.T) {
@@ -104,4 +144,54 @@ func TestATimeoutCoversTheRoutesMiddleware(t *testing.T) {
 	if err := <-stopped; err == nil {
 		t.Error("the request's context wasn't canceled at the deadline")
 	}
+}
+
+func TestAMultipartBodyIsHeldToTheUploadLimitOnlyWhileReadAsAForm(t *testing.T) {
+	limits := web.Limits{Body: 100, Uploads: 10_000}
+	readsRest := func(r *web.Request) *web.Response {
+		rest, err := io.ReadAll(r.Body)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text(strconv.Itoa(len(rest)))
+	}
+	wrapsBody := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		r.Body = io.NopCloser(r.Body)
+
+		return next(r)
+	})
+	client := serve(t, func(route *routing.Router) {
+		route.Limits(limits).Handle("POST /standard", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
+			fmt.Fprint(w, len(raw))
+		}))
+		route.Post("/rest", readsRest).Limits(limits)
+		route.Middleware(wrapsBody).Post("/wrapped", say("stored")).Limits(limits)
+	})
+
+	client.PostBody("/standard", "multipart/form-data; boundary=x", bytes.Repeat([]byte("x"), 1000)).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+	client.PostBody("/standard", "multipart/form-data; boundary=x", bytes.Repeat([]byte("x"), 100)).
+		AssertOK().
+		AssertSee("100")
+
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	if err := writer.WriteField("note", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	form.Write(bytes.Repeat([]byte("x"), 1000))
+	client.PostBody("/rest", writer.FormDataContentType(), form.Bytes()).
+		AssertStatus(http.StatusRequestEntityTooLarge)
+
+	client.Upload("/wrapped", nil, webtest.File{Field: "photo", Name: "photo.png", Content: bytes.Repeat([]byte("x"), 5000)}).
+		AssertOK()
 }

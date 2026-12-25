@@ -112,8 +112,8 @@ type Store interface {
 	// Cancel marks an unfinished run [Cancelled] with the reason, finished
 	// at now, as [RunRecord.Cancel] applies it, and gives up its unique key.
 	// The run gives up its tokens and loses its values, and loses its data
-	// when Purge is set. It
-	// reports false when the run doesn't exist or has ended.
+	// when Purge is set. It reports false when the run doesn't exist or has
+	// ended.
 	Cancel(ctx context.Context, id RunID, reason string, now time.Time) (bool, error)
 	// Retry marks a failed run [Pending] again, due at now, without its
 	// error and without its failed entries. It reports false when the run
@@ -169,8 +169,8 @@ type NewRun struct {
 	// Purge deletes payload data when the run finishes.
 	Purge bool
 	// Tokens are the tokens the run owns from its start, set with
-	// [ClaimToken],
-	// so the values resumed before the run waits for them are kept for it.
+	// [ClaimToken], so the values resumed before the run waits for them are
+	// kept for it.
 	Tokens []string
 }
 
@@ -365,7 +365,7 @@ type Outcome struct {
 	Error string
 }
 
-// Filter selects which runs [Store.List] returns.
+// Filter selects which runs [Runs] and [Store.List] return.
 type Filter struct {
 	// Status matches runs with this status, or all statuses when empty.
 	Status Status
@@ -374,7 +374,8 @@ type Filter struct {
 	Workflow string
 	// Attributes matches runs that contain every key-value pair in this map.
 	Attributes map[string]string
-	// Limit caps the number of returned runs. Zero means no limit.
+	// Limit caps the number of returned runs. With a zero limit, [Runs]
+	// returns up to [DefaultRunLimit] runs and [Store.List] returns all matches.
 	Limit int
 }
 

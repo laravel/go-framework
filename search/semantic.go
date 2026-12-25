@@ -53,8 +53,8 @@ const (
 //	posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.5).Limit(10).Get(r)
 //
 // The model needs a SearchEmbeddingDimensions method, and the application an
-// [Embedder] in laravel.Options.SearchEmbedder. On the
-// database engine, the matches are the models whose similarity is at least
+// [Embedder] in laravel.Options.SearchEmbedder. On the database engine, the
+// matches are the models whose similarity is at least
 // [Builder.MinSimilarity], 0.4 by default. The search's terminals return an
 // error when it also has an order, because similarity is the order.
 func (b *Builder[T]) Semantic() *Builder[T] {
@@ -142,7 +142,7 @@ func (b *Builder[T]) checkMode(s *Searcher, ix *index, dialect db.Dialect) error
 	if !ix.embeds() && s.engine == nil {
 		errs = append(errs, fmt.Errorf("search: a %s search of `%s` compares embeddings, but Laravel doesn't embed `%[2]s`; give it a SearchEmbeddingDimensions method that returns your embedding model's dimensions, such as func (%s) SearchEmbeddingDimensions() int { return 1536 }, and add a vector column called embedding to its table", name, ix.Model, ix.Model.Name()))
 	}
-	if _, discards := s.engine.(Discard); s.cfg.Embedder == nil && !discards && (s.engine == nil || ix.embeds()) {
+	if _, discards := s.engine.(Discard); s.cfg.Embedder == nil && s.cfg.DefaultEmbedder == nil && !discards && (s.engine == nil || ix.embeds()) {
 		errs = append(errs, s.noEmbedder(ix, name+" search"))
 	}
 	if s.engine == nil && dialect != db.Postgres && dialect != db.MariaDB {
@@ -184,7 +184,7 @@ func (b *Builder[T]) vector(ctx context.Context, s *Searcher, ix *index) (db.Vec
 	if _, discards := s.engine.(Discard); b.mode == TextSearch || !ix.embeds() || discards {
 		return nil, nil
 	}
-	vectors, err := s.embed(ctx, ix, []string{b.terms})
+	vectors, err := s.embed(ctx, ix, []string{b.terms}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -192,16 +192,24 @@ func (b *Builder[T]) vector(ctx context.Context, s *Searcher, ix *index) (db.Vec
 	return vectors[0], nil
 }
 
-// embed returns the embeddings of texts from the application's embedder, at
-// most embedBatch at a time, and checks that there's one with ix's
-// dimensions for each text.
-func (s *Searcher) embed(ctx context.Context, ix *index, texts []string) ([]db.Vector, error) {
-	if s.cfg.Embedder == nil {
+// embed returns the embeddings of texts from the application's embedder (or
+// DefaultEmbedder backed by the AI SDK), at most embedBatch at a time, and
+// checks that there's one with ix's dimensions for each text.
+func (s *Searcher) embed(ctx context.Context, ix *index, texts []string, forQuery bool) ([]db.Vector, error) {
+	if s.cfg.Embedder == nil && s.cfg.DefaultEmbedder == nil {
 		return nil, s.noEmbedder(ix, "sync")
 	}
 	all := make([]db.Vector, 0, len(texts))
 	for batch := range slices.Chunk(texts, embedBatch) {
-		vectors, err := s.cfg.Embedder.Embed(ctx, batch)
+		var (
+			vectors []db.Vector
+			err     error
+		)
+		if s.cfg.Embedder != nil {
+			vectors, err = s.cfg.Embedder.Embed(ctx, batch)
+		} else {
+			vectors, err = s.cfg.DefaultEmbedder.EmbedTexts(ctx, batch, ix.Dimensions, forQuery)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("search: embedding %d texts for `%s`: %w", len(batch), ix.Model, err)
 		}
@@ -326,7 +334,7 @@ func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value,
 		}
 	}
 	if len(texts) > 0 {
-		vectors, err := s.embed(ctx, ix, texts)
+		vectors, err := s.embed(ctx, ix, texts, false)
 		if err != nil {
 			return err
 		}
@@ -340,11 +348,7 @@ func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value,
 	// A row without text stores NULL, so it loses the embedding of the
 	// text it had.
 	for _, d := range documents {
-		var embedding any
-		if vector, ok := d.Values[EmbeddingColumn].(db.Vector); ok {
-			embedding = vector
-		}
-		if _, err := db.Table(ix.table).Where(ix.Key.Column, "=", d.Key).Update(ctx, db.Values{EmbeddingColumn: embedding}); err != nil {
+		if _, err := db.Table(ix.table).Where(ix.Key.Column, "=", d.Key).Update(ctx, db.Values{EmbeddingColumn: d.Values[EmbeddingColumn]}); err != nil {
 			return fmt.Errorf("search: storing the embedding of `%s` %v: %w", ix.Model, d.Key, err)
 		}
 	}

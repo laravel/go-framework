@@ -8,7 +8,7 @@
 //		Invoice models.Invoice
 //	}
 //
-//	func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) {
+//	func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error) {
 //		return notification.Messages{
 //			Mail: mail.Message{Subject: fmt.Sprintf("Invoice #%d is paid", n.Invoice.ID)},
 //		}, nil
@@ -25,6 +25,7 @@
 package notification
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -34,6 +35,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/mail"
 )
 
@@ -43,8 +45,9 @@ import (
 type Notification[N any] interface {
 	// Messages returns the channel messages for notifiable. Laravel calls
 	// Messages for every recipient before sending anything, so returning an
-	// error stops the entire send before any message is delivered.
-	Messages(notifiable N) (Messages, error)
+	// error stops the entire send before any message is delivered. The
+	// language of ctx is the one that notifiable reads (see [Notifier.Locale]).
+	Messages(ctx context.Context, notifiable N) (Messages, error)
 }
 
 // Messages holds the per-channel payloads for one recipient. Leaving a field
@@ -81,6 +84,8 @@ type Notifier struct {
 	// started, until a ctx gives it the application's.
 	app       *app
 	placement placement
+	// locale is the language that [Notifier.Locale] chose, or "".
+	locale string
 }
 
 // app is what every notifier of an application shares.
@@ -135,7 +140,11 @@ func New(options Options) (*Notifier, error) {
 		}
 	}
 
-	return &Notifier{app: n}, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+
+	return &Notifier{app: n}, nil
 }
 
 // Fake installs r to record all subsequent notifications instead of delivering
@@ -161,7 +170,7 @@ func (n *Notifier) Fake(r Recorder) bool {
 // is registered for a message type.
 func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N], notifiables ...N) error {
 	n = n.bind(ctx, "notification.Notifier.Send")
-	outgoing, err := prepareAll(ctx, n.app, notification, notifiables)
+	outgoing, err := prepareAll(ctx, n, notification, notifiables)
 	if err != nil {
 		return err
 	}
@@ -176,7 +185,7 @@ func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N]
 
 	for _, sent := range outgoing {
 		for _, delivery := range sent.deliveries {
-			if err := delivery.channel.send(ctx, delivery.route, delivery.message); err != nil {
+			if err := delivery.channel.send(translations.WithLocale(ctx, delivery.locale), delivery.route, delivery.message); err != nil {
 				return fmt.Errorf("notification: %T on %s: %w", notification, delivery.channel.name, err)
 			}
 		}
@@ -194,15 +203,16 @@ func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N]
 // and MAIL_QUEUE unless overridden with [Notifier.OnConnection] or
 // [Notifier.OnQueue]. Package-channel payloads are encoded as JSON, encrypted
 // with the application key, and sent to the connection and queue configured on
-// the [Channel] or the default queue unless overridden. Each job retries up to
-// three times and stops retrying immediately if the channel returns an error
-// whose Permanent() bool method returns true.
+// the [Channel] or the default queue unless overridden. Workers try emails as
+// MAIL_TRIES and MAIL_BACKOFF say, and other messages up to three times. They
+// stop immediately if the channel returns an error whose Permanent() bool
+// method returns true.
 //
 // If pushing a job fails, Queue returns that error while earlier jobs remain
 // queued. Queue panics under the same conditions as [Notifier.Send].
 func (n *Notifier) Queue[N any](ctx context.Context, notification Notification[N], notifiables ...N) error {
 	n = n.bind(ctx, "notification.Notifier.Queue")
-	outgoing, err := prepareAll(ctx, n.app, notification, notifiables)
+	outgoing, err := prepareAll(ctx, n, notification, notifiables)
 	if err != nil {
 		return err
 	}
@@ -229,7 +239,7 @@ func (n *Notifier) Queue[N any](ctx context.Context, notification Notification[N
 
 	for _, sent := range outgoing {
 		for _, delivery := range sent.deliveries {
-			if err := n.queueDelivery(ctx, delivery); err != nil {
+			if err := n.queueDelivery(translations.WithLocale(ctx, delivery.locale), delivery); err != nil {
 				return fmt.Errorf("notification: %T on %s: %w", notification, delivery.channel.name, err)
 			}
 		}
@@ -261,17 +271,22 @@ func pointers[N any](items []N) []*N {
 	return ptrs
 }
 
-func prepareAll[N any](ctx context.Context, n *app, notification Notification[N], notifiables []N) ([]Sent, error) {
+func prepareAll[N any](ctx context.Context, n *Notifier, notification Notification[N], notifiables []N) ([]Sent, error) {
 	var outgoing []Sent
 	for _, notifiable := range notifiables {
-		messages, err := notification.Messages(notifiable)
+		locale := cmp.Or(n.locale, translations.Preferred(notifiable))
+		ctx := translations.WithLocale(ctx, locale)
+		messages, err := notification.Messages(ctx, notifiable)
 		if err != nil {
 			return nil, fmt.Errorf("notification: %T for %T: %w", notification, notifiable, err)
 		}
 
-		sent, err := n.prepare(ctx, notification, notifiable, messages)
+		sent, err := n.app.prepare(ctx, notification, notifiable, messages)
 		if err != nil {
 			return nil, fmt.Errorf("notification: %T for %T: %w", notification, notifiable, err)
+		}
+		for i := range sent.deliveries {
+			sent.deliveries[i].locale = locale
 		}
 		if len(sent.deliveries) > 0 {
 			outgoing = append(outgoing, sent)
@@ -326,6 +341,8 @@ type delivery struct {
 	channel Channel
 	route   any
 	message any
+	// locale is the language to deliver in, or "" for the sender's.
+	locale string
 	// queued is the encoded route and message of a queued package-channel
 	// delivery.
 	queued []byte

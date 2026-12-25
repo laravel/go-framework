@@ -13,12 +13,14 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // readBody reads the body by its content type. A body of any other type,
@@ -59,6 +61,11 @@ func (r *Request) buffer() ([]byte, error) {
 // peeked, allowing global middleware (such as [go.laravel.com/middleware.SpoofMethods])
 // to inspect the start of a body before routing applies route-specific limits.
 //
+// PeekBody waits for the bytes at most
+// [go.laravel.com/config.Server.BodyTimeout] in all (60 seconds by default), so
+// a client sending its body a byte at a time can't hold the request before
+// routing.
+//
 // If r.Body is nil, [http.NoBody], or n is not positive, PeekBody leaves
 // r.Body untouched and returns nil, nil.
 func (r *Request) PeekBody(n int) ([]byte, error) {
@@ -76,8 +83,15 @@ func (r *Request) PeekBody(n int) ([]byte, error) {
 }
 
 // JSON unmarshals the request body as JSON into a new value of type T (such as
-// a struct or slice) while leaving r.Body buffered and readable again. It
-// returns a 400 [*Error] if the body is empty, unreadable, or malformed JSON.
+// a struct or slice) while leaving r.Body buffered and readable again. The
+// request's input transforms, such as [go.laravel.com/middleware.TrimStrings],
+// apply to the body's values first, keyed by dot path: a list's items are
+// 0, 1, and so on, and a single value is item 0. It
+// returns a 400 [*Error] if the body is empty, unreadable, or malformed JSON,
+// a 408 [*Error] if the body stops arriving for
+// [go.laravel.com/config.Server.BodyTimeout], and a 413 [*Error] if the body
+// exceeds its [Limits] or its JSON keys add up to more than ten times
+// [Limits.Body].
 func (r *Request) JSON[T any]() (T, error) {
 	var dst T
 	err := r.JSONInto(&dst)
@@ -95,8 +109,13 @@ func (r *Request) JSONInto(dst any) error {
 	if err != nil {
 		return err
 	}
-	if err := checkJSONLimits(raw, -1); err != nil {
+	if err := checkJSONLimits(raw, -1, maxJSONKeyBytes(r.state.limits.Body)); err != nil {
 		return err
+	}
+	if transforms := r.state.input.transformList(); len(transforms) > 0 {
+		if raw, err = transformJSON(raw, transforms); err != nil {
+			return err
+		}
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
 		return &Error{Status: http.StatusBadRequest, Message: "The request body must be valid JSON.", Err: err}
@@ -109,7 +128,6 @@ func bodyError(err error) error {
 	if _, ok := errors.AsType[*Error](err); ok {
 		return err
 	}
-
 	return &Error{Status: http.StatusBadRequest, Message: "The request body could not be read.", Err: err}
 }
 
@@ -118,7 +136,7 @@ func (r *Request) readJSON() (map[string]any, error) {
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return nil, err
 	}
-	if err := checkJSONLimits(raw, r.state.limits.Fields); err != nil {
+	if err := checkJSONLimits(raw, r.state.limits.Fields, maxJSONKeyBytes(r.state.limits.Body)); err != nil {
 		return nil, err
 	}
 
@@ -137,19 +155,45 @@ func (r *Request) readJSON() (map[string]any, error) {
 	return object, nil
 }
 
+// jsonKeyBytesMultiplier scales a route's Limits.Body to the cumulative byte
+// length of all JSON keys and array indexes (each counted with its parent
+// prefix) plus per-container overhead: 20 MiB at the default 2 MiB body limit.
+const (
+	jsonKeyBytesMultiplier = 10
+	minJSONKeyBytes        = 4 << 10
+	jsonObjectOverhead     = 512
+	jsonArrayOverhead      = 128
+)
+
+func maxJSONKeyBytes(bodyLimit int64) int64 {
+	if bodyLimit < 0 {
+		return -1
+	}
+	if bodyLimit > math.MaxInt64/jsonKeyBytesMultiplier {
+		return math.MaxInt64
+	}
+
+	return max(bodyLimit*jsonKeyBytesMultiplier, minJSONKeyBytes)
+}
+
 // checkJSONLimits scans raw before json.Unmarshal allocates, rejecting JSON
-// nested deeper than maxInputNesting levels and (when maxFields >= 0) payloads
-// with more than maxFields object members and array elements.
-func checkJSONLimits(raw []byte, maxFields int) error {
+// nested deeper than maxInputNesting levels, payloads with more than maxFields
+// object members and array elements (when maxFields >= 0), and payloads whose
+// cumulative key bytes and container overhead exceed maxKeyBytes (when
+// maxKeyBytes >= 0).
+func checkJSONLimits(raw []byte, maxFields int, maxKeyBytes int64) error {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw))
 	fields := 0
+	var keyBytes int64
+	var nextPrefix int64
+	var prefixes []int64
+	if maxKeyBytes >= 0 {
+		prefixes = make([]int64, 0, maxInputNesting+1)
+	}
+
 	for {
 		depth := dec.StackDepth()
-		var parentKind jsontext.Kind
-		var parentLen int64
-		if depth > 0 {
-			parentKind, parentLen = dec.StackIndex(depth)
-		}
+		parentKind, parentLen := dec.StackIndex(depth)
 
 		tok, err := dec.ReadToken()
 		if err != nil {
@@ -163,16 +207,67 @@ func checkJSONLimits(raw []byte, maxFields int) error {
 				Message: fmt.Sprintf("The request body is nested more than %d levels deep.", maxInputNesting),
 			}
 		}
-		if maxFields >= 0 && depth > 0 {
-			isMember := parentKind == '{' && parentLen%2 == 0 && tok.Kind() != '}'
-			isElement := parentKind == '[' && tok.Kind() != ']'
+
+		kind := tok.Kind()
+		if depth > 0 {
+			isMember := parentKind == '{' && parentLen%2 == 0 && kind != '}'
+			isElement := parentKind == '[' && kind != ']'
 			if isMember || isElement {
-				if fields++; fields > maxFields {
-					return tooManyFields(maxFields)
+				if maxFields >= 0 {
+					if fields++; fields > maxFields {
+						return tooManyFields(maxFields)
+					}
+				}
+				if maxKeyBytes >= 0 {
+					var keyLen int64
+					if isMember && kind == '"' {
+						keyLen = int64(len(tok.String()))
+					} else if isElement {
+						keyLen = decimalDigits(parentLen)
+					}
+					parentPrefix := prefixes[len(prefixes)-1]
+					keyBytes += parentPrefix + keyLen
+					if keyBytes > maxKeyBytes {
+						return postTooLarge(fmt.Sprintf("the JSON body's keys add up to more than their %s limit (Limits.Body)", size(maxKeyBytes)))
+					}
+					nextPrefix = parentPrefix + keyLen + 1
+				}
+			}
+		}
+
+		if maxKeyBytes >= 0 {
+			switch kind {
+			case '{':
+				keyBytes += jsonObjectOverhead
+				if keyBytes > maxKeyBytes {
+					return postTooLarge(fmt.Sprintf("the JSON body's containers exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
+				}
+				prefixes = append(prefixes, nextPrefix)
+				nextPrefix = 0
+			case '[':
+				keyBytes += jsonArrayOverhead
+				if keyBytes > maxKeyBytes {
+					return postTooLarge(fmt.Sprintf("the JSON body's containers exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
+				}
+				prefixes = append(prefixes, nextPrefix)
+				nextPrefix = 0
+			case '}', ']':
+				if len(prefixes) > 0 {
+					prefixes = prefixes[:len(prefixes)-1]
 				}
 			}
 		}
 	}
+}
+
+func decimalDigits(n int64) int64 {
+	digits := int64(1)
+	for n >= 10 {
+		n /= 10
+		digits++
+	}
+
+	return digits
 }
 
 // jsonNumbers preserves exact integer precision past 2^53 (int64 and uint64)
@@ -189,18 +284,8 @@ func (in *input) jsonNumbers() json.Options {
 			return err
 		}
 		text := string(raw)
-		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-			*value = integer
-			return nil
-		}
-		if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
-			*value = unsigned
-			return nil
-		}
-
-		number, err := strconv.ParseFloat(text, 64)
-		*value = number
-		if err == nil {
+		*value, err = parseNumber(text)
+		if _, isFloat := (*value).(float64); isFloat && err == nil {
 			if path := dec.StackPointer(); path != "" {
 				if in.numberText == nil {
 					in.numberText = map[jsontext.Pointer]string{}
@@ -211,6 +296,147 @@ func (in *input) jsonNumbers() json.Options {
 
 		return err
 	}))
+}
+
+// parseNumber decodes a JSON number as an int64 or uint64 when float64 would
+// lose its precision past 2^53, and as a float64 otherwise.
+func parseNumber(text string) (any, error) {
+	if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
+		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+			return integer, nil
+		}
+		if text[0] != '-' {
+			if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+				return unsigned, nil
+			}
+		}
+	}
+
+	return strconv.ParseFloat(text, 64)
+}
+
+// transformJSON runs transforms on each scalar value in raw, keyed by its dot
+// path, and splices only the values they change into the output so untouched
+// payloads allocate nothing and untouched numbers keep their exact text.
+func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	var parentsBuf [maxInputNesting + 1]int
+	parents := parentsBuf[:0]
+	var path []byte
+	var out []byte
+	var copied, prevEnd int64
+
+	for {
+		parentKind, parentLen := dec.StackIndex(dec.StackDepth())
+
+		tok, err := dec.ReadToken()
+		if err == io.EOF {
+			if out == nil {
+				return raw, nil
+			}
+			return append(out, raw[copied:]...), nil
+		}
+		if err != nil {
+			return nil, &Error{Status: http.StatusBadRequest, Message: "The request body must be valid JSON.", Err: err}
+		}
+
+		end := dec.InputOffset()
+		kind := tok.Kind()
+
+		if kind == '}' || kind == ']' {
+			if len(parents) > 0 {
+				parents = parents[:len(parents)-1]
+			}
+			if len(parents) > 0 {
+				path = path[:parents[len(parents)-1]]
+			} else {
+				path = path[:0]
+			}
+			prevEnd = end
+			continue
+		}
+
+		if parentKind == '[' || parentKind == '{' && parentLen%2 == 0 {
+			path = path[:parents[len(parents)-1]]
+			if len(parents) > 1 {
+				path = append(path, '.')
+			}
+			if parentKind == '{' {
+				path = append(path, tok.String()...)
+				prevEnd = end
+				continue
+			}
+			path = strconv.AppendInt(path, parentLen, 10)
+		}
+
+		if kind == '{' || kind == '[' {
+			parents = append(parents, len(path))
+			prevEnd = end
+			continue
+		}
+
+		start := tokenStart(raw, prevEnd, end)
+		prevEnd = end
+
+		value, ok := jsonScalar(tok, raw[start:end])
+		if !ok {
+			continue
+		}
+
+		keyPath := path
+		if len(parents) == 0 {
+			keyPath = []byte("0")
+		}
+
+		changed := transformValue(value, keyPath, "", transforms, false, nil)
+		if changed == value {
+			continue
+		}
+
+		encoded, err := json.Marshal(changed)
+		if err != nil {
+			return nil, fmt.Errorf("web: encode transformed JSON value at %q: %w", string(keyPath), err)
+		}
+		if out == nil {
+			out = make([]byte, 0, len(raw))
+		}
+		out = append(out, raw[copied:start]...)
+		out = append(out, encoded...)
+		copied = end
+	}
+}
+
+func tokenStart(raw []byte, from, to int64) int64 {
+	for from < to {
+		switch raw[from] {
+		case ' ', '\t', '\r', '\n', ':', ',':
+			from++
+		default:
+			return from
+		}
+	}
+
+	return from
+}
+
+func jsonScalar(tok jsontext.Token, rawToken []byte) (any, bool) {
+	switch tok.Kind() {
+	case '"':
+		return tok.String(), true
+	case 't', 'f':
+		return tok.Bool(), true
+	case 'n':
+		return nil, true
+	case '0':
+		if len(rawToken) <= 15 {
+			number, err := tok.Float()
+			return number, err == nil
+		}
+		number, err := parseNumber(string(rawToken))
+		return number, err == nil
+	}
+
+	return nil, false
 }
 
 func (r *Request) readForm() (map[string]any, error) {
@@ -227,8 +453,19 @@ func (r *Request) readForm() (map[string]any, error) {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "The request body is not a valid form.", Err: err}
 	}
 
-	return nest(values), nil
+	return nest(values, *r.state.limits)
 }
+
+const (
+	// maxMultipartPartHeaderBytes caps the total header bytes accepted on one
+	// multipart part so oversized Content-Disposition or custom headers cannot
+	// bypass Limits.Body.
+	maxMultipartPartHeaderBytes = 16 << 10
+	// multipartEmptyPartHeadroom is how many empty file-input parts a multipart
+	// form may include beyond Limits.Files so unused browser file inputs do not
+	// fail ordinary forms while floods of empty parts are rejected.
+	multipartEmptyPartHeadroom = 64
+)
 
 func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	if boundary == "" {
@@ -236,10 +473,21 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	}
 
 	limits := *r.state.limits
+	// Only the form reader may read a multipart body past Limits.Body.
+	streaming := func(form bool) {
+		if r.state.body != nil {
+			r.state.body.form = form
+		}
+		if lb, ok := r.Body.(*limitedBody); ok {
+			lb.form = form
+		}
+	}
+	streaming(true)
+	defer streaming(false)
 	reader := multipart.NewReader(r.Body, boundary)
 	values := url.Values{}
 	files := map[jsontext.Pointer][]*Upload{}
-	fields, uploads := 0, 0
+	fields, uploads, emptyFiles := 0, 0, 0
 	var text int64
 
 	for {
@@ -251,27 +499,45 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 			return nil, bodyError(err)
 		}
 
-		if part.FileName() == "" {
+		if partHeaderBytes(part.Header) > maxMultipartPartHeaderBytes {
+			return nil, postTooLarge(fmt.Sprintf("a multipart part's headers are larger than their %s limit", size(maxMultipartPartHeaderBytes)))
+		}
+
+		formName := part.FormName()
+		fileName := part.FileName()
+
+		if fileName == "" {
 			if isFileInput(part) {
 				// A browser sends a file input left empty as a file
-				// without a name, which is no file.
+				// without a name, which is no file. Still cap how many
+				// empty file inputs one request may contain.
+				emptyFiles++
+				if limits.Files >= 0 && emptyFiles > limits.Files+multipartEmptyPartHeadroom {
+					return nil, postTooLarge("the form has too many empty file parts (Limits.Files)")
+				}
 				continue
 			}
 			if fields++; limits.Fields >= 0 && fields > limits.Fields {
 				return nil, tooManyFields(limits.Fields)
 			}
+			if err := chargeTextBytes(int64(len(formName)), limits.Body, &text); err != nil {
+				return nil, err
+			}
 			value, err := readField(part, limits.Body, &text)
 			if err != nil {
 				return nil, err
 			}
-			values.Add(part.FormName(), value)
+			values.Add(formName, value)
 			continue
 		}
 
 		if uploads++; limits.Files >= 0 && uploads > limits.Files {
 			return nil, postTooLarge(fmt.Sprintf("the form uploads more than %s (Limits.Files)", count(limits.Files, "file")))
 		}
-		path := segments(part.FormName())
+		if err := chargeTextBytes(int64(len(formName)+len(fileName)), limits.Body, &text); err != nil {
+			return nil, err
+		}
+		path := segments(formName)
 		if len(path) == 0 {
 			continue
 		}
@@ -288,7 +554,26 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 
 	r.state.input.files = listed(files)
 
-	return nest(values), nil
+	return nest(values, limits)
+}
+
+func partHeaderBytes(header textproto.MIMEHeader) int64 {
+	var total int64
+	for name, vals := range header {
+		for _, v := range vals {
+			total += int64(len(name)) + int64(len(v))
+		}
+	}
+
+	return total
+}
+
+func chargeTextBytes(n, limit int64, read *int64) error {
+	if *read += n; limit >= 0 && *read > limit {
+		return postTooLarge(fmt.Sprintf("the form's text fields are larger than their %s limit (Limits.Body)", size(limit)))
+	}
+
+	return nil
 }
 
 // readField reads a text field. Text fields are held in memory, so together
@@ -302,8 +587,8 @@ func readField(part io.Reader, limit int64, read *int64) (string, error) {
 	if err != nil {
 		return "", bodyError(err)
 	}
-	if *read += int64(len(value)); limit >= 0 && *read > limit {
-		return "", postTooLarge(fmt.Sprintf("the form's text fields are larger than their %s limit (Limits.Body)", size(limit)))
+	if err := chargeTextBytes(int64(len(value)), limit, read); err != nil {
+		return "", err
 	}
 
 	return string(value), nil
@@ -326,10 +611,10 @@ func pointerOf(segments []string) jsontext.Pointer {
 func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload {
 	counts := map[jsontext.Pointer]int{}
 	for key := range files {
-		last := key.LastToken()
-		parent := key.Parent()
-		if i, err := strconv.Atoi(last); parent != "" && err == nil && strconv.Itoa(i) == last {
-			counts[parent]++
+		if parent := key.Parent(); parent != "" {
+			if _, ok := parseIndex(key.LastToken()); ok {
+				counts[parent]++
+			}
 		}
 	}
 	lists := slices.SortedFunc(maps.Keys(counts), func(a, b jsontext.Pointer) int {
@@ -369,7 +654,7 @@ func (r *Request) saveUpload(part *multipart.Part) (*Upload, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.OnFinish(func() { os.Remove(temp.Name()) })
+	r.AfterResponse(func() { os.Remove(temp.Name()) })
 
 	size, err := io.Copy(temp, part)
 	if closeErr := temp.Close(); err == nil {
@@ -417,9 +702,7 @@ type limitedBody struct {
 }
 
 func newLimitedBody(hr *http.Request, limits *Limits) *limitedBody {
-	mediaType, _, _ := mime.ParseMediaType(hr.Header.Get("Content-Type"))
-
-	return &limitedBody{body: hr.Body, limits: limits, form: mediaType == "multipart/form-data"}
+	return &limitedBody{body: hr.Body, limits: limits}
 }
 
 func (b *limitedBody) limit() int64 {
@@ -440,6 +723,14 @@ func (b *limitedBody) peek(n int) ([]byte, error) {
 	}
 
 	if want := n - len(b.peeked); want > 0 && b.peekErr == nil {
+		if conn, ok := b.body.(*connBody); ok && conn.timeout > 0 {
+			until := time.Now().Add(conn.timeout)
+			old := conn.waitUntil(until)
+			if !old.IsZero() && old.Before(until) {
+				conn.waitUntil(old)
+			}
+			defer conn.waitUntil(old)
+		}
 		more, err := io.ReadAll(io.LimitReader(b.body, int64(want)))
 		b.peeked = append(b.peeked, more...)
 		b.peekErr = err
@@ -475,7 +766,11 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		// The bytes past the limit are withheld, so a parser that buffers
 		// its reads can't finish the body before it sees the error.
 		n -= int(min(b.read-limit, int64(n)))
-		b.err = postTooLarge(fmt.Sprintf("the request body is larger than its %s limit (Limits.Body or Limits.Uploads)", size(limit)))
+		name := "Limits.Body"
+		if b.form {
+			name = "Limits.Uploads"
+		}
+		b.err = postTooLarge(fmt.Sprintf("the request body is larger than its %s limit (%s)", size(limit), name))
 
 		return n, b.err
 	}

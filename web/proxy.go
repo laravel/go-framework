@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -12,15 +13,16 @@ import (
 // addresses, schemes, and hosts via X-Forwarded-* headers. The zero value
 // trusts no proxies and strips forwarded headers from every incoming request.
 type Proxies struct {
-	all      bool
-	networks []netip.Prefix
+	all            bool
+	networks       []netip.Prefix
+	ignoredHeaders []string
 }
 
 // ParseProxies parses IP addresses and CIDR networks (such as "10.0.0.0/8")
-// into a [Proxies] trust list. Passing "*" trusts every proxy, which is
-// appropriate only when your application sits exclusively behind a trusted
-// load balancer. It returns an error if any entry is not a valid IP address,
-// CIDR prefix, or "*".
+// into a [Proxies] trust list. Passing "*" trusts whichever proxy calls the
+// application, for when you don't know your load balancer's address. It
+// returns an error if any entry is not a valid IP address, CIDR prefix, or
+// "*".
 func ParseProxies(proxies ...string) (Proxies, error) {
 	var trusted Proxies
 	for _, proxy := range proxies {
@@ -41,6 +43,33 @@ func ParseProxies(proxies ...string) (Proxies, error) {
 	}
 
 	return trusted, nil
+}
+
+// WithHeaders returns a copy of p that trusts only the named forwarded headers,
+// such as X-Forwarded-For, and strips the others from every request. Without
+// names, it trusts them all. It returns an error if a name isn't Forwarded or
+// an X-Forwarded-* header that Laravel knows.
+func (p Proxies) WithHeaders(names ...string) (Proxies, error) {
+	p.ignoredHeaders = nil
+	if len(names) == 0 {
+		return p, nil
+	}
+
+	trusted := make([]string, 0, len(names))
+	for _, name := range names {
+		header := http.CanonicalHeaderKey(strings.TrimSpace(name))
+		if !slices.Contains(forwardedHeaders, header) {
+			return Proxies{}, fmt.Errorf("web: %q isn't a forwarded header: use %s", name, strings.Join(forwardedHeaders, ", "))
+		}
+		trusted = append(trusted, header)
+	}
+	for _, header := range forwardedHeaders {
+		if !slices.Contains(trusted, header) {
+			p.ignoredHeaders = append(p.ignoredHeaders, header)
+		}
+	}
+
+	return p, nil
 }
 
 func (p Proxies) trusts(address netip.Addr) bool {
@@ -66,8 +95,9 @@ var forwardedHeaders = []string{
 }
 
 // apply works out the visitor's address and scheme, and the request's host.
-// Forwarded headers from a peer that isn't a trusted proxy are removed, so
-// nothing later can believe them by mistake.
+// Forwarded headers that the application doesn't trust, or that come from a
+// peer that isn't a trusted proxy, are removed, so nothing later can believe
+// them by mistake.
 func (p Proxies) apply(hr *http.Request) (ip string, secure bool) {
 	peer, isAddress := peerAddress(hr.RemoteAddr)
 	ip, secure = hr.RemoteAddr, hr.TLS != nil
@@ -75,12 +105,17 @@ func (p Proxies) apply(hr *http.Request) (ip string, secure bool) {
 		ip = peer.String()
 	}
 
-	if !isAddress || !p.trusts(peer) {
-		for _, name := range forwardedHeaders {
-			hr.Header.Del(name)
-		}
-	} else {
-		if client, ok := p.client(hr.Header.Values("X-Forwarded-For")); ok {
+	trusted := isAddress && p.trusts(peer)
+	untrustedHeaders := p.ignoredHeaders
+	if !trusted {
+		untrustedHeaders = forwardedHeaders
+	}
+	for _, name := range untrustedHeaders {
+		delete(hr.Header, name)
+	}
+
+	if trusted {
+		if client, ok := p.client(hr.Header.Values("X-Forwarded-For"), peer); ok {
 			ip = client.String()
 		}
 		if scheme := firstForwarded(hr.Header, "X-Forwarded-Proto"); strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https") {
@@ -101,8 +136,10 @@ func (p Proxies) apply(hr *http.Request) (ip string, secure bool) {
 }
 
 // client returns the visitor's address from the X-Forwarded-For chain: the
-// last address that isn't a trusted proxy, or the first when all are.
-func (p Proxies) client(values []string) (netip.Addr, bool) {
+// last address that isn't a trusted proxy, or the first when all are. With
+// "*", only the calling proxy is trusted: the addresses before it may be
+// whatever the visitor sent.
+func (p Proxies) client(values []string, peer netip.Addr) (netip.Addr, bool) {
 	var chain []netip.Addr
 	for _, value := range values {
 		for entry := range strings.SplitSeq(value, ",") {
@@ -116,7 +153,11 @@ func (p Proxies) client(values []string) (netip.Addr, bool) {
 	}
 
 	for i := len(chain) - 1; i >= 0; i-- {
-		if !p.trusts(chain[i]) {
+		proxy := p.trusts(chain[i])
+		if p.all {
+			proxy = chain[i] == peer
+		}
+		if !proxy {
 			return chain[i], true
 		}
 	}
@@ -176,15 +217,7 @@ func isValidHost(value string) bool {
 		return true
 	}
 
-	digits := strings.TrimPrefix(port, ":")
-	if !strings.HasPrefix(port, ":") || len(digits) < 1 || len(digits) > 5 {
-		return false
-	}
-	for _, char := range []byte(digits) {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
+	digits, colon := strings.CutPrefix(port, ":")
 
-	return true
+	return colon && len(digits) >= 1 && len(digits) <= 5 && strings.Trim(digits, "0123456789") == ""
 }

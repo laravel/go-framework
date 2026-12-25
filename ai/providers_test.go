@@ -1,0 +1,1151 @@
+package ai_test
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.laravel.com/ai"
+)
+
+func TestAnthropicWireSyncStreamAndTokenNormalization(t *testing.T) {
+	var seenPath, seenKey, seenVersion string
+	var seenBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		seenKey = r.Header.Get("x-api-key")
+		seenVersion = r.Header.Get("anthropic-version")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &seenBody)
+
+		if stream, _ := seenBody["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			events := []string{
+				`{"type":"message_start","message":{"id":"msg_s1","model":"claude-sonnet-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":5,"output_tokens":1}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo!"}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}`,
+				`{"type":"message_stop"}`,
+			}
+			for _, ev := range events {
+				fmt.Fprintf(w, "data: %s\n\n", ev)
+				flusher.Flush()
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "msg_1",
+			"model": "claude-sonnet-5-5",
+			"stop_reason": "end_turn",
+			"content": [
+				{"type": "thinking", "thinking": "Step by step", "signature": "sig_1"},
+				{"type": "text", "text": "{\"ok\":true}"}
+			],
+			"usage": {
+				"input_tokens": 12,
+				"cache_read_input_tokens": 100,
+				"cache_creation_input_tokens": 20,
+				"output_tokens": 18
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	type out struct {
+		OK bool `json:"ok"`
+	}
+	res, err := ai.Prompt("Check").
+		Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL)).
+		Reasoning(ai.ReasoningLow).
+		Output[out]().
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic sync: %v", err)
+	}
+	if seenPath != "/v1/messages" || seenKey != "sk-ant-test" || seenVersion != "2023-06-01" {
+		t.Fatalf("headers/path mismatch: path=%q key=%q ver=%q", seenPath, seenKey, seenVersion)
+	}
+	if !res.Output.OK {
+		t.Fatal("expected Output.OK = true")
+	}
+	// Anthropic normalizes InputTokens = input (12) + cache_read (100) + cache_write (20) = 132.
+	if res.Usage.InputTokens != 132 || res.Usage.CacheReadTokens != 100 || res.Usage.CacheWriteTokens != 20 || res.Usage.UncachedInputTokens() != 32 {
+		t.Fatalf("unexpected Anthropic usage: %+v", res.Usage)
+	}
+	if oc, ok := seenBody["output_config"].(map[string]any); !ok || oc["format"] == nil || oc["effort"] != "low" {
+		t.Fatalf("expected output_config with format+effort, got %+v", seenBody["output_config"])
+	}
+
+	// Stream check.
+	streamRes, err := ai.Prompt("Hi").
+		Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL)).
+		Stream(client.Context()).
+		Finish()
+	if err != nil {
+		t.Fatalf("Anthropic stream: %v", err)
+	}
+	if streamRes.Text != "Hello!" || streamRes.Usage.InputTokens != 55 || streamRes.Usage.OutputTokens != 7 {
+		t.Fatalf("unexpected stream result: text=%q usage=%+v", streamRes.Text, streamRes.Usage)
+	}
+}
+
+func TestStepsKeepTheUsageObjectTheirProviderReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.UnmarshalRead(r.Body, &body)
+
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// The stream reports the speed when the message starts and counts the searches when it ends.
+			for _, event := range []string{
+				`{"type":"message_start","message":{"id":"msg_2","usage":{"input_tokens":10,"output_tokens":1,"speed":"fast","server_tool_use":{"web_search_requests":0}}}}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5,"server_tool_use":{"web_search_requests":3}}}`,
+				`{"type":"message_stop"}`,
+			} {
+				fmt.Fprintf(w, "data: %s\n\n", event)
+			}
+			return
+		}
+
+		fmt.Fprint(w, `{
+			"id": "msg_1",
+			"stop_reason": "end_turn",
+			"content": [{"type": "text", "text": "Hello"}],
+			"usage": {"input_tokens": 10, "output_tokens": 5, "speed": "fast", "server_tool_use": {"web_search_requests": 3}}
+		}`)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	prompt := ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL))
+	prompted, err := prompt.Run(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamed, err := prompt.Stream(client.Context()).Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"input_tokens":10,"output_tokens":5,"server_tool_use":{"web_search_requests":3},"speed":"fast"}`
+	for name, res := range map[string]*ai.Response[string]{"prompted": prompted, "streamed": streamed} {
+		got := res.Steps[0].RawUsage.Clone()
+		if err := got.Canonicalize(); err != nil || string(got) != want {
+			t.Errorf("%s: RawUsage = %s (%v), want %s", name, got, err, want)
+		}
+	}
+}
+
+func TestAnthropicReplaysFallbackBlocksInPlace(t *testing.T) {
+	const (
+		fallback     = `{"type":"fallback","from":{"model":"claude-fable-5"},"to":{"model":"claude-opus-4-8"},"trigger":{"type":"refusal","category":"cyber"}}`
+		search       = `{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"status"}}`
+		searchResult = `{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}`
+	)
+
+	replies := []string{
+		// The first model streams part of its answer before it declines.
+		"data: " + strings.Join([]string{
+			`{"type":"message_start","message":{"model":"claude-fable-5"}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"old"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text"}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Let me "}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_old","name":"ping"}}`,
+			`{"type":"content_block_stop","index":2}`,
+			`{"type":"content_block_start","index":3,"content_block":` + search + `}`,
+			`{"type":"content_block_stop","index":3}`,
+			`{"type":"content_block_start","index":4,"content_block":` + searchResult + `}`,
+			`{"type":"content_block_stop","index":4}`,
+			`{"type":"content_block_start","index":5,"content_block":{"type":"server_tool_use","id":"srvtoolu_unanswered","name":"web_search","input":{}}}`,
+			`{"type":"content_block_stop","index":5}`,
+			`{"type":"content_block_start","index":6,"content_block":` + fallback + `}`,
+			`{"type":"content_block_stop","index":6}`,
+			`{"type":"content_block_start","index":7,"content_block":{"type":"thinking"}}`,
+			`{"type":"content_block_delta","index":7,"delta":{"type":"signature_delta","signature":"new"}}`,
+			`{"type":"content_block_stop","index":7}`,
+			`{"type":"content_block_start","index":8,"content_block":{"type":"text"}}`,
+			`{"type":"content_block_delta","index":8,"delta":{"type":"text_delta","text":"check."}}`,
+			`{"type":"content_block_stop","index":8}`,
+			`{"type":"content_block_start","index":9,"content_block":{"type":"tool_use","id":"toolu_new","name":"ping"}}`,
+			`{"type":"content_block_stop","index":9}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+			`{"type":"message_stop"}`,
+		}, "\n\ndata: ") + "\n\n",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}` + "\n\n",
+		// Without streaming, the fallback block always comes first.
+		`{"model":"claude-opus-4-8","stop_reason":"tool_use","content":[` + fallback + `,
+			{"type":"text","text":"Checking."},
+			{"type":"tool_use","id":"toolu_1","name":"ping","input":{}}]}`,
+		`{"stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}`,
+	}
+	type request struct {
+		Messages []struct {
+			Content jsontext.Value `json:"content"`
+		} `json:"messages"`
+	}
+	var sent []request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		_, _ = w.Write([]byte(replies[len(sent)]))
+		sent = append(sent, body)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	ping := ai.Function("ping", "Ping.", func(context.Context, struct{}) (string, error) { return "pong", nil })
+	prompt := ai.Prompt("Is it up?").Provider(ai.Anthropic("sk-ant-test").BaseURL(srv.URL)).Tools(ping)
+
+	res, err := prompt.Stream(client.Context()).Finish()
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if step := res.Steps[0]; step.Text != "Let me check." || step.Model != "claude-opus-4-8" || len(step.ToolCalls) != 1 {
+		t.Fatalf("unexpected first step: %+v", step)
+	}
+	if _, err := prompt.Run(client.Context()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	assertJSON := func(got jsontext.Value, want string) {
+		t.Helper()
+		wantJSON := jsontext.Value(want)
+		if err := errors.Join(got.Canonicalize(), wantJSON.Canonicalize()); err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(wantJSON) {
+			t.Fatalf("replayed content:\n got %s\nwant %s", got, wantJSON)
+		}
+	}
+	assertJSON(sent[1].Messages[1].Content, `[{"type":"text","text":"Let me "},`+search+`,`+searchResult+`,`+fallback+`,
+		{"type":"thinking","thinking":"","signature":"new"},
+		{"type":"text","text":"check."},
+		{"type":"tool_use","id":"toolu_new","name":"ping","input":{}}]`)
+	assertJSON(sent[3].Messages[1].Content, `[`+fallback+`,
+		{"type":"text","text":"Checking."},
+		{"type":"tool_use","id":"toolu_1","name":"ping","input":{}}]`)
+}
+
+func TestAnthropicTurnsWithWebSearchesGoBackUnchanged(t *testing.T) {
+	const (
+		paused    = `[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"Tulsa tax rate"}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com/tulsa","title":"Tulsa","encrypted_content":"EqgfCioIARgB","page_age":null}]}]`
+		callsTool = `[{"type":"text","text":"The rate is "},{"type":"text","text":"8.5%.","citations":[{"type":"web_search_result_location","url":"https://example.com/tulsa","title":"Tulsa","encrypted_index":"Eo8B","cited_text":"8.5%"}]},{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{"query":"Tulsa"}},{"type":"tool_use","id":"toolu_1","name":"save_note","input":{"text":"8.5%"}}]`
+		done      = `[{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":[]},{"type":"text","text":"Done."}]`
+	)
+	replies := []struct{ stopReason, content string }{{"pause_turn", paused}, {"tool_use", callsTool}, {"end_turn", done}}
+
+	type noteIn struct {
+		Text string `json:"text"`
+	}
+	saveNote := ai.Function("save_note", "Save a note", func(_ context.Context, in noteIn) (string, error) {
+		return "Saved: " + in.Text, nil
+	})
+	contentOf := func(t *testing.T, request map[string]any, message int) any {
+		t.Helper()
+		return request["messages"].([]any)[message].(map[string]any)["content"]
+	}
+	decode := func(t *testing.T, raw string) any {
+		t.Helper()
+		var v any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streaming=%t", streaming), func(t *testing.T) {
+			var requests []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.UnmarshalRead(r.Body, &body); err != nil {
+					t.Error(err)
+				}
+				reply := replies[len(requests)]
+				requests = append(requests, body)
+				if streaming {
+					writeAnthropicStream(t, w, reply.stopReason, reply.content)
+					return
+				}
+				fmt.Fprintf(w, `{"id":"msg_1","model":"m","stop_reason":%q,"content":%s}`, reply.stopReason, reply.content)
+			}))
+			defer srv.Close()
+
+			client := newTestClient(t)
+			pending := ai.Prompt("Find the tax rate in Tulsa.").
+				Provider(ai.Anthropic("key").BaseURL(srv.URL)).
+				Tools(ai.WebSearch(), saveNote)
+			run := func() (*ai.Response[string], error) { return pending.Run(client.Context()) }
+			if streaming {
+				run = pending.Stream(client.Context()).Finish
+			}
+			res, err := run()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if res.Text != "Done." || len(requests) != 3 {
+				t.Fatalf("text = %q after %d requests, want %q after 3", res.Text, len(requests), "Done.")
+			}
+			if got, want := contentOf(t, requests[2], 1), decode(t, paused); !reflect.DeepEqual(got, want) {
+				t.Errorf("paused turn went back as\n%v\nwant\n%v", got, want)
+			}
+			if got, want := contentOf(t, requests[2], 2), decode(t, callsTool); !reflect.DeepEqual(got, want) {
+				t.Errorf("tool turn went back as\n%v\nwant\n%v", got, want)
+			}
+		})
+	}
+}
+
+func TestAnthropicLeavesOutSearchesThatCanNoLongerBeAnswered(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		fmt.Fprint(w, `{"id":"msg_1","model":"m","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}`)
+	}))
+	defer srv.Close()
+
+	replay := func(data string) ai.ContentPart {
+		return ai.ReplayPart(ai.ReplayBlock{Provider: "anthropic", Data: []byte(data)})
+	}
+	_, err := ai.Prompt("Never mind.").
+		Provider(ai.Anthropic("key").BaseURL(srv.URL)).
+		Messages(
+			ai.Message{Role: ai.RoleAssistant, Parts: []ai.ContentPart{
+				replay(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_trimmed","content":[]}`),
+				replay(`{"type":"server_tool_use","id":"srvtoolu_unanswered","name":"web_search","input":{}}`),
+				ai.TextPart("I'll look."),
+			}},
+		).
+		Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "srvtoolu_") || !strings.Contains(body, "I'll look.") {
+		t.Fatalf("request kept a search Anthropic would reject: %s", body)
+	}
+}
+
+func writeAnthropicStream(t *testing.T, w http.ResponseWriter, stopReason, content string) {
+	t.Helper()
+	var blocks []map[string]any
+	if err := json.Unmarshal([]byte(content), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	send := func(event map[string]any) {
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Error(err)
+		}
+		fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+
+	for index, block := range blocks {
+		var deltas []map[string]any
+		switch block["type"] {
+		case "text":
+			deltas = append(deltas, map[string]any{"type": "text_delta", "text": block["text"]})
+			citations, _ := block["citations"].([]any)
+			for _, citation := range citations {
+				deltas = append(deltas, map[string]any{"type": "citations_delta", "citation": citation})
+			}
+			block = map[string]any{"type": "text", "text": ""}
+		case "tool_use", "server_tool_use":
+			input, err := json.Marshal(block["input"])
+			if err != nil {
+				t.Error(err)
+			}
+			deltas = append(deltas, map[string]any{"type": "input_json_delta", "partial_json": string(input)})
+			block["input"] = map[string]any{}
+		}
+		send(map[string]any{"type": "content_block_start", "index": index, "content_block": block})
+		for _, delta := range deltas {
+			send(map[string]any{"type": "content_block_delta", "index": index, "delta": delta})
+		}
+		send(map[string]any{"type": "content_block_stop", "index": index})
+	}
+	send(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason}})
+	send(map[string]any{"type": "message_stop"})
+}
+
+func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
+	var seenAuth, seenPath string
+	var seenStore any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		seenStore = body["store"]
+
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": "chatcmpl_1",
+				"model": "llama3.2",
+				"choices": [{"finish_reason":"stop","message":{"role":"assistant","content":"Local hello"}}],
+				"usage": {"prompt_tokens": 8, "completion_tokens": 3}
+			}`))
+			return
+		}
+
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			lines := []string{
+				`{"type":"response.created","response":{"id":"resp_s1","model":"gpt-6-luna"}}`,
+				`{"type":"response.output_text.delta","delta":"Open"}`,
+				`{"type":"response.output_text.delta","delta":"AI!"}`,
+				`{"type":"response.completed","response":{"id":"resp_s1","model":"gpt-6-luna","status":"completed","usage":{"input_tokens":20,"output_tokens":6,"input_tokens_details":{"cached_tokens":5},"output_tokens_details":{"reasoning_tokens":2}}}}`,
+			}
+			for _, l := range lines {
+				fmt.Fprintf(w, "data: %s\n\n", l)
+				flusher.Flush()
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "resp_1",
+			"model": "gpt-6.2-sol",
+			"status": "completed",
+			"output": [{"type":"message","content":[{"type":"output_text","text":"Hello from Responses"}]}],
+			"usage": {"input_tokens": 30, "output_tokens": 10, "input_tokens_details":{"cached_tokens":10}}
+		}`))
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+
+	res, err := ai.Prompt("Hi").
+		Provider(ai.OpenAI("sk-oa-test").BaseURL(srv.URL + "/v1")).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("OpenAI sync: %v", err)
+	}
+	if seenPath != "/v1/responses" || seenAuth != "Bearer sk-oa-test" || seenStore != false {
+		t.Fatalf("unexpected request: path=%q auth=%q store=%v", seenPath, seenAuth, seenStore)
+	}
+	if res.Text != "Hello from Responses" || res.Usage.InputTokens != 30 || res.Usage.CacheReadTokens != 10 {
+		t.Fatalf("unexpected OpenAI response: %+v", res)
+	}
+
+	sRes, err := ai.Prompt("Hi stream").
+		Provider(ai.OpenAI("sk-oa-test").BaseURL(srv.URL + "/v1")).
+		Model(ai.Cheapest).
+		Stream(client.Context()).
+		Finish()
+	if err != nil {
+		t.Fatalf("OpenAI stream: %v", err)
+	}
+	if sRes.Text != "OpenAI!" || sRes.Usage.ReasoningTokens != 2 || sRes.Usage.CacheReadTokens != 5 {
+		t.Fatalf("unexpected OpenAI stream: text=%q usage=%+v", sRes.Text, sRes.Usage)
+	}
+
+	// OpenAI-compatible (Ollama).
+	oRes, err := ai.Prompt("Hi local").
+		Provider(ai.Ollama(srv.URL + "/v1")).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Ollama sync: %v", err)
+	}
+	if oRes.Text != "Local hello" || oRes.Usage.InputTokens != 8 {
+		t.Fatalf("unexpected Ollama response: %+v", oRes)
+	}
+}
+
+func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
+	paris := []string{`call_a weather {"city":"Paris"}`}
+	both := append(paris, `call_b weather {"city":"Rome"}`)
+
+	for name, test := range map[string]struct {
+		deltas []string
+		want   []string
+	}{
+		"no index": {[]string{
+			`{"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"id":"call_b","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"one shared index": {[]string{
+			`{"index":0,"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"index":0,"id":"call_b","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"continuations without an index or ID": {[]string{
+			`{"id":"call_a","function":{"name":"weather","arguments":""}}`,
+			`{"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"id":"call_b","function":{"name":"weather","arguments":""}}`,
+			`{"function":{"arguments":"{\"city\":\"Rome\"}"}}`,
+		}, both},
+		"interleaved continuations with only an index": {[]string{
+			`{"index":0,"id":"call_a","function":{"name":"weather","arguments":""}}`,
+			`{"index":1,"id":"call_b","function":{"name":"weather","arguments":""}}`,
+			`{"index":1,"function":{"arguments":"{\"city\":\"Rome\"}"}}`,
+			`{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
+		}, both},
+		"indexes counted from one": {[]string{
+			`{"index":1,"id":"call_a","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}`,
+		}, paris},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, delta := range test.deltas {
+					fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[%s]}}]}\n\n", delta)
+				}
+				fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer srv.Close()
+
+			stream := ai.Prompt("What is the weather in Paris and in Rome?").
+				Tools(ai.Client("weather", "The weather in a city.", ai.Schema{Raw: map[string]any{"type": "object"}})).
+				Provider(ai.OpenAICompatible(srv.URL, "key").WithModel(ai.ModelID("llama-3.3"))).
+				Stream(newTestClient(t).Context())
+			var got []string
+			for event, err := range stream.Events() {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if event.Kind == ai.StreamEventToolCall {
+					call := event.ToolCall
+					got = append(got, fmt.Sprintf("%s %s %s", call.ID, call.Name, call.Arguments))
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("tool calls = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
+	var seenPaths []string
+	var seenGoogKey string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.RequestURI())
+		if k := r.Header.Get("x-goog-api-key"); k != "" {
+			seenGoogKey = k
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/v1beta/interactions"):
+			_, _ = w.Write([]byte(`{
+				"id": "int_1",
+				"model": "gemini-4-hydrogen",
+				"status": "completed",
+				"steps": [
+					{"type":"thought","summary":[{"text":"Thinking"}]},
+					{"type":"model_output","content":[{"type":"text","text":"Hello Gemini"}]}
+				],
+				"usage": {
+					"total_input_tokens": 14,
+					"total_output_tokens": 6,
+					"total_thought_tokens": 11,
+					"total_cached_tokens": 4
+				}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/v1/anthropic/v1/messages"):
+			_, _ = w.Write([]byte(`{
+				"id": "msg_cloud",
+				"model": "claude-sonnet-5-5",
+				"stop_reason": "end_turn",
+				"content": [{"type":"text","text":"Cloud Claude"}],
+				"usage": {"input_tokens": 5, "output_tokens": 4}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/v1/openai/v1/responses"):
+			_, _ = w.Write([]byte(`{
+				"id": "resp_cloud",
+				"model": "openai/gpt-6.2-sol",
+				"status": "completed",
+				"output": [{"type":"message","content":[{"type":"output_text","text":"Cloud OpenAI"}]}],
+				"usage": {"input_tokens": 6, "output_tokens": 5}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+
+	// Gemini Interactions + thought token inclusion in OutputTokens.
+	gRes, err := ai.Prompt("Hi Gemini").
+		Provider(ai.Gemini("gk-test").BaseURL(srv.URL)).
+		Model(ai.Cheapest).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Gemini sync: %v", err)
+	}
+	if seenGoogKey != "gk-test" || gRes.Text != "Hello Gemini" || gRes.Reasoning != "Thinking" {
+		t.Fatalf("unexpected Gemini response: key=%q text=%q reasoning=%q", seenGoogKey, gRes.Text, gRes.Reasoning)
+	}
+	if gRes.Usage.OutputTokens != 17 || gRes.Usage.ReasoningTokens != 11 || gRes.Usage.CacheReadTokens != 4 {
+		t.Fatalf("unexpected Gemini usage: %+v", gRes.Usage)
+	}
+
+	// Laravel Cloud dual routing: Claude -> /v1/anthropic/v1/messages, OpenAI -> /v1/openai/v1/responses.
+	c1, err := ai.Prompt("Claude via cloud").
+		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
+		Run(client.Context())
+	if err != nil || c1.Text != "Cloud Claude" {
+		t.Fatalf("Cloud Claude failed: err=%v resp=%+v", err, c1)
+	}
+	c2, err := ai.Prompt("OpenAI via cloud").
+		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
+		Model(ai.ModelID("openai/gpt-6.2-sol")).
+		Run(client.Context())
+	if err != nil || c2.Text != "Cloud OpenAI" {
+		t.Fatalf("Cloud OpenAI failed: err=%v resp=%+v", err, c2)
+	}
+
+	// Laravel Cloud rejects remote URL attachments with typed UnsupportedAttachmentError (422).
+	_, err = ai.Prompt("See URL").
+		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
+		Attach(ai.FromURL("https://example.com/a.png", "image/png")).
+		Run(client.Context())
+	var unsup *ai.UnsupportedAttachmentError
+	if !errors.As(err, &unsup) || unsup.StatusCode() != 422 {
+		t.Fatalf("expected UnsupportedAttachmentError (422) on Laravel Cloud, got %v", err)
+	}
+
+	// Verify HTTP error classification (429, 529, 402).
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("X-Mode") {
+		case "429":
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"slow down"}}`))
+		case "529":
+			w.WriteHeader(529)
+			_, _ = w.Write([]byte(`{"error":{"type":"overloaded_error","message":"busy"}}`))
+		case "402":
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"insufficient credits"}}`))
+		}
+	}))
+	defer errSrv.Close()
+
+	_, err = ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "429").Run(client.Context())
+	var rl *ai.RateLimitedError
+	if !errors.As(err, &rl) || rl.RetryAfter.Seconds() != 5 {
+		t.Fatalf("expected RateLimitedError(5s), got %v", err)
+	}
+	_, err = ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "529").Run(client.Context())
+	var ov *ai.OverloadedError
+	if !errors.As(err, &ov) {
+		t.Fatalf("expected OverloadedError, got %v", err)
+	}
+	_, err = ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "402").Run(client.Context())
+	var ic *ai.InsufficientCreditsError
+	if !errors.As(err, &ic) {
+		t.Fatalf("expected InsufficientCreditsError, got %v", err)
+	}
+}
+
+func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		event := `{"type":"response.output_text.delta","item_id":"msg_1","delta":"half an ans"}`
+		if strings.Contains(r.URL.Path, "/interactions") {
+			event = `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"half an ans"}}`
+		}
+		_, _ = io.WriteString(w, "data: "+event+"\n\n")
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	for name, target := range map[string]ai.ProviderTarget{
+		"openai": ai.OpenAI("key").BaseURL(srv.URL),
+		"gemini": ai.Gemini("key").BaseURL(srv.URL),
+	} {
+		res, err := ai.Prompt("Hi").Provider(target).Stream(client.Context()).Finish()
+		if providerErr, ok := errors.AsType[*ai.ProviderError](err); !ok || providerErr.Provider != name {
+			t.Errorf("%s: expected a ProviderError, got response %+v and error %v", name, res, err)
+		}
+	}
+}
+
+func TestToolCallsCutOffByTheTokenLimitDoNotRun(t *testing.T) {
+	type refund struct {
+		Summary string `json:"summary"`
+	}
+	type input struct {
+		OrderID *int `json:"order_id"`
+	}
+
+	const (
+		openAICall = `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"refund_order","arguments":"{}"}`
+		openAI     = `{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[` + openAICall + `]}`
+		chatCalls  = `{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"refund_order","arguments":"{}"}}]}`
+		gemini     = `{"id":"int_1","status":"incomplete","steps":[{"type":"function_call","id":"call_1","name":"refund_order","arguments":{}}]}`
+	)
+	anthropic := func(stopReason string) (string, []string) {
+		return `{"id":"msg_1","stop_reason":"` + stopReason + `","content":[{"type":"tool_use","id":"call_1","name":"refund_order","input":{}}]}`,
+			[]string{
+				`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"refund_order","input":{}}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"` + stopReason + `"}}`,
+				`{"type":"message_stop"}`,
+			}
+	}
+	maxTokens, maxTokensEvents := anthropic("max_tokens")
+	contextWindow, contextWindowEvents := anthropic("model_context_window_exceeded")
+
+	for name, test := range map[string]struct {
+		target ai.ProviderTarget
+		reply  string
+		events []string
+		// Gemini sends a call whole, so a client never sees its input start.
+		wholeCalls bool
+	}{
+		"anthropic":                {target: ai.Anthropic("key"), reply: maxTokens, events: maxTokensEvents},
+		"anthropic context window": {target: ai.Anthropic("key"), reply: contextWindow, events: contextWindowEvents},
+		"openai": {target: ai.OpenAI("key"), reply: openAI, events: []string{
+			`{"type":"response.output_item.added","item":` + openAICall + `}`,
+			`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{}"}`,
+			`{"type":"response.output_item.done","item":` + openAICall + `}`,
+			`{"type":"response.incomplete","response":` + openAI + `}`,
+		}},
+		"openai compatible": {
+			target: ai.OpenAICompatible("", "key").WithModel(ai.ModelID("llama-3.3")),
+			reply:  `{"choices":[{"message":` + chatCalls + `,"finish_reason":"length"}]}`,
+			events: []string{`{"choices":[{"delta":` + chatCalls + `,"finish_reason":"length"}]}`},
+		},
+		"gemini": {target: ai.Gemini("key"), reply: gemini, events: []string{
+			`{"event_type":"interaction.completed","interaction":` + gemini + `}`,
+		}, wholeCalls: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.UnmarshalRead(r.Body, &body)
+				requests = append(requests, body)
+				if len(requests)%2 == 0 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+					_, _ = io.WriteString(w, test.reply)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, event := range test.events {
+					fmt.Fprintf(w, "data: %s\n\n", event)
+				}
+			}))
+			defer srv.Close()
+
+			refundOrder := ai.Function("refund_order", "Refund an order, or the latest order when no ID is given.",
+				func(_ context.Context, in input) (string, error) {
+					t.Errorf("refunded %v", in.OrderID)
+					return "Refunded", nil
+				})
+			var steps []ai.Step
+			// The empty reply isn't a refund, so the agent asks again, which fails here.
+			prompt := ai.Output[refund](ai.Prompt("Refund order 4")).
+				Tools(refundOrder).
+				Provider(test.target.BaseURL(srv.URL)).
+				OnStepFinish(func(_ context.Context, step ai.Step) error {
+					steps = append(steps, step)
+					return nil
+				})
+			ctx := newTestClient(t).Context()
+
+			if _, err := prompt.Run(ctx); err == nil {
+				t.Error("the prompt succeeded")
+			}
+			var inputErrors []string
+			for event, err := range prompt.Stream(ctx).Events() {
+				if err != nil {
+					break
+				}
+				switch event.Kind {
+				case ai.StreamEventToolCall:
+					t.Errorf("the cut-off call was requested: %+v", event.ToolCall)
+				case ai.StreamEventToolInputError:
+					inputErrors = append(inputErrors, event.CallID)
+				}
+			}
+			if !test.wholeCalls && !slices.Equal(inputErrors, []string{"call_1"}) {
+				t.Errorf("input errors = %q", inputErrors)
+			}
+
+			if len(steps) != 2 {
+				t.Fatalf("ran %d steps, want 2", len(steps))
+			}
+			for _, step := range steps {
+				if step.FinishReason != ai.FinishLength || len(step.ToolCalls) > 0 {
+					t.Errorf("unexpected step: %+v", step)
+				}
+			}
+			for _, request := range []map[string]any{requests[1], requests[3]} {
+				history, _ := json.Marshal([]any{request["input"], request["messages"]})
+				if strings.Contains(string(history), "call_1") || strings.Contains(string(history), `{"role":"assistant"}`) {
+					t.Errorf("the next request replays the cut-off reply: %s", history)
+				}
+			}
+		})
+	}
+}
+
+func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
+	answer := func(text string, delay time.Duration) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			reply := `{"id":"resp_1","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"` + text + `"}]}]}`
+			if strings.Contains(string(body), `"stream":true`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_ = http.NewResponseController(w).Flush()
+				reply = `data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"` + text + `"}` + "\n\n" +
+					`data: {"type":"response.completed","response":` + reply + `}` + "\n\n"
+			}
+			select {
+			case <-time.After(delay):
+				_, _ = io.WriteString(w, reply)
+			case <-r.Context().Done():
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	slow, fast := answer("slow", 5*time.Second), answer("fast", 0)
+
+	client := newTestClient(t)
+	prompt := ai.Prompt("Hi").Timeout(500 * time.Millisecond)
+	backup := prompt.Provider(ai.Failover(ai.OpenAI("key").BaseURL(slow.URL), ai.OpenAI("key").BaseURL(fast.URL)))
+
+	if res, err := backup.Run(client.Context()); err != nil || res.Output != "fast" {
+		t.Errorf("run: got response %+v and error %v", res, err)
+	}
+	if res, err := backup.Stream(client.Context()).Finish(); err != nil || res.Output != "fast" {
+		t.Errorf("stream: got response %+v and error %v", res, err)
+	}
+
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	backup = prompt.Provider(ai.Failover(ai.OpenAI("key").BaseURL(down.URL), ai.OpenAI("key").BaseURL(fast.URL)))
+	if res, err := backup.Stream(client.Context()).Finish(); err != nil || res.Output != "fast" {
+		t.Errorf("refused stream: got response %+v and error %v", res, err)
+	}
+
+	_, err := prompt.Provider(ai.OpenAI("key").BaseURL(slow.URL)).Run(client.Context())
+	if !errors.Is(err, ai.ErrCancelled) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("without a backup: got error %v", err)
+	}
+}
+
+func TestProviderCompatibilityFixes(t *testing.T) {
+	client := newTestClient(t)
+
+	var sawAnthropicBody map[string]any
+	var sawOpenAIBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(bodyBytes, &payload)
+
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			sawAnthropicBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"msg_fix",
+				"content":[
+					{"type":"text","text":"{\"score\":4,\"tags\":[\"a\"]}","citations":[
+						{"url":"https://docs.example.com","title":"Docs"},
+						{"url":"https://docs.example.com","title":"Docs"}
+					]}
+				],
+				"stop_reason":"end_turn",
+				"usage":{"input_tokens":5,"output_tokens":5}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			sawOpenAIBody = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"resp_fix",
+				"status":"completed",
+				"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],
+				"usage":{"input_tokens":5,"output_tokens":2}
+			}`))
+		case strings.HasSuffix(r.URL.Path, "/interactions"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"int_fix",
+				"status":"completed",
+				"outputs":[{
+					"type":"text",
+					"text":"Grounded reply",
+					"annotations":[
+						{"type":"url_citation","url":"https://laravel.com","title":"Laravel"},
+						{"type":"url_citation","url":"https://laravel.com","title":"Laravel"}
+					]
+				}],
+				"usage":{"total_input_tokens":5,"total_output_tokens":3}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	type constrained struct {
+		Score int      `json:"score" ai:"min=1,max=5"`
+		Tags  []string `json:"tags" ai:"max_len=3"`
+	}
+	dummyTool := ai.Function("noop", "Noop", func(_ context.Context, _ struct{}) (string, error) { return "ok", nil })
+
+	// Anthropic: strips min/max/maxItems from output_config, omits temperature on Claude 5.x,
+	// omits tools on ToolChoiceNone (no prior tool history), and deduplicates citations.
+	anthRes, err := ai.Prompt("Score").
+		Provider(ai.Anthropic("k").BaseURL(srv.URL)).
+		Model(ai.ModelID("claude-sonnet-5-5")).
+		Temperature(0.2).
+		Tools(dummyTool).
+		ToolChoice(ai.ToolChoiceNone).
+		Output[constrained]().
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic structured failed: %v", err)
+	}
+	if anthRes.Output.Score != 4 {
+		t.Fatalf("score = %d, want 4", anthRes.Output.Score)
+	}
+	if _, hasTemp := sawAnthropicBody["temperature"]; hasTemp {
+		t.Fatalf("Claude 5.x request should omit temperature: %+v", sawAnthropicBody)
+	}
+	if _, hasTools := sawAnthropicBody["tools"]; hasTools {
+		t.Fatalf("Anthropic ToolChoiceNone without tool history should omit tools: %+v", sawAnthropicBody)
+	}
+	rawBody, _ := json.Marshal(sawAnthropicBody)
+	if strings.Contains(string(rawBody), `"minimum"`) || strings.Contains(string(rawBody), `"maxItems"`) {
+		t.Fatalf("Anthropic output_config should strip unsupported schema keywords: %s", rawBody)
+	}
+	if len(anthRes.Citations) != 1 {
+		t.Fatalf("Anthropic citations should be deduplicated, got %d", len(anthRes.Citations))
+	}
+
+	// OpenAI: omits temperature on GPT-6.x.
+	_, err = ai.Prompt("Hi").
+		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
+		Model(ai.ModelID("gpt-6.1-luna")).
+		Temperature(0.2).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("OpenAI GPT-6.x failed: %v", err)
+	}
+	if _, hasTemp := sawOpenAIBody["temperature"]; hasTemp {
+		t.Fatalf("OpenAI GPT-6.x request should omit temperature: %+v", sawOpenAIBody)
+	}
+
+	// Gemini: extracts deduplicated url_citation annotations from outputs.
+	gemRes, err := ai.Prompt("Search").
+		Provider(ai.Gemini("k").BaseURL(srv.URL)).
+		Model(ai.Cheapest).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Gemini grounding failed: %v", err)
+	}
+	if len(gemRes.Citations) != 1 || gemRes.Citations[0].URL != "https://laravel.com" {
+		t.Fatalf("Gemini citations = %+v", gemRes.Citations)
+	}
+}
+
+func TestProviderErrorsRedactAnAPIKeyThatTheProviderQuotes(t *testing.T) {
+	const key = "gsk-6d7e8f9a0b1c"
+	const quoted = `{"type":"error","error":{"message":"Invalid API Key: ` + key + `"}}`
+	client := newTestClient(t)
+
+	rejects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, quoted)
+	}))
+	defer rejects.Close()
+	streams := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", quoted)
+	}))
+	defer streams.Close()
+
+	for name, provider := range map[string]ai.ProviderTarget{
+		"rejected compatible": ai.OpenAICompatible(rejects.URL, key),
+		"rejected anthropic":  ai.Anthropic(key).BaseURL(rejects.URL),
+		"streamed openai":     ai.OpenAI(key).BaseURL(streams.URL),
+		"streamed anthropic":  ai.Anthropic(key).BaseURL(streams.URL),
+		"streamed gemini":     ai.Gemini(key).BaseURL(streams.URL),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ai.Prompt("Hi").Provider(provider).Model(ai.ModelID("some-model")).Stream(client.Context()).Finish()
+			if err == nil || !strings.HasSuffix(err.Error(), "Invalid API Key: [redacted]") {
+				t.Fatalf("error = %v, want the provider's message with the key redacted", err)
+			}
+		})
+	}
+}
+
+func TestAnthropicPromptCachingAndSSEErrorMapping(t *testing.T) {
+	client := newTestClient(t)
+
+	var capturedBody map[string]any
+	sseErrorType := ""
+	sseErrorMsg := ""
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+		capturedBody = body
+
+		if sseErrorType != "" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":%q,\"message\":%q}}\n\n", sseErrorType, sseErrorMsg)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"msg_cache_1",
+			"model":"claude-sonnet-5-5",
+			"content":[{"type":"text","text":"Cached reply"}],
+			"stop_reason":"end_turn",
+			"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":500,"cache_read_input_tokens":200}
+		}`)
+	}))
+	defer srv.Close()
+
+	type pingIn struct {
+		Host string `json:"host"`
+	}
+	ping := ai.Function("ping", "Ping a host.", func(_ context.Context, in pingIn) (string, error) {
+		return "pong:" + in.Host, nil
+	})
+
+	// 1. Prompt caching emits ephemeral cache_control on system block and last tool definition.
+	res, err := ai.Agent("docs").
+		Instructions("Long reference documentation.").
+		Tools(ping).
+		CacheInstructions(true).
+		CacheToolDefinitions(true).
+		Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).
+		Prompt("Explain caching").
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("Anthropic cached Run failed: %v", err)
+	}
+	if res.Usage.CacheWriteTokens != 500 || res.Usage.CacheReadTokens != 200 {
+		t.Fatalf("unexpected cache usage: %+v", res.Usage)
+	}
+	sysBlocks, ok := capturedBody["system"].([]any)
+	if !ok || len(sysBlocks) != 1 {
+		t.Fatalf("expected system array with cache_control, got %#v", capturedBody["system"])
+	}
+	sysMap, _ := sysBlocks[0].(map[string]any)
+	if cc, _ := sysMap["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("system block missing ephemeral cache_control: %#v", sysMap)
+	}
+	toolBlocks, ok := capturedBody["tools"].([]any)
+	if !ok || len(toolBlocks) != 1 {
+		t.Fatalf("expected tools array, got %#v", capturedBody["tools"])
+	}
+	toolMap, _ := toolBlocks[0].(map[string]any)
+	if cc, _ := toolMap["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("last tool block missing ephemeral cache_control: %#v", toolMap)
+	}
+
+	// 2. Anthropic SSE error events map to exact typed errors & retryability.
+	sseErrorType, sseErrorMsg = "rate_limit_error", "too many requests"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var rl *ai.RateLimitedError
+	if !errors.As(err, &rl) {
+		t.Fatalf("expected *ai.RateLimitedError for SSE rate_limit_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "overloaded_error", "server busy"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var ov *ai.OverloadedError
+	if !errors.As(err, &ov) {
+		t.Fatalf("expected *ai.OverloadedError for SSE overloaded_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "billing_error", "credit balance is too low"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var ic *ai.InsufficientCreditsError
+	if !errors.As(err, &ic) {
+		t.Fatalf("expected *ai.InsufficientCreditsError for SSE billing_error, got %T: %v", err, err)
+	}
+
+	sseErrorType, sseErrorMsg = "invalid_request_error", "bad tool schema"
+	_, err = ai.Prompt("Hi").Provider(ai.Anthropic("sk-ant").BaseURL(srv.URL)).Stream(client.Context()).Finish()
+	var pe *ai.ProviderError
+	if !errors.As(err, &pe) || pe.Status != 400 || pe.Retryable {
+		t.Fatalf("expected non-retryable 400 *ai.ProviderError, got %#v (%v)", pe, err)
+	}
+}
+
+func TestOpenAICompatibleKeepsNumericContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, content := range []string{`"The price is $"`, `1000000`, `"."`} {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s}}]}\n\n", content)
+			}
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":1000000}}]}`)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	provider := ai.OpenAICompatible(srv.URL+"/v1", "")
+
+	streamed, err := ai.Prompt("What is the price?").Provider(provider).Model(ai.ModelID("llama-3.3")).Stream(client.Context()).Finish()
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if streamed.Text != "The price is $1000000." {
+		t.Errorf("streamed text = %q, want %q", streamed.Text, "The price is $1000000.")
+	}
+
+	res, err := ai.Prompt("What is the price?").Provider(provider).Model(ai.ModelID("llama-3.3")).Run(client.Context())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if res.Text != "1000000" {
+		t.Errorf("text = %q, want %q", res.Text, "1000000")
+	}
+}

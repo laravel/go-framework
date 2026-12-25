@@ -91,6 +91,28 @@ func TestRouteReportsWhatIsMissing(t *testing.T) {
 	}
 }
 
+func TestSingleRouteParameter(t *testing.T) {
+	g := generator()
+	if got, err := g.Route("users.show", "a b/c"); err != nil || got != "http://localhost/users/a%20b%2Fc" {
+		t.Errorf("single path parameter = %q, %v", got, err)
+	}
+	if got, err := g.Route("tenant.home", "Acme"); err != nil || got != "http://acme.example.com/dashboard" {
+		t.Errorf("single domain parameter = %q, %v", got, err)
+	}
+	for _, route := range []string{"home", "archive"} {
+		if _, err := g.Route(route, 7); err == nil {
+			t.Errorf("%s accepted an unnamed value", route)
+		}
+	}
+	want, err := g.TemporarySignedRoute("invoices", time.Hour, "invoice", 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := g.TemporarySignedRoute("invoices", time.Hour, 42); err != nil || got != want {
+		t.Errorf("signed route = %q, %v, want %q", got, err, want)
+	}
+}
+
 func TestRouteTakesParametersInPairs(t *testing.T) {
 	got, err := generator().Route("users.show", "user", 7, "tab", "posts")
 	if want := "http://localhost/users/7?tab=posts"; err != nil || got != want {
@@ -100,7 +122,7 @@ func TestRouteTakesParametersInPairs(t *testing.T) {
 		t.Errorf("Route without parameters = %q, %v", got, err)
 	}
 
-	for _, params := range [][]any{{"user"}, {"user", 7, "tab"}, {7, "user"}} {
+	for _, params := range [][]any{{"user", 7, "tab"}, {7, "user"}} {
 		if _, err := generator().Route("users.show", params...); err == nil || !strings.Contains(err.Error(), "pairs") && !strings.Contains(err.Error(), "isn't a string") {
 			t.Errorf("Route(%v): err = %v, want a complaint about the pairs", params, err)
 		}

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/queryarg"
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 )
@@ -33,8 +34,9 @@ type Builder[T any] struct {
 	// terminals return.
 	errs   []error
 	orders []Order
-	// limit is the limit Limit set, which limited reports.
-	limit   int
+	limit  int
+	// limited reports whether Limit was called, so Limit(0) is an error
+	// rather than no limit.
 	limited bool
 	with    []string
 	options map[string]any
@@ -85,6 +87,15 @@ func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
 	return b.where(column, Equal, value)
 }
 
+// WhereEqIf adds [Builder.WhereEq] only when condition is true.
+func (b *Builder[T]) WhereEqIf(condition bool, column string, value any) *Builder[T] {
+	if !condition {
+		return b
+	}
+
+	return b.WhereEq(column, value)
+}
+
 // WhereNe keeps the models whose column doesn't equal value.
 func (b *Builder[T]) WhereNe(column string, value any) *Builder[T] {
 	return b.where(column, NotEqual, value)
@@ -121,13 +132,7 @@ func (b *Builder[T]) WhereNotIn(column string, values any) *Builder[T] {
 }
 
 // When applies fn to the builder if condition is true, and returns b unchanged
-// otherwise. Use it for conditional filters based on user input:
-//
-//	posts, err := search.Query[models.Post](q).
-//		When(category != "", func(b *search.Builder[models.Post]) *search.Builder[models.Post] {
-//			return b.WhereEq("category", category)
-//		}).
-//		Get(r)
+// otherwise. For a single equality filter, use [Builder.WhereEqIf].
 func (b *Builder[T]) When(condition bool, fn func(*Builder[T]) *Builder[T]) *Builder[T] {
 	if !condition {
 		return b
@@ -154,14 +159,14 @@ func (b *Builder[T]) OrderByDesc(column string) *Builder[T] {
 	return b.order(column, true)
 }
 
-// Latest sorts the models by column in descending order, newest first.
-func (b *Builder[T]) Latest(column string) *Builder[T] {
-	return b.order(column, true)
+// Latest sorts models newest first by created_at or by one specified column.
+func (b *Builder[T]) Latest(column ...string) *Builder[T] {
+	return b.order(queryarg.Timestamp("search.Latest", column), true)
 }
 
-// Oldest sorts the models by column in ascending order, oldest first.
-func (b *Builder[T]) Oldest(column string) *Builder[T] {
-	return b.order(column, false)
+// Oldest sorts models oldest first by created_at or by one specified column.
+func (b *Builder[T]) Oldest(column ...string) *Builder[T] {
+	return b.order(queryarg.Timestamp("search.Oldest", column), false)
 }
 
 // Limit keeps at most n models, which is positive, in [Builder.Get] and
@@ -209,7 +214,7 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	if err != nil {
 		return []T{}, err
 	}
-	if s.engine == nil && b.mode == TextSearch {
+	if b.queriesTable(s) {
 		q := b.database(ctx, ix)
 		if b.limit > 0 {
 			q = q.Limit(b.limit)
@@ -282,7 +287,7 @@ func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagin
 	if err != nil {
 		return nil, err
 	}
-	if s.engine == nil && b.mode == TextSearch {
+	if b.queriesTable(s) {
 		paginator, err := b.database(ctx, ix).Paginate(ctx, page)
 		if err != nil {
 			return nil, err
@@ -309,7 +314,7 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 	if err != nil {
 		return nil, err
 	}
-	if s.engine == nil && b.mode == TextSearch {
+	if b.queriesTable(s) {
 		paginator, err := b.database(ctx, ix).SimplePaginate(ctx, page)
 		if err != nil {
 			return nil, err
@@ -326,6 +331,12 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 	}
 
 	return pagination.NewSimple(models, page).WithQueryString(), nil
+}
+
+// queriesTable reports whether the search runs as a model query of the
+// table: a text search on the database engine.
+func (b *Builder[T]) queriesTable(s *Searcher) bool {
+	return s.engine == nil && b.mode == TextSearch
 }
 
 // prepare checks the search's terms, filters, and orders, and returns the
@@ -424,9 +435,7 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 	dialect := db.From(ctx).Dialect()
 	q, blank := b.filtered(ix), strings.TrimSpace(b.terms) == ""
 	if !blank {
-		q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-			return matching(q, ix, b.terms, dialect)
-		})
+		q = matching(q, ix, b.terms, dialect)
 	}
 
 	if columns := ix.fullText(); !blank && len(b.orders) == 0 && len(columns) > 0 && dialect != db.SQLite {
@@ -480,39 +489,57 @@ func indexedQuery[T any]() *model.Builder[T] {
 }
 
 // matching returns q with the condition that one of the text fields
-// matches the terms as a whole, as Scout's database engine matches them:
-// like '%terms%' for text, like 'terms%' for prefix, and a full-text search
-// of the fulltext fields together, which SQLite matches with like instead.
-// The terms' %, _, and \ match as typed.
+// matches the terms as a whole: like '%terms%' for text, like 'terms%' for
+// prefix, and a full-text search of the fulltext fields together, which
+// SQLite matches with like instead. The terms' %, _, and \ match as typed.
 func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
-	escaped := likeEscaper.Replace(terms)
+	escaped := queryarg.Literal(terms)
+	var likes []Field
 	var fullText []string
 	for _, f := range ix.Fields {
 		switch {
 		case f.Match == NoMatch, !ix.columns[f.Column]:
 		case f.Match == FullText && dialect != db.SQLite:
 			fullText = append(fullText, f.Column)
-		case f.Match == Prefix:
-			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), escaped+"%", likeEscape)
 		default:
-			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), "%"+escaped+"%", likeEscape)
+			likes = append(likes, f)
 		}
 	}
-	if len(fullText) > 0 {
-		q = q.OrWhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-			return q.WhereFullText(db.FullText{Columns: fullText, Terms: terms})
-		})
+	applyLikes := func(q *model.Builder[T]) *model.Builder[T] {
+		for _, f := range likes {
+			pattern := "%" + escaped + "%"
+			if f.Match == Prefix {
+				pattern = escaped + "%"
+			}
+			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), pattern, queryarg.Escape)
+		}
+
+		return q
+	}
+	if dialect == db.Postgres && len(fullText) > 0 && len(likes) > 0 {
+		// On PostgreSQL, ORing a full-text predicate with an unindexed like
+		// keeps the full-text index unused and runs to_tsvector on every row.
+		// Unioning the filtered keys lets each branch use its own indexes,
+		// pushes outer filters into both scans, and spills cleanly on common
+		// terms.
+		keys := q.Reorder()
+		likeKeys := keys.WhereGroup(applyLikes).Select(ix.Key.Column)
+		fullTextKeys := keys.WhereFullText(db.FullText{Columns: fullText, Terms: terms}).Select(ix.Key.Column)
+
+		return indexedQuery[T]().WhereIn(ix.Key.Column, likeKeys.Union(fullTextKeys))
 	}
 
-	return q
+	return q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+		q = applyLikes(q)
+		if len(fullText) > 0 {
+			q = q.OrWhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+				return q.WhereFullText(db.FullText{Columns: fullText, Terms: terms})
+			})
+		}
+
+		return q
+	})
 }
-
-// likeEscape is the escape character of the like patterns that matching
-// builds, on every database.
-const likeEscape = `\`
-
-// likeEscaper escapes the characters a like pattern gives a meaning to.
-var likeEscaper = strings.NewReplacer(likeEscape, likeEscape+likeEscape, "%", likeEscape+"%", "_", likeEscape+"_")
 
 // like returns a condition that column matches a pattern, ignoring case,
 // with the pattern and the escape character as its arguments.

@@ -4,6 +4,7 @@ package testviews
 import (
 	"context"
 	"embed"
+	"fmt"
 	"html/template"
 	"io/fs"
 
@@ -29,7 +30,7 @@ func Funcs(ctx context.Context) template.FuncMap {
 
 // EditPost lets only the post's author edit it.
 func EditPost(authorID int64) auth.Ability[Member] {
-	return func(member *Member) error {
+	return func(_ context.Context, member *Member) error {
 		return auth.Allow(member.ID == authorID)
 	}
 }
@@ -41,6 +42,12 @@ type Member struct {
 	Password      string
 	RememberToken string
 }
+
+func (m Member) AuthIdentifier() string { return fmt.Sprint(m.ID) }
+
+func (m Member) AuthPassword() string { return m.Password }
+
+func (m Member) AuthRememberToken() string { return m.RememberToken }
 
 // UserKey is the context key under which a middleware shares the user.
 type UserKey struct{}

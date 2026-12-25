@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go.laravel.com/internal/modelstate"
 )
 
 // Stream returns a [*Response] whose body is written incrementally after the
@@ -91,7 +94,7 @@ func (s JSONStream[T]) Response() *Response {
 			if err != nil {
 				return err
 			}
-			encoded, err := json.Marshal(item)
+			encoded, err := json.Marshal(item, modelstate.JSON)
 			if err != nil {
 				return fmt.Errorf("web: encoding a JSON stream's item: %w", err)
 			}
@@ -117,6 +120,7 @@ type flusher struct {
 	mu      sync.Mutex
 	w       http.ResponseWriter
 	control *http.ResponseController
+	cancel  context.CancelFunc
 	wrote   time.Time
 }
 
@@ -129,6 +133,9 @@ func (f *flusher) Write(p []byte) (int, error) {
 		err = f.control.Flush()
 	}
 	if err != nil {
+		if f.cancel != nil {
+			f.cancel()
+		}
 		return n, fmt.Errorf("%w: %w", errClientGone, err)
 	}
 	f.wrote = time.Now()
@@ -148,7 +155,11 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 	}()
 
 	w.WriteHeader(status)
-	out := &flusher{w: w, control: http.NewResponseController(w)}
+	if !bodyAllowed(status) || r.Method == http.MethodHead {
+		return
+	}
+
+	out := &flusher{w: w, control: http.NewResponseController(w), cancel: r.state.cancel}
 	out.control.Flush()
 
 	err := produce(out, r)
@@ -162,8 +173,11 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 
 // Event represents a single server-sent event (SSE) message.
 type Event struct {
-	// Name sets the SSE event type. When empty, defaults to "update".
+	// Name sets the SSE event type. When empty, defaults to "update" unless
+	// OmitName is true.
 	Name string
+	// OmitName writes a data-only SSE message without an "event:" line.
+	OmitName bool
 	// Data is the event payload. Strings and []byte are written verbatim,
 	// [Partial] values render as HTML using the request's view helpers, and
 	// all other values are marshaled as JSON.
@@ -353,14 +367,15 @@ func writeEvent(w io.Writer, r *Request, event Event) error {
 }
 
 func (e Event) encode(r *Request) (string, error) {
-	name := e.Name
-	if name == "" {
-		name = "update"
-	}
-	for field, value := range map[string]string{"name": name, "ID": e.ID} {
-		if strings.ContainsAny(value, "\r\n\x00") {
-			return "", fmt.Errorf("web: an event's %s can't contain line breaks: %q", field, value)
+	name := ""
+	if !e.OmitName {
+		name = cmp.Or(e.Name, "update")
+		if strings.ContainsAny(name, "\r\n\x00") {
+			return "", fmt.Errorf("web: an event's name can't contain line breaks: %q", name)
 		}
+	}
+	if strings.ContainsAny(e.ID, "\r\n\x00") {
+		return "", fmt.Errorf("web: an event's ID can't contain line breaks: %q", e.ID)
 	}
 
 	var data string
@@ -376,7 +391,7 @@ func (e Event) encode(r *Request) (string, error) {
 		}
 		data = string(html)
 	default:
-		encoded, err := json.Marshal(value)
+		encoded, err := json.Marshal(value, modelstate.JSON)
 		if err != nil {
 			return "", fmt.Errorf("web: encoding an event's data: %w", err)
 		}
@@ -384,7 +399,9 @@ func (e Event) encode(r *Request) (string, error) {
 	}
 
 	var text strings.Builder
-	fmt.Fprintf(&text, "event: %s\n", name)
+	if name != "" {
+		fmt.Fprintf(&text, "event: %s\n", name)
+	}
 	// Browsers drop an event without data, so an empty one still gets a
 	// data line.
 	for line := range strings.SplitSeq(strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n"), "\n") {

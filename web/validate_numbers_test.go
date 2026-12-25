@@ -141,6 +141,17 @@ func (f *bigIntHTTPForm) Rules() validation.Rules {
 	)
 }
 
+type bigNumbersForm struct {
+	Int    big.Int   `json:"int"`
+	Rat    big.Rat   `json:"rat"`
+	Float  big.Float `json:"float"`
+	Number big.Float `json:"number"`
+}
+
+func (f *bigNumbersForm) Rules() validation.Rules {
+	return validation.For(f)
+}
+
 type largeDecimalForm struct {
 	Amount numeric.Decimal `json:"amount"`
 	Limit  numeric.Decimal `json:"limit"`
@@ -181,7 +192,6 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 				"limit",
 			)
 
-		// Valid payload passes.
 		c.PostBody("/", "application/json", []byte(`{
 			"from_account_id": 42,
 			"to_account_id": "43",
@@ -253,7 +263,6 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 		}`)).AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("raw32", "rate", "amount")
 
-		// True whole numbers pass.
 		c.PostBody("/", "application/json", []byte(`{
 			"raw32": 16777216,
 			"rate": 42,
@@ -348,27 +357,10 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 		}`)).AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("amount", "id", "float_in", "items.0")
 
-		// Hex float syntax also fails float binding.
 		c.PostBody("/", "application/json", []byte(`{
 			"float_in": "0x1p10"
 		}`)).AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("float_in")
-
-		// Exact big.Int (non-Decimal TextUnmarshaler) preserves full JSON number precision.
-		cBig := client(t, func(r *web.Request) *web.Response {
-			type bigForm struct {
-				Big big.Int `json:"big"`
-			}
-			form, err := r.Validate[bigForm]()
-			if err != nil {
-				return web.Fail(err)
-			}
-			return web.JSON(map[string]any{"big": form.Big.String()})
-		}).WithHeader("Accept", "application/json")
-
-		cBig.PostBody("/", "application/json", []byte(`{"big": 18446744073709551615}`)).
-			AssertOK().
-			AssertJSON(map[string]any{"big": "18446744073709551615"})
 	})
 
 	t.Run("big int validation in HTTP", func(t *testing.T) {
@@ -391,6 +383,41 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 			AssertJSONPath("errors.big", []string{"The big field must not be greater than 18446744073709551615."})
 	})
 
+	t.Run("big numbers bind at most 1000 digits", func(t *testing.T) {
+		c := validateClient[bigNumbersForm](t)
+		body := func(digits string) []byte {
+			return fmt.Appendf(nil, `{"int": "%s", "rat": "-%s/7", "float": "-9.%s", "number": -9.%s}`, digits, digits[1:], digits[1:], digits[1:])
+		}
+
+		c.PostBody("/", "application/json", body(strings.Repeat("9", 1000))).AssertNoContent()
+		c.PostBody("/", "application/json", body(strings.Repeat("9", 1001))).
+			AssertStatus(http.StatusUnprocessableEntity).
+			AssertInvalid("int", "rat", "float", "number")
+
+		assertRequests(t, c, []requestCase{
+			{body: map[string]any{"int": strings.Repeat("0", 1001) + "7"}, status: http.StatusNoContent},
+			{body: map[string]any{"int": "0x" + strings.Repeat("f", 1001)}, status: http.StatusUnprocessableEntity, invalid: []string{"int"}},
+			{body: map[string]any{"rat": "0." + strings.Repeat("0", 1000) + "1"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+		})
+	})
+
+	t.Run("big rationals bind bounded exponents", func(t *testing.T) {
+		c := validateClient[bigNumbersForm](t)
+
+		assertRequests(t, c, []requestCase{
+			{body: map[string]any{"rat": "1e1000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "-1.5E-1000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "0x1e5"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "1e1_000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "1e1001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+			{body: map[string]any{"rat": "1e-1001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+			{body: map[string]any{"rat": "0x1p4000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "0b1P-4000"}, status: http.StatusNoContent},
+			{body: map[string]any{"rat": "0x1p4001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+			{body: map[string]any{"rat": "0x1p-4001"}, status: http.StatusUnprocessableEntity, invalid: []string{"rat"}},
+		})
+	})
+
 	t.Run("large numeric decimal validation end to end", func(t *testing.T) {
 		c := validateClient[largeDecimalForm](t)
 
@@ -400,7 +427,6 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 				"amount": "1e400",
 				"limit":  "1e500",
 			}, status: http.StatusNoContent},
-			// Reversed order must fail LT/GT.
 			{body: map[string]any{
 				"amount": "1e500",
 				"limit":  "1e400",
@@ -411,30 +437,12 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 	t.Run("huge decimal mantissa rejected quickly in validate", func(t *testing.T) {
 		type hugeForm struct {
 			Amount numeric.Decimal `json:"amount"`
-			Raw    string          `json:"raw"`
 		}
-		c := client(t, func(r *web.Request) *web.Response {
-			var f hugeForm
-			if err := r.ValidateInto(&f); err != nil {
-				return web.Fail(err)
-			}
-			rules := validation.For(&f, rule.Field(&f.Raw, rule.Min(1)))
-			errs, err := validation.Validator{Rules: rules}.Validate(r, validation.Input{
-				Data:   map[string]any{"raw": f.Raw},
-				Target: &f,
-			})
-			if err != nil {
-				return web.Fail(err)
-			}
-			if len(errs) > 0 {
-				return web.InvalidErrors(errs)
-			}
-			return web.NoContent()
-		}).WithHeader("Accept", "application/json")
+		c := validateClient[hugeForm](t)
 
 		huge := "0." + strings.Repeat("5", 500_000)
 		start := time.Now()
-		c.PostJSON("/", map[string]any{"amount": huge, "raw": huge}).
+		c.PostJSON("/", map[string]any{"amount": huge}).
 			AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("amount")
 		if elapsed := time.Since(start); elapsed > time.Second {

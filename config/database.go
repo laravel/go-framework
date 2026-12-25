@@ -1,11 +1,24 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// PasswordRequest identifies the database server and user that a new physical
+// connection logs in to, passed to [Connection.Password].
+type PasswordRequest struct {
+	// Host is the server's hostname or IP address, or the path of its Unix
+	// socket.
+	Host string
+	// Port is the server's TCP port.
+	Port int
+	// Username is the database user the connection logs in as.
+	Username string
+}
 
 // Database holds the application's database connection settings. Its
 // embedded [Connection] is the default database, read from DATABASE_URL,
@@ -52,10 +65,12 @@ type Connection struct {
 	// host changed, and URL's port when the entry names none. When empty,
 	// every query uses the writer.
 	ReadHosts []string
-	// Sticky routes a request's or command's subsequent reads to the writer
-	// once it has executed a write, so code reads its own writes while
-	// replicas catch up.
-	Sticky bool
+	// Sticky controls where a request's or command's reads go after it writes
+	// to the connection. The zero value, [StickyAfterWrites], sends them to the
+	// writer so code reads its own writes while replicas catch up.
+	// [NeverSticky] keeps them on the replicas. DB_STICKY sets it for the
+	// default connection.
+	Sticky Sticky
 	// TimePrecision controls how finely the database stores timestamps, such
 	// as [time.Second]. DB_TIME_PRECISION sets it as fractional digits of a
 	// second from 0 to 6. Queries truncate written times to this precision,
@@ -68,6 +83,36 @@ type Connection struct {
 	// Init lists SQL statements executed on each new connection opened by the
 	// pool (such as "set search_path to app, public" or SQLite PRAGMAs).
 	Init []string
+	// Password returns the password for each new physical connection instead
+	// of the URL's password. Use it for credentials that expire, such as an
+	// Amazon RDS or Aurora IAM authentication token, or that a secrets manager
+	// rotates. It runs with the caller's context whenever a pool opens a new
+	// connection, and not when an idle connection is reused. Each writer and
+	// read replica host receives its own [PasswordRequest]. SQLite connections
+	// refuse a Password callback.
+	Password func(ctx context.Context, req PasswordRequest) (string, error)
+}
+
+// Sticky controls whether a request's or command's reads use the writer
+// after it writes to a connection with read replicas. The zero value,
+// [StickyAfterWrites], is the default.
+type Sticky int
+
+const (
+	// StickyAfterWrites sends reads to the writer for the rest of the
+	// request, command, or job once it writes to the connection.
+	StickyAfterWrites Sticky = iota
+	// NeverSticky keeps reads on the read replicas even after a write.
+	NeverSticky
+)
+
+func parseSticky(value string) (Sticky, error) {
+	sticky, err := parseBool(value)
+	if err != nil || sticky {
+		return StickyAfterWrites, err
+	}
+
+	return NeverSticky, nil
 }
 
 func databaseFromEnv(env *Env, cloud bool) Database {
@@ -83,7 +128,7 @@ func databaseFromEnv(env *Env, cloud bool) Database {
 			MaxConnections: env.Value("DB_MAX_CONNECTIONS", 10, parseCount),
 			WriteURL:       env.String("DB_WRITE_URL", ""),
 			ReadHosts:      env.List("DB_READ_HOSTS"),
-			Sticky:         env.Bool("DB_STICKY", false),
+			Sticky:         env.Value("DB_STICKY", StickyAfterWrites, parseSticky),
 			TimePrecision:  env.Value("DB_TIME_PRECISION", time.Microsecond, parseTimePrecision),
 		},
 	}

@@ -28,6 +28,11 @@ type QueuedEmail struct {
 	Queue string
 	// Delay specifies how long the email waits before a worker can deliver it.
 	Delay time.Duration
+	// Tries is how many times a worker may try to send the email.
+	Tries int
+	// Backoff specifies the wait before each retry, as
+	// [go.laravel.com/queue.Options] describes.
+	Backoff []time.Duration
 }
 
 // QueueFunc pushes a queued email onto the queue. Pass one in [Options.Queue].
@@ -68,13 +73,38 @@ func (m *Mailer) Delay(d time.Duration) *Mailer {
 	return c
 }
 
+// Tries returns a copy of m whose [Mailer.Queue] tries to send each email at
+// most n times instead of MAIL_TRIES.
+func (m *Mailer) Tries(n int) *Mailer {
+	c := m.clone()
+	c.tries = n
+
+	return c
+}
+
+// Backoff returns a copy of m whose [Mailer.Queue] waits these delays before
+// each retry, in order, instead of MAIL_BACKOFF. The last delay repeats for any
+// later retries:
+//
+//	err := mail.To(customer).
+//		Tries(8).
+//		Backoff(10*time.Second, time.Minute, 10*time.Minute).
+//		Queue(r, mails.OrderShipped{Order: order})
+func (m *Mailer) Backoff(delays ...time.Duration) *Mailer {
+	c := m.clone()
+	c.backoff = delays
+
+	return c
+}
+
 // Queue renders mailable and pushes a delivery job onto the queue so a worker
 // sends it through m's mailer:
 //
 //	err := mail.To(customer).Queue(r, mails.OrderShipped{Order: order})
 //
 // The queued job encrypts the rendered email with the application key. Workers
-// retry up to three times (10 seconds, then 1 minute apart) and stop
+// try up to MAIL_TRIES times, waiting MAIL_BACKOFF between tries. By default,
+// they try three times, 10 seconds and then 1 minute apart. They stop
 // immediately on a permanent error whose Permanent() bool method returns true,
 // such as a [*RejectedError] for a 4xx HTTP response.
 //
@@ -84,6 +114,7 @@ func (m *Mailer) Delay(d time.Duration) *Mailer {
 // an application scope.
 func (m *Mailer) Queue(ctx context.Context, mailable Mailable) error {
 	m = m.bind(ctx, "mail.Mailer.Queue")
+	ctx = m.localize(ctx)
 	email, err := m.Render(ctx, mailable)
 	if err != nil {
 		return err
@@ -98,8 +129,8 @@ func (m *Mailer) Queue(ctx context.Context, mailable Mailable) error {
 // unbound and ctx does not carry an application scope.
 func (m *Mailer) QueueEmail(ctx context.Context, email *Email) error {
 	m = m.bind(ctx, "mail.Mailer.QueueEmail")
-	if len(email.To)+len(email.CC)+len(email.BCC) == 0 {
-		return errors.New("mail: the email has no recipients: add them with To, or in the message")
+	if email.recipients() == 0 {
+		return errNoRecipients
 	}
 	encoded, err := json.Marshal(email)
 	if err != nil {
@@ -111,6 +142,11 @@ func (m *Mailer) QueueEmail(ctx context.Context, email *Email) error {
 		Connection: cmp.Or(m.placement.connection, m.app.config.Mail.QueueConnection),
 		Queue:      cmp.Or(m.placement.queue, m.app.config.Mail.Queue),
 		Delay:      m.placement.delay,
+		Tries:      cmp.Or(m.tries, m.app.config.Mail.Tries),
+		Backoff:    m.backoff,
+	}
+	if len(queued.Backoff) == 0 {
+		queued.Backoff = m.app.config.Mail.Backoff
 	}
 
 	if recorder, ok := m.transport().(QueueRecorder); ok {

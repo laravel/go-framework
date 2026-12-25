@@ -6,6 +6,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -17,6 +18,8 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/session"
 	"go.laravel.com/urls"
 )
@@ -48,11 +51,15 @@ type state struct {
 	id           string
 	ip           string
 	secure       bool
+	host         string
+	root         string
 	limits       *Limits
+	body         *limitedBody
 	plainCookies []string
 	captured     *Captured
 	cancel       context.CancelFunc
 	cleanup      *cleanup
+	finisher     *scope.Finisher
 
 	pipeline
 }
@@ -60,11 +67,12 @@ type state struct {
 // pipeline holds the per-request state that handlers and middleware may
 // mutate while serving a request.
 type pipeline struct {
-	route   Route
-	input   input
-	cookies []*http.Cookie
-	session *session.Session
-	view    *renderedView
+	route        Route
+	input        input
+	cookies      []*http.Cookie
+	session      *session.Session
+	view         *renderedView
+	precognitive bool
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string
@@ -139,7 +147,9 @@ const NoLimit = -1
 // [NoLimit] (or any negative value) to disable a limit.
 type Limits struct {
 	// Body is the maximum size in bytes for non-multipart request bodies and
-	// for total text fields in multipart requests.
+	// for total text fields in multipart requests. For JSON bodies, Body also
+	// caps the cumulative byte length of all keys and array indexes (each
+	// counted with its enclosing keys) at ten times Body (20 MiB by default).
 	Body int64
 	// Uploads is the maximum total size in bytes for multipart request bodies,
 	// including uploaded files.
@@ -156,7 +166,9 @@ type Limits struct {
 // calling a [Handler] directly in unit tests. Requests served through an
 // application are wrapped by its [Kernel] automatically.
 func NewRequest(r *http.Request) *Request {
-	return (&Kernel{}).request(r)
+	req, _ := (&Kernel{}).request(r, nil)
+
+	return req
 }
 
 // WithContext returns a shallow copy of r whose underlying [*http.Request]
@@ -226,10 +238,18 @@ func (r *Request) RouteIs(patterns ...string) bool {
 
 // Is reports whether the request path matches any pattern in patterns, where
 // "*" matches any sequence of characters including slashes (for example,
-// r.Is("admin/*")).
+// r.Is("admin/*")). As in routing, an encoded slash stays in its segment, so
+// /a%2Fb matches "a%2Fb" and not "a/*".
 func (r *Request) Is(patterns ...string) bool {
-	return matchesAny(patterns, strings.Trim(r.URL.Path, "/"))
+	path := r.URL.Path
+	if strings.Contains(path, "%") || strings.Contains(r.URL.RawPath, "%2F") || strings.Contains(r.URL.RawPath, "%2f") {
+		path, _ = url.PathUnescape(keepEscaped.Replace(r.URL.EscapedPath()))
+	}
+
+	return matchesAny(patterns, strings.Trim(path, "/"))
 }
+
+var keepEscaped = strings.NewReplacer("%25", "%2525", "%2F", "%252F", "%2f", "%252F")
 
 func matchesAny(patterns []string, text string) bool {
 	return slices.ContainsFunc(patterns, func(pattern string) bool {
@@ -290,6 +310,18 @@ func (r *Request) IP() string {
 	return r.state.ip
 }
 
+// IPNetwork returns the client's IPv4 address or IPv6 /64 network for rate
+// limiting. Use [Request.IP] for the exact address.
+func (r *Request) IPNetwork() string {
+	ip := r.IP()
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Is4() {
+		return ip
+	}
+
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
 // Hostname returns the request host without its port, such as "example.com".
 func (r *Request) Hostname() string {
 	return hostname(r.Host)
@@ -316,7 +348,7 @@ func hostname(host string) string {
 // hyphens, which url.Parse accepts as they are.
 func plainHost(host string) bool {
 	for i := range len(host) {
-		if c := host[i]; !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-') {
+		if c := host[i]; !isAlphanumeric(c) && c != '.' && c != '-' {
 			return false
 		}
 	}
@@ -326,6 +358,10 @@ func plainHost(host string) bool {
 
 // Root returns the request's scheme and host, such as "https://example.com".
 func (r *Request) Root() string {
+	if r.Host == r.state.host && r.state.root != "" {
+		return r.state.root
+	}
+
 	return scheme(r.IsSecure()) + "://" + r.Host
 }
 
@@ -412,18 +448,20 @@ func (r *Request) IsAJAX() bool {
 }
 
 // IsPrefetch reports whether the request is a browser prefetch (via X-Moz,
-// Purpose, or Sec-Purpose headers).
+// Purpose, or Sec-Purpose headers). Chrome sends a prerender as
+// Sec-Purpose: prefetch;prerender.
 func (r *Request) IsPrefetch() bool {
+	purpose, _, _ := strings.Cut(r.Header.Get("Sec-Purpose"), ";")
+
 	return strings.EqualFold(r.Header.Get("X-Moz"), "prefetch") ||
 		strings.EqualFold(r.Header.Get("Purpose"), "prefetch") ||
-		strings.EqualFold(r.Header.Get("Sec-Purpose"), "prefetch")
+		strings.EqualFold(strings.TrimSpace(purpose), "prefetch")
 }
 
-// ExpectsJSON reports whether the client expects a JSON response: the matched
-// route forces JSON, [Request.WantsJSON] is true, or the request is an AJAX
-// request that accepts any content type.
+// ExpectsJSON reports whether the route forces JSON, the request is precognitive,
+// [Request.WantsJSON] is true, or an AJAX request accepts any content type.
 func (r *Request) ExpectsJSON() bool {
-	return r.state.route.JSON || r.WantsJSON() || r.IsAJAX() && r.acceptsAnything()
+	return r.state.route.JSON || r.IsPrecognitive() || r.WantsJSON() || r.IsAJAX() && r.acceptsAnything()
 }
 
 // WantsJSON reports whether JSON is the highest-priority media type in the
@@ -472,18 +510,41 @@ func (r *Request) acceptsAnything() bool {
 	return len(accepted) == 0 || accepted[0] == "*/*" || accepted[0] == "*"
 }
 
+// PreferredLocale returns the language that the request's Accept-Language
+// header prefers among the application's: APP_LOCALE and the languages of its
+// translation files. Pass it to [go.laravel.com/lang.WithLocale] in a
+// middleware to answer each visitor in their language:
+//
+//	func Localize(r *web.Request, next web.Next) *web.Response {
+//		return next(r.WithContext(lang.WithLocale(r, r.PreferredLocale())))
+//	}
+//
+// A header language with a region, such as es-MX, matches the application's
+// es, and pt matches the application's pt_BR. Without a match or a header,
+// PreferredLocale returns APP_LOCALE. A language that only a package
+// translates never matches.
+func (r *Request) PreferredLocale() string {
+	return scope.Get[interface{ Translations() *translations.Set }](r, "web.Request.PreferredLocale").Translations().Prefer(r.weighted("Accept-Language"))
+}
+
 // accepted returns the media types in the Accept header, most preferred
 // first.
 func (r *Request) accepted() []string {
+	return r.weighted("Accept")
+}
+
+// weighted returns the values of a header such as Accept in lowercase, most
+// preferred first, without those that q=0 rules out.
+func (r *Request) weighted(header string) []string {
 	type preference struct {
-		mediaType string
-		quality   float64
+		value   string
+		quality float64
 	}
 	var preferences []preference
 
-	for _, value := range r.Header.Values("Accept") {
+	for _, value := range r.Header.Values(header) {
 		for entry := range strings.SplitSeq(value, ",") {
-			mediaType, params, err := mime.ParseMediaType(entry)
+			value, params, err := mime.ParseMediaType(entry)
 			if err != nil {
 				continue
 			}
@@ -492,7 +553,7 @@ func (r *Request) accepted() []string {
 				quality = q
 			}
 			if quality > 0 {
-				preferences = append(preferences, preference{mediaType, quality})
+				preferences = append(preferences, preference{value, quality})
 			}
 		}
 	}
@@ -501,12 +562,12 @@ func (r *Request) accepted() []string {
 		return int(b.quality*1000) - int(a.quality*1000)
 	})
 
-	accepted := make([]string, len(preferences))
+	values := make([]string, len(preferences))
 	for i, preference := range preferences {
-		accepted[i] = preference.mediaType
+		values[i] = preference.value
 	}
 
-	return accepted
+	return values
 }
 
 func acceptMatches(accept, contentType string) bool {
@@ -687,13 +748,18 @@ func (r *Request) SetLimits(limits Limits) {
 	*r.state.limits = limits
 }
 
-// OnFinish registers a cleanup callback to run after the HTTP response is
+// AfterResponse registers a cleanup callback to run after the HTTP response is
 // flushed to the client. Callbacks run in registration order regardless of
 // whether the request succeeded or failed, and are excluded from the logged
 // request duration. The request context is canceled before callbacks run, and
 // a callback registered after the response has already finished runs
 // immediately.
-func (r *Request) OnFinish(clean func()) {
+//
+// Use AfterResponse for quick post-response cleanup such as deleting a
+// temporary download file. To run context-aware cleanup or flush buffered
+// changes before the response is sent, use laravel.OnFinish or
+// laravel.OnFinishFor.
+func (r *Request) AfterResponse(clean func()) {
 	c := r.state.cleanup
 	c.mu.Lock()
 	finished := c.finished

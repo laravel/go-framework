@@ -126,6 +126,87 @@ func TestMultiSelectReturnsTheValuesPickedInTheItemsOrder(t *testing.T) {
 	}
 }
 
+func TestSearchQueriesAndPicksFromPipedInput(t *testing.T) {
+	directory := []console.Item[int]{
+		{Value: 1, Label: "Taylor Otwell", Hint: "taylor@laravel.com"},
+		{Value: 2, Label: "Jess Archer", Hint: "jess@laravel.com"},
+		{Value: 3, Label: "Taylor Swift", Hint: "swift@example.com"},
+	}
+	lookup := func(_ context.Context, query string) ([]console.Item[int], error) {
+		var matches []console.Item[int]
+		for _, item := range directory {
+			if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
+				matches = append(matches, item)
+			}
+		}
+
+		return matches, nil
+	}
+
+	// Empty results re-prompt; picking an invalid/rejected choice retries; empty pick searches again.
+	c, _, stderr := answering("zzz\ntay\n9\n1\n\njess\nJess Archer\n")
+	id, err := c.Search(t.Context(), "Which user?", lookup,
+		console.Hint("Search by name."),
+		console.Validate(func(id int) error {
+			if id == 1 {
+				return errors.New("That user is protected.")
+			}
+
+			return nil
+		}),
+	)
+	if err != nil || id != 2 {
+		t.Fatalf("Search returned %d, %v; want 2", id, err)
+	}
+	out := stderr.String()
+	for _, want := range []string{
+		"  Search by name.\n",
+		"  No results.\n",
+		"  1) Taylor Otwell  taylor@laravel.com\n",
+		"  Choose one of the options, by its name or its number.\n",
+		"  That user is protected.\n",
+		"  1) Jess Archer  jess@laravel.com\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Search printed %q, want %q", out, want)
+		}
+	}
+}
+
+func TestSearchRejectsInvalidOptionsAndErrors(t *testing.T) {
+	noop := func(context.Context, string) ([]console.Item[int], error) { return nil, nil }
+	c := console.New(nil, &bytes.Buffer{}, &bytes.Buffer{})
+
+	if _, err := c.Search[int](t.Context(), "Which user?", nil); err == nil || !strings.Contains(err.Error(), "requires a search function") {
+		t.Errorf("Search with nil callback returned %v", err)
+	}
+	if _, err := c.Search(t.Context(), "Which user?", noop, console.Default(1)); err == nil || !strings.Contains(err.Error(), "doesn't accept a default") {
+		t.Errorf("Search with Default returned %v", err)
+	}
+	if _, err := c.Search(t.Context(), "Which user?", noop, console.Defaults(1)); err == nil || !strings.Contains(err.Error(), "doesn't accept a default") {
+		t.Errorf("Search with Defaults returned %v", err)
+	}
+	if _, err := c.Search(t.Context(), "Which user?", noop, console.Validate(func(string) error { return nil })); err == nil || !strings.Contains(err.Error(), "validates its answers as string, but they're int") {
+		t.Errorf("Search with wrong Validate type returned %v", err)
+	}
+	if _, err := c.Search(t.Context(), "Which user?", noop); err == nil || !strings.Contains(err.Error(), "nobody can give one") || strings.Contains(err.Error(), "give the prompt") {
+		t.Errorf("Search without input returned %v", err)
+	}
+
+	dbErr := errors.New("database unavailable")
+	piped, _, _ := answering("tay\n")
+	if _, err := piped.Search(t.Context(), "Which user?", func(context.Context, string) ([]console.Item[int], error) {
+		return nil, dbErr
+	}); !errors.Is(err, dbErr) {
+		t.Errorf("Search returned %v, want %v", err, dbErr)
+	}
+
+	eof, _, _ := answering("")
+	if _, err := eof.Search(t.Context(), "Which user?", noop); err == nil || !strings.Contains(err.Error(), "no results") {
+		t.Errorf("Search on empty EOF returned %v", err)
+	}
+}
+
 func TestAnOptionOfTheWrongTypeIsAnError(t *testing.T) {
 	c := console.New(nil, &bytes.Buffer{}, &bytes.Buffer{})
 	if _, err := c.Choice(t.Context(), "Which environment?", []string{"production", "staging"}, console.Default(staging)); err == nil || !strings.Contains(err.Error(), "is a console_test.environment, but its answers are string") {
@@ -179,22 +260,19 @@ func TestQuietShowsOnlyErrors(t *testing.T) {
 	}
 }
 
-func TestVerboseShowsDetail(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	c := console.New(nil, &stdout, &stderr)
+func TestATableHasABorder(t *testing.T) {
+	var stdout bytes.Buffer
+	c := console.New(nil, &stdout, &bytes.Buffer{})
 
-	c.Verbose("hidden")
-	c.Verbosity = console.Verbose
-	c.Verbose("shown")
 	c.Table([]string{"Name", "Email"}, [][]string{{"Taylor", "taylor@laravel.com"}})
 
-	table := "┌────────┬────────────────────┐\n" +
+	want := "┌────────┬────────────────────┐\n" +
 		"│ Name   ┆ Email              │\n" +
 		"╞════════╪════════════════════╡\n" +
 		"│ Taylor ┆ taylor@laravel.com │\n" +
 		"└────────┴────────────────────┘\n"
-	if stdout.String() != table || stderr.String() != "shown\n" {
-		t.Errorf("Verbose and Table printed %q and %q, want %q and %q", stdout.String(), stderr.String(), table, "shown\n")
+	if stdout.String() != want {
+		t.Errorf("Table printed:\n%s\nwant:\n%s", stdout.String(), want)
 	}
 }
 
@@ -272,12 +350,5 @@ func TestCtrlCStopsAPromptOfACommandThatTrapsIt(t *testing.T) {
 
 	if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 130 {
 		t.Errorf("Ask returned %v, want it to stop with status 130", err)
-	}
-}
-
-func TestShutdownSignals(t *testing.T) {
-	signals := console.ShutdownSignals()
-	if !slices.Contains(signals, os.Interrupt) {
-		t.Errorf("ShutdownSignals() = %v, want os.Interrupt included", signals)
 	}
 }

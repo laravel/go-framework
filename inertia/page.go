@@ -20,6 +20,8 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/head"
+	"go.laravel.com/internal/inertiadevtools"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/view"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
@@ -161,7 +163,7 @@ func render(r *web.Request, res *web.Response, component string, props Props) er
 	}
 
 	// Escaping HTML lets the root view hold the page in a script element.
-	encoded, err := json.Marshal(p, json.Deterministic(true), jsontext.EscapeForHTML(true))
+	encoded, err := json.Marshal(p, modelstate.JSON, jsontext.EscapeForHTML(true))
 	if err != nil {
 		return fmt.Errorf("inertia: encoding the props of %s: %w", component, err)
 	}
@@ -170,13 +172,12 @@ func render(r *web.Request, res *web.Response, component string, props Props) er
 		res.Body = encoded
 		res.Header.Set("Content-Type", "application/json")
 		res.Header.Set(headerInertia, "true")
-
-		return nil
+	} else if res.Body, err = st.rootView(r, p, resolved, encoded); err != nil {
+		return err
 	}
+	inertiadevtools.Page(r, component, encoded)
 
-	res.Body, err = st.rootView(r, p, resolved, encoded)
-
-	return err
+	return nil
 }
 
 func (st *state) page(r *web.Request, component string, props Props) (*page, error) {
@@ -197,12 +198,8 @@ func (st *state) page(r *web.Request, component string, props Props) (*page, err
 	}
 	if r.HasSession() {
 		s := r.Session()
-		if _, ok := s.Pull[any](clearHistoryKey); ok {
-			p.ClearHistory = true
-		}
-		if _, ok := s.Pull[any](preserveFragmentKey); ok {
-			p.PreserveFragment = true
-		}
+		_, p.ClearHistory = s.Pull[any](clearHistoryKey)
+		_, p.PreserveFragment = s.Pull[any](preserveFragmentKey)
 		if flashed, ok := s.Value[map[string]string](flashKey); ok && len(flashed) > 0 {
 			s.Forget(flashKey)
 			values := make(map[string]jsontext.Value, len(flashed))
@@ -251,7 +248,6 @@ type Root struct {
 	Data map[string]any
 }
 
-// rootView renders the root view around the encoded page.
 func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded []byte) ([]byte, error) {
 	tags, err := head.Tags(r.Context())
 	if err != nil {
@@ -268,6 +264,7 @@ func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded
 		id := html.EscapeString(st.rootID)
 		body = `<script data-page="` + id + `" type="application/json">` + string(encoded) + `</script><div id="` + id + `"></div>`
 	}
+	body += inertiadevtools.Discovery(r)
 	tags = append(tags, foreign(tags, rendered)...)
 
 	return view.Render(r, cmp.Or(st.view, "app"), Root{
@@ -282,12 +279,18 @@ func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded
 	})
 }
 
-// inertiaKey matches the data-inertia attribute in an element's opening tag.
-var inertiaKey = regexp.MustCompile(`^<[^>]*?\sdata-inertia=["']([^"']*)["']`)
+var (
+	// inertiaKey matches the data-inertia attribute in an element's opening tag.
+	inertiaKey   = regexp.MustCompile(`^<[^>]*?\sdata-inertia=["']([^"']*)["']`)
+	titleElement = regexp.MustCompile(`(?i)^<title(?:\s|>)`)
+)
 
 // foreign returns the head elements that server-side rendering returned
 // whose data-inertia key none of the head's tags has. The rest render the
 // head's metadata again, from the head prop.
+//
+// SSR titles are also omitted when the head already has a title,
+// regardless of their data-inertia key.
 func foreign(tags, rendered []string) []string {
 	keys := map[string]bool{}
 	for _, tag := range tags {
@@ -298,6 +301,9 @@ func foreign(tags, rendered []string) []string {
 
 	var others []string
 	for _, element := range rendered {
+		if keys["title"] && titleElement.MatchString(element) {
+			continue
+		}
 		if match := inertiaKey.FindStringSubmatch(element); match == nil || !keys[match[1]] {
 			others = append(others, element)
 		}
@@ -311,8 +317,7 @@ func foreign(tags, rendered []string) []string {
 // visits it returns a 409 Conflict with an X-Inertia-Location header. For
 // standard requests it returns a 302 redirect.
 func Location(url string) *web.Response {
-	return web.HTML("").Then(func(r *web.Request, res *web.Response) error {
-		res.Body = nil
+	return web.NoContent().Then(func(r *web.Request, res *web.Response) error {
 		if r.Header.Get(headerInertia) != "" {
 			res.Status = http.StatusConflict
 			res.Header.Set(headerLocation, url)
@@ -320,7 +325,6 @@ func Location(url string) *web.Response {
 			res.Status = http.StatusFound
 			res.Header.Set("Location", url)
 		}
-		res.Header.Del("Content-Type")
 
 		return nil
 	})
@@ -336,7 +340,7 @@ func Location(url string) *web.Response {
 func Flash(r *web.Request, key string, value any) {
 	// The session keeps each value's JSON, so a number reaches the page
 	// exactly as it encoded, rather than as a float64.
-	encoded, err := json.Marshal(value, json.Deterministic(true))
+	encoded, err := json.Marshal(value, modelstate.JSON)
 	if err != nil {
 		panic(fmt.Sprintf("inertia.Flash: the %T flashed as %q can't encode as JSON: %v", value, key, err))
 	}
@@ -409,16 +413,19 @@ func PreserveBigIntegers(r *web.Request, enabled ...bool) {
 // PreserveFragment tells the Inertia client to carry the original URL fragment
 // (such as #install) onto the redirect destination returned by r. Because
 // browsers do not send URL fragments to the server, the client applies it
-// after the redirect. It panics if the route does not have session middleware.
+// after the redirect. The session keeps the request until the next page
+// renders, so it survives any further redirects on the way. It panics if the
+// route does not have session middleware.
 func PreserveFragment(r *web.Request) {
-	r.Session().Flash(preserveFragmentKey, true)
+	r.Session().Put(preserveFragmentKey, true)
 }
 
 // ClearHistory instructs the client to discard encrypted browser history on
-// the next rendered page, such as after a user signs out. It panics if the
-// route does not have session middleware.
+// the next rendered page, such as after a user signs out. The session keeps
+// the request until that page renders, so it survives any redirects on the
+// way. It panics if the route does not have session middleware.
 func ClearHistory(r *web.Request) {
-	r.Session().Flash(clearHistoryKey, true)
+	r.Session().Put(clearHistoryKey, true)
 }
 
 // serverRender renders the page with the SSR server, when INERTIA_SSR is
@@ -447,7 +454,6 @@ func serverRender(r *web.Request, encoded []byte) (head []string, body string, o
 	return rendered.Head, rendered.Body, true
 }
 
-// ssrPage is what the SSR server renders a page into.
 type ssrPage struct {
 	Head []string `json:"head"`
 	Body string   `json:"body"`
@@ -490,7 +496,7 @@ const maxSafeInteger = "9007199254740991"
 // JavaScript's safe range is {"$bigint": "digits"}, the marker that the
 // client turns into a BigInt.
 func bigIntegers(value any) (jsontext.Value, error) {
-	encoded, err := json.Marshal(value, json.Deterministic(true))
+	encoded, err := json.Marshal(value, modelstate.JSON)
 	if err != nil {
 		return nil, err
 	}
@@ -522,8 +528,6 @@ func bigIntegers(value any) (jsontext.Value, error) {
 	return bytes.TrimSpace(out.Bytes()), nil
 }
 
-// unsafeInteger reports whether a JSON number is an integer beyond
-// JavaScript's safe range.
 func unsafeInteger(number string) bool {
 	digits := strings.TrimPrefix(number, "-")
 	if strings.ContainsFunc(digits, func(c rune) bool { return c < '0' || c > '9' }) {

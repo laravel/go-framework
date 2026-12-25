@@ -18,7 +18,7 @@
 
 Since HTTP is stateless, sessions provide a way to store information about a user across multiple requests. For example, sessions keep track of who is logged in, store the color theme a user selected, or carry a status message across a redirect.
 
-Laravel's `StartSession` middleware loads the session before your handler runs and saves it afterward. Because the `web` [middleware group](middleware.md#middleware-groups) includes `StartSession`, every route in `routes/web.go` automatically has access to the session. Routes in the `api` group are stateless and don't start a session.
+Laravel's `StartSession` middleware loads the session at the beginning of each request and saves it when the response is sent. Because the `web` [middleware group](middleware.md#middleware-groups) includes `StartSession`, every route in `routes/web.go` automatically has access to the session. Routes in `routes/api.go` are stateless by default.
 
 <a name="configuration"></a>
 ### Configuration
@@ -56,7 +56,7 @@ The `cookie` driver works well as long as your sessions stay small. Browsers ign
 <a name="the-database-session-table"></a>
 ### The database session table
 
-The `database` driver stores sessions in a `sessions` table. New applications include this table in their initial migration alongside the `users` table. If your application doesn't have it yet, generate a [migration](migrations.md), which `make:migration` also adds to the `All` list in `database/migrations/migrations.go`:
+The `database` driver stores sessions in a `sessions` table. New applications include a migration that creates this table. If your application doesn't have it yet, generate a [migration](migrations.md), which `make:migration` also adds to the `All` list in `database/migrations/migrations.go`:
 
 ```shell
 laravel make:migration create_sessions_table
@@ -79,7 +79,7 @@ func createSessionsTable(ctx context.Context) error {
 }
 ```
 
-If your users use UUIDs as primary keys, create the table with `schema.Create` and define `user_id` with `table.UUID("user_id")` instead. Each row records the signed-in user's ID, IP address, and user agent from the session's most recent request, which makes it possible to display a list of active devices to your users.
+The helper defines `user_id` with `table.ForeignID("user_id").Nullable().Index()`, matching the default `users.id` type without adding a foreign key constraint. If your users use UUIDs as primary keys, create the table with `schema.Create` and define `user_id` with `table.UUID("user_id")` instead. Each row records the signed-in user's ID, IP address, and user agent from the session's most recent request, which makes it possible to display a list of active devices to your users.
 
 By default, the `database` driver uses your default [database connection](database.md#configuration) and a table named `sessions`. To use a [different connection](database.md#using-more-than-one-database) or table name, set `SESSION_CONNECTION` or `SESSION_TABLE`.
 
@@ -110,7 +110,7 @@ The driver uses your `default` [Redis connection](redis.md#configuration), which
 <a name="interacting-with-the-session"></a>
 ## Interacting with the session
 
-To read or write session data in a handler, call `r.Session()` on the request:
+To read or write session data in a handler, call `r.Session()` on the request. The `Value` method reads an item as the type you name in brackets and tells you whether it succeeded. For example, this handler reads the user's preferred theme as a string and uses the light theme if `ok` is `false`:
 
 ```go
 package settings
@@ -131,7 +131,7 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-Route middleware may call `r.Session()` as well. Calling `r.Session()` on a route that doesn't run `StartSession`, such as an `api` route, panics, and the request fails with a server error. If your middleware runs on routes that might not have a session, check `r.HasSession()` first.
+Route middleware may call `r.Session()` as well. Calling `r.Session()` on a route that doesn't run `StartSession` (like an `api` route) panics, and the request fails with a server error. If your middleware runs on routes that might not have a session, check `r.HasSession()` first.
 
 > [!NOTE]
 > Laravel saves the session after your handler returns and before it sends the response. If you return a [streamed response](responses.md#streamed-responses), make any session changes in the handler before returning `web.Stream`, because Laravel calls the stream's function after the session is saved.
@@ -139,18 +139,25 @@ Route middleware may call `r.Session()` as well. Calling `r.Session()` on a rout
 <a name="retrieving-data"></a>
 ### Retrieving data
 
-The `Value` method retrieves an item from the session and converts it into the type you name in brackets. Its second result is `false` if the key is missing or if the stored value can't become the requested type. You may use "dot" notation to read nested values:
+The second result of `Value` is `false` if the key is missing, holds `nil`, or can't be converted to the requested type. You may use "dot" notation to read a nested value:
 
 ```go
-theme, ok := r.Session().Value[string]("settings.theme")
-
 locale, ok := r.Session().Value[string]("settings.locale")
-if !ok {
-	locale = "en"
-}
 ```
 
-The session stores its data as JSON, so `Value` is the method to reach for when you need a specific type. The `Get` method returns the item as JSON decoded it, or `nil` when it's missing, so a number you stored as an `int` comes back from `Get` as a `float64`, and a struct comes back as a `map[string]any`:
+If you only check `ok` to supply a default, use `ValueOr` instead. Go infers the type from the default, so you can shorten the theme example above to one line:
+
+```go
+theme := r.Session().ValueOr("theme", "light")
+```
+
+`ValueOr` returns the default only when `Value` would report `false` for `ok`. For example, if the user turned off compact mode, this call returns the stored `false` even though the default is `true`:
+
+```go
+compact := r.Session().ValueOr("settings.compact", true)
+```
+
+The session stores its data as JSON. The `Get` method returns the item as JSON decoded it, or `nil` when it's missing. A number you stored as an `int` comes back from `Get` as a `float64`, and a struct comes back as a `map[string]any`:
 
 ```go
 status := r.Session().Get("status")
@@ -202,7 +209,7 @@ settings, ok := r.Session().Value[Settings]("settings")
 <a name="flash-data"></a>
 ### Flash data
 
-Sometimes you only want to store an item in the session for the next request, such as a confirmation banner after a form submission. The `Flash` method stores a value for the current request and the next request, after which Laravel deletes it:
+Sometimes you only want to store an item in the session for the next request, like a confirmation banner after a form submission. The `Flash` method stores a value for the current request and the next request, after which Laravel deletes it:
 
 ```go
 package posts
@@ -263,12 +270,12 @@ When a user logs out, call `Invalidate` to clear all session data and generate a
 r.Session().Invalidate()
 ```
 
-Both `Regenerate` and `Invalidate` also generate a new CSRF token. With a server-side driver such as `database` or `redis`, the old session ID stops working immediately. Because the `cookie` driver stores no state on the server, a copy of an old session cookie remains valid until it expires, so use a server-side driver when logging out must revoke the session everywhere.
+Both `Regenerate` and `Invalidate` also generate a new CSRF token. With a server-side driver like `database` or `redis`, the old session ID stops working immediately. Because the `cookie` driver stores no state on the server, a copy of an old session cookie remains valid until it expires, so use a server-side driver when logging out must revoke the session everywhere.
 
 <a name="session-stores-of-your-own"></a>
 ## Session stores of your own
 
-If you need to store sessions in a backend that Laravel's built-in drivers don't cover, such as Memcached, implement the `session.Store` interface:
+If you need to store sessions in a backend that Laravel's built-in drivers don't cover (Memcached, for example), implement the `session.Store` interface:
 
 ```go
 package sessions
@@ -311,7 +318,7 @@ Laravel encodes the session for you, and encrypts it when `SESSION_ENCRYPT` is `
 
 - `Read` returns the payload stored under the ID, or `nil` and no error when no session exists or when the session has been idle longer than its lifetime.
 - `Write` stores the payload. When `write.Existing` is `true`, update the record only if the session still exists so a session destroyed by a logout while the request ran stays destroyed. `write` also holds the user's ID, IP address, and user agent for stores that record them.
-- `Destroy` deletes a session, such as after its ID is regenerated or invalidated.
+- `Destroy` deletes a session (for example, after its ID is regenerated or invalidated).
 
 Each method receives the request's context, so your store may reach a client in your [services](services.md#in-jobs-commands-and-domain-packages) with `services.From(ctx)`.
 

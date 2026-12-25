@@ -36,6 +36,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/ai"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
@@ -47,9 +48,11 @@ import (
 	"go.laravel.com/head"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/inertiadevtools"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/socialdrivers"
 	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/version"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
@@ -133,6 +136,13 @@ type Options struct {
 	// mail components. When [config.App.Debug] is true, Laravel reads views
 	// from resources/views on disk so template edits appear without a restart.
 	Views fs.FS
+	// Translations supplies the application's translation files from lang
+	// (typically embedded as lang.Files), such as es.json, which package
+	// [go.laravel.com/lang] reads. They replace the packages' translations of
+	// the same text. When [config.App.Debug] is true, Laravel reads them from
+	// lang on disk so edits appear without a restart. A file that isn't valid
+	// causes [New] to return an error that names it.
+	Translations fs.FS
 	// ViewFuncs returns custom template functions made available to every
 	// view. The closure receives a context that carries each render's scope
 	// when the returned functions are called; read from ctx inside the
@@ -189,7 +199,7 @@ type Options struct {
 	// [cache.Store]. When nil, Laravel uses the store named by CACHE_STORE.
 	Cache cache.Store
 	// CacheStores registers additional named cache stores, such as a Memcached
-	// store. CACHE_STORE, CACHE_FAILOVER_STORES, and [cache.Named] can select
+	// store. CACHE_STORE, CACHE_FAILOVER_STORES, and [cache.Use] can select
 	// them, and a store using a built-in name such as redis replaces the
 	// built-in store.
 	CacheStores map[string]cache.Store
@@ -256,6 +266,13 @@ type Options struct {
 	// them, and a mailer using a built-in name such as ses replaces the
 	// built-in mailer.
 	Mailers map[string]mail.Transport
+	// AIProviders registers custom [ai.TextProvider] implementations by name.
+	// AI_PROVIDER or ai.Provider(name) can select them, and a built-in name
+	// replaces the built-in provider.
+	AIProviders map[string]ai.TextProvider
+	// AIDrivers registers custom [ai.DriverFactory] constructors by name for
+	// runtime ai.Driver(name, cfg) provider targets.
+	AIDrivers map[string]ai.DriverFactory
 	// SlackActions registers a zero value of each [slack.Action] type handled
 	// by your Slack buttons and menus, such as actions.Refund{}, so
 	// [slack.Interactions] and queue workers can resolve an action by name.
@@ -357,9 +374,8 @@ type Routes struct {
 	// application's [config.Config] so you can register routes conditionally
 	// by environment.
 	Web func(route *routing.Router, cfg *config.Config)
-	// API registers stateless routes mounted under [Routes.APIPrefix]. They
-	// run with the API middleware stack and render errors as JSON, including a
-	// JSON 404 for unmatched paths under the prefix.
+	// API registers routes under [Routes.APIPrefix]. They render errors as
+	// JSON and are stateless unless [Middleware.StatefulAPI] is enabled.
 	API func(route *routing.Router, cfg *config.Config)
 	// APIPrefix sets the URL path prefix for [Routes.API], such as /api/v1.
 	// When empty, it defaults to /api.
@@ -386,12 +402,14 @@ type Routes struct {
 type App struct {
 	kernel *web.Kernel
 	router *routing.Router
+	reverb web.Stack
 	// root is the directory that holds the .env file.
 	root string
 
 	db           *db.DB
 	connections  map[string]*db.DB
 	events       *event.Dispatcher
+	listeners    []listedListener
 	redis        *redis.Connections
 	cache        *cache.Cache
 	namedCache   func(name string) (*cache.Cache, error)
@@ -408,13 +426,18 @@ type App struct {
 	lottery      lottery.Results
 	passwordRule rule.PasswordRule
 	users        map[reflect.Type]any
+	tokenOwner   reflect.Type
+	tokenPrefix  string
 	services     []any
 	searcher     *search.Searcher
+	ai           *ai.Registry
 
 	cipher    *crypt.Encrypter
 	cipherErr error
 	urls      *urls.Generator
-	vite      *vite.Vite
+	// translations are the application's text in other languages.
+	translations *translations.Set
+	vite         *vite.Vite
 	// clock is the application's clock, which a test may stop.
 	clock scope.Clock
 
@@ -459,7 +482,7 @@ func New(options Options) (*App, error) {
 			conn = db.Unavailable(dbErr)
 		}
 	}
-	connections, connectionsErr := openConnections(cfg, logger, options.Drivers, options.QueryListener)
+	connections, connectionsErr := openConnections(cfg, conn, logger, options.Drivers, options.QueryListener)
 
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
 	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
@@ -479,6 +502,7 @@ func New(options Options) (*App, error) {
 	// mustn't cost the email another listener sends.
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
+	textEmbedder := ai.NewTextEmbedder()
 	searcher, searchErr := search.New(search.Config{
 		Models: options.Searchable,
 		Engine: cfg.Search.Engine,
@@ -488,20 +512,28 @@ func New(options Options) (*App, error) {
 			"turbopuffer": turbopuffer.New(cfg.Search.Turbopuffer),
 			"typesense":   typesense.New(cfg.Search.Typesense),
 		}, packages.searchEngines, options.SearchEngines),
-		Prefix:      cfg.Search.Prefix,
-		Queue:       cfg.Search.Queue,
-		DebounceFor: cfg.Search.DebounceFor,
-		MaxWait:     cfg.Search.MaxWait,
-		Embedder:    options.SearchEmbedder,
+		Prefix:          cfg.Search.Prefix,
+		Queue:           cfg.Search.Queue,
+		DebounceFor:     cfg.Search.DebounceFor,
+		MaxWait:         cfg.Search.MaxWait,
+		Embedder:        options.SearchEmbedder,
+		DefaultEmbedder: textEmbedder,
 	})
-	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener()}, bind(listeners)...))
+	events := event.New(bind(listeners), event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener())
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
-	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
+	baseConn := conn
+	conn = conn.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	for name, other := range connections {
-		connections[name] = other.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
+		if other == baseConn {
+			connections[name] = conn
+			continue
+		}
+		connections[name] = other.WithEncrypter(encrypter).WithEmbedder(textEmbedder).WithMorphs(options.Morphs...)
 	}
-	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
+	proxies, proxiesErr := web.ParseProxies(m.TrustedProxies...)
+	proxies, trustedHeadersErr := proxies.WithHeaders(m.TrustedHeaders...)
 
+	tokenOwner, tokenPrefix, apiErr := m.configureAPI()
 	router := newRouter(cfg, m, packages, options)
 	public := cfg.App.PublicPath()
 
@@ -528,6 +560,7 @@ func New(options Options) (*App, error) {
 	workflows, workflowsErr := newWorkflows(built, packages, options)
 	namespaces := viewNamespaces(packages.views)
 	appViews, viewsErr := newViews(cfg, namespaces, packages.viewFuncs, options)
+	translated, translationsErr := newTranslations(cfg, logger, packages.translations, options)
 	mailer, mailErr := newMailer(cfg, logger, disks, app, packages.mailers, appViews, options)
 	texter, smsErr := sms.New(sms.Options{Config: cfg.SMS, Queue: app.queueSMS, Logger: logger})
 	bot, slackErr := slack.New(slack.Options{Actions: slices.Concat(packages.slackActions, options.SlackActions), Queue: app.queueSlackAction, Logger: logger})
@@ -536,6 +569,20 @@ func New(options Options) (*App, error) {
 		Channels: slices.Concat([]notification.Channel{sms.Channel.OnConnection(cfg.SMS.QueueConnection).OnQueue(cfg.SMS.Queue), slack.Channel}, packages.notificationChannels, options.NotificationChannels),
 		Queue:    app.queueNotification,
 	})
+	aiRegistry := ai.NewRegistry(cfg.AI, cfg.App.BasePath)
+	for name, provider := range packages.aiProviders {
+		aiRegistry.RegisterProvider(name, provider)
+	}
+	for name, provider := range options.AIProviders {
+		aiRegistry.RegisterProvider(name, provider)
+	}
+	for name, driver := range packages.aiDrivers {
+		aiRegistry.RegisterDriver(name, driver)
+	}
+	for name, driver := range options.AIDrivers {
+		aiRegistry.RegisterDriver(name, driver)
+	}
+
 	httpClient := httpclient.New(httpclient.Options{BasePath: cfg.App.BasePath, Logger: logger, UserAgent: "Laravel-Go/" + Version})
 	if options.HTTP != nil {
 		httpClient = options.HTTP(httpClient)
@@ -557,7 +604,9 @@ func New(options Options) (*App, error) {
 		cacheLockConnErr,
 		cacheErr,
 		sessionsErr,
+		apiErr,
 		proxiesErr,
+		trustedHeadersErr,
 		routesErr,
 		hiddenByHealth(router, health),
 		authguard.CheckPages(router.Lookup),
@@ -567,6 +616,7 @@ func New(options Options) (*App, error) {
 		broadcastErr,
 		storageErr,
 		viewsErr,
+		translationsErr,
 		mailErr,
 		smsErr,
 		slackErr,
@@ -579,7 +629,9 @@ func New(options Options) (*App, error) {
 	if err != nil {
 		_ = conn.Close()
 		for _, other := range connections {
-			_ = other.Close()
+			if other != conn {
+				_ = other.Close()
+			}
 		}
 		_ = redisConnections.Close()
 		if logs != nil {
@@ -591,6 +643,10 @@ func New(options Options) (*App, error) {
 	stop := make(chan struct{})
 	assets := vite.New(cmp.Or(public, "public"))
 	assets.Cache = !cfg.App.Debug
+
+	if cfg.App.Env == config.Local && cfg.Inertia.DevTools {
+		m.Global.Append(&inertiadevtools.Recorder{Hosts: cfg.Inertia.DevToolsHosts})
+	}
 
 	*app = App{
 		kernel: &web.Kernel{
@@ -608,11 +664,13 @@ func New(options Options) (*App, error) {
 			Scope:      app.requestContext,
 		},
 		router: router,
+		reverb: slices.Clone(m.Reverb),
 		root:   root,
 
 		db:           conn,
 		connections:  connections,
 		events:       events,
+		listeners:    listListeners(listeners),
 		redis:        redisConnections,
 		cache:        appCache,
 		namedCache:   namedCache,
@@ -629,12 +687,17 @@ func New(options Options) (*App, error) {
 		lottery:      options.Lottery,
 		passwordRule: options.Password,
 		users:        users,
+		tokenOwner:   tokenOwner,
+		tokenPrefix:  tokenPrefix,
 		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
 		searcher:     searcher,
+		ai:           aiRegistry,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,
 		vite:      assets,
+
+		translations: translated,
 
 		migrations:     slices.Concat(packages.migrations, options.Migrations),
 		schema:         options.Schema,
@@ -649,13 +712,14 @@ func New(options Options) (*App, error) {
 		ticks: ticks,
 	}
 	app.urls = &urls.Generator{
-		Root:         cfg.App.URL,
-		Key:          cfg.App.Key,
-		PreviousKeys: cfg.App.PreviousKeys,
-		Ignore:       cfg.App.SignedURLIgnore,
-		Lookup:       router.Lookup,
-		RouteKey:     model.RouteKey,
-		Now:          app.clock.Now,
+		Root:           cfg.App.URL,
+		Key:            cfg.App.Key,
+		PreviousKeys:   cfg.App.PreviousKeys,
+		Ignore:         cfg.App.SignedURLIgnore,
+		Lookup:         router.Lookup,
+		RouteParameter: model.RouteParameter,
+		RouteKey:       model.RouteKey,
+		Now:            app.clock.Now,
 	}
 	if err := app.startTracing(cfg, logger, options.TracerProvider); err != nil {
 		_ = app.Close()
@@ -722,7 +786,9 @@ func (a *App) Context(ctx context.Context) context.Context {
 func (a *App) Close() error {
 	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), a.redis.Close()}
 	for _, conn := range a.connections {
-		errs = append(errs, conn.Close())
+		if conn != a.db {
+			errs = append(errs, conn.Close())
+		}
 	}
 	if a.logs != nil {
 		errs = append(errs, a.logs.Close())
@@ -738,10 +804,17 @@ func (a *App) Routes() []web.Route {
 }
 
 // BuildServices adapts a typed services constructor for [Options.Services].
-// The application stores a pointer to the value that build returns:
+// If build returns a pointer or interface, the application stores it as
+// returned; otherwise it stores a pointer to the returned value:
 //
 //	Services: laravel.BuildServices(services.New),
 func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *config.Env, app *App) any {
+	if kind := reflect.TypeFor[S]().Kind(); kind == reflect.Pointer || kind == reflect.Interface {
+		return func(env *config.Env, app *App) any {
+			return build(env, app)
+		}
+	}
+
 	return func(env *config.Env, app *App) any {
 		s := build(env, app)
 
@@ -761,12 +834,23 @@ func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *con
 // It panics when ctx does not carry an application scope or when no services
 // of type T are registered.
 func ServicesOf[T any](ctx context.Context) T {
-	for _, s := range scope.Get[interface{ Services() []any }](ctx, "laravel.ServicesOf").Services() {
+	services := scope.Get[interface{ Services() []any }](ctx, "laravel.ServicesOf").Services()
+	for _, s := range services {
 		if found, ok := s.(T); ok {
 			return found
 		}
 	}
-	panic(fmt.Sprintf("laravel: the application has no services of type %s: build them in laravel.Options.Services, or install the package that registers them in laravel.Options.Packages", reflect.TypeFor[T]()))
+	want := reflect.TypeFor[T]()
+	for _, s := range services {
+		if s == nil {
+			continue
+		}
+		have := reflect.TypeOf(s)
+		if have == reflect.PointerTo(want) || (want.Kind() == reflect.Pointer && have == want.Elem()) {
+			panic(fmt.Sprintf("laravel: the application has services of type %s, not %s: pass %s to laravel.ServicesOf, or register %s instead", have, want, have, want))
+		}
+	}
+	panic(fmt.Sprintf("laravel: the application has no services of type %s: build them in laravel.Options.Services, or install the package that registers them in laravel.Options.Packages", want))
 }
 
 // newAppLogger returns the application's logger: [Options.Logger] or the
@@ -843,17 +927,21 @@ func openDatabase(cfg *config.Config, name string, connection config.Connection,
 		TimePrecision:  connection.TimePrecision,
 		MaxLifetime:    connection.MaxLifetime,
 		Init:           connection.Init,
+		Password:       connection.Password,
 		Name:           name,
 		Logger:         logger,
 		Listener:       listener,
 	}, drivers...)
 }
 
-// openConnections opens the named connections in config.Database.Connections.
-func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
+func openConnections(cfg *config.Config, defaultConn *db.DB, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
 	connections := map[string]*db.DB{}
 	var errs []error
 	for name, connection := range cfg.Database.Connections {
+		if cfg.Database.Default != "" && name == cfg.Database.Default && defaultConn != nil {
+			connections[name] = defaultConn
+			continue
+		}
 		if connection.URL == "" {
 			connections[name] = db.Unavailable(fmt.Errorf("laravel: the database connection %s has no URL: set it in config.Database.Connections", name))
 			continue
@@ -947,21 +1035,19 @@ func useDefaultConnection(database *config.Database) error {
 	if !ok {
 		return fmt.Errorf("laravel: DB_CONNECTION is set to %q, which isn't a connection in config.Database.Connections", database.Default)
 	}
-	database.URL, database.WriteURL, database.ReadHosts, database.Sticky = connection.URL, connection.WriteURL, connection.ReadHosts, connection.Sticky
-	database.MaxConnections = connection.MaxConnections
-	database.TimePrecision, database.MaxLifetime = connection.TimePrecision, connection.MaxLifetime
+	database.Connection = connection
 
 	return nil
 }
 
-// Middleware holds the application's global, web, and API middleware stacks
+// Middleware holds the application's global, web, API, and Reverb middleware stacks
 // along with trusted proxy rules. [Options.Middleware] receives Laravel's
 // default stacks so you can append, prepend, replace, or remove entries:
 //
 //	Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 //		m.Web.Append(web.MiddlewareFunc(shareLocale))
 //		m.Replace(middleware.ValidateCSRFToken{Except: []string{"webhooks/*"}})
-//		m.Proxies = []string{"10.0.0.0/8"}
+//		m.TrustedProxies = []string{"10.0.0.0/8"}
 //	},
 type Middleware struct {
 	// Global runs on every incoming request before routing.
@@ -970,27 +1056,44 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
-	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
-	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust every proxy. On
-	// Laravel Cloud, Proxies defaults to "*".
-	Proxies []string
+	// Tokens enables personal access tokens on API routes for the user type
+	// registered with [go.laravel.com/auth.Session] on web routes.
+	Tokens bool
+	// TokenPrefix identifies new tokens to secret scanners. It may contain
+	// ASCII letters, digits, and -._~+/. Changing it leaves existing tokens
+	// valid. Laravel ignores it when Tokens is false.
+	TokenPrefix string
+	// StatefulAPI lets API routes use the web session and CSRF protection
+	// when a browser sends its cookies without an Authorization header.
+	StatefulAPI bool
+	// Reverb runs on every request to reverb:start, including WebSocket
+	// upgrades, the publishing API, and /up. It starts empty.
+	Reverb web.Stack
+	// TrustedProxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
+	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
+	// Laravel Cloud, TrustedProxies defaults to "*".
+	TrustedProxies []string
+	// TrustedHeaders lists the headers Laravel trusts from TrustedProxies, such as
+	// X-Forwarded-For and X-Forwarded-Proto. Laravel removes the other forwarded
+	// headers from every request. When empty, Laravel trusts them all.
+	TrustedHeaders []string
 }
 
-// Replace substitutes replacement for every middleware of the same type across
-// [Middleware.Global], [Middleware.Web], and [Middleware.API], preserving its
-// position in each stack.
+// Replace substitutes replacement for every middleware of the same type,
+// preserving its position in each stack.
 func (m *Middleware) Replace(replacement web.Middleware) {
 	m.Global.Replace(replacement)
 	m.Web.Replace(replacement)
 	m.API.Replace(replacement)
+	m.Reverb.Replace(replacement)
 }
 
-// Remove deletes every middleware matching the type of any argument from
-// [Middleware.Global], [Middleware.Web], and [Middleware.API].
+// Remove deletes middleware matching the type of any argument from every stack.
 func (m *Middleware) Remove(middleware ...web.Middleware) {
 	m.Global.Remove(middleware...)
 	m.Web.Remove(middleware...)
 	m.API.Remove(middleware...)
+	m.Reverb.Remove(middleware...)
 }
 
 // newMiddleware returns Laravel's default middleware as the packages, then
@@ -1002,7 +1105,6 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 			middleware.SecurityHeaders{},
 			middleware.TrustHosts{},
 			middleware.HandleCORS{},
-			middleware.PreventRequestsDuringMaintenance{},
 			middleware.SpoofMethods{},
 			middleware.TrimStrings{},
 			middleware.ConvertEmptyStrings{},
@@ -1014,7 +1116,7 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 		},
 	}
 	if cfg.App.Cloud {
-		m.Proxies = []string{"*"}
+		m.TrustedProxies = []string{"*"}
 	}
 
 	for _, change := range packages {
@@ -1023,6 +1125,8 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 	if change != nil {
 		change(m, cfg)
 	}
+	m.Web = orderWebMiddleware(m.Web)
+
 	// An unknown driver is fine once the app has replaced StartSession
 	// with one that has its own store.
 	if !keepsCookieSessions(m) {
@@ -1030,6 +1134,29 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 	}
 
 	return m, err
+}
+
+// Choose the writer as soon as the session is available, before authentication loads the user.
+func orderWebMiddleware(stack web.Stack) web.Stack {
+	var reads web.Stack
+	ordered := make(web.Stack, 0, len(stack))
+	afterSession := 0
+	for _, m := range stack {
+		switch m.(type) {
+		case middleware.PreventStaleDatabaseReads, *middleware.PreventStaleDatabaseReads:
+			reads = append(reads, m)
+			continue
+		case middleware.StartSession, *middleware.StartSession:
+			afterSession = len(ordered) + 1
+		}
+		ordered = append(ordered, m)
+	}
+
+	if afterSession == 0 || len(reads) == 0 {
+		return stack
+	}
+
+	return slices.Insert(ordered, afterSession, reads...)
 }
 
 // storeConnection returns the database that a session or cache store keeps

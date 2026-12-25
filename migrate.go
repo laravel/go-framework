@@ -89,8 +89,10 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 		}
 		seed = true
 	}
-	if err := m.app.confirmInProduction(ctx, c, m.force); err != nil {
+	if ok, err := c.ConfirmToProceed(ctx, m.force); err != nil {
 		return err
+	} else if !ok {
+		return errCancelled
 	}
 	if err := m.app.createMissingDatabase(ctx, c, target, m.force); err != nil {
 		return err
@@ -291,6 +293,9 @@ type migrationTarget struct {
 	conn *db.DB
 	// url is the writer's URL, where a missing database is created.
 	url string
+	// password returns the writer's password when the connection uses a
+	// password provider instead of a static password in url.
+	password func(ctx context.Context, req config.PasswordRequest) (string, error)
 	// connection is the connection's name: the one --database gives, the
 	// configured default, or default. Its schema dump is named for it.
 	connection string
@@ -302,7 +307,12 @@ type migrationTarget struct {
 func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	if name == "" {
 		database := a.Config().Database
-		return migrationTarget{a.db, cmp.Or(database.WriteURL, database.URL), cmp.Or(database.Default, "default")}, nil
+		return migrationTarget{
+			conn:       a.db,
+			url:        cmp.Or(database.WriteURL, database.URL),
+			password:   database.Password,
+			connection: cmp.Or(database.Default, "default"),
+		}, nil
 	}
 	connection, ok := a.Config().Database.Connections[name]
 	if !ok {
@@ -314,7 +324,12 @@ func (a *App) migrationTarget(name string) (migrationTarget, error) {
 		return migrationTarget{}, fmt.Errorf("database connection `%s` isn't defined; the connections are `%s`", name, strings.Join(names, "`, `"))
 	}
 
-	return migrationTarget{a.connection(name), cmp.Or(connection.WriteURL, connection.URL), name}, nil
+	return migrationTarget{
+		conn:       a.connection(name),
+		url:        cmp.Or(connection.WriteURL, connection.URL),
+		password:   connection.Password,
+		connection: name,
+	}, nil
 }
 
 // schemaDump returns the schema dump that migrate loads into the target
@@ -327,7 +342,7 @@ func (a *App) schemaDump(target migrationTarget, path string) (*db.SchemaDump, e
 
 	contents, err := os.ReadFile(a.basePath(path))
 	if errors.Is(err, fs.ErrNotExist) {
-		// As in Laravel Classic, migrate runs the migrations instead.
+		// Missing schema dump files fall back to running the migrations.
 		return nil, nil
 	}
 	if err != nil {
@@ -345,27 +360,6 @@ func (a *App) basePath(path string) string {
 	}
 
 	return filepath.Join(a.Config().App.BasePath, path)
-}
-
-// confirmInProduction asks before a command changes a production database,
-// unless it was given --force.
-func (a *App) confirmInProduction(ctx context.Context, c *console.Console, force bool) error {
-	if force || a.Config().App.Env != config.Production {
-		return nil
-	}
-
-	c.Warn("The application is in production.")
-	confirmed, err := c.Confirm(ctx, "Are you sure you want to run this command?", false)
-	if err != nil {
-		return err
-	}
-	if !confirmed {
-		c.Info("Command cancelled.")
-
-		return errCancelled
-	}
-
-	return nil
 }
 
 // createMissingDatabase offers to create the target's database when its
@@ -394,7 +388,7 @@ func (a *App) createMissingDatabase(ctx context.Context, c *console.Console, tar
 		}
 	}
 
-	if err := db.CreateDatabase(ctx, db.Config{URL: target.url}, a.drivers...); err != nil {
+	if err := db.CreateDatabase(ctx, db.Config{URL: target.url, Password: target.password}, a.drivers...); err != nil {
 		return err
 	}
 	c.Success("Database `" + name + "` created.")
@@ -486,8 +480,12 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 	return nil
 }
 
-// migrationFile matches the name of a file that make:migration writes.
-var migrationFile = regexp.MustCompile(`^\d{4}_\d{2}_\d{2}_\d{6}_\w+\.go$`)
+var (
+	migrationFile        = regexp.MustCompile(`^\d{4}_\d{2}_\d{2}_\d{6}_\w+\.go$`)
+	migrationNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	createTablePattern   = regexp.MustCompile(`^create_(\w+?)(_table)?$`)
+	alterTablePattern    = regexp.MustCompile(`^.+_(?:to|from|in)_(\w+?)(_table)?$`)
+)
 
 // unlistedMigrations returns the migrations in the application's migrations
 // directory that it doesn't list. A server that has only the binary has no
@@ -515,7 +513,7 @@ func (a *App) unlistedMigrations() []string {
 func (a *App) makeMigration(c *console.Console, name, create, table string) error {
 	name = str.Snake(name)
 	function := str.Camel(name)
-	if !regexp.MustCompile(`^[a-z][a-z0-9_]*$`).MatchString(name) || token.IsKeyword(function) {
+	if !migrationNamePattern.MatchString(name) || token.IsKeyword(function) {
 		return fmt.Errorf("migration name `%s` needs to start with a letter and have only letters, digits, and underscores", name)
 	}
 	if strings.HasSuffix(name, "_test") {
@@ -645,9 +643,9 @@ var All = []db.Migration{
 // name the table instead.
 func migrationStub(pkg, function, name, create, table string) []byte {
 	if create == "" && table == "" {
-		if match := regexp.MustCompile(`^create_(\w+?)(_table)?$`).FindStringSubmatch(name); match != nil {
+		if match := createTablePattern.FindStringSubmatch(name); match != nil {
 			create = match[1]
-		} else if match := regexp.MustCompile(`^.+_(?:to|from|in)_(\w+?)(_table)?$`).FindStringSubmatch(name); match != nil {
+		} else if match := alterTablePattern.FindStringSubmatch(name); match != nil {
 			table = match[1]
 		}
 	}

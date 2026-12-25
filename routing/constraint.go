@@ -3,11 +3,9 @@ package routing
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"regexp"
 	"slices"
-
-	"go.laravel.com/web"
+	"strings"
 )
 
 // Constraint reports whether a captured route parameter value is valid for a
@@ -15,36 +13,59 @@ import (
 //
 //	route.Get("/users/{user}", users.Show).Where("user", routing.Number)
 //
-// When a parameter fails its constraint, the router responds with 404 Not
-// Found before running the route's middleware or handler. Omitted optional
+// When a parameter fails its constraint, the route doesn't match, and the
+// request continues as one for an unknown path does. Omitted optional
 // parameters are not checked.
 type Constraint func(value string) bool
 
-var (
-	number       = regexp.MustCompile(`^[0-9]+$`)
-	alpha        = regexp.MustCompile(`^[a-zA-Z]+$`)
-	alphaNumeric = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
-	uuid         = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	ulid         = regexp.MustCompile(`^[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$`)
-)
-
 // Number matches non-empty ASCII digit strings, such as "42".
-func Number(value string) bool { return number.MatchString(value) }
+func Number(value string) bool {
+	return every(value, isDigit)
+}
 
 // Alpha matches non-empty ASCII letter strings, such as "taylor".
-func Alpha(value string) bool { return alpha.MatchString(value) }
+func Alpha(value string) bool {
+	return every(value, isLetter)
+}
 
 // AlphaNumeric matches non-empty ASCII letter and digit strings, such as
 // "abc123".
-func AlphaNumeric(value string) bool { return alphaNumeric.MatchString(value) }
+func AlphaNumeric(value string) bool {
+	return every(value, func(c byte) bool { return isLetter(c) || isDigit(c) })
+}
 
 // UUID matches a canonical UUID in any letter case, such as
 // "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d".
-func UUID(value string) bool { return uuid.MatchString(value) }
+func UUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	for i := range len(value) {
+		switch i {
+		case 8, 13, 18, 23:
+			if value[i] != '-' {
+				return false
+			}
+		default:
+			if !isHex(value[i]) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// crockford is the alphabet of a ULID, in both letter cases.
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZabcdefghjkmnpqrstvwxyz"
 
 // ULID matches a canonical ULID in any letter case, such as
 // "01ARZ3NDEKTSV4RRFFQ69G5FAV".
-func ULID(value string) bool { return ulid.MatchString(value) }
+func ULID(value string) bool {
+	// The first character holds the top bits of a 48-bit timestamp.
+	return len(value) == 26 && '0' <= value[0] && value[0] <= '7' &&
+		every(value[1:], func(c byte) bool { return strings.IndexByte(crockford, c) >= 0 })
+}
 
 // In returns a [Constraint] that accepts only exact matches from values:
 //
@@ -88,8 +109,7 @@ func (rt *Router) Where(name string, constraint Constraint) *Router {
 }
 
 // Where restricts the route's parameter name to values accepted by constraint.
-// Requests with non-matching values receive 404 Not Found before the route's
-// middleware or handler runs:
+// The route doesn't match requests with other values:
 //
 //	route.Get("/users/{user}", users.Show).Where("user", routing.Number)
 //
@@ -126,21 +146,30 @@ func (route *Route) checkWheres(params []string) error {
 	return nil
 }
 
-// constrained returns handler behind the route's constraints, or handler
-// itself when it has none. The constraints run before the route's
-// middleware, so a value that doesn't fit is a 404 as an unknown path is.
-func (route *Route) constrained(handler web.Handler) web.Handler {
-	if len(route.wheres) == 0 {
-		return handler
-	}
+// wheresOn returns the route's constraints on params. A router's constraints
+// may name parameters that the route doesn't have.
+func (route *Route) wheresOn(params []string) map[string]Constraint {
+	wheres := maps.Clone(route.wheres)
+	maps.DeleteFunc(wheres, func(name string, _ Constraint) bool { return !slices.Contains(params, name) })
 
-	return func(r *web.Request) *web.Response {
-		for name, fits := range route.wheres {
-			if value := r.PathValue(name); value != "" && !fits(value) {
-				return web.Abort(http.StatusNotFound)
-			}
-		}
-
-		return handler(r)
-	}
+	return wheres
 }
+
+// every reports whether value is non-empty and accepts holds for each of its
+// bytes.
+func every(value string, accepts func(c byte) bool) bool {
+	if value == "" {
+		return false
+	}
+	for i := range len(value) {
+		if !accepts(value[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isDigit(c byte) bool  { return '0' <= c && c <= '9' }
+func isLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+func isHex(c byte) bool    { return isDigit(c) || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F' }

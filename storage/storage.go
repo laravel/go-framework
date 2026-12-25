@@ -21,6 +21,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -40,7 +41,9 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/aws"
+	"go.laravel.com/internal/disposition"
 	"go.laravel.com/urls"
+	"golang.org/x/net/http/httpguts"
 )
 
 // ErrTooLarge is returned by [Disk.Get], [Disk.GetWithLimit], and [Disk.JSON]
@@ -54,6 +57,45 @@ var errUnresolved = errors.New("storage: a disk from storage.Use finds its disk 
 // MaxGet is the maximum number of bytes that [Disk.Get] and [Disk.JSON] read
 // into memory (8 MiB).
 const MaxGet = 8 << 20
+
+// DeleteError is returned by [Disk.DeleteMany] and [Disk.DeleteDirectory] when
+// some files can't be deleted. It unwraps to each failure's error.
+type DeleteError struct {
+	// Failures lists the files that couldn't be deleted.
+	Failures []DeleteFailure
+}
+
+// DeleteFailure is a file that couldn't be deleted, and the reason.
+type DeleteFailure struct {
+	Path string
+	Err  error
+}
+
+// Error formats the number of files left and the first failure.
+func (e *DeleteError) Error() string {
+	first := e.Failures[0]
+
+	return fmt.Sprintf("storage: %d of the files couldn't be deleted, including %s: %v", len(e.Failures), first.Path, first.Err)
+}
+
+// Unwrap returns the error of each failure.
+func (e *DeleteError) Unwrap() []error {
+	errs := make([]error, len(e.Failures))
+	for i, failure := range e.Failures {
+		errs[i] = failure.Err
+	}
+
+	return errs
+}
+
+// deleteError returns a [*DeleteError] for failures, or nil without any.
+func deleteError(failures []DeleteFailure) error {
+	if len(failures) == 0 {
+		return nil
+	}
+
+	return &DeleteError{Failures: failures}
+}
 
 // Disk represents a configured storage destination, such as a local directory,
 // an S3-compatible bucket, or a read-through disk backed by a primary and a
@@ -329,10 +371,10 @@ func (d *Disk) JSON[T any](ctx context.Context, path string) (T, error) {
 	return value, err
 }
 
-// Metadata returns the size, content type, and last-modified time of the file
-// at path. It returns an error matching [fs.ErrNotExist] if the file does not
+// Stat returns the size, content type, and last-modified time of the file at
+// path. It returns an error matching [fs.ErrNotExist] if the file does not
 // exist.
-func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
+func (d *Disk) Stat(ctx context.Context, path string) (Metadata, error) {
 	d = d.in(ctx)
 	path, err := clean("stat", path, false)
 	if err != nil {
@@ -344,7 +386,7 @@ func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
 
 // Exists reports whether a file exists at path.
 func (d *Disk) Exists(ctx context.Context, path string) (bool, error) {
-	_, err := d.Metadata(ctx, path)
+	_, err := d.Stat(ctx, path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -361,14 +403,14 @@ func (d *Disk) Missing(ctx context.Context, path string) (bool, error) {
 
 // Size returns the size in bytes of the file at path.
 func (d *Disk) Size(ctx context.Context, path string) (int64, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.Size, err
 }
 
 // LastModified returns the last modification time of the file at path.
 func (d *Disk) LastModified(ctx context.Context, path string) (time.Time, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.LastModified, err
 }
@@ -377,7 +419,7 @@ func (d *Disk) LastModified(ctx context.Context, path string) (time.Time, error)
 // extension or storage service metadata rather than file contents. It returns
 // an empty string if neither provides a content type.
 func (d *Disk) MimeType(ctx context.Context, path string) (string, error) {
-	metadata, err := d.Metadata(ctx, path)
+	metadata, err := d.Stat(ctx, path)
 
 	return metadata.ContentType, err
 }
@@ -393,6 +435,34 @@ func (d *Disk) Delete(ctx context.Context, path string) error {
 	}
 
 	return d.driver.delete(ctx, path)
+}
+
+// DeleteMany removes the files at paths. S3 and Laravel Cloud disks delete up to
+// 1,000 files with each request. Deleting a file that does not exist succeeds
+// without error. On a read-through disk, DeleteMany removes the files from both
+// the primary and fallback disks.
+//
+// An invalid path returns an error matching [fs.ErrInvalid] before any file is
+// deleted. When some files can't be deleted, the others still are, and
+// DeleteMany returns a [*DeleteError] that lists the files that are left:
+//
+//	err := disk.DeleteMany(ctx, paths)
+//	if failed, ok := errors.AsType[*storage.DeleteError](err); ok {
+//		for _, failure := range failed.Failures {
+//			slog.WarnContext(ctx, "file not deleted", "path", failure.Path, "error", failure.Err)
+//		}
+//	}
+func (d *Disk) DeleteMany(ctx context.Context, paths []string) error {
+	d = d.in(ctx)
+	cleaned := make([]string, len(paths))
+	for i, path := range paths {
+		var err error
+		if cleaned[i], err = clean("delete", path, false); err != nil {
+			return err
+		}
+	}
+
+	return deleteError(d.driver.deleteMany(ctx, cleaned))
 }
 
 // Files returns an iterator over the files directly inside directory. Pass ""
@@ -453,7 +523,9 @@ func (d *Disk) DirectoryExists(ctx context.Context, path string) (bool, error) {
 }
 
 // DeleteDirectory removes the directory at path and everything inside it.
-// Deleting a directory that does not exist succeeds without error.
+// Deleting a directory that does not exist succeeds without error. S3 and
+// Laravel Cloud disks delete up to 1,000 files with each request, and return a
+// [*DeleteError] after the first request that leaves files behind.
 func (d *Disk) DeleteDirectory(ctx context.Context, path string) error {
 	d = d.in(ctx)
 	path, err := clean("delete", path, false)
@@ -483,8 +555,8 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 
 	switch store := store.(type) {
 	case *local:
-		if !store.public || !d.serves(store) {
-			return "", fmt.Errorf("storage: the %s disk has no public URLs: %w", d.label(), errors.ErrUnsupported)
+		if !store.public || !d.serves(store, path) {
+			return "", fmt.Errorf("storage: the %s disk has no public URL for %s: %w", d.label(), path, errors.ErrUnsupported)
 		}
 
 		return d.urls.To(store.mount + "/" + escapePath(path)), nil
@@ -503,22 +575,62 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 	return "", fmt.Errorf("storage: the %s disk has no public URLs: %w", d.label(), errors.ErrUnsupported)
 }
 
+// URLOption sets a response header covered by a [TemporaryURL] signature.
+type URLOption func(*urlOptions)
+
+type urlOptions struct {
+	filename string
+	query    url.Values
+}
+
+// DownloadAs prompts the browser to download the file under name. Pass an
+// empty name to use the file's own name.
+func DownloadAs(name string) URLOption {
+	return func(o *urlOptions) {
+		o.query.Set("response-content-disposition", disposition.Format("attachment", cmp.Or(name, o.filename)))
+	}
+}
+
+// InlineAs asks the browser to display the file inline and suggests name
+// when the user saves it. An empty name uses the file's own name.
+func InlineAs(name string) URLOption {
+	return func(o *urlOptions) {
+		o.query.Set("response-content-disposition", disposition.Format("inline", cmp.Or(name, o.filename)))
+	}
+}
+
+// ContentType overrides the Content-Type returned by a [TemporaryURL].
+func ContentType(value string) URLOption {
+	return func(o *urlOptions) { o.query.Set("response-content-type", value) }
+}
+
 // TemporaryURL returns a time-limited URL that allows downloading path until
 // lifetime elapses. On a local disk, the application signs the URL with its key
 // and serves the file from the disk's configured mount. On S3, the URL is
 // presigned and sends the browser directly to the bucket. Local disks without a
 // mount return an error matching [errors.ErrUnsupported].
-func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Duration) (string, error) {
+//
+// Use [DownloadAs] or [InlineAs] to specify how the browser opens the file:
+//
+//	link, err := disk.TemporaryURL(ctx, "reports/1", time.Minute, storage.DownloadAs("Report.pdf"), storage.ContentType("application/pdf"))
+func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Duration, options ...URLOption) (string, error) {
 	d = d.in(ctx)
 	path, err := clean("url", path, false)
 	if err != nil {
 		return "", err
 	}
+	o := urlOptions{filename: filepath.Base(path), query: url.Values{}}
+	for _, option := range options {
+		option(&o)
+	}
+	if o.query.Has("response-content-type") && !validContentType(o.query.Get("response-content-type")) {
+		return "", errors.New("storage: invalid Content-Type for a temporary URL")
+	}
 	store, err := storeOf(ctx, d.driver, path)
 	if err != nil {
 		return "", err
 	}
-	request, err := d.sign(ctx, store, path, lifetime, false)
+	request, err := d.sign(ctx, store, path, lifetime, http.MethodGet, o.query, http.Header{})
 
 	return request.URL, err
 }
@@ -528,13 +640,56 @@ func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Dura
 // uploads such as videos. Pass the returned URL, method, and headers to the
 // client unchanged. A read-through disk always targets its primary disk.
 func (d *Disk) TemporaryUploadURL(ctx context.Context, path string, lifetime time.Duration) (SignedRequest, error) {
+	return d.signUpload(ctx, path, lifetime, http.Header{})
+}
+
+// TemporaryUploadURLWithType works like [Disk.TemporaryUploadURL] but requires
+// the client to send the given Content-Type header. It doesn't inspect the file.
+func (d *Disk) TemporaryUploadURLWithType(ctx context.Context, path string, lifetime time.Duration, contentType string) (SignedRequest, error) {
+	if !validContentType(contentType) {
+		return SignedRequest{}, errors.New("storage: invalid Content-Type for a temporary upload URL")
+	}
+
+	return d.signUpload(ctx, path, lifetime, http.Header{"Content-Type": {contentType}})
+}
+
+func validContentType(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value && httpguts.ValidHeaderFieldValue(value)
+}
+
+func (d *Disk) signUpload(ctx context.Context, path string, lifetime time.Duration, header http.Header) (SignedRequest, error) {
 	d = d.in(ctx)
 	path, err := clean("url", path, false)
 	if err != nil {
 		return SignedRequest{}, err
 	}
 
-	return d.sign(ctx, writeStore(d.driver), path, lifetime, true)
+	return d.sign(ctx, writeStore(d.driver), path, lifetime, http.MethodPut, url.Values{}, header)
+}
+
+// Path returns the local filesystem path for path on d, for passing to tools
+// that require a real file on disk, such as an image library or command-line
+// program. Pass "" for the disk's root directory.
+//
+// On a read-through disk, Path returns the primary disk's path, even for a
+// file that so far exists only on the fallback. Neither the file nor its
+// parent directories have to exist yet. Disks that aren't local, such as S3 or
+// Laravel Cloud buckets, return an error matching [errors.ErrUnsupported].
+func (d *Disk) Path(ctx context.Context, path string) (string, error) {
+	d = d.in(ctx)
+	cleaned, err := clean("path", path, true)
+	if err != nil {
+		return "", err
+	}
+
+	switch store := writeStore(d.driver).(type) {
+	case *local:
+		return filepath.Join(store.root, filepath.FromSlash(cleaned)), nil
+	case unavailable:
+		return "", store.err
+	default:
+		return "", fmt.Errorf("storage: the %s disk isn't a local disk, so it has no filesystem path: %w", d.label(), errors.ErrUnsupported)
+	}
 }
 
 // SignedRequest describes a presigned HTTP request that a client can send
@@ -548,22 +703,25 @@ type SignedRequest struct {
 	Header http.Header
 }
 
-func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime time.Duration, upload bool) (SignedRequest, error) {
-	method, operation := http.MethodGet, "download"
-	if upload {
-		method, operation = http.MethodPut, "upload"
-	}
-
+func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime time.Duration, method string, query url.Values, header http.Header) (SignedRequest, error) {
 	switch store := store.(type) {
 	case *local:
-		if !d.serves(store) {
-			return SignedRequest{}, fmt.Errorf("storage: the %s disk has no mount, so it can't have temporary URLs: %w", d.label(), errors.ErrUnsupported)
+		if !d.serves(store, path) {
+			return SignedRequest{}, fmt.Errorf("storage: the %s disk doesn't serve %s, so it can't have a temporary URL for it: %w", d.label(), path, errors.ErrUnsupported)
 		}
-		link, err := d.urls.TemporarySignedURL(store.mount+"/"+escapePath(path), lifetime, url.Values{"operation": {operation}})
+		if method == http.MethodPut {
+			query.Set("operation", "upload")
+			if contentType := header.Get("Content-Type"); contentType != "" {
+				query.Set("upload-content-type", contentType)
+			}
+		} else {
+			query.Set("operation", "download")
+		}
+		link, err := d.urls.TemporarySignedURL(store.mount+"/"+escapePath(path), lifetime, query)
 
-		return SignedRequest{URL: link, Method: method, Header: http.Header{}}, err
+		return SignedRequest{URL: link, Method: method, Header: header}, err
 	case *s3:
-		return store.presign(ctx, method, path, lifetime)
+		return store.presign(ctx, method, path, lifetime, query, header)
 	case unavailable:
 		return SignedRequest{}, store.err
 	}
@@ -571,19 +729,22 @@ func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime tim
 	return SignedRequest{}, fmt.Errorf("storage: the %s disk can't have temporary URLs: %w", d.label(), errors.ErrUnsupported)
 }
 
-// serves reports whether the application serves store's files at its
-// mount, which only its named disks are.
-func (d *Disk) serves(store *local) bool {
+// serves reports whether store is a named disk whose mount serves path,
+// with no other disk mounted deeper.
+func (d *Disk) serves(store *local, path string) bool {
 	if store.mount == "" || d.urls == nil {
 		return false
 	}
+	named := false
+	target := store.mount + "/" + path + "/"
 	for _, opened := range d.disks.named {
-		if opened == store {
-			return true
+		if other, ok := opened.(*local); ok && len(other.mount) > len(store.mount) && strings.HasPrefix(target, other.mount+"/") {
+			return false
 		}
+		named = named || opened == store
 	}
 
-	return false
+	return named
 }
 
 func (d *Disk) label() string {
@@ -601,6 +762,7 @@ type driver interface {
 	stat(ctx context.Context, path string) (Metadata, error)
 	write(ctx context.Context, path string, r io.Reader) error
 	delete(ctx context.Context, path string) error
+	deleteMany(ctx context.Context, paths []string) []DeleteFailure
 	list(ctx context.Context, directory string, recursive, directories bool) iter.Seq2[string, error]
 	makeDirectory(ctx context.Context, path string) error
 	directoryExists(ctx context.Context, path string) (bool, error)
@@ -622,8 +784,21 @@ func (u unavailable) deleteDirectory(context.Context, string) error  { return u.
 func (u unavailable) directoryExists(context.Context, string) (bool, error) {
 	return false, u.err
 }
+func (u unavailable) deleteMany(_ context.Context, paths []string) []DeleteFailure {
+	return failAll(paths, u.err)
+}
 func (u unavailable) list(context.Context, string, bool, bool) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) { yield("", u.err) }
+}
+
+// failAll returns a failure with err for each of paths.
+func failAll(paths []string, err error) []DeleteFailure {
+	failures := make([]DeleteFailure, len(paths))
+	for i, path := range paths {
+		failures[i] = DeleteFailure{Path: path, Err: err}
+	}
+
+	return failures
 }
 
 // storeOf returns the local or S3 disk that holds the file at path: on a
