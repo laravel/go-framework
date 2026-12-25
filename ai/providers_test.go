@@ -546,11 +546,9 @@ func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
 }
 
 func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
-	var seenPaths []string
 	var seenGoogKey string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seenPaths = append(seenPaths, r.URL.RequestURI())
 		if k := r.Header.Get("x-goog-api-key"); k != "" {
 			seenGoogKey = k
 		}
@@ -596,7 +594,6 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 
 	client := newTestClient(t)
 
-	// Gemini Interactions + thought token inclusion in OutputTokens.
 	gRes, err := ai.Prompt("Hi Gemini").
 		Provider(ai.Gemini("gk-test").BaseURL(srv.URL)).
 		Model(ai.Cheapest).
@@ -611,11 +608,10 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 		t.Fatalf("unexpected Gemini usage: %+v", gRes.Usage)
 	}
 
-	// Laravel Cloud dual routing: Claude -> /v1/anthropic/v1/messages, OpenAI -> /v1/openai/v1/responses.
 	c1, err := ai.Prompt("Claude via cloud").
 		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
 		Run(client.Context())
-	if err != nil || c1.Text != "Cloud Claude" {
+	if err != nil || c1.Text != "Cloud Claude" || c1.Model != "anthropic/claude-sonnet-5-5" {
 		t.Fatalf("Cloud Claude failed: err=%v resp=%+v", err, c1)
 	}
 	c2, err := ai.Prompt("OpenAI via cloud").
@@ -626,7 +622,6 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 		t.Fatalf("Cloud OpenAI failed: err=%v resp=%+v", err, c2)
 	}
 
-	// Laravel Cloud rejects remote URL attachments with typed UnsupportedAttachmentError (422).
 	_, err = ai.Prompt("See URL").
 		Provider(ai.LaravelCloud("lc-key").BaseURL(srv.URL)).
 		Attach(ai.FromURL("https://example.com/a.png", "image/png")).
@@ -635,8 +630,10 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	if !errors.As(err, &unsup) || unsup.StatusCode() != 422 {
 		t.Fatalf("expected UnsupportedAttachmentError (422) on Laravel Cloud, got %v", err)
 	}
+}
 
-	// Verify HTTP error classification (429, 529, 402).
+func TestProviderHTTPErrorClassification(t *testing.T) {
+	client := newTestClient(t)
 	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Header.Get("X-Mode") {
 		case "429":
@@ -653,7 +650,7 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	}))
 	defer errSrv.Close()
 
-	_, err = ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "429").Run(client.Context())
+	_, err := ai.Prompt("x").Provider(ai.OpenAI("k").BaseURL(errSrv.URL)).Header("X-Mode", "429").Run(client.Context())
 	var rl *ai.RateLimitedError
 	if !errors.As(err, &rl) || rl.RetryAfter.Seconds() != 5 {
 		t.Fatalf("expected RateLimitedError(5s), got %v", err)

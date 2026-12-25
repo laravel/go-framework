@@ -54,7 +54,6 @@ func TestLiveProvidersGauntlet(t *testing.T) {
 				t.Skipf("%s not set", tc.envKey)
 			}
 
-			// 1. Plain text generation.
 			res, err := ai.Prompt("Reply with only the word PONG.").
 				Provider(tc.target).
 				Model(tc.model).
@@ -67,8 +66,6 @@ func TestLiveProvidersGauntlet(t *testing.T) {
 			}
 			t.Logf("[%s text] model=%s usage=%+v", tc.name, res.Model, res.Usage)
 
-			// 2. Streaming text.
-			var streamed strings.Builder
 			sRes, err := ai.Prompt("Reply with only the word HELLO.").
 				Provider(tc.target).
 				Model(tc.model).
@@ -77,12 +74,10 @@ func TestLiveProvidersGauntlet(t *testing.T) {
 			if err != nil {
 				t.Fatalf("stream: %v", err)
 			}
-			streamed.WriteString(sRes.Text)
-			if !strings.Contains(strings.ToUpper(streamed.String()), "HELLO") {
-				t.Fatalf("stream text = %q, want HELLO", streamed.String())
+			if !strings.Contains(strings.ToUpper(sRes.Text), "HELLO") {
+				t.Fatalf("stream text = %q, want HELLO", sRes.Text)
 			}
 
-			// 3. Structured output (including min/max and slice max_len constraints + Temperature portability).
 			stRes, err := ai.Prompt("Compute 19 + 23 and return JSON with sum=42, a short note, and 1 tag.").
 				Provider(tc.target).
 				Model(tc.model).
@@ -96,7 +91,6 @@ func TestLiveProvidersGauntlet(t *testing.T) {
 				t.Fatalf("structured sum = %d, want 42 (raw=%q)", stRes.Output.Sum, stRes.Text)
 			}
 
-			// 4. Tool calling loop + ToolChoiceNone portability.
 			noToolRes, err := ai.Prompt("Reply with the word BLOCKED without calling tools.").
 				Provider(tc.target).
 				Model(tc.model).

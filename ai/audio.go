@@ -145,7 +145,7 @@ type PendingAudio struct {
 	model           string
 	timeout         time.Duration
 	headers         map[string]string
-	providerOptions map[string]map[string]any
+	providerOptions providerOptions
 }
 
 // Audio starts a text-to-speech request for text.
@@ -160,12 +160,6 @@ func Audio(text string) *PendingAudio {
 func (p *PendingAudio) clone() *PendingAudio {
 	cp := *p
 	cp.headers = maps.Clone(p.headers)
-	if p.providerOptions != nil {
-		cp.providerOptions = make(map[string]map[string]any, len(p.providerOptions))
-		for k, v := range p.providerOptions {
-			cp.providerOptions[k] = maps.Clone(v)
-		}
-	}
 	return &cp
 }
 
@@ -236,13 +230,7 @@ func (p *PendingAudio) Header(key, value string) *PendingAudio {
 // ProviderOption merges a provider-specific option into the request payload.
 func (p *PendingAudio) ProviderOption(provider, key string, value any) *PendingAudio {
 	cp := p.clone()
-	if cp.providerOptions == nil {
-		cp.providerOptions = map[string]map[string]any{}
-	}
-	if cp.providerOptions[provider] == nil {
-		cp.providerOptions[provider] = map[string]any{}
-	}
-	cp.providerOptions[provider][key] = value
+	cp.providerOptions = cp.providerOptions.with(provider, key, value)
 	return cp
 }
 
@@ -264,19 +252,13 @@ func (p *PendingAudio) Run(ctx context.Context) (*AudioResponse, error) {
 			model = cand.provider.DefaultAudioModel()
 		}
 
-		mergedHeaders := maps.Clone(cand.headers)
-		if mergedHeaders == nil {
-			mergedHeaders = map[string]string{}
-		}
-		maps.Copy(mergedHeaders, p.headers)
-
 		req := AudioRequest{
 			Model:           model,
 			Text:            p.text,
 			Voice:           p.voice,
 			Instructions:    p.instructions,
-			ProviderOptions: mergeProviderOptions(p.providerOptions, cand.provider.Name()),
-			Headers:         mergedHeaders,
+			ProviderOptions: maps.Clone(p.providerOptions[cand.provider.Name()]),
+			Headers:         mergeHeaders(cand.headers, p.headers),
 			Timeout:         p.timeout,
 		}
 

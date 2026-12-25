@@ -41,21 +41,10 @@ func newOpenAIProvider(name string, cfg config.AIOpenAI, client *http.Client) *o
 	return &openAIProvider{name: name, cfg: cfg, client: client, extraHeaders: maps.Clone(cfg.Headers)}
 }
 
-func newXAIProvider(name string, cfg config.AIXAI, client *http.Client) *xaiProvider {
-	return newXAIWrapper(name, cfg, client)
-}
-
 func (p *openAIProvider) Name() string { return p.name }
 
 func (p *openAIProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
 func (p *openAIProvider) endpoint() string {
@@ -624,14 +613,7 @@ func newOpenAICompatibleProvider(name string, cfg config.AIOpenAICompatible, cli
 func (p *openAICompatibleProvider) Name() string { return p.name }
 
 func (p *openAICompatibleProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
 func (p *openAICompatibleProvider) endpoint() string {

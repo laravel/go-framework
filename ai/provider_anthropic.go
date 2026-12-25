@@ -51,14 +51,7 @@ func newAnthropicProvider(name string, cfg config.AIAnthropic, client *http.Clie
 func (p *anthropicProvider) Name() string { return p.name }
 
 func (p *anthropicProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
 func (p *anthropicProvider) endpoint() string {

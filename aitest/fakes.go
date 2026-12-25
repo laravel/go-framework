@@ -18,17 +18,11 @@ import (
 	"go.laravel.com/internal/fake"
 )
 
-// valid 1x1 transparent PNG
 var defaultFakePNG, _ = base64.StdEncoding.DecodeString(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
 )
 
-// minimal valid MP3 frame bytes
 var defaultFakeMP3 = []byte{0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00}
-
-// =========================================================================
-// Embeddings Fake
-// =========================================================================
 
 // RecordedEmbedding captures one embedding request sent through [EmbeddingsFake].
 type RecordedEmbedding struct {
@@ -272,10 +266,6 @@ func deterministicEmbedding(in ai.EmbeddingInput, dims int) ai.Embedding {
 	return vec
 }
 
-// =========================================================================
-// Classification Fake
-// =========================================================================
-
 // RecordedClassification captures one classification request sent through
 // [ClassificationFake].
 type RecordedClassification struct {
@@ -296,12 +286,8 @@ func (r RecordedClassification) Contains(substr string) bool {
 
 // HasQuestion reports whether a question with key was asked.
 func (r RecordedClassification) HasQuestion(key string) bool {
-	for _, q := range r.Questions {
-		if q.Key == key {
-			return true
-		}
-	}
-	return false
+	_, ok := r.Question(key)
+	return ok
 }
 
 // Question returns the question with key, if present.
@@ -318,7 +304,6 @@ func (r RecordedClassification) Question(key string) (ai.Question, bool) {
 // [ClassificationFake].
 type ClassificationReply struct {
 	answers ai.ClassificationAnswers
-	err     error
 }
 
 // NewClassificationReply creates an empty [ClassificationReply].
@@ -413,7 +398,6 @@ func (r ClassificationReply) Rate(score float64, probabilities ...float64) Class
 func (r ClassificationReply) clone() ClassificationReply {
 	cp := ClassificationReply{
 		answers: make(ai.ClassificationAnswers, len(r.answers)),
-		err:     r.err,
 	}
 	for k, v := range r.answers {
 		cp.answers[k] = v
@@ -525,9 +509,6 @@ func (f *ClassificationFake) Classify(_ context.Context, providerName string, re
 func materializeClassificationReply(questions []ai.Question, val any) (ai.ClassificationAnswers, error) {
 	switch v := val.(type) {
 	case ClassificationReply:
-		if v.err != nil {
-			return nil, v.err
-		}
 		out := make(ai.ClassificationAnswers, len(questions))
 		for _, q := range questions {
 			if ans, ok := v.answers[q.Key]; ok {
@@ -688,10 +669,6 @@ func (f *ClassificationFake) AssertNothingClassified() {
 	f.t.Helper()
 	f.AssertClassifiedTimes(0)
 }
-
-// =========================================================================
-// Images Fake
-// =========================================================================
 
 // RecordedImage captures one image generation request sent through [ImagesFake].
 type RecordedImage struct {
@@ -863,10 +840,6 @@ func (f *ImagesFake) AssertNothingGenerated() {
 	f.AssertGeneratedTimes(0)
 }
 
-// =========================================================================
-// Audio Fake
-// =========================================================================
-
 // RecordedAudio captures one speech synthesis request sent through [AudioFake].
 type RecordedAudio struct {
 	Provider     string
@@ -1030,10 +1003,6 @@ func (f *AudioFake) AssertNothingGenerated() {
 	f.t.Helper()
 	f.AssertGeneratedTimes(0)
 }
-
-// =========================================================================
-// Transcriptions Fake
-// =========================================================================
 
 // RecordedTranscription captures one transcription request sent through
 // [TranscriptionsFake].

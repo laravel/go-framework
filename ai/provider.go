@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
@@ -240,14 +241,10 @@ func Custom(provider TextProvider) ProviderTarget {
 // [ClassificationProvider], [ImageProvider], [AudioProvider],
 // [TranscriptionProvider], or [TextProvider]) as a runtime target.
 func CustomService(name string, provider any) ProviderTarget {
-	t := ProviderTarget{kind: targetCustomService, name: name, customService: provider}
-	if tp, ok := provider.(TextProvider); ok {
-		t.custom = tp
-		if t.name == "" {
-			t.name = tp.Name()
-		}
+	if tp, ok := provider.(TextProvider); ok && name == "" {
+		name = tp.Name()
 	}
-	return t
+	return ProviderTarget{kind: targetCustomService, name: name, customService: provider}
 }
 
 // Failover creates an ordered failover chain of provider targets.
@@ -290,10 +287,15 @@ func (t ProviderTarget) Option(key string, value any) ProviderTarget {
 // IsZero reports whether t uses the application's default provider.
 func (t ProviderTarget) IsZero() bool { return t.kind == targetDefault }
 
-type resolvedCandidate struct {
-	provider TextProvider
-	model    Model
-	headers  map[string]string
+type providerOptions map[string]map[string]any
+
+func (opts providerOptions) with(provider, key string, value any) providerOptions {
+	updated := make(providerOptions, len(opts)+1)
+	maps.Copy(updated, opts)
+	updated[provider] = make(map[string]any, len(opts[provider])+1)
+	maps.Copy(updated[provider], opts[provider])
+	updated[provider][key] = value
+	return updated
 }
 
 // FakeHook is implemented by aitest to intercept model calls during tests
@@ -327,40 +329,21 @@ func NewRegistry(cfg config.AI, basePath string) *Registry {
 	r := &Registry{
 		cfg:         cfg,
 		basePath:    basePath,
-		httpClient:  &http.Client{Timeout: 0},
-		defaultName: cfg.Default,
+		httpClient:  &http.Client{},
+		defaultName: cmp.Or(cfg.Default, "laravel-cloud"),
 		providers:   map[string]TextProvider{},
 		services:    map[string]any{},
 		drivers:     map[string]DriverFactory{},
 	}
-	if r.defaultName == "" {
-		r.defaultName = "laravel-cloud"
-	}
 
-	anth := newAnthropicProvider("anthropic", cfg.Anthropic, r.httpClient)
-	oai := newOpenAIProvider("openai", cfg.OpenAI, r.httpClient)
-	gem := newGeminiProvider("gemini", cfg.Gemini, r.httpClient)
-	lc := newLaravelCloudProvider("laravel-cloud", cfg.LaravelCloud, r.httpClient)
-	xai := newXAIProvider("xai", cfg.XAI, r.httpClient)
-	ollama := newOpenAICompatibleProvider("ollama", cfg.Ollama, r.httpClient)
-	eleven := newElevenLabsProvider("eleven", cfg.ElevenLabs, r.httpClient)
-	ts := newTypeSafeProvider("typesafe", cfg.TypeSafe, r.httpClient)
-
-	r.providers["anthropic"] = anth
-	r.providers["openai"] = oai
-	r.providers["gemini"] = gem
-	r.providers["laravel-cloud"] = lc
-	r.providers["xai"] = xai
-	r.providers["ollama"] = ollama
-
-	r.services["anthropic"] = anth
-	r.services["openai"] = oai
-	r.services["gemini"] = gem
-	r.services["laravel-cloud"] = lc
-	r.services["xai"] = xai
-	r.services["ollama"] = ollama
-	r.services["eleven"] = eleven
-	r.services["typesafe"] = ts
+	r.RegisterProvider("anthropic", newAnthropicProvider("anthropic", cfg.Anthropic, r.httpClient))
+	r.RegisterProvider("openai", newOpenAIProvider("openai", cfg.OpenAI, r.httpClient))
+	r.RegisterProvider("gemini", newGeminiProvider("gemini", cfg.Gemini, r.httpClient))
+	r.RegisterProvider("laravel-cloud", newLaravelCloudProvider("laravel-cloud", cfg.LaravelCloud, r.httpClient))
+	r.RegisterProvider("xai", newXAIProvider("xai", cfg.XAI, r.httpClient))
+	r.RegisterProvider("ollama", newOpenAICompatibleProvider("ollama", cfg.Ollama, r.httpClient))
+	r.RegisterService("eleven", newElevenLabsProvider("eleven", cfg.ElevenLabs, r.httpClient))
+	r.RegisterService("typesafe", newTypeSafeProvider("typesafe", cfg.TypeSafe, r.httpClient))
 
 	return r
 }
@@ -368,13 +351,7 @@ func NewRegistry(cfg config.AI, basePath string) *Registry {
 // RegisterProvider adds or replaces a named [TextProvider] (and registers any
 // other AI capability interfaces it implements).
 func (r *Registry) RegisterProvider(name string, provider TextProvider) {
-	if name == "" || provider == nil {
-		return
-	}
-	r.mu.Lock()
-	r.providers[name] = provider
-	r.services[name] = provider
-	r.mu.Unlock()
+	r.RegisterService(name, provider)
 }
 
 // RegisterService adds or replaces a named AI capability provider (such as an
@@ -512,13 +489,18 @@ func From(ctx context.Context) *Registry {
 	return app.AI()
 }
 
-func (r *Registry) resolveTargets(target ProviderTarget, fallbackModel Model) ([]resolvedCandidate, error) {
+type serviceCandidate[P any] struct {
+	provider P
+	model    Model
+	headers  map[string]string
+}
+
+func (r *Registry) resolveTargets(target ProviderTarget, fallbackModel Model) ([]serviceCandidate[TextProvider], error) {
 	if target.IsZero() {
-		name := r.Default()
-		target = Provider(name)
+		target = Provider(r.Default())
 	}
 
-	var out []resolvedCandidate
+	var out []serviceCandidate[TextProvider]
 	if err := r.expandTarget(target, fallbackModel, &out, 0); err != nil {
 		return nil, err
 	}
@@ -529,145 +511,53 @@ func (r *Registry) resolveTargets(target ProviderTarget, fallbackModel Model) ([
 	return out, nil
 }
 
-func (r *Registry) expandTarget(target ProviderTarget, fallbackModel Model, out *[]resolvedCandidate, depth int) error {
+func (r *Registry) expandTarget(target ProviderTarget, fallbackModel Model, out *[]serviceCandidate[TextProvider], depth int) error {
 	if depth > 8 {
 		return fmt.Errorf("ai: failover target nesting exceeds limit")
 	}
-	model := target.model
-	if model.IsZero() {
-		model = fallbackModel
+	if target.model.IsZero() {
+		target.model = fallbackModel
 	}
 
+	var provider TextProvider
 	switch target.kind {
 	case targetDefault:
-		return r.expandTarget(Provider(r.Default()), model, out, depth+1)
+		return r.expandTarget(Provider(r.Default()), target.model, out, depth+1)
 	case targetFailover:
 		if len(target.failover) == 0 {
 			return fmt.Errorf("ai: Failover requires at least one provider target")
 		}
 		for _, child := range target.failover {
-			if err := r.expandTarget(child, model, out, depth+1); err != nil {
+			if err := r.expandTarget(child, target.model, out, depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	case targetNamed:
-		r.mu.RLock()
-		p, ok := r.providers[target.name]
-		r.mu.RUnlock()
+		var ok bool
+		provider, ok = r.Provider(target.name)
 		if !ok {
 			return fmt.Errorf("ai: unknown provider %q", target.name)
 		}
-		*out = append(*out, resolvedCandidate{provider: p, model: model, headers: maps.Clone(target.headers)})
-		return nil
 	case targetCustom:
 		if target.custom == nil {
 			return fmt.Errorf("ai: Custom provider is nil")
 		}
-		*out = append(*out, resolvedCandidate{provider: target.custom, model: model, headers: maps.Clone(target.headers)})
-		return nil
-	case targetAnthropic:
-		cfg := r.cfg.Anthropic
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		*out = append(*out, resolvedCandidate{
-			provider: newAnthropicProvider("anthropic", cfg, r.httpClient),
-			model:    model,
-			headers:  maps.Clone(target.headers),
-		})
-		return nil
-	case targetOpenAI:
-		cfg := r.cfg.OpenAI
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		*out = append(*out, resolvedCandidate{
-			provider: newOpenAIProvider("openai", cfg, r.httpClient),
-			model:    model,
-			headers:  maps.Clone(target.headers),
-		})
-		return nil
-	case targetGemini:
-		cfg := r.cfg.Gemini
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		*out = append(*out, resolvedCandidate{
-			provider: newGeminiProvider("gemini", cfg, r.httpClient),
-			model:    model,
-			headers:  maps.Clone(target.headers),
-		})
-		return nil
-	case targetLaravelCloud:
-		cfg := r.cfg.LaravelCloud
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		*out = append(*out, resolvedCandidate{
-			provider: newLaravelCloudProvider("laravel-cloud", cfg, r.httpClient),
-			model:    model,
-			headers:  maps.Clone(target.headers),
-		})
-		return nil
-	case targetXAI:
-		cfg := r.cfg.XAI
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		*out = append(*out, resolvedCandidate{
-			provider: newXAIProvider("xai", cfg, r.httpClient),
-			model:    model,
-			headers:  maps.Clone(target.headers),
-		})
-		return nil
-	case targetOllama:
-		cfg := r.cfg.Ollama
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		*out = append(*out, resolvedCandidate{
-			provider: newOpenAICompatibleProvider("ollama", cfg, r.httpClient),
-			model:    model,
-			headers:  maps.Clone(target.headers),
-		})
-		return nil
-	case targetOpenAICompatible:
-		cfg := config.AIOpenAICompatible{
-			APIKey:       target.apiKey,
-			BaseURL:      target.baseURL,
-			DefaultModel: model.id,
-		}
-		if name, ok := target.options["name"].(string); ok && name != "" {
-			target.name = name
-		}
-		*out = append(*out, resolvedCandidate{
-			provider: newOpenAICompatibleProvider(target.name, cfg, r.httpClient),
-			model:    model,
-			headers:  maps.Clone(target.headers),
-		})
-		return nil
-	case targetDriver:
-		r.mu.RLock()
-		factory, ok := r.drivers[target.name]
-		r.mu.RUnlock()
-		if !ok {
-			return fmt.Errorf("ai: unknown provider driver %q", target.name)
-		}
-		p, err := factory(maps.Clone(target.options))
-		if err != nil {
-			return fmt.Errorf("ai: driver %q failed: %w", target.name, err)
-		}
-		*out = append(*out, resolvedCandidate{provider: p, model: model, headers: maps.Clone(target.headers)})
-		return nil
+		provider = target.custom
 	default:
-		return fmt.Errorf("ai: unsupported provider target")
+		var err error
+		provider, _, err = r.runtimeTextProvider(target)
+		if err != nil {
+			return err
+		}
 	}
+
+	*out = append(*out, serviceCandidate[TextProvider]{
+		provider: provider,
+		model:    target.model,
+		headers:  maps.Clone(target.headers),
+	})
+	return nil
 }
 
 func resolveModelString(p TextProvider, model Model) string {
@@ -677,18 +567,21 @@ func resolveModelString(p TextProvider, model Model) string {
 	return p.DefaultModel(model)
 }
 
-type serviceCandidate[P any] struct {
-	provider P
-	model    Model
-	headers  map[string]string
+func (m Model) selectTier(cheapest, balanced, smartest string) string {
+	switch m.tier {
+	case modelTierCheapest:
+		return cheapest
+	case modelTierSmartest:
+		return smartest
+	default:
+		return balanced
+	}
 }
 
 func (r *Registry) instantiateServiceTarget(target ProviderTarget) (any, string, error) {
 	switch target.kind {
 	case targetNamed:
-		r.mu.RLock()
-		svc, ok := r.services[target.name]
-		r.mu.RUnlock()
+		svc, ok := r.Service(target.name)
 		if !ok {
 			return nil, target.name, fmt.Errorf("ai: unknown provider %q", target.name)
 		}
@@ -697,65 +590,53 @@ func (r *Registry) instantiateServiceTarget(target ProviderTarget) (any, string,
 		if target.customService != nil {
 			return target.customService, target.name, nil
 		}
-		if target.custom != nil {
-			return target.custom, target.name, nil
-		}
 		return nil, target.name, fmt.Errorf("ai: custom provider is nil")
-	case targetAnthropic:
-		cfg := r.cfg.Anthropic
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newAnthropicProvider("anthropic", cfg, r.httpClient), "anthropic", nil
-	case targetOpenAI:
-		cfg := r.cfg.OpenAI
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newOpenAIProvider("openai", cfg, r.httpClient), "openai", nil
-	case targetGemini:
-		cfg := r.cfg.Gemini
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newGeminiProvider("gemini", cfg, r.httpClient), "gemini", nil
-	case targetLaravelCloud:
-		cfg := r.cfg.LaravelCloud
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newLaravelCloudProvider("laravel-cloud", cfg, r.httpClient), "laravel-cloud", nil
-	case targetXAI:
-		cfg := r.cfg.XAI
-		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newXAIProvider("xai", cfg, r.httpClient), "xai", nil
 	case targetElevenLabs:
 		cfg := r.cfg.ElevenLabs
 		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newElevenLabsProvider("eleven", cfg, r.httpClient), "eleven", nil
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newElevenLabsProvider(target.name, cfg, r.httpClient), target.name, nil
 	case targetTypeSafe:
 		cfg := r.cfg.TypeSafe
 		cfg.APIKey = target.apiKey
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newTypeSafeProvider("typesafe", cfg, r.httpClient), "typesafe", nil
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newTypeSafeProvider(target.name, cfg, r.httpClient), target.name, nil
+	default:
+		return r.runtimeTextProvider(target)
+	}
+}
+
+func (r *Registry) runtimeTextProvider(target ProviderTarget) (TextProvider, string, error) {
+	switch target.kind {
+	case targetAnthropic:
+		cfg := r.cfg.Anthropic
+		cfg.APIKey = target.apiKey
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newAnthropicProvider(target.name, cfg, r.httpClient), target.name, nil
+	case targetOpenAI:
+		cfg := r.cfg.OpenAI
+		cfg.APIKey = target.apiKey
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newOpenAIProvider(target.name, cfg, r.httpClient), target.name, nil
+	case targetGemini:
+		cfg := r.cfg.Gemini
+		cfg.APIKey = target.apiKey
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newGeminiProvider(target.name, cfg, r.httpClient), target.name, nil
+	case targetLaravelCloud:
+		cfg := r.cfg.LaravelCloud
+		cfg.APIKey = target.apiKey
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newLaravelCloudProvider(target.name, cfg, r.httpClient), target.name, nil
+	case targetXAI:
+		cfg := r.cfg.XAI
+		cfg.APIKey = target.apiKey
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newXAIProvider(target.name, cfg, r.httpClient), target.name, nil
 	case targetOllama:
 		cfg := r.cfg.Ollama
-		if target.baseURL != "" {
-			cfg.BaseURL = target.baseURL
-		}
-		return newOpenAICompatibleProvider("ollama", cfg, r.httpClient), "ollama", nil
+		cfg.BaseURL = cmp.Or(target.baseURL, cfg.BaseURL)
+		return newOpenAICompatibleProvider(target.name, cfg, r.httpClient), target.name, nil
 	case targetOpenAICompatible:
 		cfg := config.AIOpenAICompatible{
 			APIKey:             target.apiKey,
@@ -840,10 +721,7 @@ func expandServiceTargets[P any](
 }
 
 func (r *Registry) resolveEmbeddingProvider(target ProviderTarget) (EmbeddingProvider, map[string]string, error) {
-	def := r.cfg.EmbeddingsProvider
-	if def == "" {
-		def = "laravel-cloud"
-	}
+	def := cmp.Or(r.cfg.EmbeddingsProvider, "laravel-cloud")
 	var out []serviceCandidate[EmbeddingProvider]
 	if err := expandServiceTargets[EmbeddingProvider](r, target, def, "embeddings", false, &out, 0); err != nil {
 		return nil, nil, err
@@ -852,48 +730,24 @@ func (r *Registry) resolveEmbeddingProvider(target ProviderTarget) (EmbeddingPro
 }
 
 func (r *Registry) resolveClassificationProviders(target ProviderTarget) ([]serviceCandidate[ClassificationProvider], error) {
-	def := r.cfg.ClassificationProvider
-	if def == "" {
-		def = "laravel-cloud"
-	}
-	var out []serviceCandidate[ClassificationProvider]
-	if err := expandServiceTargets[ClassificationProvider](r, target, def, "classification", true, &out, 0); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return resolveServices[ClassificationProvider](r, target, cmp.Or(r.cfg.ClassificationProvider, "laravel-cloud"), "classification")
 }
 
 func (r *Registry) resolveImageProviders(target ProviderTarget) ([]serviceCandidate[ImageProvider], error) {
-	def := r.cfg.ImagesProvider
-	if def == "" {
-		def = "gemini"
-	}
-	var out []serviceCandidate[ImageProvider]
-	if err := expandServiceTargets[ImageProvider](r, target, def, "image generation", true, &out, 0); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return resolveServices[ImageProvider](r, target, cmp.Or(r.cfg.ImagesProvider, "gemini"), "image generation")
 }
 
 func (r *Registry) resolveAudioProviders(target ProviderTarget) ([]serviceCandidate[AudioProvider], error) {
-	def := r.cfg.AudioProvider
-	if def == "" {
-		def = "openai"
-	}
-	var out []serviceCandidate[AudioProvider]
-	if err := expandServiceTargets[AudioProvider](r, target, def, "audio generation", true, &out, 0); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return resolveServices[AudioProvider](r, target, cmp.Or(r.cfg.AudioProvider, "openai"), "audio generation")
 }
 
 func (r *Registry) resolveTranscriptionProviders(target ProviderTarget) ([]serviceCandidate[TranscriptionProvider], error) {
-	def := r.cfg.TranscriptionProvider
-	if def == "" {
-		def = "openai"
-	}
-	var out []serviceCandidate[TranscriptionProvider]
-	if err := expandServiceTargets[TranscriptionProvider](r, target, def, "transcription", true, &out, 0); err != nil {
+	return resolveServices[TranscriptionProvider](r, target, cmp.Or(r.cfg.TranscriptionProvider, "openai"), "transcription")
+}
+
+func resolveServices[P any](r *Registry, target ProviderTarget, defaultProvider, capability string) ([]serviceCandidate[P], error) {
+	var out []serviceCandidate[P]
+	if err := expandServiceTargets(r, target, defaultProvider, capability, true, &out, 0); err != nil {
 		return nil, err
 	}
 	return out, nil

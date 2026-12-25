@@ -74,7 +74,6 @@ func executeRun[T any](
 		lastResponseID string
 	)
 
-	// 1. Handle approval resumption or conversation history loading.
 	if cfg.resumeDecisions != nil {
 		var state pausedApprovalState
 		var err error
@@ -178,10 +177,8 @@ func executeRun[T any](
 		return nil
 	}
 
-	// Build tool lookup map for initial tool list (PrepareStep may adjust per step).
 	toolIndex := indexTools(cfg.tools)
 
-	// Dispatch Prompting event, OnStart hooks & StreamStart.
 	initialProviderName := cfg.provider.name
 	initialModelName := cfg.model.String()
 	if cands, err := reg.resolveTargets(cfg.provider, cfg.model); err == nil && len(cands) > 0 {
@@ -255,8 +252,7 @@ func executeRun[T any](
 		}
 	}
 
-	// If resuming from a paused approval state, preflight ALL decisions before
-	// executing any approved tool (zero partial side effects on mismatch).
+	// A missing decision must stop the whole batch before any tool has side effects.
 	if resumingState != nil {
 		approvedCalls, deniedResults, newAuto, err := preflightApprovalDecisions(resumingState.Pending, *cfg.resumeDecisions)
 		if err != nil {
@@ -266,43 +262,7 @@ func executeRun[T any](
 			autoApproved[toolName] = true
 		}
 
-		var toolProgressCh chan ToolProgressEvent
-		var progressDone chan struct{}
-		if emit != nil {
-			toolProgressCh = make(chan ToolProgressEvent, 32)
-			progressDone = make(chan struct{})
-			go func() {
-				defer close(progressDone)
-				for prog := range toolProgressCh {
-					emit(StreamEvent[T]{
-						Kind:         StreamEventToolProgress,
-						InvocationID: invocationID,
-						CallID:       prog.CallID,
-						ToolName:     prog.ToolName,
-						Data:         prog.Data,
-					})
-				}
-			}()
-		}
-
-		execResults, err := executeLocalTools(
-			ctx,
-			reg,
-			cfg.agentName,
-			invocationID,
-			resumingState.StepNumber,
-			approvedCalls,
-			toolIndex,
-			cfg.middlewares,
-			cfg.toolConcurrency,
-			cfg.onToolStart,
-			cfg.onToolFinish,
-			toolProgressCh,
-		)
-		if toolProgressCh != nil {
-			close(toolProgressCh)
-			<-progressDone
-		}
+		execResults, err := executeLocalTools(ctx, reg, &cfg, invocationID, resumingState.StepNumber, approvedCalls, toolIndex, emit)
 		if err != nil {
 			return nil, err
 		}
@@ -358,9 +318,19 @@ func executeRun[T any](
 		outputVal    T
 	)
 
-	// 2. Main multi-step loop.
-	startStep := len(steps) + 1
-	for stepNum := startStep; ; stepNum++ {
+	finishStep := func(step Step) error {
+		for _, hook := range cfg.onStepFinish {
+			if err := hook(ctx, step); err != nil {
+				return err
+			}
+		}
+		if emit != nil {
+			emit(StreamEvent[T]{Kind: StreamEventStepFinish, InvocationID: invocationID, Step: &step})
+		}
+		return nil
+	}
+
+	for stepNum := len(steps) + 1; ; stepNum++ {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
 		}
@@ -368,7 +338,6 @@ func executeRun[T any](
 			return nil, &TooManyStepsError{Agent: cfg.agentName, MaxSteps: maxSteps}
 		}
 
-		// Drain Steering queue and SteeringFunc before each step.
 		if steered := cfg.steering.drain(); len(steered) > 0 {
 			if err := resolveMessageAttachments(ctx, steered, reg.basePath); err != nil {
 				return nil, err
@@ -428,11 +397,9 @@ func executeRun[T any](
 		messages = cloneMessages(pending.Messages)
 		stepToolIndex := indexTools(pending.Tools)
 
-		// Build core step executor wrapped by StepMiddleware chain.
-		baseNext := func(sCtx context.Context, ps *PendingStep) (StepOutcome, error) {
+		next := func(sCtx context.Context, ps *PendingStep) (StepOutcome, error) {
 			return runProviderStep[T](sCtx, reg, invocationID, ps, schema, hasRunTools, emit)
 		}
-		next := baseNext
 		for i := len(cfg.middlewares) - 1; i >= 0; i-- {
 			mw := cfg.middlewares[i].Step
 			if mw == nil {
@@ -462,23 +429,11 @@ func executeRun[T any](
 			allCitations = append(allCitations, step.Citations...)
 		}
 
-		// Record assistant message (text, reasoning, replay blocks, tool calls).
-		assistantMsg := buildAssistantMessage(rawStep)
-		messages = append(messages, assistantMsg)
-
-		// If the model requested no tool calls, validate structured output (with
-		// single retry repair if invalid) and finish! A paused turn takes
-		// another step instead.
 		if len(step.ToolCalls) == 0 && step.FinishReason != FinishContinue {
+			messages = append(messages, buildAssistantMessage(rawStep, rawStep.ToolCalls))
 			steps = append(steps, step)
-			for _, hook := range cfg.onStepFinish {
-				if err := hook(ctx, step); err != nil {
-					return nil, err
-				}
-			}
-			if emit != nil {
-				sCopy := step
-				emit(StreamEvent[T]{Kind: StreamEventStepFinish, InvocationID: invocationID, Step: &sCopy})
+			if err := finishStep(step); err != nil {
+				return nil, err
 			}
 
 			if schema != nil {
@@ -511,11 +466,9 @@ func executeRun[T any](
 			break
 		}
 
-		// Model requested one or more tool calls!
-		// Step A: Validate / repair every tool call before checking approvals.
 		resolvedCalls := make([]ToolCall, len(step.ToolCalls))
 		preErrors := map[string]ToolResult{}
-		var clientCalls []ToolCall
+		hasClientCall := false
 
 		for i, tc := range step.ToolCalls {
 			repaired, preErr, isClient, err := validateOrRepairToolCall(
@@ -528,33 +481,23 @@ func executeRun[T any](
 			if preErr != nil {
 				preErrors[repaired.ID] = *preErr
 			} else if isClient {
-				clientCalls = append(clientCalls, repaired)
+				hasClientCall = true
 			}
 		}
 		step.ToolCalls = resolvedCalls
 		allToolCalls = append(allToolCalls, resolvedCalls...)
+		messages = append(messages, buildAssistantMessage(rawStep, resolvedCalls))
 
-		// Update the assistant message's tool calls with any repaired versions.
-		messages[len(messages)-1] = buildAssistantMessageWithCalls(rawStep, resolvedCalls)
-
-		// If any tool call is a Client (schema-only) tool, stop the loop and
-		// return the tool calls to the caller.
-		if len(clientCalls) > 0 {
+		if hasClientCall {
 			steps = append(steps, step)
-			for _, hook := range cfg.onStepFinish {
-				if err := hook(ctx, step); err != nil {
-					return nil, err
-				}
-			}
-			if emit != nil {
-				sCopy := step
-				emit(StreamEvent[T]{Kind: StreamEventStepFinish, InvocationID: invocationID, Step: &sCopy})
+			if err := finishStep(step); err != nil {
+				return nil, err
 			}
 			stoppedBy = StoppedToolWithoutExecute
 			break
 		}
 
-		// Step B: Recheck approval policies AFTER repair (tightening #3).
+		// Repairs can change the arguments that determine whether a call needs approval.
 		var pendingApprovals []PendingApproval
 		for _, tc := range resolvedCalls {
 			if _, hasErr := preErrors[tc.ID]; hasErr {
@@ -582,17 +525,10 @@ func executeRun[T any](
 
 		if len(pendingApprovals) > 0 {
 			steps = append(steps, step)
-			for _, hook := range cfg.onStepFinish {
-				if err := hook(ctx, step); err != nil {
-					return nil, err
-				}
-			}
-			if emit != nil {
-				sCopy := step
-				emit(StreamEvent[T]{Kind: StreamEventStepFinish, InvocationID: invocationID, Step: &sCopy})
+			if err := finishStep(step); err != nil {
+				return nil, err
 			}
 
-			// Persist any new messages up to this point before pausing.
 			if err := flushConversation(ctx, step.Usage, MessageStatusAwaitingApproval); err != nil {
 				return nil, err
 			}
@@ -675,7 +611,6 @@ func executeRun[T any](
 			return paused, nil
 		}
 
-		// Step C: Execute all valid local tools!
 		var executableCalls []ToolCall
 		for _, tc := range resolvedCalls {
 			if _, hasErr := preErrors[tc.ID]; !hasErr {
@@ -683,43 +618,7 @@ func executeRun[T any](
 			}
 		}
 
-		var toolProgressCh chan ToolProgressEvent
-		var progressDone chan struct{}
-		if emit != nil && len(executableCalls) > 0 {
-			toolProgressCh = make(chan ToolProgressEvent, 32)
-			progressDone = make(chan struct{})
-			go func() {
-				defer close(progressDone)
-				for prog := range toolProgressCh {
-					emit(StreamEvent[T]{
-						Kind:         StreamEventToolProgress,
-						InvocationID: invocationID,
-						CallID:       prog.CallID,
-						ToolName:     prog.ToolName,
-						Data:         prog.Data,
-					})
-				}
-			}()
-		}
-
-		execResults, err := executeLocalTools(
-			ctx,
-			reg,
-			cfg.agentName,
-			invocationID,
-			stepNum,
-			executableCalls,
-			stepToolIndex,
-			cfg.middlewares,
-			cfg.toolConcurrency,
-			cfg.onToolStart,
-			cfg.onToolFinish,
-			toolProgressCh,
-		)
-		if toolProgressCh != nil {
-			close(toolProgressCh)
-			<-progressDone
-		}
+		execResults, err := executeLocalTools(ctx, reg, &cfg, invocationID, stepNum, executableCalls, stepToolIndex, emit)
 		if err != nil {
 			return nil, err
 		}
@@ -727,10 +626,7 @@ func executeRun[T any](
 			hasRunTools = true
 		}
 
-		resultByID := map[string]ToolResult{}
-		for id, r := range preErrors {
-			resultByID[id] = r
-		}
+		resultByID := preErrors
 		for _, r := range execResults {
 			resultByID[r.CallID] = r
 		}
@@ -763,17 +659,10 @@ func executeRun[T any](
 			return nil, err
 		}
 
-		for _, hook := range cfg.onStepFinish {
-			if err := hook(ctx, step); err != nil {
-				return nil, err
-			}
-		}
-		if emit != nil {
-			sCopy := step
-			emit(StreamEvent[T]{Kind: StreamEventStepFinish, InvocationID: invocationID, Step: &sCopy})
+		if err := finishStep(step); err != nil {
+			return nil, err
 		}
 
-		// Check middleware early stop or StopConditions.
 		if outcome.Action.stop {
 			stoppedBy = StoppedMiddleware
 			if schema == nil {
@@ -790,7 +679,6 @@ func executeRun[T any](
 		}
 	}
 
-	// 3. Flush any remaining unpersisted messages (such as client-tool turns).
 	if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
 		return nil, err
 	}
@@ -843,8 +731,8 @@ func runProviderStep[T any](
 	if err != nil {
 		return StepOutcome{}, err
 	}
-	// Safety tightening #1: once local tools have executed in this turn, do not
-	// silently fail over to a different provider mid-loop.
+
+	// A second provider could repeat a tool's side effects.
 	if hasRunTools && len(candidates) > 1 {
 		candidates = candidates[:1]
 	}
@@ -1366,8 +1254,6 @@ func checkNeedsApproval(ctx context.Context, tool toolDefinition, call ToolCall)
 	return false, nil
 }
 
-// preflightApprovalDecisions validates the entire Decisions set against every
-// pending call BEFORE running any approved tool (safety tightening #2).
 func preflightApprovalDecisions(
 	pending []PendingApproval,
 	decisions Decisions,
@@ -1460,34 +1346,45 @@ type toolCallRecorder interface {
 	RecordToolCall(agentName, toolName string)
 }
 
-func executeLocalTools(
+func executeLocalTools[T any](
 	ctx context.Context,
 	reg *Registry,
-	agentName string,
+	cfg *runConfig,
 	invocationID string,
 	stepNum int,
 	calls []ToolCall,
 	toolIndex map[string]toolDefinition,
-	mws []Middleware,
-	concurrency int,
-	onToolStart []ToolStartHookFn,
-	onToolFinish []ToolFinishHookFn,
-	progressCh chan<- ToolProgressEvent,
+	emit streamEmitter[T],
 ) ([]ToolResult, error) {
 	if len(calls) == 0 {
 		return nil, nil
 	}
-	if concurrency < 1 {
-		concurrency = 1
+
+	var progressCh chan ToolProgressEvent
+	if emit != nil {
+		progressCh = make(chan ToolProgressEvent, 32)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for progress := range progressCh {
+				emit(StreamEvent[T]{
+					Kind:         StreamEventToolProgress,
+					InvocationID: invocationID,
+					CallID:       progress.CallID,
+					ToolName:     progress.ToolName,
+					Data:         progress.Data,
+				})
+			}
+		}()
+		// Drain progress before the caller emits the tool results.
+		defer func() {
+			close(progressCh)
+			<-done
+		}()
 	}
 
-	var recorder toolCallRecorder
-	if reg != nil {
-		if r, ok := reg.FakeHook().(toolCallRecorder); ok {
-			recorder = r
-		}
-	}
-
+	agentName := cfg.agentName
+	recorder, _ := reg.FakeHook().(toolCallRecorder)
 	runOne := func(call ToolCall) (ToolResult, error) {
 		start := time.Now()
 		dispatchEvent(ctx, ToolCalling{
@@ -1497,7 +1394,7 @@ func executeLocalTools(
 			CallID:       call.ID,
 			Tool:         call.Name,
 		})
-		for _, hook := range onToolStart {
+		for _, hook := range cfg.onToolStart {
 			if err := hook(ctx, call); err != nil {
 				return ToolResult{}, err
 			}
@@ -1526,7 +1423,7 @@ func executeLocalTools(
 			attribute.String("gen_ai.tool.call.id", call.ID),
 		)
 
-		base := func(tCtx context.Context, tc ToolCall) (res ToolResult, err error) {
+		next := func(tCtx context.Context, tc ToolCall) (res ToolResult, err error) {
 			if !exists || tool.execute == nil {
 				return ToolResult{}, &NoSuchToolError{Name: tc.Name}
 			}
@@ -1546,9 +1443,8 @@ func executeLocalTools(
 			}, nil
 		}
 
-		next := base
-		for i := len(mws) - 1; i >= 0; i-- {
-			tmw := mws[i].Tool
+		for i := len(cfg.middlewares) - 1; i >= 0; i-- {
+			tmw := cfg.middlewares[i].Tool
 			if tmw == nil {
 				continue
 			}
@@ -1578,7 +1474,7 @@ func executeLocalTools(
 				Output:  mustMarshalRaw(map[string]any{"error": err.Error()}),
 				IsError: true,
 			}
-			for _, hook := range onToolFinish {
+			for _, hook := range cfg.onToolFinish {
 				if hookErr := hook(ctx, call, errRes); hookErr != nil {
 					return ToolResult{}, hookErr
 				}
@@ -1600,7 +1496,7 @@ func executeLocalTools(
 			Tool:         call.Name,
 			Duration:     dur,
 		})
-		for _, hook := range onToolFinish {
+		for _, hook := range cfg.onToolFinish {
 			if hookErr := hook(ctx, call, res); hookErr != nil {
 				return ToolResult{}, hookErr
 			}
@@ -1609,7 +1505,7 @@ func executeLocalTools(
 	}
 
 	results := make([]ToolResult, len(calls))
-	if concurrency == 1 || len(calls) == 1 {
+	if cfg.toolConcurrency <= 1 || len(calls) == 1 {
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
@@ -1623,7 +1519,7 @@ func executeLocalTools(
 		return results, nil
 	}
 
-	sem := make(chan struct{}, concurrency)
+	sem := make(chan struct{}, cfg.toolConcurrency)
 	var (
 		wg       sync.WaitGroup
 		errMu    sync.Mutex
@@ -1657,11 +1553,7 @@ func executeLocalTools(
 	return results, nil
 }
 
-func buildAssistantMessage(raw TextStep) Message {
-	return buildAssistantMessageWithCalls(raw, raw.ToolCalls)
-}
-
-func buildAssistantMessageWithCalls(raw TextStep, calls []ToolCall) Message {
+func buildAssistantMessage(raw TextStep, calls []ToolCall) Message {
 	var parts []ContentPart
 	for _, rb := range raw.ReplayBlocks {
 		parts = append(parts, ReplayPart(rb))
