@@ -104,9 +104,8 @@ func (res *Response) redirect(method string) (string, *url.URL) {
 // followed to reach it, or nil if none was set. Its Value is unescaped and
 // decrypted automatically when the route encrypts cookies.
 func (res *Response) Cookie(name string) *http.Cookie {
-	chain := res.chain()
-	for i := len(chain) - 1; i >= 0; i-- {
-		if set := chain[i].cookie(name); set != nil {
+	for _, hop := range slices.Backward(res.chain()) {
+		if set := hop.cookie(name); set != nil {
 			return set
 		}
 	}
@@ -122,16 +121,22 @@ func (res *Response) cookie(name string) *http.Cookie {
 
 		plain := *set
 		plain.Value = cookie.Unescape(set.Value)
-		if res.Request != nil {
-			if app, ok := scope.Find[interface {
-				Encrypter() (*crypt.Encrypter, error)
-			}](res.Request); ok {
-				if encrypter, err := app.Encrypter(); err == nil {
-					if value, ok := cookie.Decrypt(encrypter, name, plain.Value); ok {
-						plain.Value = value
-					}
-				}
-			}
+		if res.Request == nil {
+			return &plain
+		}
+
+		app, ok := scope.Find[interface {
+			Encrypter() (*crypt.Encrypter, error)
+		}](res.Request)
+		if !ok {
+			return &plain
+		}
+		encrypter, err := app.Encrypter()
+		if err != nil {
+			return &plain
+		}
+		if value, ok := cookie.Decrypt(encrypter, name, plain.Value); ok {
+			plain.Value = value
 		}
 
 		return &plain
@@ -1187,12 +1192,7 @@ func (res *Response) AssertCookieMissing(name string) *Response {
 func (res *Response) AssertSessionHas(key string, want any) *Response {
 	res.t.Helper()
 
-	s, ok := res.session()
-	switch {
-	case !ok:
-	case !s.Exists(key):
-		res.fail("the session has nothing at %q; it holds %v", key, s.All())
-	default:
+	if s, ok := res.sessionWithKey(key); ok {
 		if diff := cmp.Diff(normalize(res.t, want), normalize(res.t, s.Get(key))); diff != "" {
 			res.fail("session value at %q differs (-want +got):\n%s", key, diff)
 		}
@@ -1234,12 +1234,7 @@ func (res *Response) AssertSessionPresent(key string) *Response {
 func (res *Response) AssertSessionWhere[T any](key string, check func(T) bool) *Response {
 	res.t.Helper()
 
-	s, ok := res.session()
-	switch {
-	case !ok:
-	case !s.Exists(key):
-		res.fail("the session has nothing at %q; it holds %v", key, s.All())
-	default:
+	if s, ok := res.sessionWithKey(key); ok {
 		if problem := passes(normalize(res.t, s.Get(key)), check); problem != "" {
 			res.fail("the session value at %q %s", key, problem)
 		}
@@ -1289,8 +1284,18 @@ func (res *Response) AssertSessionMissingInput(key string) *Response {
 	return res
 }
 
-// session returns the session of the request the test sent, and fails the
-// test when it had none.
+func (res *Response) sessionWithKey(key string) (*session.Session, bool) {
+	res.t.Helper()
+
+	s, ok := res.session()
+	if ok && !s.Exists(key) {
+		res.fail("the session has nothing at %q; it holds %v", key, s.All())
+		return nil, false
+	}
+
+	return s, ok
+}
+
 func (res *Response) session() (*session.Session, bool) {
 	res.t.Helper()
 

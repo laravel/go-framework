@@ -30,9 +30,7 @@ func (r *Request) PageNamed(name string, size int) pagination.Page {
 
 func (r *Request) page(numberParam, cursorParam, name string, size int) pagination.Page {
 	query := r.URL.Query()
-	// A page that isn't a number is 0, which max makes page 1.
 	number, _ := strconv.Atoi(query.Get(numberParam))
-	// A cursor that doesn't parse reads the first page.
 	cursor, _ := pagination.ParseCursor(query.Get(cursorParam))
 	link, _ := url.Parse(r.FullURL())
 

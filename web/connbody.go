@@ -104,12 +104,12 @@ func (b *connBody) Read(p []byte) (int, error) {
 	if b.left >= int64(n) {
 		b.left -= int64(n)
 	}
-	switch {
-	case b.stopped:
-	case over(err):
-		_ = b.conn.SetReadDeadline(time.Time{})
+	if err == io.EOF {
+		b.ended = true
+		if !b.stopped {
+			_ = b.conn.SetReadDeadline(time.Time{})
+		}
 	}
-	b.ended = b.ended || over(err)
 	b.stalled = b.stalled || errors.Is(err, os.ErrDeadlineExceeded)
 	b.mu.Unlock()
 
@@ -205,10 +205,6 @@ type readerFunc func(p []byte) (int, error)
 
 func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
 
-func over(err error) bool {
-	return err == io.EOF
-}
-
 func (b *connBody) waitUntil(until time.Time) time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -273,7 +269,7 @@ func (b *connBody) finish() {
 	ended := false
 	_, _ = io.CopyN(io.Discard, readerFunc(func(p []byte) (int, error) {
 		n, err := b.body.Read(p)
-		ended = ended || over(err)
+		ended = err == io.EOF
 
 		return n, err
 	}), maxDrain+1)

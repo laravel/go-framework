@@ -45,23 +45,16 @@ import (
 // shared cookie jar across requests. Create one with [New]. Client is safe for
 // concurrent use.
 type Client struct {
-	t       testing.TB
-	handler http.Handler
-	header  http.Header
-	// contexts change each request's context, in order.
+	t        testing.TB
+	handler  http.Handler
+	header   http.Header
 	contexts []func(ctx context.Context) context.Context
-	// cookies holds the plain cookies from [Client.WithCookie], escaped.
-	cookies map[string]string
-	// jar holds the cookies that responses set. Every client made from the
-	// same [New] shares it.
-	jar *jar
-	// stay keeps the client from following redirects.
-	stay bool
-	// ip is the address requests come from, or "" for httptest's.
-	ip string
+	cookies  map[string]string // Escaped plain cookies from WithCookie.
+	jar      *jar              // Response cookies shared by copies of the client.
+	stay     bool
+	ip       string
 }
 
-// maxRedirects is the most redirects a client follows for one request.
 const maxRedirects = 10
 
 // New returns a [*Client] that sends requests to handler and reports assertion
@@ -80,9 +73,6 @@ func New(t testing.TB, handler http.Handler) *Client {
 	}
 }
 
-// A jar holds the cookies that responses set, escaped, as a browser holds
-// them. A browser sends requests at once, so a jar is safe for concurrent
-// use.
 type jar struct {
 	mu      sync.Mutex
 	cookies map[string]string
@@ -439,7 +429,8 @@ func (c *Client) do(request *http.Request) *Response {
 	c.handler.ServeHTTP(recorder, web.Capture(request, &captured, plain...))
 
 	result := recorder.Result()
-	c.jar.keep(result.Cookies())
+	cookies := result.Cookies()
+	c.jar.keep(cookies)
 
 	return &Response{
 		Status:   result.StatusCode,
@@ -450,7 +441,7 @@ func (c *Client) do(request *http.Request) *Response {
 		Reported: captured.Reported,
 		url:      &sentURL,
 		referer:  request.Header.Get("Referer"),
-		cookies:  result.Cookies(),
+		cookies:  cookies,
 		client:   c,
 		t:        c.t,
 	}
