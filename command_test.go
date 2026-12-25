@@ -11,9 +11,11 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -123,23 +125,26 @@ func TestRouteListFiltersAndPrintsJSON(t *testing.T) {
 func TestRouteListShowsEachRoutesMiddleware(t *testing.T) {
 	app := application(t, t.TempDir(), nil)
 
-	stdout, _, err := runCommand(t, app, "route:list", "--middleware", "--name=users")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	want := "" +
+	const route = "" +
 		"Method    URI            Name        Handler\n" +
-		"GET|HEAD  /users/{user}  users.show  go.laravel.com.show\n" +
+		"GET|HEAD  /users/{user}  users.show  go.laravel.com.show\n"
+	const short = route +
 		"                                     ⇂ middleware.EncryptCookies\n" +
 		"                                     ⇂ middleware.StartSession\n" +
 		"                                     ⇂ middleware.ValidateCSRFToken\n"
-	if stdout != want {
-		t.Errorf("route:list --middleware printed:\n%s\nwant:\n%s", stdout, want)
+	const full = route +
+		"                                     ⇂ go.laravel.com/middleware.EncryptCookies\n" +
+		"                                     ⇂ go.laravel.com/middleware.StartSession\n" +
+		"                                     ⇂ go.laravel.com/middleware.ValidateCSRFToken\n"
+	for flag, want := range map[string]string{"--middleware": short, "-v": short, "-vv": full} {
+		stdout, _, err := runCommand(t, app, "route:list", flag, "--name=users")
+		if err != nil || stdout != want {
+			t.Errorf("route:list %s printed:\n%s\nwith error %v, want:\n%s", flag, stdout, err, want)
+		}
 	}
 
-	stdout, _, err = runCommand(t, app, "route:list", "--json", "--name=users")
-	want = `"middleware":["go.laravel.com/middleware.EncryptCookies",` +
+	stdout, _, err := runCommand(t, app, "route:list", "--json", "--name=users")
+	want := `"middleware":["go.laravel.com/middleware.EncryptCookies",` +
 		`"go.laravel.com/middleware.StartSession","go.laravel.com/middleware.ValidateCSRFToken"]`
 	if err != nil || !strings.Contains(stdout, want) {
 		t.Errorf("route:list --json printed %s with error %v, want it to contain %s", stdout, err, want)
@@ -329,23 +334,23 @@ func TestEventListShowsRegisteredListenersInOrder(t *testing.T) {
 	if err != nil || stdout != "" || stderr != "" {
 		t.Errorf("event:list -q printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
+}
 
-	all := []string{
-		"app/events.OrderPlaced",
-		"*app/events.OrderPlaced",
-		"go.laravel.com/model.Created[app/models.User]",
-		"app/billing/events.InvoicePaid",
-		"app/shipping/events.InvoicePaid",
+func TestListingsShortenNamesUntilTheyDiffer(t *testing.T) {
+	labels := map[string]string{
+		"app/handlers/users.Show":                       "handlers/users.Show",
+		"app/admin/users.Show":                          "admin/users.Show",
+		"app/handlers/orders.Show":                      "orders.Show",
+		"app/events.OrderPlaced":                        "events.OrderPlaced",
+		"*app/events.OrderPlaced":                       "*events.OrderPlaced",
+		"go.laravel.com/model.Created[app/models.User]": "model.Created[models.User]",
+		"app/routes.Web.func1":                          "Closure",
+		"view":                                          "view",
 	}
-	for _, tc := range []struct{ in, want string }{
-		{all[0], "events.OrderPlaced"},
-		{all[1], "*events.OrderPlaced"},
-		{all[2], "model.Created[models.User]"},
-		{all[3], "billing/events.InvoicePaid"},
-		{all[4], "shipping/events.InvoicePaid"},
-	} {
-		if got := handlerLabel(tc.in, all); got != tc.want {
-			t.Errorf("handlerLabel(%q) = %q, want %q", tc.in, got, tc.want)
+	handlers := slices.Collect(maps.Keys(labels))
+	for handler, want := range labels {
+		if got := handlerLabel(handler, handlers); got != want {
+			t.Errorf("%s is listed as %q, want %q", handler, got, want)
 		}
 	}
 }
@@ -453,22 +458,6 @@ func TestKeyGenerateKeepsAnExistingKeyUnlessForced(t *testing.T) {
 	}
 	if contents, _ := os.ReadFile(filepath.Join(dir, ".env")); string(contents) == "APP_KEY=base64:old\n" {
 		t.Error("key:generate --force kept the old key")
-	}
-}
-
-func TestRouteListShortensHandlersUntilTheyDiffer(t *testing.T) {
-	handlers := []string{"app/handlers/users.Show", "app/admin/users.Show", "app/handlers/orders.Show"}
-
-	for handler, want := range map[string]string{
-		"app/handlers/users.Show":  "handlers/users.Show",
-		"app/admin/users.Show":     "admin/users.Show",
-		"app/handlers/orders.Show": "orders.Show",
-		"app/routes.Web.func1":     "Closure",
-		"view":                     "view",
-	} {
-		if got := handlerLabel(handler, handlers); got != want {
-			t.Errorf("%s is listed as %q, want %q", handler, got, want)
-		}
 	}
 }
 
@@ -1363,33 +1352,6 @@ func TestACommandsLogLinesNameIt(t *testing.T) {
 	}
 }
 
-func TestRouteListShowsMoreAtEachVerbosity(t *testing.T) {
-	app := application(t, t.TempDir(), nil)
-
-	stdout, _, err := runCommand(t, app, "route:list", "-v", "--name=users")
-	want := "" +
-		"Method    URI            Name        Handler\n" +
-		"GET|HEAD  /users/{user}  users.show  go.laravel.com.show\n" +
-		"                                     ⇂ middleware.EncryptCookies\n" +
-		"                                     ⇂ middleware.StartSession\n" +
-		"                                     ⇂ middleware.ValidateCSRFToken\n"
-	if err != nil || stdout != want {
-		t.Errorf("route:list -v printed:\n%s\nwith error %v, want:\n%s", stdout, err, want)
-	}
-
-	stdout, _, err = runCommand(t, app, "route:list", "-vv", "--name=users")
-	want = "" +
-		"Method    URI            Name        Handler\n" +
-		"GET|HEAD  /users/{user}  users.show  go.laravel.com.show\n" +
-		"                                     ⇂ go.laravel.com/middleware.EncryptCookies\n" +
-		"                                     ⇂ go.laravel.com/middleware.StartSession\n" +
-		"                                     ⇂ go.laravel.com/middleware.ValidateCSRFToken\n"
-	if err != nil || stdout != want {
-		t.Errorf("route:list -vv printed:\n%s\nwith error %v, want:\n%s", stdout, err, want)
-	}
-}
-
-// levelCommand prints the verbosity it runs at.
 type levelCommand struct{}
 
 func (levelCommand) Name() string        { return "level" }

@@ -896,12 +896,12 @@ func throttledRoutes(route *routing.Router, _ *config.Config) {
 		route.Get("/messages", ok)
 		route.Get("/comments", ok)
 	})
-	route.Middleware(middleware.Throttle{Limit: minute, Bucket: "uploads"}).Get("/uploads", ok)
-	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(10), Bucket: "signups", Global: true}).Get("/signups", ok)
-	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(10), And: []rate.Limit{rate.PerHour(2)}}).Get("/exports", ok)
+	route.Middleware(middleware.ThrottlePerMinute(3).WithBucket("uploads")).Get("/uploads", ok)
+	route.Middleware(middleware.ThrottlePerHour(10).WithBucket("signups").Globally()).Get("/signups", ok)
+	route.Middleware(middleware.ThrottlePerSecond(10).WithLimits(rate.PerHour(2))).Get("/exports", ok)
 	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(3), Bucket: "reports"}).Get("/reports/free", ok)
 	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(30), Bucket: "reports"}).Get("/reports/pro", ok)
-	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(5), By: "team:42"}).Get("/team", ok)
+	route.Middleware(middleware.ThrottlePer(5, time.Minute).WithKey("team:42")).Get("/team", ok)
 	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(10)}).Get("/invites", func(r *web.Request) *web.Response {
 		if _, err := rate.Attempt(r, "invites", rate.PerHour(1)); err != nil {
 			return web.Fail(err)

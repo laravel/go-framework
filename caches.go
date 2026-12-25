@@ -11,48 +11,6 @@ import (
 	"go.laravel.com/redis"
 )
 
-// cacheStore returns the cache with the application's own store, or else
-// the store CACHE_STORE names, which may be one of packages. The database
-// store keeps values on conn and locks on lockConn. A nil conn means the
-// application has no database.
-func cacheStore(cfg *config.Config, conn, lockConn *db.DB, redisConnections *redis.Connections, packages map[string]cache.Store, own cache.Store) (*cache.Cache, error) {
-	if own != nil {
-		return cache.New(own, cfg.Cache.Prefix), nil
-	}
-	store, err := cacheStores{cfg, conn, lockConn, redisConnections, packages}.open(cfg.Cache.Store, "CACHE_STORE is set to")
-	if err != nil {
-		return nil, err
-	}
-
-	return cache.New(store, cfg.Cache.Prefix), nil
-}
-
-// namedCaches returns the function behind cache.Use. It opens each store
-// once, the first time it's named, and gives appCache for the store that
-// CACHE_STORE names, so both reach the same values.
-func namedCaches(cfg *config.Config, conn, lockConn *db.DB, redisConnections *redis.Connections, packages map[string]cache.Store, appCache *cache.Cache) func(name string) (*cache.Cache, error) {
-	stores := cacheStores{cfg, conn, lockConn, redisConnections, packages}
-	var mu sync.Mutex
-	opened := map[string]*cache.Cache{cfg.Cache.Store: appCache}
-
-	return func(name string) (*cache.Cache, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if c, ok := opened[name]; ok {
-			return c, nil
-		}
-		store, err := stores.open(name, "cache.Use is given")
-		if err != nil {
-			return nil, err
-		}
-		c := cache.New(store, cfg.Cache.Prefix)
-		opened[name] = c
-
-		return c, nil
-	}
-}
-
-// cacheStores opens the application's cache stores by name.
 type cacheStores struct {
 	cfg            *config.Config
 	conn, lockConn *db.DB
@@ -60,8 +18,41 @@ type cacheStores struct {
 	packages       map[string]cache.Store
 }
 
-// open returns the store called name. Setting says where the name came
-// from, such as "CACHE_STORE is set to", for the error.
+func (s cacheStores) defaultCache(own cache.Store) (*cache.Cache, error) {
+	if own != nil {
+		return cache.New(own, s.cfg.Cache.Prefix), nil
+	}
+	store, err := s.open(s.cfg.Cache.Store, "CACHE_STORE is set to")
+	if err != nil {
+		return nil, err
+	}
+
+	return cache.New(store, s.cfg.Cache.Prefix), nil
+}
+
+// cache.Use must share the default cache even when the application supplies its own store.
+func (s cacheStores) namedCaches(appCache *cache.Cache) func(name string) (*cache.Cache, error) {
+	var mu sync.Mutex
+	opened := map[string]*cache.Cache{s.cfg.Cache.Store: appCache}
+
+	return func(name string) (*cache.Cache, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if c, ok := opened[name]; ok {
+			return c, nil
+		}
+
+		store, err := s.open(name, "cache.Use is given")
+		if err != nil {
+			return nil, err
+		}
+		c := cache.New(store, s.cfg.Cache.Prefix)
+		opened[name] = c
+
+		return c, nil
+	}
+}
+
 func (s cacheStores) open(name, setting string) (cache.Store, error) {
 	switch {
 	case s.packages[name] != nil:
@@ -89,8 +80,6 @@ func (s cacheStores) open(name, setting string) (cache.Store, error) {
 	}
 }
 
-// failover returns the store that tries each store in
-// CACHE_FAILOVER_STORES in turn.
 func (s cacheStores) failover(setting string) (cache.Store, error) {
 	if len(s.cfg.Cache.FailoverStores) == 0 {
 		return nil, fmt.Errorf("laravel: %s failover, but config.Cache.FailoverStores lists no stores", setting)

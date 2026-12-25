@@ -527,35 +527,6 @@ func TestAnApplicationWithoutAnExporterStartsNoSpans(t *testing.T) {
 }
 
 func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
-	t.Run("json only", func(t *testing.T) {
-		cfg := laraveltest.Config()
-		cfg.App.BasePath = t.TempDir()
-		cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
-
-		options := laravel.Options{
-			Config: cfg,
-			Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-				route.Get("/orders", func(r *web.Request) *web.Response {
-					r.Report(errors.New("order failed"))
-					return web.NoContent()
-				})
-			}},
-		}
-		exporter := traced(&options)
-		app, err := laravel.New(options)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = app.Close() }()
-
-		app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
-
-		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
-		if count := eventCount(request, "order failed"); count != 1 {
-			t.Errorf("got %d 'order failed' span events, want 1 (events: %v)", count, request.Events)
-		}
-	})
-
 	t.Run("mixed text and json channels with Options.LogHandler wrapping web.LogHandler", func(t *testing.T) {
 		cfg := laraveltest.Config()
 		cfg.App.BasePath = t.TempDir()
@@ -677,9 +648,12 @@ func TestJSONLogLinesCarryTheTraceAndSpanIDs(t *testing.T) {
 			app.ServeHTTP(httptest.NewRecorder(), req)
 			wantTrace, wantSpan := any(nil), any(nil)
 			if tc.traced {
-				wantTrace, wantSpan = incomingTrace, spanNamed(t, exporter.GetSpans(), "GET /orders").SpanContext.SpanID().String()
+				request := spanNamed(t, exporter.GetSpans(), "GET /orders")
+				if count := eventCount(request, "order failed"); count != 1 {
+					t.Errorf("got %d 'order failed' span events, want 1 (events: %v)", count, request.Events)
+				}
+				wantTrace, wantSpan = incomingTrace, request.SpanContext.SpanID().String()
 			}
-			// Closing the application writes out the daily file.
 			if err := app.Close(); err != nil {
 				t.Fatal(err)
 			}

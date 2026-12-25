@@ -9,7 +9,7 @@ import (
 	"go.laravel.com/web"
 )
 
-// Build the API guard from the final web stack, including application replacements...
+// Build the API guard after the application has replaced any web middleware.
 func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 	if !m.StatefulAPI && !m.Tokens {
 		return nil, "", nil
