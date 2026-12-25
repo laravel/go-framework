@@ -101,40 +101,37 @@ func eachDatabase(t *testing.T, test func(t *testing.T, cfg *config.Config, conn
 	t.Helper()
 	for _, u := range databases(t) {
 		t.Run(u.name, func(t *testing.T) {
-			if u.url == "" {
-				t.Skip("no database URL is set")
-			}
-			conn, err := db.Open(db.Config{URL: u.url}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			createTables(t, conn)
-
-			cfg := laraveltest.Config()
-			cfg.Database.URL = u.url
+			cfg, conn := setupDatabase(t, u.url, createTables)
 			test(t, cfg, conn)
 		})
 	}
 }
 
-// sqliteConfig returns a configuration for an application on a new SQLite
-// database, whose tables each of create makes.
 func sqliteConfig(t *testing.T, create ...func(t *testing.T, conn *db.DB)) *config.Config {
 	t.Helper()
 	file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
-	conn, err := db.Open(db.Config{URL: file}, drivers...)
+	cfg, _ := setupDatabase(t, file, create...)
+
+	return cfg
+}
+
+func setupDatabase(t *testing.T, databaseURL string, create ...func(t *testing.T, conn *db.DB)) (*config.Config, *db.DB) {
+	t.Helper()
+	if databaseURL == "" {
+		t.Skip("no database URL is set")
+	}
+	conn, err := db.Open(db.Config{URL: databaseURL}, drivers...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	for _, create := range create {
-		create(t, conn)
+	for _, setup := range create {
+		setup(t, conn)
 	}
 	cfg := laraveltest.Config()
-	cfg.Database.URL = file
+	cfg.Database.URL = databaseURL
 
-	return cfg
+	return cfg, conn
 }
 
 func createTables(t *testing.T, conn *db.DB) {

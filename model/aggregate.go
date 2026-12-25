@@ -191,13 +191,9 @@ func (s *schema) aggregated(name, fn, column string) (*relation, aggregateField)
 // An inlinedAggregate is a correlatable aggregate folded into the parent model
 // query's SELECT list, paired with the model field it populates.
 type inlinedAggregate struct {
-	alias     string
-	fn        string
-	field     aggregateField
-	local     field
-	fieldType reflect.Type
-	valueType reflect.Type
-	scanType  reflect.Type
+	alias string
+	field aggregateField
+	local field
 }
 
 // prepareAggregates folds correlatable exists, min, and max aggregates into q's
@@ -215,8 +211,8 @@ func (b *Builder[T]) prepareAggregates(ctx context.Context, q *db.Query) (*db.Qu
 		r, f := b.schema.aggregated(a.relation, a.fn, a.column)
 		related := schemaFor(r.related)
 		k := r.keys(b.schema, related)
-		sub, isExists, ok := correlatedAggregate(ctx, b.schema, r, related, k, a)
-		if !ok {
+		sub := correlatedAggregate(ctx, b.schema, r, related, k, a)
+		if sub == nil {
 			remaining = append(remaining, a)
 			continue
 		}
@@ -230,29 +226,16 @@ func (b *Builder[T]) prepareAggregates(ctx context.Context, q *db.Query) (*db.Qu
 				break
 			}
 		}
-		if isExists {
+		if a.fn == "exists" {
 			q = q.SelectExists(sub, alias)
 		} else {
 			q = q.SelectSub(sub, alias)
 		}
 
-		fieldType := b.schema.typ.FieldByIndex(f.index).Type
-		valueType := fieldType
-		if valueType.Kind() == reflect.Pointer {
-			valueType = valueType.Elem()
-		}
-		scanType := valueType
-		if isExists {
-			scanType = reflect.TypeFor[bool]()
-		}
 		inlined = append(inlined, inlinedAggregate{
-			alias:     alias,
-			fn:        a.fn,
-			field:     f,
-			local:     b.schema.keyField(k.local, r),
-			fieldType: fieldType,
-			valueType: valueType,
-			scanType:  scanType,
+			alias: alias,
+			field: f,
+			local: b.schema.keyField(k.local, r),
 		})
 	}
 
@@ -270,7 +253,7 @@ func (b *Builder[T]) getInlined(ctx context.Context, q *db.Query, inlined []inli
 	for i, inl := range inlined {
 		extra[i] = reflect.StructField{
 			Name: "LaravelAggregate" + strconv.Itoa(i),
-			Type: reflect.PointerTo(inl.scanType),
+			Type: reflect.PointerTo(inl.field.scanType(true)),
 			Tag:  reflect.StructTag(`db:"` + inl.alias + `"`),
 		}
 	}
@@ -286,13 +269,7 @@ func (b *Builder[T]) getInlined(ctx context.Context, q *db.Query, inlined []inli
 		m := b.schema.fromRow(row)
 		for j, inl := range inlined {
 			_, hasKey := keyValue(inl.local.Value(m))
-			scanned := row.Field(b.schema.extraField + j)
-			var val reflect.Value
-			ok := !scanned.IsNil()
-			if ok {
-				val = scanned.Elem()
-			}
-			setAggregateField(m.FieldByIndex(inl.field.index), inl.fieldType, inl.valueType, inl.fn, hasKey, true, val, ok)
+			inl.field.set(m, row.Field(b.schema.extraField+j).Elem(), hasKey)
 		}
 		models[i] = m.Interface().(T)
 	}
@@ -300,11 +277,10 @@ func (b *Builder[T]) getInlined(ctx context.Context, q *db.Query, inlined []inli
 	return models, nil
 }
 
-// correlatedAggregate builds a correlated subquery for a when correlation
-// outperforms grouping, or reports false to stay on the grouped path.
-func correlatedAggregate(ctx context.Context, parent *schema, r *relation, related *schema, k keys, a aggregateLoad) (sub *db.Query, isExists bool, ok bool) {
+// correlatedAggregate returns nil for aggregates that need a grouped query.
+func correlatedAggregate(ctx context.Context, parent *schema, r *relation, related *schema, k keys, a aggregateLoad) *db.Query {
 	if r.ofMany != nil || r.kind == belongsTo {
-		return nil, false, false
+		return nil
 	}
 
 	outerLocal := parent.table + "." + k.local
@@ -319,26 +295,26 @@ func correlatedAggregate(ctx context.Context, parent *schema, r *relation, relat
 		// Selecting 1 makes every row of a distinct query the same, so a limit or
 		// an offset would count one row.
 		if queryarg.Limited(q) && queryarg.Distinct(q) {
-			return nil, false, false
+			return nil
 		}
 		if shadows {
-			return existsSubquery(outerLocal, q.LimitPer(k.remote).Reselect(k.remote+" as laravel_key").Reorder()), true, true
+			return existsSubquery(outerLocal, q.LimitPer(k.remote).Reselect(k.remote+" as laravel_key").Reorder())
 		}
 
-		return q.Reselect().SelectRaw("1").WhereColumn(k.remote, "=", outerLocal).Reorder(), true, true
+		return q.Reselect().SelectRaw("1").WhereColumn(k.remote, "=", outerLocal).Reorder()
 
 	case "min", "max":
 		switch r.kind {
 		case hasOne, hasMany, morphOne, morphMany:
 		default:
-			return nil, false, false
+			return nil
 		}
 		if a.query != nil {
-			return nil, false, false
+			return nil
 		}
 		q, complexScope := r.scopedQuery(r.base(parent, related), related)
 		if complexScope || queryarg.Limited(q) {
-			return nil, false, false
+			return nil
 		}
 
 		col := related.column(a.column)
@@ -351,10 +327,10 @@ func correlatedAggregate(ctx context.Context, parent *schema, r *relation, relat
 			q = q.Reorder()
 		}
 
-		return extremeQuery(q.WhereColumn(keyCol, "=", outerLocal), db.From(ctx).Dialect(), a.fn, keyCol, valCol, ""), false, true
+		return extremeQuery(q.WhereColumn(keyCol, "=", outerLocal), db.From(ctx).Dialect(), a.fn, keyCol, valCol, "")
 
 	default:
-		return nil, false, false
+		return nil
 	}
 }
 
@@ -378,28 +354,38 @@ func extremeQuery(q *db.Query, dialect db.Dialect, fn, keyCol, valCol, alias str
 	return q.Reselect().SelectRaw(fn + "(" + dialect.Quote(valCol) + ")" + suffix)
 }
 
-// setAggregateField assigns one loaded aggregate value to target, handling
-// pointer fields, counts, exists, and missing keys consistently across both
-// inlined and follow-up loads.
-func setAggregateField(target reflect.Value, fieldType, valueType reflect.Type, fn string, hasKey, correlated bool, value reflect.Value, ok bool) {
+// A correlated exists query returns a boolean. A grouped one counts rows.
+func (f aggregateField) scanType(correlated bool) reflect.Type {
+	switch {
+	case f.fn == "exists" && correlated:
+		return reflect.TypeFor[bool]()
+	case f.fn == "exists" || f.fn == "count":
+		return reflect.TypeFor[int64]()
+	}
+
+	return f.valueType
+}
+
+func (f aggregateField) set(m, value reflect.Value, hasKey bool) {
+	target := m.FieldByIndex(f.index)
 	target.SetZero()
 	switch {
-	case fn == "count" && ok:
-		value = value.Convert(valueType)
-	case fn == "count":
-		value, ok = reflect.Zero(valueType), true
-	case fn == "exists" && hasKey:
-		exists := ok && ((correlated && value.Bool()) || (!correlated && value.Int() > 0))
-		value, ok = reflect.ValueOf(exists).Convert(valueType), true
+	case f.fn == "count" && value.IsValid():
+		value = value.Convert(f.valueType)
+	case f.fn == "count":
+		value = reflect.Zero(f.valueType)
+	case f.fn == "exists" && hasKey:
+		exists := value.IsValid() && !value.IsZero()
+		value = reflect.ValueOf(exists).Convert(f.valueType)
 	}
-	switch {
-	case !ok:
-	case target.Kind() == reflect.Pointer:
-		target.Set(reflect.New(fieldType.Elem()))
-		target.Elem().Set(value)
-	default:
-		target.Set(value)
+	if !value.IsValid() {
+		return
 	}
+	if target.Kind() == reflect.Pointer {
+		target.Set(reflect.New(f.valueType))
+		target = target.Elem()
+	}
+	target.Set(value)
 }
 
 // loadAggregate reads the aggregate of every model's related rows in one
@@ -410,89 +396,74 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
 	local := s.keyField(k.local, r)
-	fieldType := models[0].FieldByIndex(f.index).Type()
-	valueType := fieldType
-	if valueType.Kind() == reflect.Pointer {
-		valueType = valueType.Elem()
-	}
-
-	sub, isExists, correlated := correlatedAggregate(ctx, s, r, related, k, a)
-	counts := a.fn == "count" || (a.fn == "exists" && !correlated)
-	scanType := valueType
-	switch {
-	case correlated && isExists:
-		scanType = reflect.TypeFor[bool]()
-	case counts:
-		scanType = reflect.TypeFor[int64]()
-	}
+	sub := correlatedAggregate(ctx, s, r, related, k, a)
+	scanType := f.scanType(sub != nil)
 
 	values := map[string]reflect.Value{}
-	if keys := keysOf(models, local); len(keys) > 0 {
-		if correlated && len(keys) == 1 {
-			key := keys[0]
-			if isExists {
-				single := r.rows(s, related, nil).Where(k.remote, "=", key)
-				if a.query != nil {
-					single, _ = a.query(single)
-				}
-				found, err := single.Reorder().Exists(ctx)
-				if err != nil {
-					return err
-				}
-				values[keyString(key)] = reflect.ValueOf(found)
+	keys := keysOf(models, local)
+	single := sub != nil && len(keys) == 1
+	switch {
+	case single && a.fn == "exists":
+		q := r.rows(s, related, nil).Where(k.remote, "=", keys[0])
+		if a.query != nil {
+			q, _ = a.query(q)
+		}
+		found, err := q.Reorder().Exists(ctx)
+		if err != nil {
+			return err
+		}
+		values[keyString(keys[0])] = reflect.ValueOf(found)
+
+	case single:
+		base := r.scoped(r.base(s, related), related).Where(k.remote, "=", keys[0]).Reorder()
+		q := extremeQuery(base, db.From(ctx).Dialect(), a.fn, k.remote, related.column(a.column), "laravel_value")
+		rows := reflect.New(reflect.SliceOf(reflect.StructOf([]reflect.StructField{
+			{Name: "LaravelValue", Type: reflect.PointerTo(scanType), Tag: `db:"laravel_value"`},
+		}))).Elem()
+		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
+			return err
+		}
+		if rows.Len() > 0 && !rows.Index(0).Field(0).IsNil() {
+			values[keyString(keys[0])] = rows.Index(0).Field(0).Elem()
+		}
+
+	case len(keys) > 0:
+		rows := reflect.New(reflect.SliceOf(reflect.StructOf([]reflect.StructField{
+			{Name: "LaravelParent", Type: reflect.TypeFor[any](), Tag: `db:"laravel_parent"`},
+			{Name: "LaravelValue", Type: reflect.PointerTo(scanType), Tag: `db:"laravel_value"`},
+		}))).Elem()
+
+		var q *db.Query
+		if sub != nil {
+			parentLocal := s.table + "." + k.local
+			q = db.Table(s.table).Select(parentLocal+" as laravel_parent").WhereIn(parentLocal, keys)
+			if a.fn == "exists" {
+				q = q.SelectExists(sub, "laravel_value")
 			} else {
-				base := r.scoped(r.base(s, related), related).Where(k.remote, "=", key).Reorder()
-				single := extremeQuery(base, db.From(ctx).Dialect(), a.fn, k.remote, related.column(a.column), "laravel_value")
-				rows := reflect.New(reflect.SliceOf(reflect.StructOf([]reflect.StructField{
-					{Name: "LaravelValue", Type: reflect.PointerTo(scanType), Tag: `db:"laravel_value"`},
-				}))).Elem()
-				if err := single.GetInto(ctx, rows.Addr().Interface()); err != nil {
-					return err
-				}
-				if rows.Len() > 0 {
-					if value := rows.Index(0).Field(0); !value.IsNil() {
-						values[keyString(key)] = value.Elem()
-					}
-				}
+				q = q.SelectSub(sub, "laravel_value")
+			}
+			if k.local != s.key.Column {
+				q = q.GroupBy(parentLocal)
 			}
 		} else {
-			rows := reflect.New(reflect.SliceOf(reflect.StructOf([]reflect.StructField{
-				{Name: "LaravelParent", Type: reflect.TypeFor[any](), Tag: `db:"laravel_parent"`},
-				{Name: "LaravelValue", Type: reflect.PointerTo(scanType), Tag: `db:"laravel_value"`},
-			}))).Elem()
-
-			var q *db.Query
-			if correlated {
-				parentLocal := s.table + "." + k.local
-				q = db.Table(s.table).Select(parentLocal+" as laravel_parent").WhereIn(parentLocal, keys)
-				if isExists {
-					q = q.SelectExists(sub, "laravel_value")
-				} else {
-					q = q.SelectSub(sub, "laravel_value")
-				}
-				if k.local != s.key.Column {
-					q = q.GroupBy(parentLocal)
-				}
-			} else {
-				fn, column := "count", "*"
-				if !counts {
-					fn, column = a.fn, related.column(a.column)
-				}
-				q = r.rows(s, related, keys).WhereIn(k.remote, keys).LimitPer(k.remote)
-				if a.query != nil {
-					q, _ = a.query(q)
-				}
-				source, key, value := r.aggregatedRows(s, related, q, column)
-				q = source.Select(key+" as laravel_parent", fn+"("+value+") as laravel_value").GroupBy(key)
+			fn, column := "count", "*"
+			if a.fn != "count" && a.fn != "exists" {
+				fn, column = a.fn, related.column(a.column)
 			}
-			if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
-				return err
+			q = r.rows(s, related, keys).WhereIn(k.remote, keys).LimitPer(k.remote)
+			if a.query != nil {
+				q, _ = a.query(q)
 			}
-			for i := range rows.Len() {
-				row := rows.Index(i)
-				if value := row.Field(1); !value.IsNil() {
-					values[keyString(row.Field(0).Interface())] = value.Elem()
-				}
+			source, key, value := r.aggregatedRows(s, related, q, column)
+			q = source.Select(key+" as laravel_parent", fn+"("+value+") as laravel_value").GroupBy(key)
+		}
+		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
+			return err
+		}
+		for i := range rows.Len() {
+			row := rows.Index(i)
+			if value := row.Field(1); !value.IsNil() {
+				values[keyString(row.Field(0).Interface())] = value.Elem()
 			}
 		}
 	}
@@ -500,11 +471,10 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 	for _, m := range models {
 		var value reflect.Value
 		key, hasKey := keyValue(local.Value(m))
-		ok := false
 		if hasKey {
-			value, ok = values[keyString(key)]
+			value = values[keyString(key)]
 		}
-		setAggregateField(m.FieldByIndex(f.index), fieldType, valueType, a.fn, hasKey, correlated, value, ok)
+		f.set(m, value, hasKey)
 	}
 
 	return nil

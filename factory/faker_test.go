@@ -24,10 +24,10 @@ func TestFakersWithTheSameSeedMakeTheSameValues(t *testing.T) {
 	}
 
 	first, second := values(&factory.Faker{Seed: 42}), values(&factory.Faker{Seed: 42})
-	if strings.Join(first, "|") != strings.Join(second, "|") {
+	if !slices.Equal(first, second) {
 		t.Errorf("two fakers seeded with 42 made %q and %q", first, second)
 	}
-	if other := values(&factory.Faker{Seed: 43}); strings.Join(first, "|") == strings.Join(other, "|") {
+	if other := values(&factory.Faker{Seed: 43}); slices.Equal(first, other) {
 		t.Errorf("fakers seeded with 42 and 43 both made %q", first)
 	}
 }
@@ -127,32 +127,29 @@ func TestFakeNumbersTimesAndAddressesStayInTheirRanges(t *testing.T) {
 
 func TestUniqueValuesDontRepeat(t *testing.T) {
 	fake := &factory.Faker{Seed: 1}
-
-	// Far more emails than the lists of names can make, so Unique has to
-	// add numbers to them.
-	seen := map[string]bool{}
-	for range 20_000 {
-		email := fake.Unique().Email()
-		if seen[email] {
-			t.Fatalf("Unique().Email returned %q twice", email)
-		}
-		seen[email] = true
-	}
-
-	// Three words from the list repeat soon, and so do phone numbers in the
-	// 555 range.
-	for name, next := range map[string]func() string{"Slug": fake.Unique().Slug, "PhoneNumber": fake.Unique().PhoneNumber, "URL": fake.Unique().URL} {
+	unique := fake.Unique()
+	for _, test := range []struct {
+		name  string
+		next  func() string
+		count int
+	}{
+		{"Email", unique.Email, 20_000},
+		{"Slug", unique.Slug, 5_000},
+		{"PhoneNumber", unique.PhoneNumber, 5_000},
+		{"URL", unique.URL, 5_000},
+	} {
 		seen := map[string]bool{}
-		for range 5_000 {
-			value := next()
+		for range test.count {
+			value := test.next()
 			if seen[value] {
-				t.Fatalf("Unique().%s returned %q twice", name, value)
+				t.Fatalf("Unique().%s returned %q twice", test.name, value)
 			}
 			seen[value] = true
 		}
 	}
+
 	codes := map[string]bool{}
-	for range 62 * 2 {
+	for range 124 {
 		codes[fake.Unique().Alphanumeric(2)] = true
 	}
 	if len(codes) != 124 {

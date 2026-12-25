@@ -179,15 +179,7 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			}
 			prefix := randomPrefix()
 
-			conn, err := db.Open(db.Config{URL: databaseURL}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			createTables(t, conn)
-			createNotes(t, conn)
-			cfg := laraveltest.Config()
-			cfg.Database.URL = databaseURL
+			cfg, _ := setupDatabase(t, databaseURL, createTables, createNotes)
 			cfg.Search.Engine, cfg.Search.Prefix = engine.name, prefix
 			engine.configure(cfg)
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}}, SearchEmbedder: &keywords{}})

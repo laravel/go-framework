@@ -4,14 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
 	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/event"
 	"go.laravel.com/model"
 )
@@ -65,24 +63,9 @@ func TestRefreshReloadsTheRelationshipsTheModelHolds(t *testing.T) {
 }
 
 func TestFreshAndRefreshReadFromTheWriter(t *testing.T) {
-	dir := t.TempDir()
-	writerURL := "sqlite://" + filepath.Join(dir, "writer.sqlite")
-	replicaURL := "sqlite://" + filepath.Join(dir, "replica.sqlite")
-
-	writer, err := db.Open(db.Config{URL: writerURL}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = writer.Close() })
-
-	replica, err := db.Open(db.Config{URL: replicaURL}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = replica.Close() })
-
+	writer, replica, base := replicaPair(t)
 	schemas := []string{
-		"create table modeltest_posts (id integer primary key autoincrement, title varchar(255) not null, slug varchar(255) not null unique, body text null, votes integer not null default 0, status varchar(20) not null default 'draft', published_at datetime null, created_at datetime null, updated_at datetime null)",
+		postsTable(writer),
 		"create table modeltest_users (id integer primary key autoincrement, name varchar(255) not null, email varchar(255) not null unique)",
 		"create table modeltest_profiles (id integer primary key autoincrement, user_id integer not null, bio text not null)",
 		"create table modeltest_articles (id integer primary key autoincrement, user_id integer not null, editor_id integer null, author_email varchar(255) not null default '', title varchar(255) not null, votes integer not null default 0)",
@@ -130,16 +113,9 @@ func TestFreshAndRefreshReadFromTheWriter(t *testing.T) {
 		{"never_sticky", config.NeverSticky},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			replicated, err := db.Open(db.Config{
-				URL:       writerURL,
-				ReadHosts: []string{replicaURL},
-				Sticky:    mode.sticky,
-			}, sqlite.Driver)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = replicated.Close() })
-
+			cfg := base
+			cfg.Sticky = mode.sticky
+			replicated := openSQLite(t, cfg)
 			ctx := db.TrackWrites(replicated.Context(t.Context()))
 
 			post, err := model.Find[Post](ctx, 1)
