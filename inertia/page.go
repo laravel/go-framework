@@ -254,18 +254,16 @@ func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded
 		return nil, err
 	}
 
-	var rendered []string
+	rendered := st.serverRender(r, encoded)
 	var body string
-	ssr := false
-	if !st.noSSR {
-		rendered, body, ssr = serverRender(r, encoded)
-	}
-	if !ssr {
+	if rendered != nil {
+		tags = mergeSSRHead(tags, rendered.Head)
+		body = rendered.Body
+	} else {
 		id := html.EscapeString(st.rootID)
 		body = `<script data-page="` + id + `" type="application/json">` + string(encoded) + `</script><div id="` + id + `"></div>`
 	}
 	body += inertiadevtools.Discovery(r)
-	tags = append(tags, foreign(tags, rendered)...)
 
 	return view.Render(r, cmp.Or(st.view, "app"), Root{
 		Component: p.Component,
@@ -274,7 +272,7 @@ func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded
 		Version:   p.Version,
 		Head:      template.HTML(strings.Join(tags, "\n")),
 		Body:      template.HTML(body),
-		SSR:       ssr,
+		SSR:       rendered != nil,
 		Data:      st.viewData,
 	})
 }
@@ -285,13 +283,9 @@ var (
 	titleElement = regexp.MustCompile(`(?i)^<title(?:\s|>)`)
 )
 
-// foreign returns the head elements that server-side rendering returned
-// whose data-inertia key none of the head's tags has. The rest render the
-// head's metadata again, from the head prop.
-//
-// SSR titles are also omitted when the head already has a title,
-// regardless of their data-inertia key.
-func foreign(tags, rendered []string) []string {
+// The SSR server may repeat tags from the head prop. Laravel's tags take
+// precedence by data-inertia key, and its title wins regardless of key.
+func mergeSSRHead(tags, rendered []string) []string {
 	keys := map[string]bool{}
 	for _, tag := range tags {
 		if match := inertiaKey.FindStringSubmatch(tag); match != nil {
@@ -299,17 +293,16 @@ func foreign(tags, rendered []string) []string {
 		}
 	}
 
-	var others []string
 	for _, element := range rendered {
 		if keys["title"] && titleElement.MatchString(element) {
 			continue
 		}
 		if match := inertiaKey.FindStringSubmatch(element); match == nil || !keys[match[1]] {
-			others = append(others, element)
+			tags = append(tags, element)
 		}
 	}
 
-	return others
+	return tags
 }
 
 // Location instructs the browser to perform a full page visit to url, which is
@@ -428,12 +421,13 @@ func ClearHistory(r *web.Request) {
 	r.Session().Put(clearHistoryKey, true)
 }
 
-// serverRender renders the page with the SSR server, when INERTIA_SSR is
-// on. A server that is down, slow, or fails leaves the page to the client.
-func serverRender(r *web.Request, encoded []byte) (head []string, body string, ok bool) {
+func (st *state) serverRender(r *web.Request, encoded []byte) *ssrPage {
+	if st.noSSR {
+		return nil
+	}
 	cfg := config.From(r).Inertia
 	if !cfg.SSR {
-		return nil, "", false
+		return nil
 	}
 
 	url := cfg.SSRURL + "/render"
@@ -444,14 +438,11 @@ func serverRender(r *web.Request, encoded []byte) (head []string, body string, o
 	rendered, err := postPage(r.Context(), url, encoded)
 	if err != nil {
 		r.Report(fmt.Errorf("inertia: server-side rendering at %s failed, so the page renders in the browser: %w", url, err))
-		return nil, "", false
-	}
-	// Vite's development server answers null while it warms up.
-	if rendered == nil {
-		return nil, "", false
+		return nil
 	}
 
-	return rendered.Head, rendered.Body, true
+	// Vite's development server answers null while it warms up.
+	return rendered
 }
 
 type ssrPage struct {

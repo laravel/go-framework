@@ -232,27 +232,24 @@ func TestViewFuncsContextSurvivesDatabaseQueriesAfterRender(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	visit := func(path, want string) {
+		t.Helper()
+		var cancel context.CancelFunc
+		client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
+			ctx, cancel = context.WithCancel(ctx)
+			return ctx
+		}).Get(path).AssertOK().AssertSee(want)
+		cancel()
+	}
+
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
-				var cancel context.CancelFunc
-				client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
-					ctx, cancel = context.WithCancel(ctx)
-					return ctx
-				}).Get("/items/1").AssertOK().AssertSee("edit")
-				cancel()
-
-				var cancel2 context.CancelFunc
-				client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
-					ctx, cancel2 = context.WithCancel(ctx)
-					return ctx
-				}).Get("/items/2").AssertOK().AssertSee("view")
-				cancel2()
+				visit("/items/1", "edit")
+				visit("/items/2", "view")
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

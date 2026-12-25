@@ -25,21 +25,24 @@ func (c *Client) Tick(name string) error {
 	c.t.Helper()
 
 	for _, tick := range c.app.Ticks() {
-		if tick.Name == name {
-			ctx := values.WithEntry(c.Context(), slog.String("tick", name))
-			var span trace.Span
-			if tracer := telemetry.Tracer(ctx); tracer != nil {
-				ctx, span = tracer.Start(ctx, tick.Name)
-			}
-			ctx, finish := scope.WithFinish(ctx)
-			defer finish.Close(ctx)
-			err := tick.Run(ctx)
-			if span != nil {
-				telemetry.End(span, err)
-			}
-
-			return err
+		if tick.Name != name {
+			continue
 		}
+
+		ctx := values.WithEntry(c.Context(), slog.String("tick", name))
+		var span trace.Span
+		if tracer := telemetry.Tracer(ctx); tracer != nil {
+			ctx, span = tracer.Start(ctx, tick.Name)
+		}
+
+		ctx, finish := scope.WithFinish(ctx)
+		defer finish.Close(ctx)
+		err := tick.Run(ctx)
+		if span != nil {
+			telemetry.End(span, err)
+		}
+
+		return err
 	}
 	c.t.Fatalf("laraveltest: the application has no tick named %q", name)
 

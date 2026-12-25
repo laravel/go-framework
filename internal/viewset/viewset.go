@@ -370,10 +370,10 @@ func references(node parse.Node) []string {
 			}
 		case *parse.CommandNode:
 			if len(n.Args) > 1 {
-				if fn, ok := n.Args[0].(*parse.IdentifierNode); ok && fn.Ident == "render" {
-					if name, ok := n.Args[1].(*parse.StringNode); ok {
-						names = append(names, name.Text)
-					}
+				fn, _ := n.Args[0].(*parse.IdentifierNode)
+				name, _ := n.Args[1].(*parse.StringNode)
+				if fn != nil && fn.Ident == "render" && name != nil {
+					names = append(names, name.Text)
 				}
 			}
 			for _, arg := range n.Args {

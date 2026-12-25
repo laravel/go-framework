@@ -92,25 +92,9 @@ type commandRun struct {
 func (r *commandRun) Answer(question string) (string, error) {
 	r.t.Helper()
 
-	if len(r.answers) == 0 {
-		r.t.Errorf("the command asked %q, which the test doesn't answer", question)
+	next, err := r.nextAnswer(question, false)
 
-		return "", fmt.Errorf("the prompt `%s` has no answer in the test", question)
-	}
-	next := r.answers[0]
-	if next.question != question {
-		r.t.Errorf("the command asked %q, but the test's next answer is to %q", question, next.question)
-
-		return "", fmt.Errorf("the prompt `%s` isn't the one the test answers next", question)
-	}
-	if next.search {
-		r.t.Errorf("the command asked %q, which isn't a search prompt; answer it with Answer instead of AnswerSearch", question)
-
-		return "", fmt.Errorf("the prompt `%s` isn't a search prompt", question)
-	}
-	r.answers = r.answers[1:]
-
-	return next.answer, nil
+	return next.answer, err
 }
 
 // AnswerSearch returns the next scripted search query and answer for a
@@ -118,25 +102,38 @@ func (r *commandRun) Answer(question string) (string, error) {
 func (r *commandRun) AnswerSearch(question string) (string, string, error) {
 	r.t.Helper()
 
+	next, err := r.nextAnswer(question, true)
+
+	return next.query, next.answer, err
+}
+
+func (r *commandRun) nextAnswer(question string, search bool) (scripted, error) {
+	r.t.Helper()
+
 	if len(r.answers) == 0 {
 		r.t.Errorf("the command asked %q, which the test doesn't answer", question)
 
-		return "", "", fmt.Errorf("the prompt `%s` has no answer in the test", question)
+		return scripted{}, fmt.Errorf("the prompt `%s` has no answer in the test", question)
 	}
+
 	next := r.answers[0]
-	if next.question != question {
+	switch {
+	case next.question != question:
 		r.t.Errorf("the command asked %q, but the test's next answer is to %q", question, next.question)
 
-		return "", "", fmt.Errorf("the prompt `%s` isn't the one the test answers next", question)
-	}
-	if !next.search {
+		return scripted{}, fmt.Errorf("the prompt `%s` isn't the one the test answers next", question)
+	case next.search && !search:
+		r.t.Errorf("the command asked %q, which isn't a search prompt; answer it with Answer instead of AnswerSearch", question)
+
+		return scripted{}, fmt.Errorf("the prompt `%s` isn't a search prompt", question)
+	case search && !next.search:
 		r.t.Errorf("the command asked a search prompt %q; answer it with AnswerSearch instead of Answer", question)
 
-		return "", "", fmt.Errorf("the prompt `%s` is a search prompt", question)
+		return scripted{}, fmt.Errorf("the prompt `%s` is a search prompt", question)
 	}
 	r.answers = r.answers[1:]
 
-	return next.query, next.answer, nil
+	return next, nil
 }
 
 // Read reads nothing. The console asks Answer for each answer instead, so

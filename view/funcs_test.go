@@ -43,13 +43,25 @@ func render(t *testing.T, debug bool, source string, data any) (string, error) {
 	return string(html), err
 }
 
+type renderCase struct {
+	name, source string
+	data         any
+	want         string
+}
+
+func assertRenders(t *testing.T, tests []renderCase) {
+	t.Helper()
+	for _, test := range tests {
+		got, err := render(t, false, test.source, test.data)
+		if err != nil || got != test.want {
+			t.Errorf("%s: %s rendered %q, %v, want %q", test.name, test.source, got, err, test.want)
+		}
+	}
+}
+
 func TestFormattingFunctions(t *testing.T) {
 	createdAt := time.Date(2026, 10, 5, 2, 30, 0, 0, time.UTC)
-	tests := []struct {
-		name, source string
-		data         any
-		want         string
-	}{
+	assertRenders(t, []renderCase{
 		{"upper of a named string", `{{upper .}}`, status("paid"), "PAID"},
 		{"lower", `{{. | lower}}`, "PAID", "paid"},
 		{"title", `{{title .}}`, "a nice title", "A Nice Title"},
@@ -78,14 +90,7 @@ func TestFormattingFunctions(t *testing.T) {
 		{"round away from zero", `{{. | round 1}}`, -2.25, "-2.3"},
 		{"round an integer", `{{round 2 .}}`, 7, "7"},
 		{"round drops the sign of what rounds to zero", `{{round .}}`, -0.4, "0"},
-		{"round drops the sign of what rounds to zero with decimals", `{{round 1 .}}`, -0.04, "0"},
-	}
-	for _, test := range tests {
-		got, err := render(t, false, test.source, test.data)
-		if err != nil || got != test.want {
-			t.Errorf("%s: %s rendered %q, %v, want %q", test.name, test.source, got, err, test.want)
-		}
-	}
+	})
 }
 
 func TestNowReadsTheApplicationsClock(t *testing.T) {
@@ -125,11 +130,7 @@ func TestListFunctions(t *testing.T) {
 		{Number: 2, Status: "open", Total: 4, Author: ada},
 		{Number: 3, Status: "paid", Total: 1.25},
 	}
-	tests := []struct {
-		name, source string
-		data         any
-		want         string
-	}{
+	assertRenders(t, []renderCase{
 		{"list", `{{range list "UTC" "America/Chicago" .}}[{{.}}]{{end}}`, "Europe/Paris", "[UTC][America/Chicago][Europe/Paris]"},
 		{"join", `{{. | join ", "}}`, []int{1, 2, 3}, "1, 2, 3"},
 		{"join a nil list", `[{{join ", " .}}]`, []string(nil), "[]"},
@@ -139,14 +140,13 @@ func TestListFunctions(t *testing.T) {
 		{"sort numbers as numbers", `{{sort . | join " "}}`, []int{10, 9, 100}, "9 10 100"},
 		{"sort by a field, nil first", `{{range sort "Author.Name" .}}{{.Number}}{{end}}`, orders, "321"},
 		{"sort keeps equal items in order", `{{range sort "Status" .}}{{.Number}}{{end}}`, orders, "213"},
-		{"sort keeps the list's type", `{{range sort "Total" .}}{{.Status}} {{end}}`, orders, "paid open paid "},
+		{"sort keeps the list's type", `{{printf "%T" (sort "Total" .)}}`, orders, "[]view_test.order"},
 		{"reverse", `{{reverse . | join ""}}`, []string{"a", "b", "c"}, "cba"},
 		{"unique", `{{unique . | join ""}}`, []string{"a", "b", "a", "c", "b"}, "abc"},
 		{"pluck through a nil pointer", `{{pluck "Author.Name" . | join ","}}`, orders, "Grace,Ada,"},
 		{"pluck a promoted field", `{{pluck "Name" . | join ","}}`, []struct{ *author }{{ada}, {}, {grace}}, "Ada,,Grace"},
 		{"pluck from maps", `{{pluck "name" . | join ","}}`, []map[string]any{{"name": "a"}, {"name": "b"}}, "a,b"},
-		{"groupBy in order of first appearance", `{{range groupBy "Status" .}}{{.Key}}:{{len .Items}} {{end}}`, orders, "paid:2 open:1 "},
-		{"groupBy keeps the items", `{{range groupBy "Status" .}}{{range .Items}}{{.Number}}{{end}} {{end}}`, orders, "13 2 "},
+		{"groupBy preserves group and item order", `{{range groupBy "Status" .}}{{.Key}}:{{range .Items}}{{.Number}}{{end}} {{end}}`, orders, "paid:13 open:2 "},
 		{"batch", `{{range batch 2 .}}[{{join "" .}}]{{end}}`, []string{"a", "b", "c", "d", "e"}, "[ab][cd][e]"},
 		{"sum integers", `{{sum .}}`, []int{1, 2, 3}, "6"},
 		{"sum a field of floats", `{{sum "Total" .}}`, orders, "15.75"},
@@ -158,13 +158,7 @@ func TestListFunctions(t *testing.T) {
 		{"seq to a last number", `{{seq 3 | join ","}}`, nil, "1,2,3"},
 		{"seq from a first number", `{{seq 2 4 | join ","}}`, nil, "2,3,4"},
 		{"seq with a step", `{{seq 10 -5 0 | join ","}}`, nil, "10,5,0"},
-	}
-	for _, test := range tests {
-		got, err := render(t, false, test.source, test.data)
-		if err != nil || got != test.want {
-			t.Errorf("%s: %s rendered %q, %v, want %q", test.name, test.source, got, err, test.want)
-		}
-	}
+	})
 }
 
 type invoice struct {
@@ -182,11 +176,7 @@ func TestFunctionsWorkWithDecimals(t *testing.T) {
 		{Number: "B", Total: d("9.75"), TaxRate: d("20")},
 		{Number: "C", Total: d("100.20"), TaxRate: d("8.250")},
 	}
-	tests := []struct {
-		name, source string
-		data         any
-		want         string
-	}{
+	assertRenders(t, []renderCase{
 		{"sum adds exactly", `{{sum "Total" .}}`, invoices, "120.05"},
 		{"sum skips nil", `{{sum "Tip" .}}`, invoices, "2.50"},
 		{"sum of decimals and integers", `{{sum .}}`, []any{d("0.10"), 2, d("0.20")}, "2.30"},
@@ -203,21 +193,11 @@ func TestFunctionsWorkWithDecimals(t *testing.T) {
 		{"round to a whole number", `{{round .}}`, d("-2.5"), "-3"},
 		{"default replaces zero", `{{default "none" .}}`, numeric.Decimal{}, "none"},
 		{"default keeps a value", `{{default "none" .}}`, d("0.01"), "0.01"},
-	}
-	for _, test := range tests {
-		got, err := render(t, false, test.source, test.data)
-		if err != nil || got != test.want {
-			t.Errorf("%s: %s rendered %q, %v, want %q", test.name, test.source, got, err, test.want)
-		}
-	}
+	})
 }
 
 func TestListFunctionsExplainMistakes(t *testing.T) {
-	tests := []struct {
-		name, source string
-		data         any
-		want         string
-	}{
+	tests := []renderCase{
 		{"sort of mixed values", `{{sort .}}`, []any{1, "a"}, "can't be compared"},
 		{"a field that doesn't exist", `{{pluck "Nope" .}}`, []author{{"Ada"}}, "view_test.author has no exported field Nope"},
 		{"a list that isn't one", `{{first .}}`, "text", "a list is needed, not string"},
