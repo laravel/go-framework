@@ -197,7 +197,6 @@ func TestRulesCompareBoundValues(t *testing.T) {
 			Target: &f,
 		})
 
-		// Same, Confirmed, In, and Contains must all PASS; NotIn, Different, and DoesntContain must FAIL.
 		for _, tc := range []struct {
 			field string
 			want  []string
@@ -236,8 +235,6 @@ func TestRulesCompareBoundValues(t *testing.T) {
 			rule.Field(&f.Roles, rule.Contains(ptrRoleAdmin).Message("Must include :values.")),
 		)
 
-		// Bound Target: "admin" must fail NotIn(ptrRoleAdmin) and DoesntContain(ptrRoleAdmin),
-		// and fail In(ptrRoleGuest, ptrRoleMember), while passing Contains(ptrRoleAdmin).
 		boundAdmin := form{Role: ptrRoleAdmin, Roles: []ptrRole{ptrRoleGuest, ptrRoleAdmin}}
 		errs := mustValidate(t, notInRules, validation.Input{
 			Data:   map[string]any{"role": "admin", "roles": []any{"guest", "admin"}},
@@ -250,7 +247,6 @@ func TestRulesCompareBoundValues(t *testing.T) {
 			t.Fatalf("expected roles to fail DoesntContain with 'admin' in message, got %v", got)
 		}
 
-		// Bound Target: safe role passes NotIn and DoesntContain, and passes In while failing Contains(ptrRoleAdmin).
 		boundMember := form{Role: ptrRoleMember, Roles: []ptrRole{ptrRoleGuest}}
 		errs = mustValidate(t, notInRules, validation.Input{
 			Data:   map[string]any{"role": "member", "roles": []any{"guest"}},
@@ -271,7 +267,6 @@ func TestRulesCompareBoundValues(t *testing.T) {
 			t.Fatalf("expected roles=[guest] to fail Contains(ptrRoleAdmin) mentioning 'admin', got %v", got)
 		}
 
-		// Direct-struct validation (Data == nil) enforces the exact same checks.
 		errs = mustValidate(t, notInRules, validation.Input{
 			Target: &boundAdmin,
 		})
@@ -289,7 +284,6 @@ func TestRulesCompareBoundValues(t *testing.T) {
 			t.Fatalf("expected unmarshalable target to match nothing (not raw int '3'), got %v", errs)
 		}
 
-		// Same / Different on pointer-receiver TextMarshaler compares via MarshalText, not raw int.
 		sameRules := validation.For(&f, rule.Field(&f.Role, rule.Same(&f.Other)))
 		sameTarget := form{Role: ptrRoleAdmin, Other: ptrRoleAdmin}
 		errs = mustValidate(t, sameRules, validation.Input{
@@ -316,60 +310,30 @@ func TestRulesCompareBoundValues(t *testing.T) {
 		}
 
 		id1, id2 := 7, 7
-		p1, _ := numeric.Parse("10.00")
-		p2, _ := numeric.Parse("10")
 		t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		t2 := t1.In(time.FixedZone("UTC+2", 2*3600))
-
-		// Same unexported fields + canonical equal exported fields -> duplicate / equal.
-		sameTarget := form{
-			Items: []record{
-				{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
-				{meta: "x", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
-			},
-			A: record{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
-			B: record{meta: "x", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
-		}
-		rules := validation.For(&sameTarget,
-			rule.Field(&sameTarget.Items, rule.Each(rule.Distinct)),
-			rule.Field(&sameTarget.A, rule.Different(&sameTarget.B)),
+		a := record{meta: "x", extra: map[string]int{"k": 1}, Price: numeric.MustParse("10.00"), At: t1, ID: &id1}
+		b := record{meta: "x", extra: map[string]int{"k": 1}, Price: numeric.MustParse("10"), At: t2, ID: &id2}
+		target := form{Items: []record{a, b}, A: a, B: b}
+		rules := validation.For(&target,
+			rule.Field(&target.Items, rule.Each(rule.Distinct)),
+			rule.Field(&target.A, rule.Different(&target.B)),
 		)
-		errs := mustValidate(t, rules, validation.Input{
-			Data: map[string]any{
-				"items": []any{
-					map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
-					map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
-				},
-				"a": map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
-				"b": map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
-			},
-			Target: &sameTarget,
-		})
+		rawA := map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7}
+		rawB := map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7}
+		input := validation.Input{
+			Target: &target,
+			Data:   map[string]any{"items": []any{rawA, rawB}, "a": rawA, "b": rawB},
+		}
+
+		errs := mustValidate(t, rules, input)
 		if len(errs.Messages("items.0")) == 0 || len(errs.Messages("items.1")) == 0 || len(errs.Messages("a")) == 0 {
 			t.Fatalf("expected items.0, items.1, and a to fail, got %v", errs)
 		}
 
-		// Different unexported fields -> distinct / different even when exported fields match!
-		diffTarget := form{
-			Items: []record{
-				{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
-				{meta: "y", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
-			},
-			A: record{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
-			B: record{meta: "y", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
-		}
-		errs = mustValidate(t, rules, validation.Input{
-			Data: map[string]any{
-				"items": []any{
-					map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
-					map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
-				},
-				"a": map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
-				"b": map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
-			},
-			Target: &diffTarget,
-		})
-		if len(errs) != 0 {
+		target.Items[1].meta = "y"
+		target.B.meta = "y"
+		if errs := mustValidate(t, rules, input); len(errs) != 0 {
 			t.Fatalf("expected distinct unexported fields to pass, got %v", errs)
 		}
 	})
@@ -418,7 +382,6 @@ func TestDecimalAndBigIntCompareEqualAgainstStrings(t *testing.T) {
 			Target: &f,
 		})
 
-		// Confirmed and Same must pass in both directions; only Different must fail.
 		if diff := cmp.Diff([]string{"The amount field and other amount must be different."}, errs.Messages("amount")); diff != "" {
 			t.Errorf("amount errors differ (-want +got):\n%s", diff)
 		}
