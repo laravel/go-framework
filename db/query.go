@@ -267,6 +267,10 @@ func (q *Query) Distinct() *Query {
 
 func init() {
 	queryarg.Distinct = func(query any) bool { return query.(*Query).distinct }
+	queryarg.Limited = func(query any) bool {
+		q := query.(*Query)
+		return q.hasLimit || q.offset > 0
+	}
 }
 
 // SelectSub appends a scalar subquery to the select list under alias:
@@ -818,9 +822,10 @@ func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
 			return Expr{SQL: left.SQL + " is not null", Args: left.Args}, nil
 		}
 	}
-	operand, err := conn.operand(value)
+	sql, bind := conn.dialect.comparedWhole(left.SQL, value)
+	operand, err := conn.operand(bind(value))
 
-	return Expr{SQL: left.SQL + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
+	return Expr{SQL: sql + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
 }
 
 // WhereDistinctFrom filters rows where column differs from value using

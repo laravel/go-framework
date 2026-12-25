@@ -407,6 +407,7 @@ func executeRun[T any](
 			CacheToolDefinitions: cfg.cacheToolDefinitions,
 			ProviderOptions:      maps.Clone(cfg.providerOptions),
 			Headers:              maps.Clone(cfg.headers),
+			Timeout:              cfg.timeout,
 			PreviousSteps:        slices.Clone(steps),
 			TotalUsage:           totalUsage,
 		}
@@ -466,8 +467,9 @@ func executeRun[T any](
 		messages = append(messages, assistantMsg)
 
 		// If the model requested no tool calls, validate structured output (with
-		// single retry repair if invalid) and finish!
-		if len(step.ToolCalls) == 0 {
+		// single retry repair if invalid) and finish! A paused turn takes
+		// another step instead.
+		if len(step.ToolCalls) == 0 && step.FinishReason != FinishContinue {
 			steps = append(steps, step)
 			for _, hook := range cfg.onStepFinish {
 				if err := hook(ctx, step); err != nil {
@@ -753,7 +755,9 @@ func executeRun[T any](
 		step.ToolResults = orderedResults
 		allToolResults = append(allToolResults, orderedResults...)
 		steps = append(steps, step)
-		messages = append(messages, ToolMessage(orderedResults...))
+		if len(orderedResults) > 0 {
+			messages = append(messages, ToolMessage(orderedResults...))
+		}
 
 		if err := flushConversation(ctx, step.Usage, MessageStatusCompleted); err != nil {
 			return nil, err
@@ -881,6 +885,7 @@ func runProviderStep[T any](
 			CacheToolDefinitions: ps.CacheToolDefinitions,
 			ProviderOptions:      ps.ProviderOptions,
 			Headers:              headers,
+			Timeout:              ps.Timeout,
 		}
 
 		stepStart := time.Now()

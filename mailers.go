@@ -53,21 +53,37 @@ func (a *App) queueEmail(ctx context.Context, email mail.QueuedEmail, encoded []
 		return err
 	}
 
-	return a.dispatchDelivery(ctx, email.Connection, email.Queue, email.Delay, deliverMail{Mailer: email.Mailer, Mailable: email.MailableName, Email: sealed})
+	job := deliverMail{
+		Mailer:   email.Mailer,
+		Mailable: email.MailableName,
+		Email:    sealed,
+		Options:  &queue.Options{Tries: email.Tries, Backoff: email.Backoff},
+	}
+
+	return a.dispatchDelivery(ctx, email.Connection, email.Queue, email.Delay, job)
 }
 
 // deliverMail is the job that sends a queued email through a mailer.
 // Mailable names the mailable's type in the clear, so a failed job shows
-// which email it was, while the email itself stays encrypted.
+// which email it was, while the email itself stays encrypted. Options are the
+// email's tries and backoff, or nil in a job queued before emails had their
+// own.
 type deliverMail struct {
-	Mailer   string `json:"mailer"`
-	Mailable string `json:"mailable,omitzero"`
-	Email    string `json:"email"`
+	Mailer   string         `json:"mailer"`
+	Mailable string         `json:"mailable,omitzero"`
+	Email    string         `json:"email"`
+	Options  *queue.Options `json:"options,omitzero"`
 }
 
 func (deliverMail) JobName() string { return "laravel.mail.deliver" }
 
-func (deliverMail) JobOptions() queue.Options { return deliveryOptions }
+func (j deliverMail) JobOptions() queue.Options {
+	if j.Options == nil {
+		return deliveryOptions
+	}
+
+	return *j.Options
+}
 
 func (j deliverMail) Handle(ctx context.Context) error {
 	data, err := openDelivery(ctx, j.Email)

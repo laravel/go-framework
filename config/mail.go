@@ -1,6 +1,11 @@
 package config
 
-import "strings"
+import (
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // Mail holds the email configuration, including the default mailer, default
 // sender, and credentials for each built-in mailer.
@@ -32,6 +37,14 @@ type Mail struct {
 	// Queue names the queue for queued emails, read from MAIL_QUEUE. When
 	// empty, Laravel uses the queue connection's default queue.
 	Queue string
+	// Tries is how many times a worker may try to send a queued email, read
+	// from MAIL_TRIES. It defaults to 3. Zero means 1 attempt.
+	Tries int
+	// Backoff is how long to wait before each retry of a queued email, read
+	// from MAIL_BACKOFF as seconds separated by commas. It defaults to 10
+	// seconds and then 1 minute. The final entry repeats for any later
+	// retries, and an empty slice retries immediately.
+	Backoff []time.Duration
 }
 
 // Resend holds the settings for sending email through Resend.
@@ -73,5 +86,30 @@ func mailFromEnv(env *Env, appName string) Mail {
 		},
 		QueueConnection: env.String("MAIL_QUEUE_CONNECTION", ""),
 		Queue:           env.String("MAIL_QUEUE", ""),
+		Tries:           env.Value("MAIL_TRIES", 3, parseTries),
+		Backoff:         env.Value("MAIL_BACKOFF", []time.Duration{10 * time.Second, time.Minute}, parseBackoff),
 	}
+}
+
+func parseTries(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		return 0, errors.New("isn't a whole number from 1 up")
+	}
+
+	return n, nil
+}
+
+// parseBackoff reads a list of seconds, such as 10,60,600.
+func parseBackoff(value string) ([]time.Duration, error) {
+	var backoff []time.Duration
+	for delay := range strings.SplitSeq(value, ",") {
+		seconds, err := parseCount(strings.TrimSpace(delay))
+		if err != nil {
+			return nil, errors.New("isn't a list of whole seconds separated by commas, such as 10,60,600")
+		}
+		backoff = append(backoff, time.Duration(seconds)*time.Second)
+	}
+
+	return backoff, nil
 }

@@ -39,6 +39,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/fake"
@@ -353,6 +354,68 @@ func (b *Broadcaster) queued(message Message) QueuedMessage {
 	}
 }
 
+type broadcastMethod struct {
+	name      string
+	iface     reflect.Type
+	signature string
+}
+
+var optionalBroadcastMethods = []broadcastMethod{
+	{"BroadcastAs", reflect.TypeFor[interface{ BroadcastAs() string }](), "BroadcastAs() string"},
+	{"BroadcastVia", reflect.TypeFor[interface{ BroadcastVia() string }](), "BroadcastVia() string"},
+	{"BroadcastWith", reflect.TypeFor[interface{ BroadcastWith() any }](), "BroadcastWith() any"},
+	{"BroadcastProps", reflect.TypeFor[interface{ BroadcastProps() any }](), "BroadcastProps() any"},
+	{"BroadcastWhen", reflect.TypeFor[interface{ BroadcastWhen() bool }](), "BroadcastWhen() bool"},
+	{"BroadcastNow", reflect.TypeFor[interface{ BroadcastNow() bool }](), "BroadcastNow() bool"},
+	{"BroadcastQueue", reflect.TypeFor[interface{ BroadcastQueue() (string, string) }](), "BroadcastQueue() (string, string)"},
+}
+
+var eventMethodChecks sync.Map // map[reflect.Type]*eventMethodResult
+
+type eventMethodResult struct {
+	err error
+}
+
+// checkEventMethods reports optional Broadcast* methods that Laravel would
+// ignore because of a wrong signature or a pointer receiver on a value event.
+func checkEventMethods(event Event) error {
+	if event == nil {
+		return errors.New("broadcast: Event requires a non-nil event")
+	}
+	typ := reflect.TypeOf(event)
+	if cached, ok := eventMethodChecks.Load(typ); ok {
+		return cached.(*eventMethodResult).err
+	}
+
+	var ptr reflect.Type
+	if typ.Kind() != reflect.Pointer {
+		ptr = reflect.PointerTo(typ)
+	}
+	var errs []error
+	for _, want := range optionalBroadcastMethods {
+		if typ.Implements(want.iface) {
+			continue
+		}
+		if m, ok := typ.MethodByName(want.name); ok {
+			errs = append(errs, fmt.Errorf("broadcast: the %s method of %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, typ, m.Type, want.signature))
+			continue
+		}
+		if ptr != nil {
+			if m, ok := ptr.MethodByName(want.name); ok {
+				if ptr.Implements(want.iface) {
+					errs = append(errs, fmt.Errorf("broadcast: the %s method of %s has a pointer receiver, so Laravel would ignore it: use a value receiver, or dispatch a *%s instead", want.name, typ, typ))
+				} else {
+					errs = append(errs, fmt.Errorf("broadcast: the %s method of *%s has signature %s, so Laravel would ignore it: declare it as %s", want.name, typ, m.Type, want.signature))
+				}
+			}
+		}
+	}
+	res := &eventMethodResult{err: errors.Join(errs...)}
+	eventMethodChecks.Store(typ, res)
+
+	return res.err
+}
+
 // Event queues event for broadcasting, or publishes it immediately when its
 // BroadcastNow method returns true. It does nothing when BroadcastWhen returns
 // false or BroadcastOn returns no channels.
@@ -363,6 +426,9 @@ func (b *Broadcaster) queued(message Message) QueuedMessage {
 // Event panics when ctx does not carry an application scope.
 func (b *Broadcaster) Event(ctx context.Context, event Event) error {
 	b = b.bind(ctx, "broadcast.Broadcaster.Event")
+	if err := checkEventMethods(event); err != nil {
+		return err
+	}
 	if conditional, ok := event.(interface{ BroadcastWhen() bool }); ok && !conditional.BroadcastWhen() {
 		return nil
 	}

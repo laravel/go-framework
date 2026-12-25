@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // Timezone works on servers without a zoneinfo database.
@@ -59,15 +60,20 @@ func DateFormat(layouts ...string) Check {
 			if !ok {
 				return false
 			}
-			for _, layout := range layouts {
-				if t, err := time.Parse(layout, text); err == nil && t.Format(layout) == text {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(layouts, func(layout string) bool {
+				_, ok := parseLayout(layout, text)
+				return ok
+			})
 		},
+		layouts: layouts,
 		replace: fixed(map[string]string{"format": strings.Join(layouts, ", ")}),
 	}
+}
+
+func parseLayout(layout, text string) (time.Time, bool) {
+	t, err := time.Parse(layout, text)
+
+	return t, err == nil && t.Format(layout) == text
 }
 
 // After requires a date or timestamp strictly after other, which may be a
@@ -75,6 +81,10 @@ func DateFormat(layouts ...string) Check {
 // or a [time.Time]. Both values must be calendar dates (as accepted by [Date])
 // or both must be timestamps (as accepted by [DateTime]), with timestamps
 // compared by instant.
+//
+// A field with [DateFormat] is read in its own layouts instead, which may also
+// describe a time of day, or a date and time without an offset. When only this
+// field has layouts, the other field may use them too.
 //
 // After panics if other is nil, a nil pointer, a zero or invalid date/time, or
 // another unsupported type.
@@ -106,18 +116,86 @@ func DateEquals(other any) Check {
 	return dated("date_equals", other, func(order int) bool { return order == 0 })
 }
 
+type momentKind uint8
+
+const (
+	calendarDate momentKind = iota
+	timestamp
+	// localDateTime and timeOfDay only come from a DateFormat layout.
+	localDateTime
+	timeOfDay
+)
+
+// A moment only compares with another moment of the same kind.
 type moment struct {
-	t       time.Time
-	instant bool
+	t    time.Time
+	kind momentKind
 }
 
-func parseMoment(value any) (moment, bool) {
+// parseMoment reads text in the first of layouts it matches, and any other
+// value in the standard formats.
+func parseMoment(value any, layouts []string) (moment, bool) {
+	if text, ok := stringValue(value); ok {
+		for _, layout := range layouts {
+			if m, ok := layoutMoment(layout, text); ok {
+				return m, true
+			}
+		}
+	}
 	if t, ok := calendar(value); ok {
 		return moment{t: t}, true
 	}
 	t, ok := instant(value)
 
-	return moment{t: t, instant: true}, ok
+	return moment{t: t, kind: timestamp}, ok
+}
+
+// layoutSample has a date, hour, and offset that differ from the ones
+// time.Parse fills in for elements missing from a layout.
+var layoutSample = time.Date(2006, time.February, 3, 16, 5, 6, 0, time.FixedZone("UTC", 60*60))
+
+// layoutMoment reads text in layout, which must describe a complete date or a
+// time of day.
+func layoutMoment(layout, text string) (moment, bool) {
+	t, ok := parseLayout(layout, text)
+	if !ok {
+		return moment{}, false
+	}
+	sample, err := time.Parse(layout, layoutSample.Format(layout))
+	if err != nil {
+		return moment{}, false
+	}
+
+	hasDate := sample.Format(time.DateOnly) == layoutSample.Format(time.DateOnly)
+	hasClock := sample.Hour() == layoutSample.Hour()
+	_, offset := sample.Zone()
+	switch {
+	case offset != 0:
+		return moment{t: t, kind: timestamp}, hasDate
+	case strings.Contains(layout, "MST"):
+		// time.Parse can't tell the offset of most zone abbreviations.
+		return moment{}, false
+	case hasDate && hasClock:
+		// A layout can spell the UTC offset as a literal Z.
+		if utc, ok := datetime.Time(text); ok {
+			return moment{t: utc, kind: timestamp}, true
+		}
+		return moment{t: t, kind: localDateTime}, true
+	case hasDate:
+		return moment{t: t}, true
+	}
+
+	return moment{t: t, kind: timeOfDay}, hasClock && sample.Year() == 0 && sample.YearDay() == 1
+}
+
+func dateLayouts(f validation.Field) []string {
+	for _, r := range f.Rules() {
+		if check, ok := r.(Check); ok && len(check.layouts) > 0 {
+			return check.layouts
+		}
+	}
+
+	return nil
 }
 
 // dated returns a rule that compares a field's moment with another field's or
@@ -142,7 +220,7 @@ func dated(name string, other any, passes func(order int) bool) Check {
 			layout = time.RFC3339Nano
 		}
 
-		return fixedDated(name, moment{t: target, instant: true}, target.Format(layout), passes)
+		return fixedDated(name, moment{t: target, kind: timestamp}, target.Format(layout), passes)
 	}
 
 	rv := reflect.ValueOf(other)
@@ -154,9 +232,14 @@ func dated(name string, other any, passes func(order int) bool) Check {
 		name:     name,
 		otherPtr: other,
 		passesRef: func(f validation.Field, otherPath string) bool {
-			value, ok := parseMoment(f.Value)
-			limit, otherOK := parseMoment(f.Other(otherPath).Value)
-			return ok && otherOK && limit.instant == value.instant && passes(value.t.Compare(limit.t))
+			layouts := dateLayouts(f)
+			value, ok := parseMoment(f.Value, layouts)
+			target := f.Other(otherPath)
+			if own := dateLayouts(target); own != nil {
+				layouts = own
+			}
+			limit, otherOK := parseMoment(target.Value, layouts)
+			return ok && otherOK && limit.kind == value.kind && passes(value.t.Compare(limit.t))
 		},
 		replaceRef: func(f validation.Field, otherPath string) map[string]string {
 			label := f.Other(otherPath).Label()
@@ -169,8 +252,8 @@ func fixedDated(name string, limit moment, label string, passes func(order int) 
 	return Check{
 		name: name,
 		passes: func(f validation.Field) bool {
-			value, ok := parseMoment(f.Value)
-			return ok && limit.instant == value.instant && passes(value.t.Compare(limit.t))
+			value, ok := parseMoment(f.Value, dateLayouts(f))
+			return ok && limit.kind == value.kind && passes(value.t.Compare(limit.t))
 		},
 		replace: fixed(map[string]string{"date": label, "other": label}),
 	}
@@ -180,8 +263,8 @@ func today(name string, passes func(order int) bool) Check {
 	return Check{
 		name: name,
 		passesCtx: func(ctx context.Context, f validation.Field) bool {
-			value, ok := parseMoment(f.Value)
-			return ok && passes(strings.Compare(value.t.UTC().Format(time.DateOnly), date.Now(ctx).UTC().Format(time.DateOnly)))
+			value, ok := parseMoment(f.Value, dateLayouts(f))
+			return ok && value.kind != timeOfDay && passes(strings.Compare(value.t.UTC().Format(time.DateOnly), date.Now(ctx).UTC().Format(time.DateOnly)))
 		},
 	}
 }
