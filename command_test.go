@@ -83,13 +83,13 @@ func TestRouteListPrintsATable(t *testing.T) {
 	}
 
 	want := "" +
-		"Method    URI                                   Name            Handler\n" +
-		"GET|HEAD  /up                                                   health check\n" +
-		"GET|HEAD  /users/{user}                         users.show      go.laravel.com.show\n" +
-		"POST      /api/orders                                           go.laravel.com.show\n" +
-		"ANY       /api/{fallback...}                                    go.laravel.com.notFound\n" +
-		"ANY       /storage/private/local/{fallback...}  storage.local   go.laravel.com.mountedDisk.serve\n" +
-		"ANY       /storage/{fallback...}                storage.public  go.laravel.com.mountedDisk.serve\n"
+		"Method        URI                               Name            Handler\n" +
+		"GET|HEAD      /up                                               health check\n" +
+		"GET|HEAD      /users/{user}                     users.show      go.laravel.com.show\n" +
+		"POST          /api/orders                                       go.laravel.com.show\n" +
+		"GET|HEAD|PUT  /storage/private/local/{path...}  storage.local   go.laravel.com.mountedDisks.serve\n" +
+		"GET|HEAD|PUT  /storage/{path...}                storage.public  go.laravel.com.mountedDisks.serve\n" +
+		"GET|HEAD      /api/{fallback...}                                go.laravel.com.notFound\n"
 	if stdout != want {
 		t.Errorf("route:list printed:\n%s\nwant:\n%s", stdout, want)
 	}
@@ -104,7 +104,7 @@ func TestRouteListFiltersAndPrintsJSON(t *testing.T) {
 	}
 
 	want := `[{"domain":"","methods":["POST"],"uri":"/api/orders","name":"","handler":"go.laravel.com.show","middleware":[]},` +
-		`{"domain":"","methods":[],"uri":"/api/{fallback...}","name":"","handler":"go.laravel.com.notFound","middleware":[]}]` + "\n"
+		`{"domain":"","methods":["GET","HEAD"],"uri":"/api/{fallback...}","name":"","handler":"go.laravel.com.notFound","middleware":[]}]` + "\n"
 	if stdout != want {
 		t.Errorf("route:list --json printed %s, want %s", stdout, want)
 	}
@@ -179,13 +179,13 @@ func TestRouteListFiltersByMethodAndName(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--method=post"}, "/api/orders,/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}"},
-		{[]string{"--method=HEAD"}, "/up,/users/{user},/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}"},
+		{[]string{"--method=post"}, "/api/orders"},
+		{[]string{"--method=HEAD"}, "/up,/users/{user},/storage/private/local/{path...},/storage/{path...},/api/{fallback...}"},
 		{[]string{"--name=users"}, "/users/{user}"},
 		{[]string{"--name=users", "--method=POST"}, ""},
 		{[]string{"--handler=notFound"}, "/api/{fallback...}"},
 		{[]string{"-name", "users"}, "/users/{user}"},
-		{[]string{"-method=post"}, "/api/orders,/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}"},
+		{[]string{"-method=post"}, "/api/orders"},
 	} {
 		stdout, _, err := runCommand(t, app, append([]string{"route:list", "--json"}, test.args...)...)
 		if err != nil {
@@ -204,6 +204,148 @@ func TestRouteListFiltersByMethodAndName(t *testing.T) {
 		}
 		if got := strings.Join(uris, ","); got != test.want {
 			t.Errorf("route:list %v listed %q, want %q", test.args, got, test.want)
+		}
+	}
+}
+
+type (
+	listedOrderPlaced  struct{}
+	listedOrderShipped struct{}
+	listedUrgentOrder  struct{}
+)
+
+func (listedUrgentOrder) AtDispatch() bool { return true }
+
+type listedRewardPoints struct{}
+
+func (listedRewardPoints) Handle(context.Context) error { return nil }
+
+type listedSyncLedger struct{}
+
+func (listedSyncLedger) Handle(context.Context) error { return nil }
+
+func listedSendReceipt(context.Context, listedOrderPlaced) error  { return nil }
+func listedReserveStock(context.Context, listedOrderPlaced) error { return nil }
+func listedQueuePoints(listedOrderPlaced) listedRewardPoints      { return listedRewardPoints{} }
+func listedNotify(context.Context, listedOrderShipped) error      { return nil }
+func listedQueueLedger(listedUrgentOrder) listedSyncLedger        { return listedSyncLedger{} }
+func listedAuditAll(context.Context, any) error                   { return nil }
+
+type listedEventPackage struct{}
+
+func (listedEventPackage) Register(app *Registrar) error {
+	app.Listeners(Listen(listedSendReceipt))
+
+	return nil
+}
+
+func TestEventListShowsRegisteredListenersInOrder(t *testing.T) {
+	empty, err := New(Options{Env: config.NewEnv(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCommand(t, empty, "event:list")
+	if err != nil || stdout != "" || stderr != "No listeners found.\n" {
+		t.Errorf("empty event:list printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+	stdout, stderr, err = runCommand(t, empty, "event:list", "--json")
+	if err != nil || stdout != "[]\n" || stderr != "" {
+		t.Errorf("empty event:list --json printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	app, err := New(Options{
+		Env:      config.NewEnv(nil),
+		Packages: []Package{listedEventPackage{}},
+		Listeners: []Listener{
+			ListenAtDispatch(listedReserveStock),
+			ListenQueued(listedQueuePoints),
+			Listen(listedNotify),
+			Listen(func(context.Context, listedOrderShipped) error { return nil }),
+			ListenQueued(listedQueueLedger),
+			Listen(listedAuditAll),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err = runCommand(t, app, "event:list")
+	if err != nil || stderr != "" {
+		t.Fatalf("event:list failed: stderr=%q err=%v", stderr, err)
+	}
+	want := "" +
+		"Event                              Listener\n" +
+		"any                                go.laravel.com.listedAuditAll\n" +
+		"go.laravel.com.listedOrderPlaced   go.laravel.com.listedSendReceipt\n" +
+		"                                   go.laravel.com.listedReserveStock (at dispatch)\n" +
+		"                                   go.laravel.com.listedRewardPoints (queued)\n" +
+		"go.laravel.com.listedOrderShipped  go.laravel.com.listedNotify\n" +
+		"                                   Closure\n" +
+		"go.laravel.com.listedUrgentOrder   go.laravel.com.listedSyncLedger (at dispatch, queued)\n"
+	if stdout != want {
+		t.Errorf("event:list printed:\n%s\nwant:\n%s", stdout, want)
+	}
+
+	full, _, err := runCommand(t, app, "event:list", "-vv", "--event=listedOrderShipped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(full, "Closure") || !strings.Contains(full, "TestEventListShowsRegisteredListenersInOrder.func") {
+		t.Errorf("event:list -vv printed:\n%s\nwant full closure name", full)
+	}
+
+	filtered, _, err := runCommand(t, app, "event:list", "--event=listedOrderShipped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(filtered, "listedNotify") || strings.Contains(filtered, "listedSendReceipt") {
+		t.Errorf("event:list --event=listedOrderShipped printed:\n%s", filtered)
+	}
+
+	jsonOut, _, err := runCommand(t, app, "event:list", "--event=listedOrderPlaced", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON := `[{"event":"go.laravel.com.listedOrderPlaced","listener":"go.laravel.com.listedSendReceipt","at_dispatch":false,"queued":false},{"event":"go.laravel.com.listedOrderPlaced","listener":"go.laravel.com.listedReserveStock","at_dispatch":true,"queued":false},{"event":"go.laravel.com.listedOrderPlaced","listener":"go.laravel.com.listedRewardPoints","at_dispatch":false,"queued":true}]` + "\n"
+	if jsonOut != wantJSON {
+		t.Errorf("event:list --json printed:\n%s\nwant:\n%s", jsonOut, wantJSON)
+	}
+
+	urgentJSON, _, err := runCommand(t, app, "event:list", "--event=listedUrgentOrder", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUrgentJSON := `[{"event":"go.laravel.com.listedUrgentOrder","listener":"go.laravel.com.listedSyncLedger","at_dispatch":true,"queued":true}]` + "\n"
+	if urgentJSON != wantUrgentJSON {
+		t.Errorf("event:list --event=listedUrgentOrder --json printed:\n%s\nwant:\n%s", urgentJSON, wantUrgentJSON)
+	}
+
+	stdout, stderr, err = runCommand(t, app, "event:list", "--event=Nothing")
+	if err != nil || stdout != "" || stderr != "No listeners found.\n" {
+		t.Errorf("unmatched event:list printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	stdout, stderr, err = runCommand(t, app, "event:list", "-q")
+	if err != nil || stdout != "" || stderr != "" {
+		t.Errorf("event:list -q printed stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	all := []string{
+		"app/events.OrderPlaced",
+		"*app/events.OrderPlaced",
+		"go.laravel.com/model.Created[app/models.User]",
+		"app/billing/events.InvoicePaid",
+		"app/shipping/events.InvoicePaid",
+	}
+	for _, tc := range []struct{ in, want string }{
+		{all[0], "events.OrderPlaced"},
+		{all[1], "*events.OrderPlaced"},
+		{all[2], "model.Created[models.User]"},
+		{all[3], "billing/events.InvoicePaid"},
+		{all[4], "shipping/events.InvoicePaid"},
+	} {
+		if got := handlerLabel(tc.in, all); got != tc.want {
+			t.Errorf("handlerLabel(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -369,7 +511,7 @@ func TestHelpDescribesTheCommands(t *testing.T) {
 		stdout, _, err := runCommand(t, app, args...)
 		if err != nil || !strings.HasPrefix(stdout, "Laravel for Go\n\nUsage: app [OPTIONS] <COMMAND>\n") ||
 			!strings.Contains(stdout, "\nOptions:\n  -q, --quiet           Show errors only\n  -v, --verbose         Increase output detail (-v, -vv, -vvv)\n  -n, --no-interaction  Use prompt defaults without asking questions\n  -h, --help            Print help\n") ||
-			!strings.Contains(stdout, "\n  serve                 Serve the application\n  up                    Bring the application out of maintenance mode\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Prune expired cache entries\n\n db\n  db:seed               Seed the database\n\n feature\n  feature:purge         Delete stored feature values\n\n key\n  key:generate          Generate an application key\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        List migrations and their status\n\n queue\n  queue:clear           Delete all jobs on a queue\n  queue:continue        Continue a paused queue\n  queue:failed          List failed queue jobs\n  queue:flush           Delete failed queue jobs\n  queue:forget          Delete a failed queue job\n  queue:pause           Pause a queue\n  queue:prune-batches   Delete old batches\n  queue:restart         Restart the queue workers\n  queue:retry           Retry failed queue jobs\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Process jobs on the queue\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
+			!strings.Contains(stdout, "\n  serve                 Serve the application\n\n auth\n  auth:prune-tokens     Delete expired personal access tokens\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Prune expired cache entries\n\n db\n  db:seed               Seed the database\n\n event\n  event:list            List the application's events and their listeners\n\n feature\n  feature:purge         Delete stored feature values\n\n key\n  key:generate          Generate an application key\n\n lang\n  lang:publish          Add Laravel's messages to a language file\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        List migrations and their status\n\n queue\n  queue:clear           Delete all jobs on a queue\n  queue:continue        Continue a paused queue\n  queue:failed          List failed queue jobs\n  queue:flush           Delete failed queue jobs\n  queue:forget          Delete a failed queue job\n  queue:pause           Pause a queue\n  queue:prune-batches   Delete old batches\n  queue:restart         Restart the queue workers\n  queue:retry           Retry failed queue jobs\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Process jobs on the queue\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
 			t.Errorf("%v printed %q with error %v", args, stdout, err)
 		}
 	}
@@ -720,6 +862,7 @@ func TestCommandsThatCantBeAddedStopTheApplication(t *testing.T) {
 		named("posts:prune"),
 		named("posts publish"),
 		&quietCommand{},
+		&conflictingIsolation{},
 		nil,
 	)
 
@@ -728,6 +871,7 @@ func TestCommandsThatCantBeAddedStopTheApplication(t *testing.T) {
 		"Options.Commands has a command named posts:prune, which another command already has",
 		`Options.Commands has a command named "posts publish"`,
 		"the command posts:hush from Options.Commands has the option -q, which every command has",
+		"the command posts:sync from Options.Commands declares --isolated, which Isolation already adds",
 		"Options.Commands has a nil command",
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -745,6 +889,14 @@ func (*quietCommand) Run(context.Context, *console.Console) error { return nil }
 
 func (q *quietCommand) Flags(flags *flag.FlagSet) {
 	flags.BoolVar(&q.quiet, "q", false, "")
+}
+
+type conflictingIsolation struct{ testCommand }
+
+func (*conflictingIsolation) Name() string                         { return "posts:sync" }
+func (*conflictingIsolation) Isolation([]string) console.Isolation { return console.Isolation{} }
+func (*conflictingIsolation) Flags(flags *flag.FlagSet) {
+	flags.Bool("isolated", false, "")
 }
 
 func TestMigrateRunsThePackagesMigrationsInNameOrder(t *testing.T) {
@@ -1459,6 +1611,40 @@ func TestACommandRunsByItsAliases(t *testing.T) {
 		`the command posts:store with the alias "archive", which isn't a name of its own`,
 		`the command posts:store with the alias "inspire:list", which isn't a name of its own`,
 		"a command named archive, which is another command's alias",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
+	}
+}
+
+type badArgumentsCommand struct{ testCommand }
+
+func (*badArgumentsCommand) Arguments() []string { return []string{"team"} }
+
+type pointerSignalsCommand struct{ name string }
+
+func (c pointerSignalsCommand) Name() string                              { return c.name }
+func (pointerSignalsCommand) Description() string                         { return "Test command" }
+func (pointerSignalsCommand) Run(context.Context, *console.Console) error { return nil }
+func (*pointerSignalsCommand) Signals() []os.Signal                       { return []os.Signal{os.Interrupt} }
+
+type ticksWithoutLongRunningCommand struct{ testCommand }
+
+func (*ticksWithoutLongRunningCommand) WithTicks() bool { return true }
+
+func TestCheckCommandsRejectsIgnoredOptionalMethods(t *testing.T) {
+	_, err := packagedApp(t,
+		&badArgumentsCommand{testCommand{name: "posts:bad-args"}},
+		pointerSignalsCommand{name: "posts:ptr-signals"},
+		&ticksWithoutLongRunningCommand{testCommand{name: "posts:bad-ticks"}},
+	)
+	for _, want := range []string{
+		"the Arguments method of command posts:bad-args",
+		"declare it as Arguments() []laravel.Argument",
+		"the Signals method of command posts:ptr-signals",
+		"has a pointer receiver",
+		"defines WithTicks without LongRunning",
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("New returned %v, want an error containing %q", err, want)

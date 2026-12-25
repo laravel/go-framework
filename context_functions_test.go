@@ -29,15 +29,14 @@ func TestEveryContextMethodOfAHandleHasAPackageFunction(t *testing.T) {
 			functions: map[string]any{
 				"Put": storage.Put, "Get": storage.Get, "GetWithLimit": storage.GetWithLimit,
 				"ReadStream": storage.ReadStream, "WriteStream": storage.WriteStream,
-				"Exists": storage.Exists, "Missing": storage.Missing, "Delete": storage.Delete,
+				"Exists": storage.Exists, "Missing": storage.Missing, "Delete": storage.Delete, "DeleteMany": storage.DeleteMany,
 				"Copy": storage.Copy, "Move": storage.Move, "CopyToDisk": storage.CopyToDisk, "MoveToDisk": storage.MoveToDisk,
-				"Size": storage.Size, "LastModified": storage.LastModified, "MimeType": storage.MimeType,
+				"Size": storage.Size, "LastModified": storage.LastModified, "MimeType": storage.MimeType, "Stat": storage.Stat,
 				"Files": storage.Files, "AllFiles": storage.AllFiles, "Directories": storage.Directories, "AllDirectories": storage.AllDirectories,
 				"MakeDirectory": storage.MakeDirectory, "DirectoryExists": storage.DirectoryExists, "DeleteDirectory": storage.DeleteDirectory,
-				"URL": storage.URL, "TemporaryURL": storage.TemporaryURL, "TemporaryUploadURL": storage.TemporaryUploadURL,
+				"URL": storage.URL, "TemporaryURL": storage.TemporaryURL, "TemporaryUploadURL": storage.TemporaryUploadURL, "Path": storage.Path,
+				"TemporaryUploadURLWithType": storage.TemporaryUploadURLWithType,
 			},
-			// storage.Metadata is the type the method returns.
-			without: []string{"Metadata"},
 		},
 		{
 			pkg: "queue",

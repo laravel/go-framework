@@ -2,6 +2,7 @@ package view_test
 
 import (
 	"context"
+	"fmt"
 	"html/template"
 	"strings"
 	"sync"
@@ -64,6 +65,12 @@ type viewUser struct {
 	ID    int64
 	Staff bool
 }
+
+func (v viewUser) AuthIdentifier() string { return fmt.Sprint(v.ID) }
+
+func (v viewUser) AuthPassword() string { return "" }
+
+func (v viewUser) AuthRememberToken() string { return "" }
 
 func (u *viewUser) FeatureScope() string { return feature.KeyOf("User", u.ID) }
 
@@ -181,10 +188,10 @@ func TestViewFuncsContextSurvivesDatabaseQueriesAfterRender(t *testing.T) {
 		Views: fstest.MapFS{
 			"item.html": {Data: []byte(`{{if can (editItem .ID)}}edit{{else}}view{{end}}`)},
 		},
-		ViewFuncs: func(ctx context.Context) template.FuncMap {
+		ViewFuncs: func(context.Context) template.FuncMap {
 			return template.FuncMap{
 				"editItem": func(id int64) auth.Ability[viewUser] {
-					return func(user *viewUser) error {
+					return func(ctx context.Context, user *viewUser) error {
 						allowed, err := db.Table("view_item_editors").
 							Where("item_id", "=", id).
 							Where("user_id", "=", user.ID).

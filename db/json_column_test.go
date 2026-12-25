@@ -4,6 +4,8 @@ import (
 	"encoding/json/v2"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"go.laravel.com/db"
 )
 
@@ -74,6 +76,99 @@ func TestJSONColumnsBindScanAndEncodeTheirValue(t *testing.T) {
 		}
 		if len(decoded) != 2 || decoded[0].Preferences.V.Theme != "dark" || decoded[0].Steps.V[0] != "Log in" {
 			t.Errorf("the accounts decode as %+v", decoded)
+		}
+	})
+}
+
+func TestJSONColumnsCompareWithJSONValues(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		create(t, conn, "jsontest_tickets", func(table *db.Blueprint) {
+			table.ID()
+			table.String("name")
+			table.JSONB("steps")
+		})
+		ctx := conn.Context(t.Context())
+		tickets := db.Table("jsontest_tickets").On(conn)
+		login, billing := db.NewJSON([]string{"Log in"}), db.NewJSON([]string{"Open", "Billing"})
+		err := tickets.Insert(ctx,
+			db.Values{"name": "login", "steps": login},
+			db.Values{"name": "billing", "steps": billing},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cases := []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{"equal", tickets.Where("steps", "=", billing), []string{"billing"}},
+			{"equal to a pointer", tickets.Where("steps", "=", &billing), []string{"billing"}},
+			{"not equal", tickets.Where("steps", "!=", billing), []string{"login"}},
+			{"in", tickets.WhereIn("steps", []any{billing, db.NewJSON([]string{})}), []string{"billing"}},
+			{"not in", tickets.WhereNotIn("steps", []any{billing, db.NewJSON([]string{})}), []string{"login"}},
+			{"distinct", tickets.WhereDistinctFrom("steps", billing), []string{"login"}},
+			{"a subquery", tickets.WhereSub(db.Table("jsontest_tickets").Select("steps").Where("name", "=", "login"), "=", login), []string{"login", "billing"}},
+		}
+		for _, c := range cases {
+			names, err := c.query.OrderBy("id").Pluck[string](ctx, "name")
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if diff := cmp.Diff(c.want, names); diff != "" {
+				t.Errorf("%s: names differ (-want +got):\n%s", c.name, diff)
+			}
+		}
+	})
+}
+
+func TestJSONColumnsCompareAfterAPathUpdate(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() == db.SQLite {
+			t.Skip("SQLite compares a JSON column as text")
+		}
+		create(t, conn, "jsontest_settings", func(table *db.Blueprint) {
+			table.ID()
+			table.JSONB("options").Nullable()
+		})
+		ctx := conn.Context(t.Context())
+		settings := db.Table("jsontest_settings").On(conn)
+		if err := settings.Insert(ctx, db.Values{"options": db.NewJSON(map[string]any{"theme": "dark", "size": 3})}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := settings.Update(ctx, db.Values{"options->theme": "light"}); err != nil {
+			t.Fatal(err)
+		}
+
+		type options struct {
+			Theme string `json:"theme"`
+			Size  int    `json:"size"`
+		}
+		light, other := db.NewJSON(options{"light", 3}), db.NewJSON(options{"Light", 3})
+		var missing *db.JSON[options]
+		cases := []struct {
+			name  string
+			query *db.Query
+			want  int
+		}{
+			{"equal", settings.Where("options", "=", light), 1},
+			{"equal in another case", settings.Where("options", "=", other), 0},
+			{"equal to a nil pointer", settings.Where("options", "=", missing), 0},
+			{"not equal", settings.Where("options", "!=", light), 0},
+			{"distinct", settings.WhereDistinctFrom("options", light), 0},
+			{"in", settings.WhereIn("options", []any{other, light, nil}), 1},
+			{"not in", settings.WhereNotIn("options", []any{other, light}), 0},
+			{"a subquery", settings.WhereSub(db.Table("jsontest_settings").Select("options").Limit(1), "=", light), 1},
+		}
+		for _, c := range cases {
+			count, err := c.query.Count(ctx)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if count != c.want {
+				t.Errorf("%s: matched %d rows, want %d", c.name, count, c.want)
+			}
 		}
 	})
 }

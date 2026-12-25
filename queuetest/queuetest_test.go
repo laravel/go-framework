@@ -89,3 +89,77 @@ func TestAssertChainedNamesTheJobsTheAttemptChained(t *testing.T) {
 		t.Errorf("the failures are %q, want one for the wrong chain", failing.failures)
 	}
 }
+
+type statusJob struct {
+	Status string
+}
+
+func TestBatchedJobAssertions(t *testing.T) {
+	failing := &recorder{TB: t}
+	fake := queuetest.New(laraveltest.New(failing, laravel.Options{}))
+
+	fake.AssertBatchedJobTimes[statusJob](0)
+
+	fake.Record(queue.Pushed{Job: statusJob{Status: "pushed"}})
+	fake.RecordBatch(queue.Batched{
+		Name: "Import",
+		Jobs: []any{
+			[]any{statusJob{Status: "pending"}, statusJob{Status: "complete"}},
+			statusJob{Status: "failed"},
+			renamedJob{},
+		},
+	})
+	fake.RecordBatch(queue.Batched{
+		Name: "FollowUp",
+		Jobs: []any{statusJob{Status: "queued"}},
+	})
+
+	got := fake.BatchedJobs[statusJob]()
+	wantJobs := []statusJob{
+		{Status: "pending"},
+		{Status: "complete"},
+		{Status: "failed"},
+		{Status: "queued"},
+	}
+	if len(got) != len(wantJobs) {
+		t.Fatalf("BatchedJobs returned %+v, want %+v", got, wantJobs)
+	}
+	for i := range wantJobs {
+		if got[i] != wantJobs[i] {
+			t.Errorf("BatchedJobs[%d] = %+v, want %+v", i, got[i], wantJobs[i])
+		}
+	}
+
+	fake.AssertBatchedJob[statusJob]()
+	fake.AssertBatchedJobTimes[statusJob](4)
+	fake.AssertBatchedJobTimes[shipOrder](0)
+	fake.AssertBatchedJob(func(job statusJob) bool { return job.Status == "complete" })
+	fake.AssertBatchedJob(
+		func(job statusJob) bool { return job.Status != "" },
+		func(job statusJob) bool { return job.Status == "queued" },
+	)
+
+	if len(failing.failures) != 0 {
+		t.Fatalf("unexpected failures: %q", failing.failures)
+	}
+
+	fake.AssertBatchedJob[shipOrder]()
+	fake.AssertBatchedJob(func(job statusJob) bool { return job.Status == "cancelled" })
+	fake.AssertBatchedJob(func(job statusJob) bool { return job.Status == "pushed" })
+	fake.AssertBatchedJobTimes[statusJob](2)
+
+	want := []string{
+		"expected a queuetest_test.shipOrder to be batched, but it wasn't. Batched: [queuetest_test.statusJob queuetest_test.statusJob queuetest_test.statusJob billing.charge queuetest_test.statusJob]",
+		"expected a queuetest_test.statusJob that matches, but none of the 4 batched matches",
+		"expected a queuetest_test.statusJob that matches, but none of the 4 batched matches",
+		"expected queuetest_test.statusJob to be batched 2 times, but it was batched 4",
+	}
+	if len(failing.failures) != len(want) {
+		t.Fatalf("the failures are %q, want %d", failing.failures, len(want))
+	}
+	for i, text := range want {
+		if !strings.Contains(failing.failures[i], text) {
+			t.Errorf("failure %d is %q, want it to contain %q", i, failing.failures[i], text)
+		}
+	}
+}

@@ -4,6 +4,8 @@
 - [Creating a package](#creating-a-package)
 - [The Register method](#the-register-method)
     - [What a package can add](#what-a-package-can-add)
+    - [Registering additional packages](#registering-additional-packages)
+    - [Custom registrar builders](#custom-registrar-builders)
 - [Installing a package](#installing-a-package)
     - [Adding the module](#adding-the-module)
     - [Listing the package](#listing-the-package)
@@ -90,6 +92,7 @@ Inside `Register`, the `*laravel.Registrar` has a method for each of the options
 | Method | Adds | Counterpart in `laravel.Options` |
 | --- | --- | --- |
 | `Env()`, `Config()` | Nothing. They return the environment to read [your settings](#configuration) from, and the application's final configuration. | `Env`, `Config` |
+| `Packages` | [Additional packages](#registering-additional-packages) bundled with your package | `Packages` |
 | `Services` | The package's [services](#services), which its jobs and the application's handlers find through the context | `Services` |
 | `Web`, `API`, `Bare` | [Routes](#routes) in the web or API group, or bare routes without a prefix or group middleware | `Routes.Web`, `Routes.API`, `Routes.Bare` |
 | `Channels` | Who may subscribe to the package's [broadcast channels](#routes) | `Routes.Channels` |
@@ -104,11 +107,130 @@ Inside `Register`, the `*laravel.Registrar` has a method for each of the options
 | `Features` | [Feature flags](#feature-flags) | `Features` |
 | `Errors` | Custom [error](#errors) reporting and rendering | `Errors` |
 | `LogHandler` | A [log handler](#logging) that sees every record | `LogHandler` |
-| `CacheStore`, `SessionStore`, `FeatureStore`, `WorkflowStore` | Custom stores, such as a [cache store](cache.md#cache-stores-of-your-own) or [session store](session.md#session-stores-of-your-own), that the application selects by name | `CacheStores`, `SessionStores`, `FeatureStore`, `WorkflowStore` |
+| `CacheStore`, `SessionStore`, `FeatureStore`, `WorkflowStore` | Custom stores (like a [cache store](cache.md#cache-stores-of-your-own) or [session store](session.md#session-stores-of-your-own)) that the application selects by name | `CacheStores`, `SessionStores`, `FeatureStore`, `WorkflowStore` |
 | `Mailer`, `QueueConnection`, `NotificationChannels`, `SlackActions` | A [mailer](mail.md#writing-a-transport), a [queue connection](queues.md#writing-a-driver), [notification channels](notifications.md#package-channels), or [Slack actions](slack.md#writing-actions) | `Mailers`, `QueueConnections`, `NotificationChannels`, `SlackActions` |
 | `SearchEngine` | A [search engine](search.md#custom-engines) that `SEARCH_ENGINE` selects | `SearchEngines` |
 
-When your package adds a store, give it a name of its own, such as `vault`. An application then selects it with the same setting that selects one of Laravel's stores, such as `CACHE_STORE=vault`.
+When your package adds a store, give it a name of its own, like `vault`. An application then selects it with the same setting used for Laravel's built-in stores (for example, `CACHE_STORE=vault`).
+
+<a name="registering-additional-packages"></a>
+### Registering additional packages
+
+Large packages are often split into smaller packages by feature, or bundle supporting packages that an application shouldn't have to wire up one by one. For example, a monitoring package might split its health checks and uptime tracking into separate packages while exposing a single entry point for applications to install. You may register those child packages from your package's `Register` method with `app.Packages`:
+
+```go
+package monitoring
+
+import (
+	laravel "go.laravel.com"
+
+	"github.com/example/monitoring/health"
+	"github.com/example/monitoring/uptime"
+)
+
+type Monitoring struct{}
+
+func New() *Monitoring {
+	return &Monitoring{}
+}
+
+func (m *Monitoring) Register(app *laravel.Registrar) error {
+	app.Packages(health.New(), uptime.New())
+
+	return nil
+}
+```
+
+Consuming applications only need to list `monitoring.New()` in `bootstrap/app.go`. Laravel runs each added package's `Register` method right after its parent's, in the order listed, and attributes any startup errors to the failing child package. Child packages may register additional packages too. Each added package type runs at most once, so if two packages bundle the same shared package, or if the application already lists that package in `Options.Packages`, Laravel skips the duplicate.
+
+<a name="custom-registrar-builders"></a>
+### Custom registrar builders
+
+Sometimes you're building a package that other packages or the consuming application need to extend during startup. For example, a health-check package might let the application and other packages register their own checks, as Laravel lets packages add routes through `app.Web` or commands through `app.Commands`.
+
+Inside `Register` or `Options.Register`, calling `laravel.Builder[T](app)` returns a mutable `*T`, allocating `new(T)` on the first call. Wrap `laravel.Builder` in a helper function alongside your package's `From` helper so callers have a clean API:
+
+```go
+package health
+
+import (
+	"context"
+
+	laravel "go.laravel.com"
+)
+
+type Check struct {
+	Name string
+	Run  func() bool
+}
+
+type Checks struct {
+	checks []Check
+}
+
+func (c *Checks) Add(name string, run func() bool) *Checks {
+	c.checks = append(c.checks, Check{Name: name, Run: run})
+
+	return c
+}
+
+func (c *Checks) Failing() []string {
+	var failed []string
+	for _, check := range c.checks {
+		if !check.Run() {
+			failed = append(failed, check.Name)
+		}
+	}
+
+	return failed
+}
+
+// For returns the application's Checks builder during startup registration...
+func For(app *laravel.Registrar) *Checks {
+	return laravel.Builder[Checks](app)
+}
+
+// From returns the registered Checks from ctx...
+func From(ctx context.Context) *Checks {
+	return laravel.ServicesOf[*Checks](ctx)
+}
+```
+
+Other packages and consuming applications can call `health.For(app)` inside their `Register` method or `Options.Register` callback:
+
+```go
+func (q *QueuePackage) Register(app *laravel.Registrar) error {
+	health.For(app).Add("queue", func() bool { return true })
+
+	return nil
+}
+```
+
+```go
+// bootstrap/app.go (in the consuming application)
+laravel.Options{
+	Register: func(app *laravel.Registrar) error {
+		health.For(app).Add("disk", func() bool { return true })
+
+		return nil
+	},
+}
+```
+
+Once every package and `Options.Register` callback has finished running, Laravel registers each builder as a service of type `*T` (unless `Options.Register` explicitly replaced `*T` with `app.Services`). Handlers, jobs, and commands can then retrieve it through your `From` helper:
+
+```go
+func Show(r *web.Request) *web.Response {
+	if len(health.From(r).Failing()) > 0 {
+		return web.Abort(http.StatusServiceUnavailable)
+	}
+
+	return web.Text("OK")
+}
+```
+
+> [!NOTE]
+> Laravel only registers a builder as a service if something calls `laravel.Builder[T](app)` during registration. Call `health.For(app)` inside your package's own `Register` method so `health.From(r)` still works when an application hasn't registered any checks.
 
 <a name="installing-a-package"></a>
 ## Installing a package
@@ -153,12 +275,12 @@ func Options() laravel.Options {
 }
 ```
 
-Laravel registers packages in the order you list them, so a package listed later appends its middleware after an earlier package's. Your application's own options, such as `Middleware`, `Commands`, and `Errors`, always apply after every package, so your application may change or remove anything a package adds. Your tests build their application from the same `bootstrap.Options`, so they install the package too.
+Laravel registers packages in the order you list them, so a package listed later appends its middleware after an earlier package's. Your application's own options (`Middleware`, `Commands`, `Errors`, and others) always apply after every package, so your application may change or remove anything a package adds. Your tests build their application from the same `bootstrap.Options`, so they install the package too.
 
 <a name="configuration"></a>
 ## Configuration
 
-Most packages expose settings that each application chooses, such as an API key or whether a feature is on. Give your package a `Config` type, and fill it at the top of `Register` from `app.Env()`. That's the environment Laravel reads its own settings from, so your package's settings come from `.env` on a developer's machine and from the process's environment on a server:
+Most packages expose settings that each application chooses, like an API key or whether a feature is on. Give your package a `Config` type, and fill it at the top of `Register` from `app.Env()`. That's the environment Laravel reads its own settings from, so your package's settings come from `.env` on a developer's machine and from the process's environment on a server:
 
 ```go
 // Config is the package's settings.
@@ -175,7 +297,7 @@ func (q *Quotes) Register(app *laravel.Registrar) error {
 	env := app.Env()
 	cfg := Config{
 		Header: env.Bool("INSPIRE_HEADER", true),
-		Quotes: strings.FieldsFunc(env.String("INSPIRE_QUOTES", ""), func(c rune) bool {
+		Quotes: strings.FieldsFunc(env.String("INSPIRE_QUOTES"), func(c rune) bool {
 			return c == '|'
 		}),
 	}
@@ -187,9 +309,9 @@ func (q *Quotes) Register(app *laravel.Registrar) error {
 }
 ```
 
-Here, `builtIn` is the package's own list of quotes. If a variable holds a value that doesn't parse, such as `INSPIRE_HEADER=maybe`, the application refuses to start, and its error lists your package's setting beside any of Laravel's own settings that are invalid.
+Here, `builtIn` is the package's own list of quotes. If a variable holds a value that doesn't parse, like `INSPIRE_HEADER=maybe`, the application refuses to start, and its error lists your package's setting beside any of Laravel's own settings that are invalid.
 
-Sometimes an application needs to set a value in code instead of in its environment, such as adding a quote of its own. To support that, let `New` take functions that change the settings after your package reads them from the environment:
+Sometimes an application needs to set a value in code instead of in its environment, for example to add a quote of its own. To support that, let `New` take functions that change the settings after your package reads them from the environment:
 
 ```go
 // Quotes are inspiring quotes. Install them with laravel.Options.Packages.
@@ -273,13 +395,13 @@ func (q *Quotes) Show(r *web.Request) *web.Response {
 }
 ```
 
-Start your routes' names with your package's name, such as `inspire.page`, so they don't collide with the application's own. Applications link to package routes by name, such as `urls.Route(r, "inspire.page")`.
+Start your routes' names with your package's name, like `inspire.page`, so they don't collide with the application's own. Applications link to package routes by name, for example `urls.Route(r, "inspire.page")`.
 
-If your package [broadcasts](broadcasting.md) on private or presence channels, such as a billing package that pushes each invoice's status to its owner, authorize those channels with `app.Channels`. It takes the same kind of function as an application's `Routes.Channels`. Laravel matches your patterns before the application's, so start each pattern with your package's name:
+If your package [broadcasts](broadcasting.md) on private or presence channels (for example, a billing package that pushes each invoice's status to its owner), authorize those channels with `app.Channels`. It takes the same kind of function as an application's `Routes.Channels`. Laravel matches your patterns before the application's, so start each pattern with your package's name:
 
 ```go
 app.Channels(func(channel *routing.Channels) {
-	channel.Private("billing.invoices.{invoice}", b.AuthorizeInvoice)
+	channel.PrivateRequest("billing.invoices.{invoice}", b.AuthorizeInvoice)
 })
 ```
 
@@ -318,7 +440,7 @@ func (q *Quotes) Register(app *laravel.Registrar) error {
 }
 ```
 
-Package views are `html/template` files, and they may call every one of [Laravel's helpers](templates.md#laravels-helpers), such as `csrfField`, `route`, and `vendorAsset`:
+Package views are `html/template` files, and they may call every one of [Laravel's helpers](templates.md#laravels-helpers), including `csrfField`, `route`, and `vendorAsset`:
 
 ```html
 <!-- views/quote.html -->
@@ -328,7 +450,7 @@ Package views are `html/template` files, and they may call every one of [Laravel
 <a href="{{route "inspire.page"}}">Another</a>
 ```
 
-Render a namespaced view by its namespace and name, such as `inspire::quote`:
+Render a namespaced view by its namespace and name, like `inspire::quote`:
 
 ```go
 // Page answers GET /inspire/page with a quote on a page.
@@ -365,12 +487,12 @@ Reference package assets with the [`vendorAsset`](urls.md#package-assets) functi
 <link rel="stylesheet" href="{{vendorAsset "inspire" "inspire.css"}}">
 ```
 
-In Go code, such as a handler, call `view.VendorAsset(r, "inspire", "inspire.css")` instead. Laravel appends a hash of the file's contents to the URL (`/vendor/inspire/inspire.css?id=34b6aba934cd2bfe`) for cache busting. Applications may override any asset by placing a replacement file in `public/vendor/inspire/`.
+In Go code, like a handler, call `view.VendorAsset(r, "inspire", "inspire.css")` instead. Laravel appends a hash of the file's contents to the URL (`/vendor/inspire/inspire.css?id=34b6aba934cd2bfe`) for cache busting. Applications may override any asset by placing a replacement file in `public/vendor/inspire/`.
 
 <a name="building-assets-with-vite"></a>
 ### Building assets with Vite
 
-If your package compiles JavaScript or CSS with Vite, such as an admin dashboard's scripts, build the assets before you release, commit the built directory, and embed it with `//go:embed` so applications that install your package don't need Node or Vite.
+If your package compiles JavaScript or CSS with Vite (for example, an admin dashboard's scripts), build the assets before you release, commit the built directory, and embed it with `//go:embed` so applications that install your package don't need Node or Vite.
 
 For a single entry point, this Vite 8 configuration outputs file names that stay the same from one build to the next (`dist/app.js` and `dist/style.css`):
 
@@ -435,12 +557,12 @@ Packages that store database tables, such as a billing package's invoices, can s
 app.Migrations(migrations.All...)
 ```
 
-Running `migrate` in an application executes package and application migrations together in name order, and `laraveltest.RefreshDatabase` builds them into the test database too. Start each migration's name with the time you created it, as `make:migration` does, such as `2026_11_11_090000_create_invoices_table`, so it runs after the tables it depends on.
+Running `migrate` in an application executes package and application migrations together in name order, and `laraveltest.RefreshDatabase` builds them into the test database too. Start each migration's name with the time you created it, as `make:migration` does (for example, `2026_11_11_090000_create_invoices_table`), so it runs after the tables it depends on.
 
 <a name="seeders"></a>
 ### Seeders
 
-If your tables need rows before the application can work, such as the plans a billing package offers, ship a [seeder](seeding.md) that writes them, and register it with `app.Seeders`:
+If your tables need rows before the application can work, like the plans a billing package offers, ship a [seeder](seeding.md) that writes them, and register it with `app.Seeders`:
 
 ```go
 app.Seeders(laravel.Seeder{Name: "billing:plans", Run: seedPlans})
@@ -451,7 +573,7 @@ app.Seeders(laravel.Seeder{Name: "billing:plans", Run: seedPlans})
 <a name="commands"></a>
 ## Commands and scheduled tasks
 
-Packages can register their own [console commands](console.md#writing-commands), so applications gain new commands as soon as they install the package. A command's `Run` method receives a `ctx` that carries the application, so the command reads the same configuration and database as your routes. For anything else the command needs from your package, such as the quotes, give the command a field:
+Packages can register their own [console commands](console.md#writing-commands), so applications gain new commands as soon as they install the package. A command's `Run` method receives a `ctx` that carries the application, so the command reads the same configuration and database as your routes. For anything else the command needs from your package, like the quotes, give the command a field:
 
 ```go
 // ListQuotes lists every inspiring quote.
@@ -479,7 +601,7 @@ app.Commands(&ListQuotes{quotes: q})
 
 Start your commands' names with your package's name, as `inspire:list` does, so `laravel list` shows them together. If an application defines a command with the same name, the application's command replaces the package's.
 
-If your package needs to run recurring work, such as emailing a quote of the day to its subscribers each morning, write the work as a [queued job](queues.md#creating-jobs) and schedule it with `app.Schedule`, which takes the same kind of function as an application's [schedule](scheduling.md#scheduling-from-packages). Register a value of the job's type with `app.Jobs` too, so the application's workers know how to run it. If you leave the type out, dispatching the job returns an error:
+If your package needs to run recurring work (for example, emailing a quote of the day to its subscribers each morning), write the work as a [queued job](queues.md#creating-jobs) and schedule it with `app.Schedule`, which takes the same kind of function as an application's [schedule](scheduling.md#scheduling-from-packages). Register a value of the job's type with `app.Jobs` too, so the application's workers know how to run it. If you leave the type out, dispatching the job returns an error:
 
 ```go
 // SendDailyQuote emails the quote of the day to subscribers.
@@ -510,7 +632,7 @@ Scheduled package tasks run automatically whenever the application runs its sche
 <a name="feature-flags"></a>
 ## Feature flags
 
-To roll out a change to your package gradually, such as a new quote picker, define a [feature flag](feature-flags.md) for it and register it with `app.Features`:
+To roll out a change to your package gradually, like a new quote picker, define a [feature flag](feature-flags.md) for it and register it with `app.Features`:
 
 ```go
 var NewPicker = feature.Define(
@@ -573,7 +695,7 @@ Applications apply their own `Errors` option after every package's, so an applic
 <a name="logging"></a>
 ## Logging
 
-Packages can send the application's logs somewhere of their own, such as an error tracker, through `app.LogHandler`. It takes a function that receives the application's `slog` handler and returns a handler that sees every record first. Pass each record on to the application's handler as well, so the application's log channels still receive it. `slog.NewMultiHandler` sends each record to both:
+Packages can send the application's logs somewhere of their own, like an error tracker, through `app.LogHandler`. It takes a function that receives the application's `slog` handler and returns a handler that sees every record first. Pass each record on to the application's handler as well, so the application's log channels still receive it. `slog.NewMultiHandler` sends each record to both:
 
 ```go
 func (t *Tracker) Register(app *laravel.Registrar) error {
@@ -589,7 +711,7 @@ func (t *Tracker) Register(app *laravel.Registrar) error {
 }
 ```
 
-Here, `t.Handler` stands for the package's own `slog.Handler`, which sends records at or above the given level to the tracker. Your handler receives each record with the context it was logged with, so `web.RequestID(ctx)` returns the ID of the request that logged the record. To learn which records Laravel logs, such as a line for each request, check out the [logging guide](logging.md).
+Here, `t.Handler` stands for the package's own `slog.Handler`, which sends records at or above the given level to the tracker. Your handler receives each record with the context it was logged with, so `web.RequestID(ctx)` returns the ID of the request that logged the record. To learn which records Laravel logs (including a line for each request), check out the [logging guide](logging.md).
 
 <a name="checks-at-startup"></a>
 ## Checks at startup
@@ -616,14 +738,14 @@ return nil
 
 The startup error names your package's type, so developers can immediately identify the failing package.
 
-Laravel may call `Register` more than once on the same value, such as when a test looks up an application's migrations before it builds the application. Make each call set your package up identically by assigning its settings and lists in `Register`, as `q.all = slices.Concat(...)` does, rather than appending to what an earlier call left behind.
+Laravel may call `Register` more than once on the same value, for example when a test looks up an application's migrations before it builds the application. Make each call set your package up identically by assigning its settings and lists in `Register`, as `q.all = slices.Concat(...)` does, rather than appending to what an earlier call left behind.
 
 <a name="testing-packages"></a>
 ## Testing packages
 
-Place your package's tests in `_test.go` files beside its code, such as `inspire_test.go`, in an `inspire_test` package. Because Go compiles an `_test` package separately, your tests exercise your package through its exported API, as an application will.
+Place your package's tests in `_test.go` files beside its code (for example, `inspire_test.go`) in an `inspire_test` package. Because Go compiles an `_test` package separately, your tests exercise your package through its exported API, as an application will.
 
-Unlike an application, a package doesn't have a `bootstrap/app.go` or `tests/tests.go`. Extract a helper function, such as `newApp`, that passes `laravel.Options` with your package installed to `laraveltest.New` and accepts variadic `laraveltest.Option` values so individual tests can override settings:
+Unlike an application, a package doesn't have a `bootstrap/app.go` or `tests/tests.go`. Extract a helper function, like `newApp`, that passes `laravel.Options` with your package installed to `laraveltest.New` and accepts variadic `laraveltest.Option` values so individual tests can override settings:
 
 ```go
 package inspire_test
@@ -655,7 +777,7 @@ func TestTheRouteAnswersWithAQuote(t *testing.T) {
 
 Extract the helper, not a shared application instance. Each call to `newApp` builds a fresh application with its own sessions, cache, fakes, clock, and configuration, so tests can't affect one another and may run in parallel with `t.Parallel()`. Calling `t.Helper()` makes Go report setup failures on the calling test's line instead of inside `newApp`.
 
-As your test suite grows across multiple files, move `newApp` into a file such as `helpers_test.go` in `package inspire_test` so every `*_test.go` file in the package can call it. If your module has several Go packages that all need the same test application, place the helper in an `internal/testapp` package.
+As your test suite grows across multiple files, move `newApp` into a file like `helpers_test.go` in `package inspire_test` so every `*_test.go` file in the package can call it. If your module has several Go packages that all need the same test application, place the helper in an `internal/testapp` package.
 
 When every test in your package needs shared setup, such as a database driver and [`laraveltest.RefreshDatabase`](testing.md#refreshing-the-database) for package migrations, default environment variables, or a host route to verify package middleware, add that setup inside `newApp`. Prepend your shared `laraveltest.Option` values before `with...` so options passed by a single test override the defaults:
 
@@ -709,7 +831,7 @@ func TestTurningOffTheHeaderSkipsTheMiddleware(t *testing.T) {
 }
 ```
 
-If a single test needs to adjust `laravel.Options` directly, such as checking that a consuming application can remove your package's middleware, pass a `laraveltest.OptionFunc` to `newApp`:
+If a single test needs to adjust `laravel.Options` directly, for example to check that a consuming application can remove your package's middleware, pass a `laraveltest.OptionFunc` to `newApp`:
 
 ```go
 func TestAnApplicationCanRemoveTheMiddleware(t *testing.T) {

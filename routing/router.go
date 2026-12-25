@@ -74,16 +74,17 @@ type table struct {
 
 // scope is what a router adds to the routes registered through it.
 type scope struct {
-	prefix     string
-	names      string
-	domain     string
-	middleware []web.Middleware
-	without    []web.Middleware
-	json       bool
-	heads      []head.Head
-	limits     web.Limits
-	timeout    time.Duration
-	wheres     map[string]Constraint
+	prefix       string
+	names        string
+	domain       string
+	middleware   []web.Middleware
+	without      []web.Middleware
+	json         bool
+	precognitive bool
+	heads        []head.Head
+	limits       web.Limits
+	timeout      time.Duration
+	wheres       map[string]Constraint
 }
 
 // New returns an empty [Router].
@@ -225,8 +226,13 @@ func (rt *Router) Inertia(uri, component string) *Route {
 // "/api/users/7"). Longer prefixes take precedence, and domain-scoped
 // fallbacks take precedence over domainless ones. Static files in the public
 // directory are served before fallbacks run.
+//
+// A fallback handles GET and HEAD requests. Any other request that matches
+// no route gets a 404 without running the fallback or its middleware, so a
+// form posted to a missing page isn't refused for its CSRF token. The 404 is
+// JSON when the fallback's routes answer errors as JSON, as API routes do.
 func (rt *Router) Fallback(handler web.Handler) *Route {
-	route := rt.route(nil, "{fallback...}", handler)
+	route := rt.route([]string{http.MethodGet}, "{fallback...}", handler)
 	route.action = functionName(handler)
 	rt.table.fallbacks = append(rt.table.fallbacks, route)
 
@@ -281,6 +287,15 @@ func (rt *Router) Domain(domain string) *Router {
 func (rt *Router) Middleware(middleware ...web.Middleware) *Router {
 	scoped := rt.derive()
 	scoped.scope.middleware = slices.Concat(rt.scope.middleware, middleware)
+
+	return scoped
+}
+
+// Precognitive enables live validation on every route registered through the
+// returned router. Each handler must follow the contract of [Route.Precognitive].
+func (rt *Router) Precognitive() *Router {
+	scoped := rt.derive()
+	scoped.scope.precognitive = true
 
 	return scoped
 }
@@ -382,6 +397,15 @@ func (route *Route) Middleware(middleware ...web.Middleware) *Route {
 	return route
 }
 
+// Precognitive enables live validation for this route. The handler runs, so
+// validate before making changes and return web.Fail(err) for every non-nil
+// validation error, including the signal that a live check passed.
+func (route *Route) Precognitive() *Route {
+	route.precognitive = true
+
+	return route
+}
+
 // Without excludes middleware of the given concrete types from running on this
 // route. See [Router.Without] for matching rules.
 func (route *Route) Without(middleware ...web.Middleware) *Route {
@@ -425,7 +449,17 @@ func (route *Route) answered() []string {
 // stack returns the middleware the route runs, without those it excludes.
 func (route *Route) stack() web.Stack {
 	stack := web.Stack(slices.Clone(route.middleware))
+	if route.precognitive {
+		stack.Prepend(web.HandlePrecognitiveRequests{})
+	}
 	stack.Remove(route.without...)
+	for i, m := range stack {
+		if scoped, ok := m.(interface {
+			ForRoute(web.Stack) web.Middleware
+		}); ok {
+			stack[i] = scoped.ForRoute(stack)
+		}
+	}
 
 	return stack
 }

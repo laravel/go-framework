@@ -65,7 +65,9 @@ func (p preparer) Prepare(query string) (driver.Stmt, error) {
 func (p preparer) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
 	if p.db.tx == nil {
 		p.db.wrote(ctx)
-		stmt, err := p.db.pool.PrepareContext(ctx, query)
+		stmt, err := p.db.run(ctx, func(ctx context.Context) (*sql.Stmt, error) {
+			return p.db.pool.PrepareContext(ctx, query)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +139,10 @@ func (s prepared) ExecContext(ctx context.Context, args []driver.NamedValue) (dr
 	}
 	start := time.Now()
 	s.db.guard(ctx)
-	result, err := s.stmt.ExecContext(ctx, values(args)...)
+	params := values(args)
+	result, err := s.db.run(ctx, func(ctx context.Context) (sql.Result, error) {
+		return s.stmt.ExecContext(ctx, params...)
+	})
 	s.db.recordWrite(ctx, s.sql, err)
 	release()
 
@@ -151,7 +156,10 @@ func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 	}
 	start := time.Now()
 	s.db.guard(ctx)
-	sqlRows, err := s.stmt.QueryContext(ctx, values(args)...)
+	params := values(args)
+	sqlRows, err := s.db.run(ctx, func(ctx context.Context) (*sql.Rows, error) {
+		return s.stmt.QueryContext(ctx, params...)
+	})
 	if err != nil {
 		release()
 		return nil, s.db.finish(ctx, s.sql, start, err)

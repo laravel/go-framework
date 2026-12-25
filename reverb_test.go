@@ -6,12 +6,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"go.laravel.com/config"
 	"go.laravel.com/console"
+	"go.laravel.com/web"
 )
 
 func TestReverbStartNeedsAnApplicationWithCredentials(t *testing.T) {
@@ -37,11 +39,36 @@ func TestReverbStartNeedsAnApplicationWithCredentials(t *testing.T) {
 }
 
 func TestReverbStartServesUntilStopped(t *testing.T) {
-	app := application(t, t.TempDir(), func(cfg *config.Config) {
-		cfg.Reverb.Apps = []config.ReverbApp{config.NewReverbApp("app", "key", "secret")}
+	cfg := config.Default()
+	cfg.App.Debug = true
+	cfg.Reverb.MaxRequestSize = 4
+	cfg.Reverb.Apps = []config.ReverbApp{config.NewReverbApp("app", "key", "secret")}
+	app, err := New(Options{
+		Config: cfg,
+		Middleware: func(m *Middleware, _ *config.Config) {
+			m.Global.Append(web.MiddlewareFunc(func(*web.Request, web.Next) *web.Response {
+				return web.Abort(503)
+			}))
+			m.Reverb.Append(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+				if r.IP() != "127.0.0.1" || !config.From(r).App.Debug {
+					return web.Abort(400)
+				}
+				if r.Header.Get("X-Proxy-Secret") != "secret" {
+					return web.Abort(403)
+				}
+
+				return next(r)
+			}))
+		},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	output, written := io.Pipe()
+	defer output.Close()
 	ran := make(chan error, 1)
 	go func() {
 		ran <- app.run(ctx, "app", []string{"reverb:start", "--host=127.0.0.1", "--port=0", "--path=/ws/", "--debug"}, console.New(nil, written, written))
@@ -57,6 +84,32 @@ func TestReverbStartServesUntilStopped(t *testing.T) {
 	_, rest, _ := strings.Cut(banner, "ws://")
 	addr, _, _ := strings.Cut(rest, "/")
 
+	client := &http.Client{Timeout: 3 * time.Second}
+	for _, tc := range []struct {
+		method, path, secret, body string
+		want                       int
+	}{
+		{"GET", "/ws/up", "", "", 403},
+		{"POST", "/ws/apps/app/events", "wrong", "{}", 403},
+		{"GET", "/outside", "", "", 403},
+		{"GET", "/_laravel/reload", "", "", 403},
+		{"GET", "/ws/up", "secret", "", 200},
+		{"POST", "/ws/apps/app/events", "secret", "null", 401},
+		{"POST", "/ws/apps/app/events", "secret", "false", 413},
+	} {
+		req, _ := http.NewRequest(tc.method, "http://"+addr+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("X-Proxy-Secret", tc.secret)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != tc.want || (tc.want == 403 && len(body) != 0) {
+			t.Errorf("%s %s answered %d %q, %v, want %d", tc.method, tc.path, res.StatusCode, body, err, tc.want)
+		}
+	}
+
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +120,16 @@ func TestReverbStartServesUntilStopped(t *testing.T) {
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Version", "13")
 	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	refused, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused.Body.Close()
+	if refused.StatusCode != http.StatusForbidden {
+		t.Fatalf("the handshake without a proxy header answered %d, want 403", refused.StatusCode)
+	}
+
+	req.Header.Set("X-Proxy-Secret", "secret")
 	req.Write(conn)
 	res, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
@@ -90,5 +153,31 @@ func TestReverbStartServesUntilStopped(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("reverb:start didn't stop")
+	}
+}
+
+func TestReverbReportsMiddlewarePanicsWithoutRenderingErrorPages(t *testing.T) {
+	var reported error
+	app, err := New(Options{
+		Config: config.Default(),
+		Middleware: func(m *Middleware, _ *config.Config) {
+			m.Reverb.Append(web.MiddlewareFunc(func(*web.Request, web.Next) *web.Response {
+				panic("proxy unavailable")
+			}))
+		},
+		Errors: web.Errors{
+			Report: func(_ context.Context, err error) { reported = err },
+			Render: func(*web.Request, error) *web.Response { return web.Text("error page") },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	w := httptest.NewRecorder()
+	app.reverbHandler(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest("GET", "/up", nil))
+	if w.Code != 500 || w.Body.Len() != 0 || reported == nil || !strings.Contains(reported.Error(), "proxy unavailable") {
+		t.Errorf("got %d %q, reported %v, want an empty 500 and the panic", w.Code, w.Body, reported)
 	}
 }

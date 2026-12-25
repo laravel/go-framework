@@ -67,10 +67,11 @@ type Field struct {
 	// fields are present and [Sometimes] fields report their Present flag.
 	Present bool
 
-	segments   []string
-	pointer    jsontext.Pointer
-	relPattern string
-	stars      []string
+	parentFailed bool
+	segments     []string
+	pointer      jsontext.Pointer
+	relPattern   string
+	stars        []string
 	// base holds the exact concrete path segments of the struct instance whose
 	// Rules method checks the field (such as ["items", "2"]), or nil for the
 	// root form.
@@ -78,6 +79,12 @@ type Field struct {
 	typ       reflect.Type
 	transform string
 	run       *run
+}
+
+// ParentFailed reports whether an enclosing field failed validation or exceeded
+// its item limit during a partial check. Database rules skip these fields.
+func (f Field) ParentFailed() bool {
+	return f.parentFailed
 }
 
 // Kind returns the field's [Kind], inferred from the target Go struct field
@@ -242,7 +249,7 @@ func (f Field) String() string {
 	}
 
 	rv := reflect.ValueOf(f.Value)
-	if tm, ok := textMarshalerOf(rv); ok {
+	if tm, ok := scalar.TextMarshaler(rv); ok {
 		if text, err := tm.MarshalText(); err == nil {
 			return string(text)
 		}
@@ -252,21 +259,15 @@ func (f Field) String() string {
 		return rv.String()
 	case rv.Kind() == reflect.Bool:
 		return strconv.FormatBool(rv.Bool())
-	case rv.CanInt():
-		return strconv.FormatInt(rv.Int(), 10)
-	case rv.CanUint():
-		return strconv.FormatUint(rv.Uint(), 10)
-	case rv.CanFloat():
-		return strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
 	}
 
-	return ""
+	return scalar.NumberString(rv)
 }
 
 // NumberText returns the original spelling of a submitted number when
 // available, or [Field.String] otherwise.
 func (f Field) NumberText() string {
-	if f.run != nil && f.Present {
+	if f.run != nil && f.Present && f.Kind() == Number {
 		if text, ok := f.run.numbers[f.pointer]; ok {
 			return text
 		}
@@ -437,64 +438,40 @@ func (f Field) Items() []Field {
 	if basePtr == "" && len(baseSegs) > 0 {
 		basePtr = pointerOf(baseSegs)
 	}
+	item := func(key string) Field {
+		return Field{
+			Path:       f.Path + "." + key,
+			segments:   append(baseSegs[:len(baseSegs):len(baseSegs)], key),
+			pointer:    appendPointerToken(basePtr, key),
+			relPattern: f.relPattern + ".*",
+			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
+			base:       f.base,
+			typ:        place.typ,
+			run:        f.run,
+		}
+	}
 
 	if f.run != nil && f.run.hasData {
 		dataNode, dataPresent := lookupSegments(f.run.data, baseSegs)
 		if dataPresent && dataNode != nil && !isBlank(dataNode) {
-			keys := keysOf(dataNode)
-			if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(dataNode) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
-				keys = arrayKeys(keys, f.typ.Len())
-			}
+			keys := f.arraySlots(dataNode, keysOf(dataNode))
 			curTarget, _ := unwrapTarget(f.run.targetValueAt(baseSegs))
 			items := make([]Field, len(keys))
 			for i, key := range keys {
 				childData, present := childOf(dataNode, key)
-				childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
-				childPtr := basePtr.AppendToken(key)
-				var childTarget reflect.Value
-				if curTarget.IsValid() && (curTarget.Kind() == reflect.Slice || curTarget.Kind() == reflect.Array) && i < curTarget.Len() && len(keys) == curTarget.Len() {
-					childTarget = curTarget.Index(i)
-				} else {
-					childTarget = targetChild(curTarget, dataNode, key)
-				}
-				value, itemPresent, _ := f.run.leafValue(childPtr, childData, childTarget, present, false)
-				items[i] = Field{
-					Path:       f.Path + "." + key,
-					Value:      value,
-					Present:    itemPresent,
-					segments:   childSegs,
-					pointer:    childPtr,
-					relPattern: f.relPattern + ".*",
-					stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
-					base:       f.base,
-					typ:        place.typ,
-					run:        f.run,
-				}
+				items[i] = item(key)
+				items[i].Value, items[i].Present, _ = f.run.leafValue(items[i].pointer, childData, itemTarget(curTarget, dataNode, keys, i), present, false)
 			}
 			return items
 		}
 	}
 
 	if keys := keysOf(f.Value); keys != nil || isListNode(f.Value) {
-		if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(f.Value) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
-			keys = arrayKeys(keys, f.typ.Len())
-		}
+		keys = f.arraySlots(f.Value, keys)
 		items := make([]Field, len(keys))
 		for i, key := range keys {
-			value, present := childOf(f.Value, key)
-			childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
-			items[i] = Field{
-				Path:       f.Path + "." + key,
-				Value:      value,
-				Present:    present,
-				segments:   childSegs,
-				pointer:    basePtr.AppendToken(key),
-				relPattern: f.relPattern + ".*",
-				stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
-				base:       f.base,
-				typ:        place.typ,
-				run:        f.run,
-			}
+			items[i] = item(key)
+			items[i].Value, items[i].Present = childOf(f.Value, key)
 		}
 		return items
 	}
@@ -509,29 +486,25 @@ func (f Field) Items() []Field {
 	}
 	items := make([]Field, len(keys))
 	for i, key := range keys {
-		childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
-		childVal := targetChild(rv, nil, key)
-		cur, absentSometimes := unwrapTarget(childVal)
-		var value any
-		present := !absentSometimes
+		cur, absentSometimes := unwrapTarget(targetChild(rv, nil, key))
+		items[i] = item(key)
+		items[i].Present = !absentSometimes
 		if !absentSometimes && cur.IsValid() {
-			value = directTargetValue(cur)
-		}
-		items[i] = Field{
-			Path:       f.Path + "." + key,
-			Value:      value,
-			Present:    present,
-			segments:   childSegs,
-			pointer:    basePtr.AppendToken(key),
-			relPattern: f.relPattern + ".*",
-			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
-			base:       f.base,
-			typ:        place.typ,
-			run:        f.run,
+			items[i].Value = directTargetValue(cur)
 		}
 	}
 
 	return items
+}
+
+// arraySlots returns keys followed by the keys of a fixed-size array field's
+// unsubmitted slots, when node is a list or index map shorter than the array.
+func (f Field) arraySlots(node any, keys []string) []string {
+	if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(node) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
+		return arrayKeys(keys, f.typ.Len())
+	}
+
+	return keys
 }
 
 // Other looks up a sibling field relative to the struct whose Rules method is
@@ -554,7 +527,7 @@ func (f Field) Other(path string) Field {
 		run:        f.run,
 	}
 	if f.run != nil {
-		place, _ := walkSegments(f.run.root, concrete)
+		place, _ := walkSegments(f.run.root, concrete, false)
 		other.typ = place.typ
 		if !f.run.hasData {
 			other.Value, other.Present, _ = f.run.inspectTarget(concrete)
@@ -586,6 +559,19 @@ func (f Field) Other(path string) Field {
 	}
 
 	return other
+}
+
+// Rules returns the rules declared for the field, such as when a rule reads
+// another field the way that field's own rules do. Rules inside [rule.When] are
+// included when its condition is true.
+//
+// [rule.When]: https://pkg.go.dev/go.laravel.com/validation/rule#When
+func (f Field) Rules() []Rule {
+	if f.run == nil {
+		return nil
+	}
+
+	return f.run.rulesAt(f.pathSegments())
 }
 
 // Confirmation returns the sibling confirmation field (<name>_confirmation)
@@ -708,6 +694,9 @@ func (f Field) Repeated() bool {
 	pattern := f.relPattern
 
 	key := repeatKey{base: base, pattern: pattern}
+	if f.run.counts == nil {
+		f.run.counts = map[repeatKey]map[any]int{}
+	}
 	counts, ok := f.run.counts[key]
 	if !ok {
 		counts = map[any]int{}
@@ -869,7 +858,7 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 			b.WriteString("/1;")
 			return true
 		}
-		if tm, ok := textMarshalerOf(rv); ok {
+		if tm, ok := scalar.TextMarshaler(rv); ok {
 			if text, err := tm.MarshalText(); err == nil {
 				writeTagged(b, 'M', string(text))
 				return true
@@ -1023,27 +1012,6 @@ func writeTagged(b *strings.Builder, tag byte, s string) {
 	b.WriteByte(';')
 }
 
-func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
-	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
-		return nil, false
-	}
-	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
-		return tm, true
-	}
-	if rv.CanAddr() && rv.Addr().CanInterface() {
-		if tm, ok := rv.Addr().Interface().(encoding.TextMarshaler); ok {
-			return tm, true
-		}
-	}
-	if reflect.PointerTo(rv.Type()).Implements(textMarshalerType) {
-		cp := reflect.New(rv.Type())
-		cp.Elem().Set(rv)
-		return cp.Interface().(encoding.TextMarshaler), true
-	}
-
-	return nil, false
-}
-
 // sameness returns a key that two values share when Repeated counts them as
 // the same.
 func sameness(value any) string {
@@ -1072,7 +1040,14 @@ func (f Field) Label() string {
 		text = defaultLabel(f.Path, f.pathSegments())
 	}
 
-	return replace(text, f.positions())
+	if len(f.stars) == 0 || strings.IndexByte(text, ':') < 0 {
+		return text
+	}
+	if indexVal, posVal, ok := f.positionValues(); ok {
+		return replaceMessage(text, "", false, indexVal, posVal, true, nil)
+	}
+
+	return text
 }
 
 // Fail returns a [*Failure] with the given message template for use in custom

@@ -1,9 +1,9 @@
-// Package dot reads and writes nested maps by dot path, such as "user.name".
+// Package dot reads and writes nested maps by dot path, such as "user.name",
+// and inspects struct fields for input binding and validation.
 package dot
 
 import (
-	"fmt"
-	"reflect"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,69 +56,60 @@ func Set(data map[string]any, path string, value any) {
 // indices (such as "cards.0.number"). Removing a leaf slice index clears that
 // slot to nil so later indices do not shift.
 func Forget(data map[string]any, path string) {
-	if data == nil || path == "" {
-		return
+	if path != "" {
+		forget(data, strings.Split(path, "."), false)
 	}
-	forget(data, strings.Split(path, "."), false)
 }
 
 // ForgetPattern removes every value matching pattern, descending through maps
 // and slices with support for "*" wildcard segments (such as "cards.*.number"
 // or "cards.*").
 func ForgetPattern(data map[string]any, pattern string) {
-	if data == nil || pattern == "" {
-		return
+	if pattern != "" {
+		forget(data, strings.Split(pattern, "."), true)
 	}
-	forget(data, strings.Split(pattern, "."), true)
 }
 
+// forget removes segments from node and returns node, or its replacement
+// when a wildcard empties a slice.
 func forget(node any, segments []string, wildcard bool) any {
-	if len(segments) == 0 {
-		return node
-	}
-	seg, rest := segments[0], segments[1:]
+	segment, rest := segments[0], segments[1:]
+	every := wildcard && segment == "*"
 
-	switch cur := node.(type) {
+	switch node := node.(type) {
 	case map[string]any:
-		if len(rest) == 0 {
-			if wildcard && seg == "*" {
-				clear(cur)
-			} else {
-				delete(cur, seg)
+		switch {
+		case every && len(rest) == 0:
+			clear(node)
+		case every:
+			for key, value := range node {
+				node[key] = forget(value, rest, wildcard)
 			}
-			return cur
-		}
-		if wildcard && seg == "*" {
-			for k, v := range cur {
-				cur[k] = forget(v, rest, wildcard)
+		case len(rest) == 0:
+			delete(node, segment)
+		default:
+			if value, ok := node[segment]; ok {
+				node[segment] = forget(value, rest, wildcard)
 			}
-			return cur
 		}
-		if next, ok := cur[seg]; ok {
-			cur[seg] = forget(next, rest, wildcard)
-		}
-		return cur
-
 	case []any:
-		if len(rest) == 0 {
-			if wildcard && seg == "*" {
-				return []any{}
+		switch {
+		case every && len(rest) == 0:
+			return []any{}
+		case every:
+			for i, value := range node {
+				node[i] = forget(value, rest, wildcard)
 			}
-			if idx, ok := sliceIndex(seg, len(cur)); ok {
-				cur[idx] = nil
+		default:
+			i, ok := sliceIndex(segment, len(node))
+			switch {
+			case !ok:
+			case len(rest) == 0:
+				node[i] = nil
+			default:
+				node[i] = forget(node[i], rest, wildcard)
 			}
-			return cur
 		}
-		if wildcard && seg == "*" {
-			for i, v := range cur {
-				cur[i] = forget(v, rest, wildcard)
-			}
-			return cur
-		}
-		if idx, ok := sliceIndex(seg, len(cur)); ok {
-			cur[idx] = forget(cur[idx], rest, wildcard)
-		}
-		return cur
 	}
 
 	return node
@@ -158,236 +149,94 @@ func cloneValue(value any) any {
 	}
 }
 
-// Name returns the segment that names a struct field in a path: its json
-// tag, or its Go name without one, so an embedded Tags []string is "Tags".
-// An embedded struct or struct pointer without a tag has the name "", since
-// its fields belong to the struct around it. Name reports false for a field
-// tagged "-", one that isn't exported, or an untagged anonymous embedded
-// interface.
-func Name(field reflect.StructField) (string, bool) {
-	tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-	if !field.IsExported() || tag == "-" {
-		return "", false
-	}
-	if tag != "" {
-		return tag, true
+// CloneBounded copies data deeply while keeping keys, strings, and container
+// units within maxBytes and maxUnits. Entries that exceed the remaining budget
+// are omitted rather than blowing up session storage.
+func CloneBounded(data map[string]any, maxBytes, maxUnits int) map[string]any {
+	b := cloneBudget{bytes: maxBytes, units: maxUnits}
+	if !b.takeUnit() {
+		return map[string]any{}
 	}
 
-	if field.Anonymous && field.Type.Kind() == reflect.Interface {
-		return "", false
-	}
-	t := field.Type
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if field.Anonymous && t.Kind() == reflect.Struct {
-		return "", true
-	}
-
-	return field.Name, true
+	return b.cloneMap(data)
 }
 
-// A Field is a struct field that input names. Its Index leads to it from
-// the struct, through the embedded structs that hold it.
-type Field struct {
-	Name string
-	reflect.StructField
+type cloneBudget struct {
+	bytes int
+	units int
 }
 
-// Fields returns the fields of the struct t that input names, as
-// encoding/json picks them: a field hides any field of the same name deeper
-// in an embedded struct, and two fields of one name at the same depth hide
-// each other. Go's selectors read the same field, so form.Page is the field
-// that input binds and rules measure.
-func Fields(t reflect.Type) []Field {
-	type embedded struct {
-		typ   reflect.Type
-		index []int
-		count int
+func (b *cloneBudget) takeUnit() bool {
+	if b.units <= 0 {
+		return false
 	}
+	b.units--
 
-	var fields []Field
-	hidden := map[string]bool{}
-	visited := map[reflect.Type]bool{}
-	for level := []embedded{{typ: t, count: 1}}; len(level) > 0; {
-		var next []embedded
-		nextPos := map[reflect.Type]int{}
-		var found []Field
-		named := map[string]int{}
-		for _, at := range level {
-			if visited[at.typ] {
-				continue
-			}
-			for i := range at.typ.NumField() {
-				field := at.typ.Field(i)
-				name, ok := Name(field)
-				index := append(slices.Clip(at.index), i)
-				switch {
-				case !ok:
-				case name == "":
-					inner := field.Type
-					if inner.Kind() == reflect.Pointer {
-						inner = inner.Elem()
-					}
-					if pos, exists := nextPos[inner]; exists {
-						if next[pos].count < 2 {
-							next[pos].count = 2
-						}
-					} else {
-						nextPos[inner] = len(next)
-						next = append(next, embedded{typ: inner, index: index, count: at.count})
-					}
-				case !hidden[name]:
-					if named[name] == 0 {
-						field.Index = index
-						found = append(found, Field{Name: name, StructField: field})
-					}
-					named[name] += at.count
-				}
-			}
-		}
-		for _, at := range level {
-			visited[at.typ] = true
-		}
-		for _, field := range found {
-			if named[field.Name] == 1 {
-				fields = append(fields, field)
-			}
-			hidden[field.Name] = true
-		}
-		level = next
-	}
-
-	return fields
+	return true
 }
 
-// DuplicateName returns the first JSON field name claimed by more than one
-// field at the same embedding depth in struct type t, which [Fields] drops as
-// ambiguous.
-func DuplicateName(t reflect.Type) (string, bool) {
-	type embedded struct {
-		typ   reflect.Type
-		count int
+func (b *cloneBudget) takeBytes(n int) bool {
+	if n > b.bytes {
+		return false
 	}
+	b.bytes -= n
 
-	hidden := map[string]bool{}
-	visited := map[reflect.Type]bool{}
-	for level := []embedded{{typ: t, count: 1}}; len(level) > 0; {
-		var next []embedded
-		nextPos := map[reflect.Type]int{}
-		var names []string
-		counts := map[string]int{}
-		for _, at := range level {
-			if visited[at.typ] {
-				continue
-			}
-			for i := range at.typ.NumField() {
-				field := at.typ.Field(i)
-				name, ok := Name(field)
-				switch {
-				case !ok:
-				case name == "":
-					inner := field.Type
-					if inner.Kind() == reflect.Pointer {
-						inner = inner.Elem()
-					}
-					if pos, exists := nextPos[inner]; exists {
-						if next[pos].count < 2 {
-							next[pos].count = 2
-						}
-					} else {
-						nextPos[inner] = len(next)
-						next = append(next, embedded{typ: inner, count: at.count})
-					}
-				case !hidden[name]:
-					if counts[name] == 0 {
-						names = append(names, name)
-					}
-					counts[name] += at.count
-				}
-			}
-		}
-		for _, at := range level {
-			visited[at.typ] = true
-		}
-		for _, name := range names {
-			if counts[name] > 1 {
-				return name, true
-			}
-			hidden[name] = true
-		}
-		level = next
-	}
-
-	return "", false
+	return true
 }
 
-// ValidTransform reports whether tag is a supported field transform tag value.
-func ValidTransform(tag string) bool {
-	return tag == "lowercase" || tag == "uppercase"
+func (b *cloneBudget) cloneMap(data map[string]any) map[string]any {
+	out := make(map[string]any, min(len(data), b.units+1))
+	for _, key := range slices.Sorted(maps.Keys(data)) {
+		if b.units <= 0 {
+			break
+		}
+		if len(key) > b.bytes {
+			continue
+		}
+		saved := *b
+		b.bytes -= len(key)
+		cloned, ok := b.cloneValue(data[key])
+		if !ok {
+			*b = saved
+			continue
+		}
+		out[key] = cloned
+	}
+
+	return out
 }
 
-// ApplyTransform returns text transformed according to a struct field's
-// transform tag ("lowercase" or "uppercase"), or text unchanged when tag is
-// empty.
-func ApplyTransform(text, tag string) string {
-	switch tag {
-	case "lowercase":
-		return strings.ToLower(text)
-	case "uppercase":
-		return strings.ToUpper(text)
+func (b *cloneBudget) cloneValue(value any) (any, bool) {
+	if !b.takeUnit() {
+		return nil, false
+	}
+	switch value := value.(type) {
+	case map[string]any:
+		return b.cloneMap(value), true
+	case []any:
+		out := make([]any, 0, min(len(value), b.units+1))
+		for _, item := range value {
+			if b.units <= 0 {
+				break
+			}
+			saved := *b
+			cloned, ok := b.cloneValue(item)
+			if !ok {
+				*b = saved
+				break
+			}
+			out = append(out, cloned)
+		}
+		return out, true
+	case string:
+		if !b.takeBytes(len(value)) {
+			return nil, false
+		}
+		return value, true
 	default:
-		return text
-	}
-}
-
-// Sometimes reports whether t is a validation.Sometimes, which binds its
-// input to its Value field and records in its Present field whether the
-// input has the field. The validation package imports this one, so the type
-// is found by its package and name.
-func Sometimes(t reflect.Type) bool {
-	return t.Kind() == reflect.Struct && t.PkgPath() == "go.laravel.com/validation" && strings.HasPrefix(t.Name(), "Sometimes[")
-}
-
-// CheckSometimes panics if validation.Sometimes[T] appears anywhere reachable
-// from t other than as a direct named struct field (such as a pointer, slice,
-// array, map element, anonymous embed, top-level type, or nested Sometimes).
-func CheckSometimes(t reflect.Type) {
-	checkSometimes(t, false, map[reflect.Type]bool{})
-}
-
-func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
-	if t == nil {
-		return
-	}
-	if Sometimes(t) {
-		if !allow {
-			panic(fmt.Sprintf("validation: %s can only be used as a direct struct field", t))
+		if !b.takeBytes(16) {
+			return nil, false
 		}
-		checkSometimes(t.Field(0).Type, false, seen)
-		return
-	}
-	if seen[t] {
-		return
-	}
-	seen[t] = true
-
-	switch t.Kind() {
-	case reflect.Pointer, reflect.Slice, reflect.Array:
-		checkSometimes(t.Elem(), false, seen)
-	case reflect.Map:
-		if t.Key().Kind() == reflect.String {
-			checkSometimes(t.Elem(), false, seen)
-		}
-	case reflect.Struct:
-		for i := range t.NumField() {
-			f := t.Field(i)
-			if name, ok := Name(f); ok && name == "" {
-				checkSometimes(f.Type, false, seen)
-			}
-		}
-		for _, field := range Fields(t) {
-			checkSometimes(field.Type, true, seen)
-		}
+		return value, true
 	}
 }

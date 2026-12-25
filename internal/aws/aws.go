@@ -55,6 +55,16 @@ func CredentialsFor(keys config.AWSCredentials) Provider {
 	return DefaultChain()
 }
 
+// PlatformCredentialsFor returns keys when they have an access key ID and a
+// secret access key, and a new [PlatformChain] otherwise.
+func PlatformCredentialsFor(keys config.AWSCredentials) Provider {
+	if keys.AccessKeyID != "" && keys.SecretAccessKey != "" {
+		return Static{AccessKeyID: keys.AccessKeyID, SecretAccessKey: keys.SecretAccessKey, SessionToken: keys.SessionToken}
+	}
+
+	return PlatformChain()
+}
+
 const (
 	// refreshWindow is how long before they expire cached credentials are
 	// fetched again. Credentials that haven't expired keep signing while the

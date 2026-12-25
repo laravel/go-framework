@@ -16,10 +16,13 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/callsite"
+	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/validation"
+	"go.laravel.com/vite"
 )
 
 // ErrShutdown is the context cancellation cause used when the server's
@@ -56,6 +59,9 @@ type Error struct {
 //		return web.Fail(err)
 //	}
 //
+// A successful Precognition check returns a 204 response. If you combine
+// checks with [errors.Join], every check must pass for Fail to return 204.
+//
 // Server errors (5xx) are reported automatically, except for an [*Error]
 // without an underlying Err (which represents an explicit status chosen by the
 // handler). Outside debug mode, server error responses display only "Server
@@ -71,6 +77,10 @@ type Error struct {
 // [*Response] has Status set to [StatusOf](err) and [Response.Cause] returns
 // err.
 func Fail(err error) *Response {
+	if precognitionPassed(err) {
+		return NoContent().WithHeader("Precognition-Success", "true")
+	}
+
 	return fail(err)
 }
 
@@ -85,7 +95,7 @@ func fail(err error) *Response {
 	res := newResponse("", nil)
 	res.Status, res.err = StatusOf(err), err
 	if isFault(err) {
-		// Skip runtime.Callers, fail, and the exported function...
+		// Skip runtime.Callers, fail, and the exported function.
 		var pc [1]uintptr
 		if runtime.Callers(3, pc[:]) > 0 {
 			res.caller = pc[0]
@@ -185,21 +195,29 @@ type InputError struct {
 // Error returns the first validation message followed by the count of
 // remaining errors, such as "The title field is required. (and 2 more errors)".
 func (e *InputError) Error() string {
-	var messages []string
+	return e.summary(context.Background())
+}
+
+// summary returns the text of [InputError.Error] in ctx's language.
+func (e *InputError) summary(ctx context.Context) string {
+	var first string
+	total := 0
 	for _, field := range e.Fields {
-		messages = append(messages, field.Messages...)
+		if total == 0 && len(field.Messages) > 0 {
+			first = field.Messages[0]
+		}
+		total += len(field.Messages)
 	}
 
-	switch len(messages) {
+	switch total {
 	case 0:
-		return "The given data was invalid."
+		return translations.Text(ctx, "The given data was invalid.")
 	case 1:
-		return messages[0]
-	case 2:
-		return messages[0] + " (and 1 more error)"
+		return first
 	}
+	more, _ := translations.Choice(ctx, total-1, "(and :count more error)", "(and :count more errors)")
 
-	return fmt.Sprintf("%s (and %d more errors)", messages[0], len(messages)-1)
+	return first + " " + more
 }
 
 // StatusCode returns [http.StatusUnprocessableEntity] (422).
@@ -237,7 +255,7 @@ func recovered(value any) error {
 		panic(value)
 	}
 
-	// Skip runtime.Callers and recovered...
+	// Skip runtime.Callers and recovered.
 	pcs := make([]uintptr, 64)
 	pcs = pcs[:runtime.Callers(2, pcs)]
 
@@ -357,7 +375,7 @@ func isFault(err error) bool {
 		return false
 	}
 
-	if withStatus, ok := errors.AsType[*Error](err); ok && withStatus.Err == nil {
+	if chosen, ok := errors.AsType[*Error](err); ok && chosen.Err == nil {
 		return false
 	}
 
@@ -405,7 +423,7 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		// its own declaration, which the panic's line replaces.
 		attrs = append(withoutLocation(attrs), "location", at)
 	}
-	attrs = append(attrs, "type", errorType(err))
+	attrs = append(attrs, "type", cloud.ErrorType(err))
 	if isPanic {
 		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
@@ -460,11 +478,11 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 		}
 	}
 
-	if invalid, ok := errors.AsType[*InputError](err); ok && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
+	status := StatusOf(err)
+	if invalid, ok := errors.AsType[*InputError](err); ok && status == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
 		return redirectInvalid(r, invalid)
 	}
 
-	status := StatusOf(err)
 	message := PublicMessage(r, err)
 	var detail *errorDetail
 	if status >= 500 && k.config().App.Debug {
@@ -480,7 +498,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 	default:
 		message = reason.Page(status, message)
 		if res = k.errorView(r, status, message); res == nil {
-			res = HTML(errorPage(status, message))
+			res = HTML(errorPage(status, message, vite.CSPNonce(r)))
 		}
 	}
 	res.Status = status
@@ -506,10 +524,15 @@ func redirectInvalid(r *Request, invalid *InputError) *Response {
 	return res
 }
 
-// flashInput flashes input to the session as old input, without the fields
-// the application never flashes.
+const (
+	maxFlashedInputBytes = 256 << 10
+	maxFlashedInputUnits = 4096
+)
+
+// flashInput flashes input to the session as old input, bounded in size and
+// without the fields the application never flashes.
 func (r *Request) flashInput(input map[string]any) {
-	input = dot.Clone(input)
+	input = dot.CloneBounded(input, maxFlashedInputBytes, maxFlashedInputUnits)
 	for _, field := range r.state.kernel.Errors.DontFlash {
 		dot.ForgetPattern(input, field)
 	}
@@ -545,6 +568,9 @@ func PublicMessage(r *Request, err error) string {
 	if abort {
 		return cmp.Or(withStatus.Message, reason.Phrase(withStatus.Status))
 	}
+	if invalid, ok := source.(*InputError); ok {
+		return invalid.summary(r)
+	}
 
 	return source.Error()
 }
@@ -556,25 +582,12 @@ type errorDetail struct {
 }
 
 func detailOf(err error) *errorDetail {
-	detail := &errorDetail{kind: errorType(err)}
+	detail := &errorDetail{kind: cloud.ErrorType(err)}
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
 		detail.stack = string(panicked.Stack)
 	}
 
 	return detail
-}
-
-// errorType returns err's Go type, looking through context added with
-// fmt.Errorf, which leaves the error what it wraps.
-func errorType(err error) string {
-	for {
-		kind := fmt.Sprintf("%T", err)
-		cause := errors.Unwrap(err)
-		if kind != "*fmt.wrapError" || cause == nil {
-			return kind
-		}
-		err = cause
-	}
 }
 
 func errorJSON(err error, message string, detail *errorDetail) map[string]any {
@@ -594,15 +607,17 @@ func errorJSON(err error, message string, detail *errorDetail) map[string]any {
 	return body
 }
 
-var errorTemplate = template.Must(template.New("error").Parse(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Status}} {{.Reason}}</title><style>body{margin:0}{{.Style}}</style></head><body><div class="laravel-error"><div class="center"><strong>{{.Status}}</strong><span>{{.Message}}</span></div></div></body></html>`))
+var errorTemplate = template.Must(template.New("error").Parse(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Status}} {{.Reason}}</title><style{{with .Nonce}} nonce="{{.}}"{{end}}>body{margin:0}{{.Style}}</style></head><body><div class="laravel-error"><div class="center"><strong>{{.Status}}</strong><span>{{.Message}}</span></div></div></body></html>`))
 
-// errorPage returns the built-in page for status, which shows message.
-func errorPage(status int, message string) string {
+// errorPage returns the built-in page for status, which shows message. Its
+// inline style carries nonce, the request's Content Security Policy nonce, if
+// one is set.
+func errorPage(status int, message, nonce string) string {
 	page := struct {
-		Status          int
-		Reason, Message string
-		Style           template.CSS
-	}{status, reason.Phrase(status), message, template.CSS(errorStyle)}
+		Status                 int
+		Reason, Message, Nonce string
+		Style                  template.CSS
+	}{status, reason.Phrase(status), message, nonce, template.CSS(errorStyle)}
 
 	var html strings.Builder
 	errorTemplate.Execute(&html, page)

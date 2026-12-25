@@ -37,6 +37,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/cache"
@@ -127,7 +128,7 @@ type settings struct {
 
 type shared struct {
 	cfg     Config
-	fake    fake.Slot[Recorder]
+	fake    fake.Slot[*activeFake]
 	byName  map[string]*definition
 	byType  map[reflect.Type]*definition
 	cache   *cache.Cache
@@ -362,6 +363,12 @@ func (q *Queue) DefaultConnection() string {
 // Dispatch returns its error. Inside a database transaction, the job is pushed
 // after the outermost transaction commits and is discarded if it rolls back.
 //
+// If the job sets [Options.Unique] or [Options.UniqueFor], Dispatch acquires a
+// lock in the default cache store before pushing and returns an empty [JobID]
+// without pushing when another dispatch already holds the lock. Inside a
+// database transaction, Dispatch returns the [JobID] immediately because the
+// lock is checked after the transaction commits.
+//
 // If the job sets [Options.DebounceFor], each dispatch waits for that duration
 // before running. If a later dispatch with the same DebounceID arrives before
 // the earlier one runs, the worker discards the earlier job so only the latest
@@ -373,13 +380,26 @@ func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
 	}
 	out := q.routed(ctx, e, options)
 
-	return e.ID, db.AfterCommit(ctx, func(ctx context.Context) error {
-		return q.send(ctx, out, q.delayAt(ctx))
+	var pushed atomic.Bool
+	pushed.Store(true)
+	err = db.AfterCommit(ctx, func(ctx context.Context) error {
+		ok, sendErr := q.send(ctx, out, q.delayAt(ctx))
+		if sendErr != nil {
+			return sendErr
+		}
+		pushed.Store(ok)
+		return nil
 	})
+	if err != nil || !pushed.Load() {
+		return "", err
+	}
+
+	return e.ID, nil
 }
 
 // DispatchSync runs job immediately in the current process with its middleware
-// and returns its error, bypassing asynchronous drivers and debouncing.
+// and returns its error, bypassing asynchronous drivers, uniqueness, and
+// debouncing.
 func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 	e, options, err := q.encode(job)
 	if err != nil {
@@ -387,21 +407,24 @@ func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 	}
 	p := newPayload(ctx, e)
 	p.DebounceID = ""
+	p.Unique = nil
 	out := routed{p: p, value: e.value, options: options, connection: "sync", queue: cmp.Or(q.queue, options.Queue, "default")}
-	if q.recorded(out, 0) {
+	if q.recorded(ctx, out, 0) != recordNotFaked {
 		return nil
 	}
+	_, err = q.runOnce(ctx, out)
 
-	return q.runOnce(ctx, out)
+	return err
 }
 
 // Bulk dispatches multiple jobs in as few backend round trips as possible and
-// returns their [JobID] values in order. Each entry in jobs may be a single job
-// or a typed slice of jobs (such as []jobs.ImportChunk). Jobs with a delay,
-// debouncing, or a sync driver are sent individually because
-// [BulkPusher.PushBulk] sends immediate payloads. If a push fails partway
-// through, earlier jobs may already be queued. Use [Queue.Batch] to track a
-// group of jobs together.
+// returns their [JobID] values in order, with an empty [JobID] for any unique
+// job skipped because another dispatch already holds its lock. Each entry in
+// jobs may be a single job or a typed slice of jobs (such as
+// []jobs.ImportChunk). Jobs with a delay, uniqueness, debouncing, or a sync
+// driver are sent individually because [BulkPusher.PushBulk] sends immediate
+// payloads. If a push fails partway through, earlier jobs may already be
+// queued. Use [Queue.Batch] to track a group of jobs together.
 func (q *Queue) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 	jobs = flattenJobs(jobs)
 	if err := q.deduplicates(len(jobs)); err != nil {
@@ -418,9 +441,22 @@ func (q *Queue) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 		ids[i] = e.ID
 	}
 
-	return ids, db.AfterCommit(ctx, func(ctx context.Context) error {
-		return q.pushAll(ctx, all)
-	})
+	pushed := make([]atomic.Bool, len(all))
+	for i := range pushed {
+		pushed[i].Store(true)
+	}
+	if err := db.AfterCommit(ctx, func(ctx context.Context) error {
+		return q.pushAll(ctx, all, pushed)
+	}); err != nil {
+		return nil, err
+	}
+	for i := range ids {
+		if !pushed[i].Load() {
+			ids[i] = ""
+		}
+	}
+
+	return ids, nil
 }
 
 // flattenJobs expands any unnamed slice values (such as []jobs.ImportChunk) in
@@ -430,14 +466,12 @@ func flattenJobs(jobs []any) []any {
 	var out []any
 	for i, item := range jobs {
 		rv := reflect.ValueOf(item)
-		if rv.IsValid() && rv.Kind() == reflect.Slice && rv.Type().PkgPath() == "" {
+		if isUnnamedSlice(rv) {
 			if out == nil {
 				out = make([]any, 0, len(jobs)+rv.Len()-1)
 				out = append(out, jobs[:i]...)
 			}
-			for j := range rv.Len() {
-				out = append(out, flattenJobs([]any{rv.Index(j).Interface()})...)
-			}
+			out = appendFlattened(out, rv)
 			continue
 		}
 		if out != nil {
@@ -449,6 +483,23 @@ func flattenJobs(jobs []any) []any {
 	}
 
 	return jobs
+}
+
+func isUnnamedSlice(v reflect.Value) bool {
+	return v.IsValid() && v.Kind() == reflect.Slice && v.Type().PkgPath() == ""
+}
+
+func appendFlattened(out []any, rv reflect.Value) []any {
+	for i := range rv.Len() {
+		item := rv.Index(i).Interface()
+		if nested := reflect.ValueOf(item); isUnnamedSlice(nested) {
+			out = appendFlattened(out, nested)
+		} else {
+			out = append(out, item)
+		}
+	}
+
+	return out
 }
 
 // routed is a job ready to send: its payload, the value it was encoded
@@ -468,52 +519,58 @@ func (q *Queue) routed(ctx context.Context, e encoded, options Options) routed {
 }
 
 // pushAll pushes Bulk's jobs, grouping those of one connection and queue.
-func (q *Queue) pushAll(ctx context.Context, all []routed) error {
+func (q *Queue) pushAll(ctx context.Context, all []routed, pushed []atomic.Bool) error {
 	delay := q.delayAt(ctx)
+	type route struct{ connection, queue string }
 	var group [][]byte
-	var target [2]string
+	var target route
 	flush := func() error {
 		if len(group) == 0 {
 			return nil
 		}
-		driver := q.shared.cfg.Connections[target[0]].Driver
+		driver := q.shared.cfg.Connections[target.connection].Driver
 		payloads := group
 		group = nil
 		if bulk, ok := driver.(BulkPusher); ok {
-			return bulk.PushBulk(ctx, target[1], payloads)
+			return bulk.PushBulk(ctx, target.queue, payloads)
 		}
 		for _, payload := range payloads {
-			if err := driver.Push(ctx, target[1], payload, 0); err != nil {
+			if err := driver.Push(ctx, target.queue, payload, 0); err != nil {
 				return err
 			}
 		}
 
 		return nil
 	}
-	for _, job := range all {
+	for i, job := range all {
 		driver := q.shared.cfg.Connections[job.connection].Driver
-		if q.recorded(job, delay) {
+		switch q.recorded(ctx, job, delay) {
+		case recordRecorded:
+			continue
+		case recordSuppressed:
+			pushed[i].Store(false)
 			continue
 		}
-		if job.p.DebounceID != "" || driver == SyncDriver || delay > 0 {
+		if job.p.Unique != nil || job.p.DebounceID != "" || driver == SyncDriver || delay > 0 {
 			if err := flush(); err != nil {
 				return err
 			}
-			if err := q.send(ctx, job, delay); err != nil {
+			ok, err := q.send(ctx, job, delay)
+			if err != nil {
 				return err
+			}
+			if !ok {
+				pushed[i].Store(false)
 			}
 			continue
 		}
-		if target != [2]string{job.connection, job.queue} {
+		if next := (route{job.connection, job.queue}); target != next {
 			if err := flush(); err != nil {
 				return err
 			}
-			target = [2]string{job.connection, job.queue}
+			target = next
 		}
-		if err := job.p.carry(ctx); err != nil {
-			return err
-		}
-		data, err := job.p.encode()
+		data, err := job.p.marshal(ctx)
 		if err != nil {
 			return err
 		}
@@ -590,12 +647,22 @@ func (q *Queue) encode(job any) (encoded, Options, error) {
 	if err != nil {
 		return encoded{}, Options{}, fmt.Errorf("queue: the job %s couldn't be encoded: %w", d.name, err)
 	}
-	e := encoded{ID: JobID(NewID()), Job: d.name, Data: data, value: job}
 	options := optionsOf(job)
+	if err := options.validate(d.typ); err != nil {
+		return encoded{}, Options{}, fmt.Errorf("queue: %w", err)
+	}
+	e := encoded{ID: JobID(NewID()), Job: d.name, Data: data, value: job}
+	if ttl, ok := options.uniqueTTL(); ok {
+		id := ""
+		if unique, ok := job.(interface{ UniqueID() string }); ok {
+			id = unique.UniqueID()
+		}
+		e.Unique = &uniqueLock{ID: id, TTL: int64(ttl)}
+	}
 	if options.DebounceFor > 0 {
 		e.DebounceID = d.name
-		if d.debounceID != nil {
-			e.DebounceID = d.debounceID(job)
+		if debounced, ok := job.(interface{ DebounceID() string }); ok {
+			e.DebounceID = debounced.DebounceID()
 		}
 	}
 
@@ -654,36 +721,66 @@ func (q *Queue) routeTo(connection, queue string) (string, string) {
 	return connection, cmp.Or(queue, own, q.shared.cfg.Connections[connection].Queue, "default")
 }
 
-// send pushes the job, or runs it on the sync connection.
-func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) error {
-	if q.recorded(job, delay) {
-		return nil
+// send pushes the job, or runs it on the sync connection, and reports whether
+// it was pushed or skipped because another dispatch holds its unique lock.
+func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) (bool, error) {
+	switch q.recorded(ctx, job, delay) {
+	case recordRecorded:
+		return true, nil
+	case recordSuppressed:
+		return false, nil
 	}
 	p := job.p
 	conn, ok := q.shared.cfg.Connections[job.connection]
 	if !ok {
-		return fmt.Errorf("queue: the job's connection %s isn't a queue connection anymore", job.connection)
+		return false, fmt.Errorf("queue: the job's connection %s isn't a queue connection anymore", job.connection)
 	}
 	driver := conn.Driver
+	if driver == DiscardDriver {
+		return true, nil
+	}
 	if driver == SyncDriver {
 		p.DebounceID = ""
 		return q.runOnce(ctx, job)
 	}
 	delay, claim, err := q.claimDebounce(ctx, p, job.options, delay)
 	if err != nil {
-		return err
+		return false, err
 	}
-	err = p.carry(ctx)
-	var data []byte
-	if err == nil {
-		data, err = p.encode()
-	}
-	if err == nil {
-		err = driver.Push(ctx, job.queue, data, delay)
-	}
+	pushed, err := q.pushPayload(ctx, driver, job.queue, p, delay, func() ([]byte, error) {
+		return p.marshal(ctx)
+	})
 	if err != nil && claim != nil {
 		claim(ctx)
 	}
 
-	return err
+	return pushed, err
+}
+
+// pushPayload acquires p's unique lock (if any), encodes p with encode, and
+// pushes it to driver. It returns false with a nil error when another dispatch
+// already holds the unique lock, and releases the lock if encoding or pushing
+// fails or panics.
+func (q *Queue) pushPayload(ctx context.Context, driver Driver, queue string, p *payload, delay time.Duration, encode func() ([]byte, error)) (bool, error) {
+	acquired, release, err := q.acquireUnique(ctx, p)
+	if err != nil || !acquired {
+		return acquired, err
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff && release != nil {
+			release()
+		}
+	}()
+
+	data, err := encode()
+	if err != nil {
+		return false, err
+	}
+	if err := driver.Push(ctx, queue, data, delay); err != nil {
+		return false, err
+	}
+	handedOff = true
+
+	return true, nil
 }

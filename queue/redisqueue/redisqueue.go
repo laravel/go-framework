@@ -23,6 +23,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -179,8 +180,7 @@ func (d *Driver) Push(ctx context.Context, queue string, payload []byte, delay t
 // PushBulk stores payloads on queue in batches so they are immediately
 // available to workers.
 func (d *Driver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
-	for start := 0; start < len(payloads); start += bulkJobs {
-		chunk := payloads[start:min(start+bulkJobs, len(payloads))]
+	for chunk := range slices.Chunk(payloads, bulkJobs) {
 		args := make([]any, 0, 2*len(chunk))
 		for _, payload := range chunk {
 			args = append(args, rand.Text(), payload)
@@ -345,9 +345,18 @@ func key(queue, suffix string) string {
 	return "queues:{" + queue + "}" + suffix
 }
 
-// unixMilli is the Unix time in milliseconds d from now, on the clock of
-// the application that ctx carries, rounding d up so a job never runs
-// early.
+// unixMilli returns the Unix time in milliseconds d from now, rounding
+// positive delays up so a job never runs early.
 func unixMilli(ctx context.Context, d time.Duration) string {
-	return strconv.FormatInt(scope.Now(ctx).UnixMilli()+int64((d+time.Millisecond-1)/time.Millisecond), 10)
+	now := scope.Now(ctx)
+	if d <= 0 {
+		return strconv.FormatInt(now.UnixMilli(), 10)
+	}
+	due := now.Add(d)
+	ms := due.UnixMilli()
+	if due.Nanosecond()%int(time.Millisecond) != 0 {
+		ms++
+	}
+
+	return strconv.FormatInt(ms, 10)
 }

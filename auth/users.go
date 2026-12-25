@@ -5,9 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"reflect"
-	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
@@ -19,23 +17,25 @@ import (
 // laravel.Options.Users to customize which accounts can sign in, such as
 // excluding suspended users.
 //
-// Find and FindForLogin must return nil, nil when no user matches. Every
-// method receives the request context so queries run against the application's
-// database.
-type Users[U any] interface {
+// Find, FindForLogin, and FindByEmail must return nil, nil when no user
+// matches. Every method receives the request context so queries run against the
+// application's database.
+type Users[U Authenticatable] interface {
 	// Find returns the user with the given string ID, or nil, nil if none
 	// matches. [Session] calls Find on every request using the ID stored in
 	// the session or remember cookie, so omitting a user signs them out.
 	Find(ctx context.Context, id string) (*U, error)
 	// FindForLogin returns the user matching the login identifier (such as an
-	// email address), or nil, nil if none matches. Omitting a user prevents
-	// them from signing in.
+	// email address or username), or nil, nil if none matches. Omitting a user
+	// prevents them from signing in.
 	FindForLogin(ctx context.Context, login string) (*U, error)
+	// FindByEmail returns the user with the given email address for password
+	// resets, or nil, nil if none matches.
+	FindByEmail(ctx context.Context, email string) (*U, error)
 	// UpdatePassword persists the bcrypt hash for user and updates the field
 	// on user.
 	UpdatePassword(ctx context.Context, user *U, hash string) error
-	// UpdateRememberToken persists the remember token for user and updates
-	// the field on user.
+	// UpdateRememberToken persists the remember token for user in storage.
 	UpdateRememberToken(ctx context.Context, user *U, token string) error
 }
 
@@ -51,8 +51,8 @@ type EmailVerifier[U any] interface {
 // query U's database table. Users sign in by their email column, or by the
 // column configured in [ModelUsers.Username].
 //
-// Embed ModelUsers in your own type and override Find and FindForLogin to
-// filter which accounts may sign in:
+// Embed ModelUsers in your own type and override Find, FindForLogin, and
+// FindByEmail to filter which accounts may sign in or reset their password:
 //
 //	type Users struct {
 //		auth.ModelUsers[models.User]
@@ -62,7 +62,7 @@ type EmailVerifier[U any] interface {
 //		user, err := model.Query[models.User]().WhereNull("suspended_at").Find(ctx, id)
 //		return auth.Found(&user, err)
 //	}
-type ModelUsers[U any] struct {
+type ModelUsers[U Authenticatable] struct {
 	// Username is the column queried by [ModelUsers.FindForLogin]. An empty
 	// string defaults to "email".
 	Username string
@@ -84,6 +84,14 @@ func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, erro
 	return Found(&user, err)
 }
 
+// FindByEmail loads the first user matching email on the email column,
+// returning nil, nil when no row exists.
+func (m ModelUsers[U]) FindByEmail(ctx context.Context, email string) (*U, error) {
+	user, err := model.Query[U]().Where("email", "=", email).First(ctx)
+
+	return Found(&user, err)
+}
+
 // UpdatePassword updates the password column for user in U's table.
 func (m ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) error {
 	return model.Update(ctx, user, db.Values{"password": hash})
@@ -97,12 +105,9 @@ func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token s
 	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
 		values["updated_at"] = db.Raw("updated_at")
 	}
-	if _, err := model.Query[U]().Where("id", "=", fieldsOf(user).id()).Update(ctx, values); err != nil {
-		return err
-	}
-	fieldsOf(user).setRememberToken(token)
+	_, err := model.Query[U]().Where("id", "=", (*user).AuthIdentifier()).Update(ctx, values)
 
-	return nil
+	return err
 }
 
 // MarkEmailAsVerified sets the email_verified_at column for user to the
@@ -125,85 +130,45 @@ func Found[U any](user *U, err error) (*U, error) {
 	return user, nil
 }
 
-// fields reads and sets the fields of a user that authentication needs.
-type fields struct {
-	v reflect.Value
+// Authenticatable is a user type that authentication can log in. Implement
+// it on your user model with value receivers, so the model's own type
+// satisfies it:
+//
+//	func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+//	func (u User) AuthPassword() string   { return u.Password }
+//
+//	func (u User) AuthRememberToken() string {
+//		if u.RememberToken == nil {
+//			return ""
+//		}
+//		return *u.RememberToken
+//	}
+type Authenticatable interface {
+	// AuthIdentifier returns the user's ID as text, as a route parameter
+	// holds it. [Users.Find] receives it back, and [ModelUsers] matches it
+	// against the id column, so return the primary key unless your own
+	// [Users] finds users by another value.
+	AuthIdentifier() string
+	// AuthPassword returns the user's password hash. Authentication checks
+	// logins against it, and signs it into the session and the remember
+	// cookie, so they stop working once the password changes.
+	AuthPassword() string
+	// AuthRememberToken returns the user's remember token, or "" if they
+	// have none.
+	AuthRememberToken() string
 }
 
-func fieldsOf[U any](user *U) fields {
-	return fields{reflect.ValueOf(user).Elem()}
-}
-
-// field returns the user's field called name. It panics when the user type
-// has none, since that's a mistake in the program.
-func (f fields) field(name, want string) reflect.Value {
-	field := f.v.FieldByName(name)
-	if !field.IsValid() {
-		panic(fmt.Sprintf("auth: users log in with a %s field, but %s has none: add %s %s", name, f.v.Type(), name, want))
-	}
-
-	return field
-}
-
-// id returns the user's ID as text, as a route parameter holds it.
-func (f fields) id() string {
-	return fmt.Sprint(f.field("ID", "int64").Interface())
-}
-
-func (f fields) password() string {
-	return f.text("Password")
-}
-
-func (f fields) rememberToken() string {
-	return f.text("RememberToken")
-}
-
-func (f fields) email() string {
-	return f.text("Email")
-}
-
-// text returns a string or *string field's value.
-func (f fields) text(name string) string {
-	field := f.field(name, "string")
-	switch {
-	case field.Kind() == reflect.String:
-		return field.String()
-	case field.Kind() == reflect.Pointer && field.Type().Elem().Kind() == reflect.String:
-		if field.IsNil() {
-			return ""
-		}
-
-		return field.Elem().String()
-	}
-
-	panic(fmt.Sprintf("auth: %s.%s is a %s, but it must be a string or a *string", f.v.Type(), name, field.Type()))
-}
-
-func (f fields) setRememberToken(token string) {
-	field := f.field("RememberToken", "*string")
-	if field.Kind() == reflect.Pointer {
-		field.Set(reflect.ValueOf(&token))
-	} else {
-		field.SetString(token)
-	}
-}
-
-// emailVerified reports whether the user verified their email: an
-// EmailVerifiedAt field that holds a time, or an EmailVerified bool.
-func (f fields) emailVerified() bool {
-	if field := f.v.FieldByName("EmailVerified"); field.IsValid() && field.Kind() == reflect.Bool {
-		return field.Bool()
-	}
-
-	field := f.field("EmailVerifiedAt", "*time.Time")
-	switch value := field.Interface().(type) {
-	case *time.Time:
-		return value != nil && !value.IsZero()
-	case time.Time:
-		return !value.IsZero()
-	case sql.NullTime:
-		return value.Valid
-	}
-
-	panic(fmt.Sprintf("auth: %s.EmailVerifiedAt is a %s, but it must be a *time.Time", f.v.Type(), field.Type()))
+// MustVerifyEmail is an [Authenticatable] user type whose email address can be
+// verified, for [VerificationLink], [VerifyEmail], and [RequireVerifiedEmail]:
+//
+//	func (u User) HasVerifiedEmail() bool       { return u.EmailVerifiedAt != nil }
+//	func (u User) EmailForVerification() string { return u.Email }
+type MustVerifyEmail interface {
+	Authenticatable
+	// HasVerifiedEmail reports whether the user verified their email
+	// address.
+	HasVerifiedEmail() bool
+	// EmailForVerification returns the email address to verify. Changing it
+	// invalidates verification links sent to the old address.
+	EmailForVerification() string
 }

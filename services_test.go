@@ -2,6 +2,7 @@ package laravel_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +49,12 @@ type teller struct {
 	ID   int64
 	Name string
 }
+
+func (t teller) AuthIdentifier() string { return fmt.Sprint(t.ID) }
+
+func (t teller) AuthPassword() string { return "" }
+
+func (t teller) AuthRememberToken() string { return "" }
 
 // as names the user that ctx logs in, or "nobody".
 func as(ctx context.Context) string {
@@ -168,4 +175,86 @@ func TestServicesOfAContextWithoutTheApplicationPanicsWithTheFix(t *testing.T) {
 	}()
 
 	tallyFrom(t.Context())
+}
+
+type greeterService interface {
+	Greet() string
+}
+
+type helloGreeter struct{ name string }
+
+func (g *helloGreeter) Greet() string { return "hello " + g.name }
+
+func TestBuildServicesAcceptsValuePointerAndInterfaceConstructors(t *testing.T) {
+	type appServices struct{ Label string }
+
+	t.Run("value constructor", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			Services: laravel.BuildServices(func(*config.Env, *laravel.App) appServices {
+				return appServices{Label: "value"}
+			}),
+		})
+		if got := laravel.ServicesOf[*appServices](client.Context()).Label; got != "value" {
+			t.Errorf("Label = %q, want %q", got, "value")
+		}
+	})
+
+	t.Run("pointer constructor", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			Services: laravel.BuildServices(func(*config.Env, *laravel.App) *appServices {
+				return &appServices{Label: "pointer"}
+			}),
+		})
+		if got := laravel.ServicesOf[*appServices](client.Context()).Label; got != "pointer" {
+			t.Errorf("Label = %q, want %q", got, "pointer")
+		}
+	})
+
+	t.Run("interface constructor", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			Services: laravel.BuildServices(func(*config.Env, *laravel.App) greeterService {
+				return &helloGreeter{name: "world"}
+			}),
+		})
+		if got := laravel.ServicesOf[greeterService](client.Context()).Greet(); got != "hello world" {
+			t.Errorf("Greet() = %q, want %q", got, "hello world")
+		}
+	})
+}
+
+func TestServicesOfReportsPointerAndValueMismatch(t *testing.T) {
+	type appServices struct{ Label string }
+
+	mustPanic := func(t *testing.T, fn func(), want string) {
+		t.Helper()
+		defer func() {
+			got, _ := recover().(string)
+			if !strings.Contains(got, want) {
+				t.Errorf("panic = %q, want substring %q", got, want)
+			}
+		}()
+		fn()
+	}
+
+	t.Run("registered pointer requested as value", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			Services: laravel.BuildServices(func(*config.Env, *laravel.App) *appServices {
+				return &appServices{Label: "ptr"}
+			}),
+		})
+		mustPanic(t, func() {
+			laravel.ServicesOf[appServices](client.Context())
+		}, "has services of type *laravel_test.appServices, not laravel_test.appServices")
+	})
+
+	t.Run("registered value requested as pointer", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			Services: func(*config.Env, *laravel.App) any {
+				return appServices{Label: "val"}
+			},
+		})
+		mustPanic(t, func() {
+			laravel.ServicesOf[*appServices](client.Context())
+		}, "has services of type laravel_test.appServices, not *laravel_test.appServices")
+	})
 }

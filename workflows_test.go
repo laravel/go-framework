@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -58,7 +59,7 @@ func (c checkoutFlow) Handle(run *workflow.Run) (string, error) {
 		return receipt{ID: "re_1", Amount: 4200}, nil
 	}, workflow.Tries(3), workflow.Backoff(time.Minute, 5*time.Minute))
 	if err != nil {
-		if errors.As(err, new(*workflow.StepFailedError)) {
+		if _, ok := errors.AsType[*workflow.StepFailedError](err); ok {
 			if err := run.Do("release stock", func(context.Context) error {
 				note(c.Key, "release")
 				return nil
@@ -234,7 +235,7 @@ func TestOneUnfinishedRunOwnsAToken(t *testing.T) {
 	workflowtest.Start(client, approvalFlow{Key: noteKey(t), Expense: 10}).
 		AssertFailedWith("waits for the token `expenses.10.decision`, which the unfinished run " + string(owner.ID()) + " owns")
 	_, err := workflow.ClaimToken(decisionToken(10)).Start(ctx, approvalFlow{Key: noteKey(t), Expense: 10})
-	if owned := (*workflow.TokenOwnedError)(nil); !errors.As(err, &owned) || owned.Owner != owner.ID() {
+	if owned, ok := errors.AsType[*workflow.TokenOwnedError](err); !ok || owned.Owner != owner.ID() {
 		t.Errorf("a start that claims an owned token returned %v, want a TokenOwnedError naming %s", err, owner.ID())
 	}
 	owner.Resume(decisionToken(10), "approved").AssertCompletedWith("approved")
@@ -417,6 +418,42 @@ func TestParallelStepsRunAtTheSameTimeAndKeepTheirResultsAcrossARetry(t *testing
 	}
 }
 
+func TestRetryKeepsCompletedStepsAndResetsFailedAttempts(t *testing.T) {
+	client := workflowClient(t, fanOutFlow{}, signupFlow{})
+	ctx := client.Context()
+	key := noteKey(t)
+	run := workflowtest.Start(client, fanOutFlow{Key: key, FailSecond: 3})
+	for range 2 {
+		client.Travel(2 * time.Minute)
+		run.Advance()
+	}
+	run.AssertFailed().AssertStepTries("second", 3)
+
+	if retried, err := workflow.Retry(ctx, run.ID()); err != nil || !retried {
+		t.Fatalf("retry returned %v, %v", retried, err)
+	}
+	info, found, err := workflow.Find(ctx, run.ID())
+	if err != nil || !found || info.Status != workflow.Completed || string(info.Output) != "3" {
+		t.Fatalf("expected the run to complete with 3, got %+v, %v", info, err)
+	}
+	if step, ok := info.Step(workflow.KindStep, "second"); !ok || step.Tries != 1 {
+		t.Errorf("expected one new attempt, got %+v", step)
+	}
+	if got := strings.Join(noted(key), ","); strings.Count(got, "first") != 1 {
+		t.Errorf("the first step should run once, got %s", got)
+	}
+
+	purged, err := workflow.PurgeWhenFinished().Start(ctx, signupFlow{Key: key, Fail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []workflow.RunID{run.ID(), purged, "0190a0a0-0000-7000-8000-000000000000"} {
+		if retried, err := workflow.Retry(ctx, id); err != nil || retried {
+			t.Errorf("retrying %s returned %v, %v, want false, nil", id, retried, err)
+		}
+	}
+}
+
 // brokenFlow breaks a rule the runtime checks.
 type brokenFlow struct {
 	Rule string `json:"rule"`
@@ -558,6 +595,30 @@ func TestStartOnceStartsOneRunPerKeyUntilItEnds(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunsReturnsTheNewestMatchesUpToTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := workflowClient(t, signupFlow{}).Context()
+		var ids []workflow.RunID
+		for range 51 {
+			time.Sleep(time.Millisecond) // Give each run ID a distinct timestamp.
+			id, err := workflow.Start(ctx, signupFlow{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+
+		runs, err := workflow.Runs(ctx, workflow.Filter{})
+		if err != nil || len(runs) != 50 || runs[0].ID != ids[50] || runs[49].ID != ids[1] {
+			t.Fatalf("Runs returned %d runs, %v, want the newest 50", len(runs), err)
+		}
+		runs, err = workflow.Runs(ctx, workflow.Filter{Limit: 51})
+		if err != nil || len(runs) != 51 || runs[50].ID != ids[0] {
+			t.Fatalf("Runs with limit 51 returned %d runs, %v, want all 51", len(runs), err)
+		}
+	})
+}
+
 func TestStartAttributesSelectRunsAndPurgeDeletesTheirData(t *testing.T) {
 	client := workflowClient(t, signupFlow{})
 	ctx := client.Context()
@@ -571,13 +632,13 @@ func TestStartAttributesSelectRunsAndPurgeDeletesTheirData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runs, err := workflow.From(ctx).Store().List(ctx, workflow.Filter{Attributes: map[string]string{"team": "7"}})
-	if err != nil || len(runs) != 1 || runs[0].ID != kept {
-		t.Fatalf("List returned %v, %v, want the team's run", runs, err)
+	runs, err := workflow.Runs(ctx, workflow.Filter{Attributes: map[string]string{"team": "7"}, Limit: 1})
+	if err != nil || len(runs) != 1 || runs[0].ID != kept || runs[0].Attributes["team"] != "7" || runs[0].WakeAt.IsZero() {
+		t.Fatalf("Runs returned %v, %v, want the team's sleeping run", runs, err)
 	}
-	failed, err := workflow.From(ctx).Store().List(ctx, workflow.Filter{Status: workflow.Failed, Workflow: "signup"})
-	if err != nil || len(failed) != 1 || failed[0].ID != purged {
-		t.Fatalf("List returned %v, %v, want the failed run", failed, err)
+	failed, err := workflow.Runs(ctx, workflow.Filter{Status: workflow.Failed, Workflow: "signup"})
+	if err != nil || len(failed) != 1 || failed[0].ID != purged || !failed[0].WakeAt.IsZero() {
+		t.Fatalf("Runs returned %v, %v, want the failed run", failed, err)
 	}
 
 	info, _, _ := workflow.Find(ctx, purged)
@@ -628,11 +689,10 @@ func TestAResumeURLResumesItsRunOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := workflow.ResumeURL(ctx, decisionToken(11), "approved", workflow.Expires(time.Hour))
+	path, err := workflow.ResumeURL(ctx, decisionToken(11), "approved", workflow.Expires(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := link
 
 	client.Head(path).AssertStatus(http.StatusMethodNotAllowed)
 	client.Get(strings.Replace(path, "approved", "rejected", 1)).AssertStatus(http.StatusForbidden)
@@ -652,6 +712,81 @@ func TestAResumeURLResumesItsRunOnce(t *testing.T) {
 	client.Get(path).AssertStatus(http.StatusForbidden)
 }
 
+func TestAResumeURLThatExpiresInThePastIsExpired(t *testing.T) {
+	client := workflowClient(t, approvalFlow{})
+	ctx := client.Context()
+
+	id, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 13})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.FreezeSecond()
+	now := client.Now()
+
+	var expired []string
+	for _, options := range [][]workflow.URLOption{
+		{workflow.Expires(-time.Second)},
+		{workflow.Expires(-time.Hour)},
+		{workflow.ExpiresAt(now.Add(-time.Second))},
+		{workflow.Expires(time.Hour), workflow.Expires(-time.Second)},
+		{workflow.ExpiresAt(now.Add(time.Hour)), workflow.Expires(-time.Second)},
+		{workflow.Expires(time.Hour), workflow.ExpiresAt(now.Add(-time.Second))},
+	} {
+		path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Get(path).AssertStatus(http.StatusForbidden).AssertSee("This link has expired.")
+		expired = append(expired, path)
+	}
+	for _, option := range []workflow.URLOption{workflow.Expires(0), workflow.ExpiresAt(time.Time{})} {
+		path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", option)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expired = append(expired, path)
+	}
+	webhook, err := workflow.WebhookURL(ctx, decisionToken(13), workflow.Expires(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.PostJSON(webhook, "approved").AssertStatus(http.StatusForbidden).AssertSee("This link has expired.")
+
+	client.Travel(time.Second)
+	for _, path := range expired {
+		client.Get(path).AssertStatus(http.StatusForbidden).AssertSee("This link has expired.")
+	}
+	info, found, err := workflow.Find(ctx, id)
+	if err != nil || !found || info.Status != workflow.Waiting {
+		t.Fatalf("an expired URL resumed the run: %s (found %t, err %v)", info.Status, found, err)
+	}
+
+	path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", workflow.Expires(-time.Second), workflow.Expires(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Get(path).AssertStatus(http.StatusAccepted)
+}
+
+func TestAResumeURLWithoutAnExpiryNeverExpires(t *testing.T) {
+	client := workflowClient(t, approvalFlow{})
+	ctx := client.Context()
+
+	if _, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 14}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := workflow.ResumeURL(ctx, decisionToken(14), "approved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(path, "expires=") {
+		t.Fatalf("the URL %s expires", path)
+	}
+
+	client.Travel(365 * 24 * time.Hour)
+	client.Get(path).AssertStatus(http.StatusAccepted)
+}
+
 func TestAWebhookURLResumesItsRunWithTheBody(t *testing.T) {
 	client := workflowClient(t, approvalFlow{})
 	ctx := client.Context()
@@ -660,11 +795,10 @@ func TestAWebhookURLResumesItsRunWithTheBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := workflow.WebhookURL(ctx, decisionToken(12))
+	path, err := workflow.WebhookURL(ctx, decisionToken(12))
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := link
 
 	client.Do(httptest.NewRequest(http.MethodPost, path, strings.NewReader("{not json"))).AssertStatus(http.StatusBadRequest)
 	client.PostJSON(path, "rejected").AssertStatus(http.StatusAccepted)
@@ -696,11 +830,10 @@ func TestAResumeURLThroughARouteOfYourOwnAnswersWithItsHandler(t *testing.T) {
 	if _, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 13}); err != nil {
 		t.Fatal(err)
 	}
-	link, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", workflow.Through("expenses.decided", "expense", 13))
+	path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", workflow.Through("expenses.decided", "expense", 13))
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := link
 	if !strings.Contains(path, "/expenses/13/decided?") {
 		t.Fatalf("the URL is %s", path)
 	}
@@ -729,7 +862,8 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 	client.Command("workflow:list").AssertSuccessful().
 		AssertOutputContains(string(sleeping)).AssertOutputContains(string(failed)).AssertOutputContains(string(waiting))
 	client.Command("workflow:list --status failed --json").AssertSuccessful().
-		AssertOutputContains(`"id":"` + string(failed) + `"`).AssertOutputMissing(string(sleeping))
+		AssertOutputContains(`"id":"` + string(failed) + `"`).AssertOutputMissing(string(sleeping)).
+		AssertOutputMissing(`"steps"`).AssertOutputMissing(`"input"`).AssertOutputMissing(`"error"`)
 	client.Command("workflow:list --attribute team=7").AssertSuccessful().
 		AssertOutputContains(string(sleeping)).AssertOutputMissing(string(failed))
 	client.Command("workflow:list --status sleeping").AssertFailed()
@@ -756,6 +890,7 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 	client.Command("workflow:cancel " + string(sleeping)).AssertFailed().AssertErrorOutputContains("has already ended")
 	client.Command("workflow:cancel " + string(waiting)).AssertSuccessful()
 
+	client.Command("workflow:retry 0190a0a0-0000-7000-8000-000000000000").AssertFailed().AssertErrorOutputContains("no workflow run has the ID")
 	client.Command("workflow:retry " + string(sleeping)).AssertFailed().AssertErrorOutputContains("hasn't failed")
 	client.Command("workflow:retry " + string(failed)).AssertSuccessful().AssertErrorOutputContains("retried.")
 	info, _, _ := workflow.Find(ctx, failed)
@@ -1184,9 +1319,6 @@ func TestWorkflowStepsTagLogLinesAndRetryWarnings(t *testing.T) {
 		retryLog["attempt"] != float64(1) || retryLog["error"] != "gateway timeout" {
 		t.Errorf("retry warning = %v", retryLog)
 	}
-	if _, hasTry := retryLog["try"]; hasTry {
-		t.Errorf("retry warning still has 'try': %v", retryLog)
-	}
 }
 
 type immediateTimeoutFlow struct {
@@ -1457,11 +1589,9 @@ func TestAStaleAdvanceWhoseLeaseWasTakenOverCannotOverwriteTheRun(t *testing.T) 
 	})
 }
 
-type cancelDuringStepFlow struct {
-	Key string `json:"key"`
-}
+type cancelDuringStepFlow struct{}
 
-func (f cancelDuringStepFlow) Handle(run *workflow.Run) error {
+func (cancelDuringStepFlow) Handle(run *workflow.Run) error {
 	return run.Do("work", func(ctx context.Context) error {
 		if _, err := workflow.Cancel(ctx, run.ID(), "closed"); err != nil {
 			return err
@@ -1486,7 +1616,7 @@ func TestACancelledStepDoesNotLogARetryWarning(t *testing.T) {
 	}
 
 	ctx := app.Context(context.Background())
-	id, err := workflow.Start(ctx, cancelDuringStepFlow{Key: noteKey(t)})
+	id, err := workflow.Start(ctx, cancelDuringStepFlow{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1508,27 +1638,157 @@ func TestACancelledStepDoesNotLogARetryWarning(t *testing.T) {
 	}
 }
 
-type generatedTokenFlow struct {
+type encodeVideoFlow struct {
 	Key string `json:"key"`
 }
 
-func (f generatedTokenFlow) Handle(run *workflow.Run) (string, error) {
+func (e encodeVideoFlow) Handle(run *workflow.Run) error {
+	err := run.Do("encode", func(ctx context.Context) error {
+		if _, err := workflow.Cancel(ctx, run.ID(), "closed"); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(90 * time.Second):
+		}
+		note(e.Key, "encoded")
+		return nil
+	})
+	note(e.Key, "after encode")
+	if err == nil {
+		return nil
+	}
+
+	return run.Do("publish", func(context.Context) error {
+		note(e.Key, "published")
+		return nil
+	})
+}
+
+func TestAStepRunningWhenItsRunIsCancelledFinishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := workflowClient(t, encodeVideoFlow{})
+		key := noteKey(t)
+
+		run := workflowtest.Start(client, encodeVideoFlow{Key: key})
+		run.AssertCancelled()
+		if got := strings.Join(noted(key), ","); got != "encoded" {
+			t.Fatalf("recorded steps = %q, want %q", got, "encoded")
+		}
+	})
+}
+
+type encodeParallelFlow struct {
+	Key string `json:"key"`
+}
+
+func (e encodeParallelFlow) Handle(run *workflow.Run) error {
+	thumb := run.Go("thumbnail", func(ctx context.Context) (string, error) {
+		if _, err := workflow.Cancel(ctx, run.ID(), "closed"); err != nil {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+		note(e.Key, "thumbnail")
+		return "ok", nil
+	})
+	encode := run.Go("encode", func(ctx context.Context) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(90 * time.Second):
+		}
+		note(e.Key, "encoded")
+		return "ok", nil
+	})
+	if _, err := thumb.Wait(); err != nil {
+		return err
+	}
+	if _, err := encode.Wait(); err != nil {
+		return err
+	}
+
+	return run.Do("publish", func(context.Context) error {
+		note(e.Key, "published")
+		return nil
+	})
+}
+
+func TestParallelStepsRunningWhenTheirRunIsCancelledAllFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := workflowClient(t, encodeParallelFlow{})
+		key := noteKey(t)
+
+		run := workflowtest.Start(client, encodeParallelFlow{Key: key})
+		run.AssertCancelled()
+		if got := strings.Join(noted(key), ","); got != "thumbnail,encoded" {
+			t.Fatalf("recorded steps = %q, want %q", got, "thumbnail,encoded")
+		}
+	})
+}
+
+type lostLeaseStore struct {
+	*workflow.MemoryStore
+}
+
+func (lostLeaseStore) Renew(context.Context, workflow.RunID, workflow.Lease, time.Duration) error {
+	return workflow.ErrLeaseLost
+}
+
+type waitForCancelFlow struct {
+	Key string `json:"key"`
+}
+
+func (w waitForCancelFlow) Handle(run *workflow.Run) error {
+	return run.Do("work", func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			if errors.Is(context.Cause(ctx), workflow.ErrLeaseLost) {
+				note(w.Key, "cancelled-by-takeover")
+			}
+			return ctx.Err()
+		case <-time.After(90 * time.Second):
+			note(w.Key, "finished")
+			return nil
+		}
+	})
+}
+
+func TestAStaleAdvanceWhoseLeaseWasTakenOverCancelsStepAtRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			WorkflowStore: lostLeaseStore{workflow.NewMemoryStore()},
+			Workflows:     []any{waitForCancelFlow{}},
+		})
+		key := noteKey(t)
+
+		started := time.Now()
+		workflowtest.Start(client, waitForCancelFlow{Key: key})
+		if elapsed := time.Since(started); elapsed >= time.Minute {
+			t.Fatalf("stale step ran for %s, want cancellation at the 20s renewal tick", elapsed)
+		}
+		if got := strings.Join(noted(key), ","); got != "cancelled-by-takeover" {
+			t.Fatalf("recorded = %q, want %q", got, "cancelled-by-takeover")
+		}
+	})
+}
+
+type generatedTokenFlow struct{}
+
+func (generatedTokenFlow) Handle(run *workflow.Run) (string, error) {
 	token := run.NewToken[string]()
 	return run.WaitFor(token)
 }
 
 func TestRunNewTokenGeneratesDeterministicTokens(t *testing.T) {
-	app, err := laravel.New(laravel.Options{
-		Config:    laraveltest.Config(),
-		Workflows: []any{generatedTokenFlow{}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = app.Close() }()
+	client := workflowClient(t, generatedTokenFlow{})
+	ctx := client.Context()
 
-	ctx := app.Context(t.Context())
-	id, err := workflow.Start(ctx, generatedTokenFlow{Key: noteKey(t)})
+	id, err := workflow.Start(ctx, generatedTokenFlow{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1540,5 +1800,206 @@ func TestRunNewTokenGeneratesDeterministicTokens(t *testing.T) {
 	info, found, err := workflow.Find(ctx, id)
 	if err != nil || !found || info.Status != workflow.Completed || string(info.Output) != `"approved"` {
 		t.Fatalf("Find = (%+v, %v, %v), want completed with approved", info, found, err)
+	}
+}
+
+type waitThenSleepFlow struct {
+	Token string `json:"token"`
+}
+
+func (f waitThenSleepFlow) Handle(run *workflow.Run) error {
+	if _, _, err := run.WaitWithin(workflow.Token[string](f.Token), time.Hour); err != nil {
+		return err
+	}
+
+	return run.Sleep(2*time.Hour, workflow.Named("later"))
+}
+
+func TestAnEarlyWakeUpReschedulesInsteadOfHangingTheRun(t *testing.T) {
+	base := time.Date(2026, 12, 7, 12, 0, 0, 800_123_456, time.UTC)
+
+	t.Run("early delivery with sub-microsecond truncation", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+			useQueueTables(t, cfg, conn)
+			client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, checkoutFlow{}))
+			ctx := client.Context()
+			client.TravelTo(base)
+
+			id, err := workflow.Start(ctx, checkoutFlow{Key: noteKey(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ := workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after first advance = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			early := info.WakeAt.Add(-500 * time.Millisecond)
+			if _, err := db.Table("apptest_jobs").On(conn).Update(ctx, db.Values{"available_at": early}); err != nil {
+				t.Fatal(err)
+			}
+			client.TravelTo(early)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after early wake-up = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(info.WakeAt)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Completed {
+				t.Fatalf("status at wake time = %s, want completed", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+	})
+
+	t.Run("stale earlier wake-up does not duplicate current wake-up", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+			useQueueTables(t, cfg, conn)
+			client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, waitThenSleepFlow{}))
+			ctx := client.Context()
+			client.TravelTo(base)
+
+			tokenName := noteKey(t)
+			id, err := workflow.Start(ctx, waitThenSleepFlow{Token: tokenName})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ := workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after wait start = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(base.Add(time.Minute))
+			if resumed, err := workflow.Resume(ctx, workflow.Token[string](tokenName), "ok"); err != nil || resumed != workflow.ResumeDelivered {
+				t.Fatalf("Resume = (%v, %v), want (%v, nil)", resumed, err, workflow.ResumeDelivered)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after resume advance = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 2)
+
+			client.TravelTo(base.Add(time.Hour))
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after stale wake-up = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(base.Add(2*time.Hour + time.Minute))
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Completed {
+				t.Fatalf("status at sleep wake time = %s, want completed", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+	})
+
+	t.Run("held retry preserves wake_at on early wake-up", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+			useQueueTables(t, cfg, conn)
+			client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, checkoutFlow{}))
+			ctx := client.Context()
+			client.TravelTo(base)
+
+			id, err := workflow.Start(ctx, checkoutFlow{Key: noteKey(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ := workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after first advance = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			if _, err := db.Table("apptest_workflow_runs").On(conn).Where("id", "=", string(id)).Update(ctx, db.Values{
+				"status":       string(workflow.Running),
+				"leased_until": time.Now().Add(time.Hour),
+				"lease_token":  "other",
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			early := info.WakeAt.Add(-20 * time.Second)
+			if _, err := db.Table("apptest_jobs").On(conn).Update(ctx, db.Values{"available_at": early}); err != nil {
+				t.Fatal(err)
+			}
+			client.TravelTo(early)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+			if _, err := db.Table("apptest_workflow_runs").On(conn).Where("id", "=", string(id)).Update(ctx, db.Values{
+				"status":       string(workflow.Waiting),
+				"leased_until": nil,
+				"lease_token":  nil,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			client.TravelTo(early.Add(10 * time.Second))
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after held retry = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(info.WakeAt)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Completed {
+				t.Fatalf("status at wake time = %s, want completed", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+	})
+}
+
+type badWorkflowOptions struct{}
+
+func (badWorkflowOptions) Handle(*workflow.Run) error { return nil }
+func (badWorkflowOptions) WorkflowOptions() string    { return "workflows" }
+
+type badWorkflowName struct{}
+
+func (badWorkflowName) Handle(*workflow.Run) error { return nil }
+func (badWorkflowName) WorkflowName() int          { return 42 }
+
+type pointerOptionsWorkflow struct{}
+
+func (pointerOptionsWorkflow) Handle(*workflow.Run) error { return nil }
+func (*pointerOptionsWorkflow) WorkflowOptions() workflow.Options {
+	return workflow.Options{Queue: "workflows"}
+}
+
+func TestNewRejectsIgnoredWorkflowMethods(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Workflows: []any{
+			badWorkflowOptions{},
+			badWorkflowName{},
+			pointerOptionsWorkflow{},
+		},
+	})
+	for _, want := range []string{
+		"badWorkflowOptions.WorkflowOptions has the wrong signature",
+		"badWorkflowName.WorkflowName has the wrong signature",
+		"pointerOptionsWorkflow.WorkflowOptions has a pointer receiver",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
 	}
 }

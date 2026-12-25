@@ -10,6 +10,8 @@ import (
 	"unicode"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/ai"
+	"go.laravel.com/aitest"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -164,15 +166,6 @@ func seedNotes(t *testing.T, ctx context.Context) []note {
 	return notes
 }
 
-func titlesOf(notes []note) []string {
-	titles := make([]string, len(notes))
-	for i, n := range notes {
-		titles[i] = n.Title
-	}
-
-	return titles
-}
-
 // embeddingOf returns the embedding column of the note with id.
 func embeddingOf(t *testing.T, ctx context.Context, id int64) db.Vector {
 	t.Helper()
@@ -190,8 +183,6 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 		ctx := client.Context()
 		notes := seedNotes(t, ctx)
 
-		// Each create embedded its note's text fields, joined with a blank
-		// line, and stored the embedding without dispatching an update...
 		if got, want := embeddingOf(t, ctx, notes[2].ID), (db.Vector{2, 2, 0, 1}); !slices.Equal(got, want) {
 			t.Errorf("the spaghetti note's embedding is %v, want %v", got, want)
 		}
@@ -200,8 +191,7 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 		}
 
 		// "pasta" embeds as [1 0 0 1]: the carbonara note's similarity is 1,
-		// the spaghetti note's 0.71, the Japan note's 0.22, and the cake's
-		// 0.17...
+		// the spaghetti note's 0.71, the Japan note's 0.22, and the cake's 0.17.
 		cases := []struct {
 			name   string
 			search *search.Builder[note]
@@ -212,14 +202,11 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 			{"at least 0.2 similar", search.Query[note]("pasta").Semantic().MinSimilarity(0.2), []string{"How I make carbonara", "Spaghetti for dessert", "Packing for Japan"}},
 			{"desserts only", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert"}},
 			{"limited", search.Query[note]("pasta").Semantic().Limit(1), []string{"How I make carbonara"}},
-			// The text search matches only the spaghetti note's body, and
-			// it's second semantically, so it scores 1/61 + 1/62 and comes
-			// before the carbonara note's 1/61...
+			// Text matches only the spaghetti note's body, and it's second
+			// semantically, so it scores 1/61 + 1/62 ahead of carbonara's 1/61.
 			{"hybrid", search.Query[note]("pasta").Hybrid(), []string{"Spaghetti for dessert", "How I make carbonara"}},
-			// "dessert" matches the spaghetti and cake notes' text, newest
-			// first, and their embeddings in the other order, so they tie
-			// unless a weight breaks it. The carbonara note is only 0.5
-			// similar, so it comes last...
+			// "dessert" matches spaghetti and cake in opposite text vs semantic
+			// orders, so they tie unless weights break it; carbonara is 0.5 similar.
 			{"hybrid tie, newest first", search.Query[note]("dessert").Hybrid(), []string{"Spaghetti for dessert", "Chocolate cake", "How I make carbonara"}},
 			{"hybrid weighing meaning twice", search.Query[note]("dessert").Hybrid().Weights(1, 2), []string{"Chocolate cake", "Spaghetti for dessert", "How I make carbonara"}},
 			{"hybrid weighing text twice", search.Query[note]("dessert").Hybrid().Weights(2, 1), []string{"Spaghetti for dessert", "Chocolate cake", "How I make carbonara"}},
@@ -252,8 +239,7 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 		if err != nil || !simple.HasMorePages() || !slices.Equal(titlesOf(simple.Items()), []string{"Spaghetti for dessert"}) {
 			t.Errorf("page 1 of the hybrid search has %q, more %v, %v, want the spaghetti note and more", titlesOf(simple.Items()), simple.HasMorePages(), err)
 		}
-		// A page past the last match, such as one a reader typed into the
-		// URL, is empty, and still counts the matches...
+		// Pages past the last match are empty while still reporting total matches.
 		for _, number := range []int{3, 11} {
 			past, err := search.Query[note]("pasta").Hybrid().Paginate(ctx, pagination.Page{Number: number, Size: 100})
 			if err != nil || past.Total() != 2 || len(past.Items()) != 0 {
@@ -264,7 +250,6 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 		if err != nil || pastSimple.HasMorePages() || len(pastSimple.Items()) != 0 {
 			t.Errorf("simple page 11 of 100 of the hybrid search has %q, more %v, %v, want no notes and no more", titlesOf(pastSimple.Items()), pastSimple.HasMorePages(), err)
 		}
-		// The searches embedded only their terms...
 		if got := embedder.batches(); slices.ContainsFunc(got, func(n int) bool { return n != 1 }) {
 			t.Errorf("the searches embedded batches of %v texts, want one text each", got)
 		}
@@ -278,8 +263,6 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 		notes := seedNotes(t, ctx)
 		embedder.batches()
 
-		// An update of a field that isn't tagged keeps the embedding, and
-		// one of a text field embeds the note again...
 		if err := model.Update(ctx, &notes[0], db.Values{"views": 10}); err != nil {
 			t.Fatal(err)
 		}
@@ -293,7 +276,7 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Errorf("after the title changed, the embedding is %v, want %v", got, want)
 		}
 
-		// Import embeds every row, 100 at a time...
+		// Import embeds rows in batches of 100.
 		many := make([]note, 150)
 		for i := range many {
 			many[i] = note{Title: "Travel diary", Body: "A trip.", Category: "travel"}
@@ -310,8 +293,7 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Errorf("after the import, the last diary's embedding is %v, want %v", got, want)
 		}
 
-		// A note without text has nothing to embed, so its embedding is
-		// NULL, after an update and after a fresh import...
+		// Clearing all text clears the stored embedding, both on update and fresh import.
 		if err := model.Update(ctx, &notes[1], db.Values{"title": "", "body": ""}); err != nil {
 			t.Fatal(err)
 		}
@@ -330,8 +312,6 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Errorf("after a fresh import, the note without text has the embedding %v, want NULL", got)
 		}
 
-		// search.Sync embeds the rows again, and SearchEmbeddingInput says
-		// what to embed...
 		if err := search.Sync(ctx, model.Query[note]().WhereIn("id", []int64{notes[0].ID, notes[3].ID})); err != nil {
 			t.Fatal(err)
 		}
@@ -348,7 +328,6 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Errorf("syncing the titled note embedded %q, want %q", texts, want)
 		}
 
-		// event.Muted and search.Muted skip the embedding with the sync...
 		if err := model.Update(event.Muted(ctx), &notes[2], db.Values{"title": "Spaghetti"}); err != nil {
 			t.Fatal(err)
 		}
@@ -379,8 +358,6 @@ func TestTheDiscardEngineEmbedsNothing(t *testing.T) {
 			t.Errorf("the hybrid search found %q, %v, want nothing", titlesOf(hybrid), err)
 		}
 
-		// The discard engine keeps nothing, so a test on it never calls the
-		// application's embedder...
 		if got := embedder.batches(); len(got) != 0 {
 			t.Errorf("the embedder embedded batches of %v, want none", got)
 		}
@@ -425,17 +402,59 @@ func TestSemanticSearchesExplainMistakes(t *testing.T) {
 func TestSemanticSearchesNeedAnEmbedder(t *testing.T) {
 	eachVectorDatabase(t, nil, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		ctx := client.Context()
-		want := "needs embeddings, and the application has no embedder; set laravel.Options.SearchEmbedder to a search.Embedder that calls your embedding provider"
-		if _, err := search.Query[note]("pasta").Semantic().Get(ctx); err == nil || !strings.Contains(err.Error(), "a semantic search of `search_test.note` "+want) {
-			t.Errorf("a semantic search without an embedder returned %v, want an error that says to set one", err)
+		want := "no API key configured"
+		if _, err := search.Query[note]("pasta").Semantic().Get(ctx); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a semantic search without an embedder or AI key returned %v, want an error containing %q", err, want)
 		}
 		n := note{Title: "Carbonara", Body: "Eggs.", Category: "dinner"}
 		if err := model.Create(search.Muted(ctx), &n); err != nil {
 			t.Fatal(err)
 		}
-		if err := search.Sync(ctx, n); err == nil || !strings.Contains(err.Error(), "a sync of `search_test.note` "+want) {
-			t.Errorf("syncing a note without an embedder returned %v, want an error that says to set one", err)
+		if err := search.Sync(ctx, n); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("syncing a note without an embedder or AI key returned %v, want an error containing %q", err, want)
 		}
+	})
+}
+
+func TestSemanticSearchUsesAISDKAutomaticallyWithModelDimensions(t *testing.T) {
+	eachVectorDatabase(t, nil, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		fake := aitest.FakeEmbeddings(client)
+		fake.RespondFunc(func(req aitest.RecordedEmbedding) ([]ai.Embedding, error) {
+			out := make([]ai.Embedding, len(req.Inputs))
+			for i, in := range req.Inputs {
+				if strings.Contains(strings.ToLower(in.Text), "pasta") || strings.Contains(strings.ToLower(in.Text), "carbonara") {
+					out[i] = ai.Embedding{1, 0, 0, 0}
+				} else {
+					out[i] = ai.Embedding{0, 1, 0, 0}
+				}
+			}
+			return out, nil
+		})
+
+		pasta := note{Title: "Carbonara", Body: "Eggs and pecorino.", Category: "dinner"}
+		cache := note{Title: "Redis", Body: "In-memory store.", Category: "ops"}
+		if err := model.Create(ctx, &pasta); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Create(ctx, &cache); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := search.Query[note]("pasta recipes").Semantic().MinSimilarity(0.7).Get(ctx)
+		if err != nil {
+			t.Fatalf("semantic search via AI SDK: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Carbonara" {
+			t.Fatalf("got %+v, want [Carbonara]", got)
+		}
+
+		fake.AssertGenerated(func(req aitest.RecordedEmbedding) bool {
+			return req.Dimensions == 4 && req.Purpose == ai.PurposeDocument && req.Contains("Carbonara")
+		})
+		fake.AssertGenerated(func(req aitest.RecordedEmbedding) bool {
+			return req.Dimensions == 4 && req.Purpose == ai.PurposeQuery && req.Contains("pasta recipes")
+		})
 	})
 }
 

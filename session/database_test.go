@@ -1,9 +1,12 @@
 package session_test
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"go.laravel.com/db"
 	"go.laravel.com/db/mysql"
@@ -92,6 +95,55 @@ func TestTheDatabaseStoreCollectsOnlyExpiredSessions(t *testing.T) {
 	})
 }
 
+func TestTheSessionsTableCanReferenceTheUsersPrimaryKey(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB, _ *session.DatabaseStore) {
+		ctx := conn.Context(t.Context())
+		for _, table := range []string{"sessions", "sessiontest_users"} {
+			if err := conn.Schema().DropIfExists(ctx, table); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() {
+			_ = conn.Schema().DropIfExists(context.Background(), "sessions")
+			_ = conn.Schema().DropIfExists(context.Background(), "sessiontest_users")
+		})
+		if err := conn.Schema().Create(ctx, "sessiontest_users", func(table *db.Blueprint) {
+			table.ID()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.CreateTable(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Alter(ctx, "sessions", func(table *db.Blueprint) {
+			table.Foreign("user_id").References("sessiontest_users").CascadeOnDelete()
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := db.Table("sessiontest_users").Insert(ctx, db.Values{"id": 7}); err != nil {
+			t.Fatal(err)
+		}
+		store := session.NewDatabaseStore(conn, "sessions", time.Hour)
+		user, guest := session.NewID(), session.NewID()
+		for id, userID := range map[string]string{user: "7", guest: ""} {
+			if err := store.Write(ctx, id, []byte(`{}`), session.Write{UserID: userID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.Table("sessiontest_users").WhereEq("id", 7).Delete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := db.Table("sessions").Pluck[string](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{guest}, ids); diff != "" {
+			t.Errorf("sessions after deleting the user differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestTheDatabaseStoreKeepsADestroyedSessionDestroyed(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB, store *session.DatabaseStore) {
 		ctx := t.Context()
@@ -155,17 +207,13 @@ func TestTheDatabaseStoreEndsAUsersOtherSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		left := map[string]any{}
+		left := map[string]*int64{}
 		for _, row := range rows {
-			if row.UserID == nil {
-				left[row.ID] = nil
-			} else {
-				left[row.ID] = *row.UserID
-			}
+			left[row.ID] = row.UserID
 		}
-		want := map[string]any{current: int64(7), someoneElse: int64(8), guest: nil}
-		if len(left) != len(want) || left[current] != want[current] || left[someoneElse] != want[someoneElse] || left[guest] != nil {
-			t.Errorf("the table holds %v, want %v", left, want)
+		seven, eight := int64(7), int64(8)
+		if diff := cmp.Diff(map[string]*int64{current: &seven, someoneElse: &eight, guest: nil}, left); diff != "" {
+			t.Errorf("the sessions left (-want +got):\n%s", diff)
 		}
 	})
 }

@@ -12,17 +12,19 @@ import (
 	"go.laravel.com/internal/telemetry"
 )
 
-// startSpan starts the request's span, which continues the trace that the
-// request's traceparent header names. Without a tracer, for a load
+// startSpan starts the request's span. Without a tracer, for a load
 // balancer's health check, or for the hot-reload stream that debug mode
 // serves, it returns hr as it is and a nil span.
 func (k *Kernel) startSpan(hr *http.Request) (*http.Request, trace.Span) {
 	if k.Tracer == nil || k.isHealthCheck(hr) || k.isReloadStream(hr) {
 		return hr, nil
 	}
-	_, attrs := telemetry.MethodAttributes(hr.Method)
+	attrs := telemetry.MethodAttributes(hr.Method)
 	attrs = append(attrs, attribute.String("url.path", hr.URL.Path))
-	ctx := telemetry.Continue(telemetry.WithTracer(hr.Context(), k.Tracer), propagation.HeaderCarrier(hr.Header))
+	ctx := telemetry.WithTracer(hr.Context(), k.Tracer)
+	if !k.config().Tracing.IgnoreIncomingTraces {
+		ctx = telemetry.Continue(ctx, propagation.HeaderCarrier(hr.Header))
+	}
 	ctx, span := k.Tracer.Start(ctx, telemetry.SpanMethod(hr.Method), trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attrs...))
 
 	return hr.WithContext(ctx), span

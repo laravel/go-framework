@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/db"
@@ -88,9 +89,10 @@ func (c *Chain) DelayUntil(t time.Time) *Chain {
 }
 
 // Dispatch pushes the chain's first step onto the queue and returns its
-// [JobID], or an empty string if the chain is empty or its first step is a
-// [*PendingBatch]. Inside a database transaction, the chain is dispatched
-// after the outermost transaction commits.
+// [JobID], or an empty string if the chain is empty, its first step is a
+// [*PendingBatch], or its first job is unique and another dispatch already
+// holds its lock. Inside a database transaction, the chain is dispatched after
+// the outermost transaction commits.
 func (c *Chain) Dispatch(ctx context.Context) (JobID, error) {
 	q := c.q.in(ctx, "a queue.NewChain dispatch")
 	built, err := c.build(q)
@@ -107,9 +109,21 @@ func (c *Chain) Dispatch(ctx context.Context) (JobID, error) {
 		return "", err
 	}
 
-	return id, db.AfterCommit(ctx, func(ctx context.Context) error {
-		return q.dispatchChain(ctx, built, "", q.delayAt(ctx))
+	var pushed atomic.Bool
+	pushed.Store(true)
+	err = db.AfterCommit(ctx, func(ctx context.Context) error {
+		ok, sendErr := q.dispatchChain(ctx, built, "", q.delayAt(ctx))
+		if sendErr != nil {
+			return sendErr
+		}
+		pushed.Store(ok)
+		return nil
 	})
+	if err != nil || !pushed.Load() {
+		return "", err
+	}
+
+	return id, nil
 }
 
 // build encodes the chain on q, which is c.q bound to a queue.
@@ -167,7 +181,9 @@ func (q *Queue) members(jobs []any) ([]chain, error) {
 			if err != nil {
 				return nil, err
 			}
-			members = append(members, built)
+			if len(built.Jobs) > 0 {
+				members = append(members, built)
+			}
 			continue
 		}
 		links, err := q.links([]any{job})
@@ -182,23 +198,33 @@ func (q *Queue) members(jobs []any) ([]chain, error) {
 
 // dispatchChain dispatches c's first step, holding the rest of c, as a
 // member of batch when batch isn't "".
-func (q *Queue) dispatchChain(ctx context.Context, c chain, batch BatchID, delay time.Duration) error {
+func (q *Queue) dispatchChain(ctx context.Context, c chain, batch BatchID, delay time.Duration) (bool, error) {
 	if len(c.Jobs) == 0 {
-		return nil
+		return false, nil
 	}
 	first, rest := c.Jobs[0], c
 	rest.Jobs = c.Jobs[1:]
 
 	if first.Batch != nil {
 		spec := *first.Batch
+		spec.Connection = cmp.Or(spec.Connection, c.Connection)
+		spec.Queue = cmp.Or(spec.Queue, c.Queue)
 		spec.Group = cmp.Or(spec.Group, c.Group)
 		spec.Options.Next = &rest
 
-		return q.dispatchBatch(ctx, &spec, delay)
+		if err := q.dispatchBatch(ctx, &spec, delay); err != nil {
+			return false, err
+		}
+
+		return true, nil
 	}
 
 	p := q.payload(ctx, *first.Job)
 	p.Chain, p.Batch, p.Group = rest, batch, c.Group
+	// A batch counts every member, so dropping a duplicate would leave it waiting forever.
+	if batch != "" {
+		p.Unique = nil
+	}
 	options := q.options(first.Job.Job, first.Job.Data)
 	connection, queue := q.routeTo(c.Connection, cmp.Or(c.Queue, options.Queue))
 

@@ -28,6 +28,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/internal/modelstate"
 )
 
 // Page describes which page of results to load, how many items belong on a
@@ -53,6 +55,10 @@ type Page struct {
 	// URL is the base URL used to construct page links. Its query parameters
 	// are preserved when you call WithQueryString. When nil, links start at "/".
 	URL *url.URL
+	// PreviousLabel and NextLabel are the text of the previous and next links,
+	// without their arrows. Empty strings mean "Previous" and "Next".
+	// web.Request.Page sets them in the request's language.
+	PreviousLabel, NextLabel string
 }
 
 // maxPage is the last page a paginator reads. It keeps every page's offset
@@ -118,19 +124,30 @@ func newLinks(page Page, name string) links {
 // url returns the URL of the page whose parameter's value is value, with
 // the other parameters in their order.
 func (l links) url(value string) string {
+	path, fragment, hasFragment := strings.Cut(l.path, "#")
 	separator := "?"
-	if strings.Contains(l.path, "?") {
+	if strings.Contains(path, "?") {
 		separator = "&"
 	}
 	var query strings.Builder
 	for _, key := range l.keys {
 		for _, v := range l.query[key] {
-			query.WriteString(url.QueryEscape(key) + "=" + url.QueryEscape(v) + "&")
+			query.WriteString(url.QueryEscape(key))
+			query.WriteByte('=')
+			query.WriteString(url.QueryEscape(v))
+			query.WriteByte('&')
 		}
 	}
-	query.WriteString(url.QueryEscape(l.name) + "=" + url.QueryEscape(value))
+	query.WriteString(url.QueryEscape(l.name))
+	query.WriteByte('=')
+	query.WriteString(url.QueryEscape(value))
 
-	return l.path + separator + query.String()
+	link := path + separator + query.String()
+	if hasFragment {
+		link += "#" + fragment
+	}
+
+	return link
 }
 
 // with returns l with values added to its query, each key replacing the
@@ -181,10 +198,12 @@ type pages struct {
 	current int
 	size    int
 	links   links
+	// previousLabel and nextLabel are the text of the previous and next links.
+	previousLabel, nextLabel string
 }
 
 func newPages(page Page) pages {
-	return pages{current: page.number(), size: page.size(), links: newLinks(page, cmp.Or(page.Name, "page"))}
+	return pages{current: page.number(), size: page.size(), links: newLinks(page, cmp.Or(page.Name, "page")), previousLabel: cmp.Or(page.PreviousLabel, "Previous"), nextLabel: cmp.Or(page.NextLabel, "Next")}
 }
 
 func (p pages) url(page int) string {
@@ -393,8 +412,9 @@ type Link struct {
 	// previous or next link.
 	URL string
 	// Label is the display text: a page number, "...", "« Previous", or
-	// "Next »". When marshaled to JSON, the previous and next labels encode «
-	// and » as the HTML entities &laquo; and &raquo;.
+	// "Next »", with the words that [Page] gave the previous and next links.
+	// When marshaled to JSON, the previous and next labels encode « and » as
+	// the HTML entities &laquo; and &raquo;.
 	Label string
 	// Page is the 1-based page number, or 0 when URL is empty.
 	Page int
@@ -409,11 +429,11 @@ type Link struct {
 // page, ellipsis gaps for skipped ranges, and the next link.
 func (p *Paginator[T]) Links() []Link {
 	current := p.CurrentPage()
-	previous := Link{URL: p.PreviousPageURL(), Label: "« Previous"}
+	previous := Link{URL: p.PreviousPageURL(), Label: "« " + p.pages.previousLabel}
 	if current > 1 {
 		previous.Page = current - 1
 	}
-	next := Link{URL: p.NextPageURL(), Label: "Next »"}
+	next := Link{URL: p.NextPageURL(), Label: p.pages.nextLabel + " »"}
 	if p.HasMorePages() {
 		next.Page = current + 1
 	}
@@ -506,7 +526,7 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		Total        int     `json:"total"`
 	}{
 		CurrentPage:  p.CurrentPage(),
-		Data:         nonNil(p.items),
+		Data:         p.items,
 		FirstPageURL: p.URL(1),
 		From:         from,
 		LastPage:     p.LastPage(),
@@ -518,17 +538,7 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		PrevPageURL:  p.pages.previousURL(),
 		To:           to,
 		Total:        p.total,
-	})
-}
-
-// nonNil returns items, or an empty slice for nil, so data encodes as []
-// with encoding/json too.
-func nonNil[T any](items []T) []T {
-	if items == nil {
-		return []T{}
-	}
-
-	return items
+	}, modelstate.JSON)
 }
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.
@@ -659,7 +669,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 	}{
 		CurrentPage:    p.CurrentPage(),
 		CurrentPageURL: p.URL(p.CurrentPage()),
-		Data:           nonNil(p.items),
+		Data:           p.items,
 		FirstPageURL:   p.URL(1),
 		From:           from,
 		NextPageURL:    p.pages.nextURL(p.hasMore),
@@ -667,7 +677,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 		PerPage:        p.PerPage(),
 		PrevPageURL:    p.pages.previousURL(),
 		To:             to,
-	})
+	}, modelstate.JSON)
 }
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.

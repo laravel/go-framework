@@ -7,6 +7,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/hooks"
+	"go.laravel.com/internal/modelstate"
 )
 
 // KeyField returns the ID struct field of model type t for reflection-based
@@ -37,25 +38,50 @@ func KeyField(t reflect.Type) (reflect.StructField, error) {
 func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, error) {
 	s := schemaFor(t)
 	models := reflect.New(reflect.SliceOf(t))
-	err := db.Table(s.table).Select(s.table+".*").WhereIn(s.table+"."+s.key.Column, keys).GetInto(ctx, models.Interface())
+	err := s.baseQuery.WhereIn(s.table+"."+s.key.Column, keys).GetInto(ctx, models.Interface())
 
 	return models.Elem(), err
 }
 
 func init() {
+	hooks.FactoryRelation = func(owner, related reflect.Type, method hooks.FactoryMethod, name []string) string {
+		s := schemaFor(owner)
+		call := "factory." + string(method)
+		switch method {
+		case hooks.For:
+			r := s.parentRelation(related, name, call)
+			r.checkParent(s, call)
+			if !r.acceptsParent(related) {
+				panic(fmt.Sprintf("model: %s's %s refers to a %s, but %s was given a %s", s.name, r.name, r.related, call, related))
+			}
+			return r.name
+		case hooks.HasOne:
+			return s.relationFor(related, name, call, func(r *relation) bool {
+				return (r.kind == hasOne || r.kind == morphOne) && r.related == related
+			}).name
+		case hooks.HasWith, hooks.AttachTo, hooks.AttachWith:
+			return s.joinRelation(related, name, call).name
+		default:
+			return s.childRelation(related, name, call).name
+		}
+	}
+
 	hooks.ModelScope = func(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
 		scope, ok := scopeOf(t, schemaFor(t), name)
 		if !ok {
 			return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[1]s]) *model.Builder[%[1]s]", t.Name(), name)
 		}
 
-		return scope, nil
+		return func(q *db.Query) *db.Query {
+			q, _ = scope(q)
+			return q
+		}, nil
 	}
 	hooks.ModelRows = func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error) {
 		s := schemaFor(t)
 		method := reflect.New(t).MethodByName(name)
 		b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
-		b.start(db.Table(s.table).Select(s.table + ".*"))
+		b.start(s.baseQuery)
 
 		return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).rows(ctx, column, keys)
 	}
@@ -67,7 +93,11 @@ func init() {
 func WithoutRelations(m reflect.Value) reflect.Value {
 	copied := reflect.New(m.Type()).Elem()
 	copied.Set(m)
-	for _, r := range schemaFor(m.Type()).relations {
+	s := schemaFor(m.Type())
+	if s.stateIndex != nil {
+		modelstate.Clear(unshared(copied, s.stateIndex).Addr().Interface().(*Model))
+	}
+	for _, r := range s.relations {
 		copied.FieldByIndex(r.index).SetZero()
 		for _, a := range r.aggregates {
 			copied.FieldByIndex(a.index).SetZero()

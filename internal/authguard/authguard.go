@@ -14,6 +14,10 @@ type Guard interface {
 
 type key struct{}
 
+// StatefulAPI marks a session opened for an API request. The value reports
+// whether the built-in guard accepts bearer tokens on this route.
+type StatefulAPI struct{}
+
 // With returns ctx carrying g, in place of any guard ctx carries.
 func With(ctx context.Context, g Guard) context.Context {
 	return context.WithValue(ctx, key{}, g)

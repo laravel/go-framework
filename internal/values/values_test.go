@@ -32,7 +32,7 @@ func TestValuesSurviveTheirJSON(t *testing.T) {
 		t.Errorf("Encode returned %s, want %s", logged, want)
 	}
 
-	restored, err := Restore(WithLogged(context.Background(), slog.String("stale", "x")), logged, hidden)
+	restored, err := Restore(WithLogged(context.Background(), slog.String("stale", "x")), logged, hidden, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestLoggedValuesThatArentJSONTravelAsTheirText(t *testing.T) {
 		t.Errorf("Encode returned %s, want %s", logged, want)
 	}
 
-	restored, err := Restore(context.Background(), logged, nil)
+	restored, err := Restore(context.Background(), logged, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

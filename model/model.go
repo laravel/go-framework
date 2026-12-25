@@ -1,10 +1,12 @@
 // Package model reads and writes database rows as Go structs. A model is a
-// plain struct with an ID field, and its table name defaults to the plural
+// struct that embeds [Model] and has an ID field. Its table name defaults to the plural
 // snake_case form of the type name (for example, BlogPost maps to blog_posts).
 // Define a TableName() string method to use a different table name. Columns
 // map to struct fields using the same rules as the db package.
 //
 //	type Post struct {
+//		model.Model
+//
 //		ID          int64      `json:"id"`
 //		Title       string     `json:"title"`
 //		Votes       int64      `json:"votes" db:",default"`
@@ -105,22 +107,50 @@ import (
 	"uuid"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/str"
 )
+
+// Model remembers a row's database connection for [Is] and tracks which
+// relationships [Builder.With], [Load], and [Associate] have populated.
+// Embed Model by value to call post.RelationLoaded("user") even when
+// post.User is nil. Model adds no columns to the table.
+//
+// Plain structs without Model can still be queried and saved. For those
+// structs [LoadMissing] and [Refresh] use non-nil fields to identify loaded
+// relationships, and [Is] compares only primary keys.
+type Model = modelstate.Model
 
 // schema is what the package knows about a model type, or about an element
 // type that embeds a model and holds its join row, such as UserRole. An
 // element type's fields and relations are the model's, at their index in
 // the element.
 type schema struct {
+	typ    reflect.Type
 	name   string
 	table  string
 	fields []field
-	key    field
+	// fieldByColumn maps unqualified column names to their index in fields.
+	fieldByColumn map[string]int
+	// columnNames are the model's unqualified column names in field order,
+	// clipped so append never mutates the shared backing array.
+	columnNames []string
+	// columns are the model's table-qualified column names in field order
+	// (such as "posts.id", "posts.title"), clipped for the same reason.
+	columns []string
+	// baseQuery is db.Table(table).Select(columns...), immutable and reused as
+	// the starting query for reads.
+	baseQuery *db.Query
+	// returningQuery is db.Table(table).Select(columnNames...), immutable and
+	// reused for InsertReturningInto.
+	returningQuery *db.Query
+	key            field
 	// createdAt and updatedAt are the timestamp fields, or nil.
 	createdAt, updatedAt *field
 	relations            []*relation
+	relationByName       map[string]*relation
+	stateIndex           []int
 	// embeds are the fields tagged db:",embed", which span several columns.
 	embeds []embed
 	// model is the model's type: the type itself, or the model an element
@@ -131,6 +161,15 @@ type schema struct {
 	// routeColumn is the column a RouteKeyName method names, or "" for the
 	// ID.
 	routeColumn string
+
+	// extraField is the index in a rowType of its first extra field, after
+	// the model and its join row's columns.
+	extraField int
+
+	rowSliceOnce       sync.Once
+	rowSliceType       reflect.Type
+	parentRowSliceOnce sync.Once
+	parentRowSliceType reflect.Type
 }
 
 // A joinRow is the field of an element type, tagged model:"join", that
@@ -177,48 +216,6 @@ func schemaOf[T any]() *schema {
 // encoders.
 var schemas sync.Map
 
-func keyGeneratorFor(model reflect.Type, f reflect.StructField, options []string, fallback bool) keyGenerator {
-	hasUUID := slices.Contains(options, "uuid")
-	hasULID := slices.Contains(options, "ulid")
-	if hasUUID && hasULID {
-		panic(fmt.Sprintf("model: %s.%s can't be tagged with both uuid and ulid", model.Name(), f.Name))
-	}
-	if hasULID {
-		if f.Type.Kind() != reflect.String {
-			panic(fmt.Sprintf("model: %s.%s is tagged db:\",ulid\", so its type must be string (or a defined string type), not %s", model.Name(), f.Name, f.Type))
-		}
-
-		return keyULID
-	}
-	if hasUUID {
-		if f.Type != uuidType && f.Type.Kind() != reflect.String {
-			panic(fmt.Sprintf("model: %s.%s is tagged db:\",uuid\", so its type must be uuid.UUID or string, not %s", model.Name(), f.Name, f.Type))
-		}
-
-		return keyUUIDv7
-	}
-	if f.Type == uuidType && !fallback {
-		return keyUUIDv7
-	}
-
-	return keyNone
-}
-
-func (s *schema) generateKey() (any, bool) {
-	switch s.key.generate {
-	case keyUUIDv7:
-		if s.key.typ == uuidType {
-			return uuid.NewV7(), true
-		}
-
-		return reflect.ValueOf(str.UUID7()).Convert(s.key.typ).Interface(), true
-	case keyULID:
-		return reflect.ValueOf(str.ULID()).Convert(s.key.typ).Interface(), true
-	default:
-		return nil, false
-	}
-}
-
 func schemaFor(t reflect.Type) *schema {
 	if s, ok := schemas.Load(t); ok {
 		return s.(*schema)
@@ -228,7 +225,6 @@ func schemaFor(t reflect.Type) *schema {
 	return s.(*schema)
 }
 
-// readSchema reads the fields of the model type t.
 func readSchema(t reflect.Type) *schema {
 	if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct {
 		panic(fmt.Sprintf("model: a model is a struct value with an ID field, not a pointer: use %s instead of %s", t.Elem(), t))
@@ -237,7 +233,8 @@ func readSchema(t reflect.Type) *schema {
 		panic(fmt.Sprintf("model: a model is a struct with an ID field, but %s is a %s", t, t.Kind()))
 	}
 
-	s := &schema{name: t.Name(), table: db.TableName(t.Name()), model: t}
+	s := &schema{typ: t, name: t.Name(), table: db.TableName(t.Name()), model: t}
+	s.stateIndex = modelstate.Index(t)
 	embedded, join, isElement := elementOf(t)
 	if isElement {
 		s.name, s.table, s.model = embedded.Type.Name(), db.TableName(embedded.Type.Name()), embedded.Type
@@ -283,23 +280,87 @@ func readSchema(t reflect.Type) *schema {
 	if s.key.Index == nil {
 		panic(fmt.Sprintf("model: a model's key is its ID field, but %s has no ID column", t))
 	}
+	s.columnNames = make([]string, len(s.fields))
+	s.columns = make([]string, len(s.fields))
+	s.fieldByColumn = make(map[string]int, len(s.fields))
+	for i, f := range s.fields {
+		s.columnNames[i] = f.Column
+		s.columns[i] = s.table + "." + f.Column
+		s.fieldByColumn[f.Column] = i
+	}
+	s.columnNames = slices.Clip(s.columnNames)
+	s.columns = slices.Clip(s.columns)
+	s.baseQuery = db.Table(s.table).Select(s.columns...)
+	s.returningQuery = db.Table(s.table).Select(s.columnNames...)
+	s.extraField = 1
+	if s.join != nil {
+		s.extraField += len(s.join.fields)
+	}
 	s.routeColumn = routeColumn(t, s)
 	if !isElement {
 		s.relations = relationsOf(t)
-		return s
-	}
-	for _, r := range relationsOf(embedded.Type) {
-		promoted := *r
-		promoted.index = slices.Concat(embedded.Index, r.index)
-		promoted.aggregates = nil
-		for _, a := range r.aggregates {
-			a.index = slices.Concat(embedded.Index, a.index)
-			promoted.aggregates = append(promoted.aggregates, a)
+	} else {
+		for _, r := range relationsOf(embedded.Type) {
+			promoted := *r
+			promoted.index = slices.Concat(embedded.Index, r.index)
+			promoted.aggregates = nil
+			for _, a := range r.aggregates {
+				a.index = slices.Concat(embedded.Index, a.index)
+				promoted.aggregates = append(promoted.aggregates, a)
+			}
+			s.relations = append(s.relations, &promoted)
 		}
-		s.relations = append(s.relations, &promoted)
+	}
+	if len(s.relations) > 0 {
+		s.relationByName = make(map[string]*relation, len(s.relations))
+		for _, r := range s.relations {
+			s.relationByName[r.name] = r
+		}
 	}
 
 	return s
+}
+
+func keyGeneratorFor(model reflect.Type, f reflect.StructField, options []string, fallback bool) keyGenerator {
+	hasUUID := slices.Contains(options, "uuid")
+	hasULID := slices.Contains(options, "ulid")
+	if hasUUID && hasULID {
+		panic(fmt.Sprintf("model: %s.%s can't be tagged with both uuid and ulid", model.Name(), f.Name))
+	}
+	if hasULID {
+		if f.Type.Kind() != reflect.String {
+			panic(fmt.Sprintf("model: %s.%s is tagged db:\",ulid\", so its type must be string (or a defined string type), not %s", model.Name(), f.Name, f.Type))
+		}
+
+		return keyULID
+	}
+	if hasUUID {
+		if f.Type != uuidType && f.Type.Kind() != reflect.String {
+			panic(fmt.Sprintf("model: %s.%s is tagged db:\",uuid\", so its type must be uuid.UUID or string, not %s", model.Name(), f.Name, f.Type))
+		}
+
+		return keyUUIDv7
+	}
+	if f.Type == uuidType && !fallback {
+		return keyUUIDv7
+	}
+
+	return keyNone
+}
+
+func (s *schema) generateKey() (any, bool) {
+	switch s.key.generate {
+	case keyUUIDv7:
+		if s.key.typ == uuidType {
+			return uuid.NewV7(), true
+		}
+
+		return reflect.ValueOf(str.UUID7()).Convert(s.key.typ).Interface(), true
+	case keyULID:
+		return reflect.ValueOf(str.ULID()).Convert(s.key.typ).Interface(), true
+	default:
+		return nil, false
+	}
 }
 
 // elementOf returns the model that t embeds and t's join row, when t is an
@@ -331,7 +392,6 @@ func elementOf(t reflect.Type) (embedded, join reflect.StructField, ok bool) {
 	return embedded, join, true
 }
 
-// holdsJoinRow reports whether the struct t has a field tagged model:"join".
 func holdsJoinRow(t reflect.Type) bool {
 	for i := range t.NumField() {
 		if t.Field(i).Tag.Get("model") == "join" {
@@ -346,7 +406,7 @@ func holdsJoinRow(t reflect.Type) bool {
 // scans each row into: t embedded, then the join row's columns, which the
 // query selects as laravel_join_0 and on, then extra.
 func (s *schema) rowType(t reflect.Type, extra ...reflect.StructField) reflect.Type {
-	fields := []reflect.StructField{{Name: "Model", Type: t, Anonymous: true}}
+	fields := []reflect.StructField{{Name: "Record", Type: t, Anonymous: true}}
 	if s.join != nil {
 		for i, f := range s.join.fields {
 			fields = append(fields, reflect.StructField{Name: "LaravelJoin" + strconv.Itoa(i), Type: f.typ, Tag: reflect.StructTag(`db:"laravel_join_` + strconv.Itoa(i) + `"`)})
@@ -354,6 +414,27 @@ func (s *schema) rowType(t reflect.Type, extra ...reflect.StructField) reflect.T
 	}
 
 	return reflect.StructOf(append(fields, extra...))
+}
+
+var parentRowField = reflect.StructField{Name: "LaravelParent", Type: reflect.TypeFor[any](), Tag: `db:"laravel_parent"`}
+
+// cachedRowSliceType returns []rowType(s.typ), constructed once per schema.
+func (s *schema) cachedRowSliceType() reflect.Type {
+	s.rowSliceOnce.Do(func() {
+		s.rowSliceType = reflect.SliceOf(s.rowType(s.typ))
+	})
+
+	return s.rowSliceType
+}
+
+// cachedParentRowSliceType returns []rowType(s.typ, parentRowField), constructed
+// once per schema.
+func (s *schema) cachedParentRowSliceType() reflect.Type {
+	s.parentRowSliceOnce.Do(func() {
+		s.parentRowSliceType = reflect.SliceOf(s.rowType(s.typ, parentRowField))
+	})
+
+	return s.parentRowSliceType
 }
 
 // fromRow returns the model that row, a value of a rowType, holds, with its
@@ -370,11 +451,9 @@ func (s *schema) fromRow(row reflect.Value) reflect.Value {
 	return m
 }
 
-// lookup returns the model's field for column, and false when it has
-// none.
 func (s *schema) lookup(column string) (field, bool) {
-	i := slices.IndexFunc(s.fields, func(f field) bool { return f.Column == column })
-	if i < 0 {
+	i, ok := s.fieldByColumn[column]
+	if !ok {
 		return field{}, false
 	}
 
@@ -390,11 +469,7 @@ func (s *schema) field(column string) field {
 		return f
 	}
 
-	columns := make([]string, len(s.fields))
-	for i, f := range s.fields {
-		columns[i] = f.Column
-	}
-	panic(fmt.Sprintf("model: %s has no column %q: its columns are %s", s.name, column, strings.Join(columns, ", ")))
+	panic(fmt.Sprintf("model: %s has no column %q: its columns are %s", s.name, column, strings.Join(s.columnNames, ", ")))
 }
 
 // column checks a column a read names and qualifies it with the table, so
@@ -402,8 +477,8 @@ func (s *schema) field(column string) field {
 // users.name, is left as it is. A JSON path, as in options->language, is
 // checked by its column.
 func (s *schema) column(column string) string {
-	column, path, json := strings.Cut(column, "->")
-	if json {
+	column, path, isPath := strings.Cut(column, "->")
+	if isPath {
 		path = "->" + path
 	}
 	table, name, qualified := strings.Cut(strings.TrimSpace(column), ".")
@@ -412,9 +487,12 @@ func (s *schema) column(column string) string {
 	} else if table != s.table {
 		return column + path
 	}
-	s.field(name)
+	i, ok := s.fieldByColumn[name]
+	if !ok {
+		s.field(name)
+	}
 
-	return s.table + "." + name + path
+	return s.columns[i] + path
 }
 
 // jsonColumn returns the column that a write names: the JSON column of a
@@ -425,12 +503,37 @@ func jsonColumn(column string) string {
 	return column
 }
 
+var (
+	int64Type  = reflect.TypeFor[int64]()
+	intType    = reflect.TypeFor[int]()
+	uint64Type = reflect.TypeFor[uint64]()
+	uintType   = reflect.TypeFor[uint]()
+	stringType = reflect.TypeFor[string]()
+)
+
 // parse converts text from a URL to a value of type t, as a column's field
 // holds it. It reports false when the text doesn't parse.
 func parse(t reflect.Type, key string) (any, bool) {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	switch t {
+	case int64Type:
+		n, err := strconv.ParseInt(key, 10, 64)
+		return n, err == nil
+	case intType:
+		n, err := strconv.ParseInt(key, 10, strconv.IntSize)
+		return int(n), err == nil
+	case stringType:
+		return key, true
+	case uint64Type:
+		n, err := strconv.ParseUint(key, 10, 64)
+		return n, err == nil
+	case uintType:
+		n, err := strconv.ParseUint(key, 10, strconv.IntSize)
+		return uint(n), err == nil
+	}
+
 	ptr := reflect.New(t)
 	if text, ok := ptr.Interface().(encoding.TextUnmarshaler); ok {
 		err := text.UnmarshalText([]byte(key))
@@ -455,7 +558,6 @@ func parse(t reflect.Type, key string) (any, bool) {
 	return key, true
 }
 
-// keyOf returns the model's ID.
 func (s *schema) keyOf(v reflect.Value) any {
 	return s.key.Value(v).Interface()
 }
@@ -477,8 +579,17 @@ func stamp(v reflect.Value, f *field, at time.Time, onlyZero bool) {
 		return
 	}
 	if f.typ == timeType {
-		target.Set(reflect.ValueOf(at))
+		if target.CanAddr() {
+			*target.Addr().Interface().(*time.Time) = at
+		} else {
+			target.Set(reflect.ValueOf(at))
+		}
 	} else {
-		target.Set(reflect.ValueOf(&at))
+		if target.CanAddr() {
+			t := at
+			*target.Addr().Interface().(**time.Time) = &t
+		} else {
+			target.Set(reflect.ValueOf(&at))
+		}
 	}
 }

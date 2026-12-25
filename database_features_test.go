@@ -14,6 +14,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
@@ -260,6 +261,12 @@ type appTestUser struct {
 
 func (appTestUser) TableName() string { return "apptest_users" }
 
+func (u appTestUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (appTestUser) AuthPassword() string { return "" }
+
+func (appTestUser) AuthRememberToken() string { return "" }
+
 type appTestTeam struct {
 	ID         int64
 	Name       string
@@ -391,18 +398,7 @@ func TestDatabaseRulesUseBoundTypedValues(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		client := laraveltest.New(t, laravel.Options{
-			Config:  cfg,
-			Drivers: databaseDrivers,
-			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
-				route.Post("/coerced", func(r *web.Request) *web.Response {
-					if _, err := r.Validate[coercedDBRuleForm](); err != nil {
-						return web.Fail(err)
-					}
-					return web.NoContent()
-				})
-			}},
-		})
+		client := validating[coercedDBRuleForm](t, cfg, "/coerced")
 
 		// Non-canonical spellings ("+42", "yes", +01:00 offset, "+10.00") bind to
 		// the exact stored values, so Unique must reject code/starts_at/amount
@@ -441,6 +437,23 @@ func TestDatabaseRulesUseBoundTypedValues(t *testing.T) {
 	})
 }
 
+// validating returns a client whose POST /api{path} validates its JSON body
+// as F and responds 204 when it passes.
+func validating[F any](t *testing.T, cfg *config.Config, path string) *laraveltest.Client {
+	return laraveltest.New(t, laravel.Options{
+		Config:  cfg,
+		Drivers: databaseDrivers,
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Post(path, func(r *web.Request) *web.Response {
+				if _, err := r.Validate[F](); err != nil {
+					return web.Fail(err)
+				}
+				return web.NoContent()
+			})
+		}},
+	})
+}
+
 type highBitUintForm struct {
 	ExistsID uint64 `json:"exists_id"`
 	UniqueID uint64 `json:"unique_id"`
@@ -471,8 +484,8 @@ func TestDatabaseRulesStandaloneTextUnmarshalerAndHighBitUint64(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Finding 9a: direct-struct Validator.Validate with bound netip.Addr
-		// queries Unique/Exists using the canonical IP value.
+		// A form validated directly binds netip.Addr values in their canonical
+		// form, so Unique and Exists match the stored address.
 		type standaloneForm struct {
 			UniqueIP netip.Addr `json:"unique_ip"`
 			ExistsIP netip.Addr `json:"exists_ip"`
@@ -498,19 +511,8 @@ func TestDatabaseRulesStandaloneTextUnmarshalerAndHighBitUint64(t *testing.T) {
 			t.Fatalf("expected canonical IPv6 to pass Exists, got %v", errs)
 		}
 
-		// Finding 9b: uint64 > math.MaxInt64 fails validation with 422 instead of 500.
-		client := laraveltest.New(t, laravel.Options{
-			Config:  cfg,
-			Drivers: databaseDrivers,
-			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
-				route.Post("/uint-check", func(r *web.Request) *web.Response {
-					if _, err := r.Validate[highBitUintForm](); err != nil {
-						return web.Fail(err)
-					}
-					return web.NoContent()
-				})
-			}},
-		})
+		// A uint64 above math.MaxInt64 fails validation with 422 instead of 500.
+		client := validating[highBitUintForm](t, cfg, "/uint-check")
 
 		client.PostBody("/api/uint-check", "application/json",
 			[]byte(`{"exists_id": 18446744073709551615, "unique_id": 18446744073709551615}`)).
@@ -573,18 +575,7 @@ func TestDatabaseValidationRulesRejectNonBindableTextMarshalerStructs(t *testing
 			t.Fatal(err)
 		}
 
-		client := laraveltest.New(t, laravel.Options{
-			Config:  cfg,
-			Drivers: databaseDrivers,
-			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
-				route.Post("/tm-check", func(r *web.Request) *web.Response {
-					if _, err := r.Validate[textMarshalerOnlyDBRuleForm](); err != nil {
-						return web.Fail(err)
-					}
-					return web.NoContent()
-				})
-			}},
-		})
+		client := validating[textMarshalerOnlyDBRuleForm](t, cfg, "/tm-check")
 
 		// A JSON-object struct implementing only MarshalText (no UnmarshalText) or a
 		// struct implementing sql.Scanner without driver.Valuer cannot bind as a SQL
@@ -743,7 +734,7 @@ func TestPreventStaleDatabaseReadsAcrossRequests(t *testing.T) {
 				return web.Redirect("/posts")
 			})
 		}},
-	}).Freeze()
+	}, laraveltest.Lottery(lottery.AlwaysWin)).Freeze()
 	want := func(title string) map[string][]string {
 		return map[string][]string{"default": {title}, "reporting": {"Original"}}
 	}
@@ -758,6 +749,50 @@ func TestPreventStaleDatabaseReadsAcrossRequests(t *testing.T) {
 		client.Post("/posts?edit="+edit, nil).AssertOK().AssertExactJSON(want("Original"))
 	}
 	client.Post("/posts?edit=savepoint", nil).AssertOK().AssertExactJSON(want("Committed"))
+}
+
+func TestPreventStaleDatabaseReadsRunsBeforeSessionAuthentication(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "writer.sqlite")
+	cfg.Database.ReadHosts = []string{"sqlite://" + filepath.Join(t.TempDir(), "replica.sqlite")}
+	for _, endpoint := range []string{cfg.Database.URL, cfg.Database.ReadHosts[0]} {
+		conn, err := db.Open(db.Config{URL: endpoint}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		createFeatureTables(t, conn)
+	}
+
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg, Drivers: []db.Driver{sqlite.Driver},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[appTestUser]{})
+			m.Web.Append(middleware.PreventStaleDatabaseReads{})
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Post("/register", func(r *web.Request) *web.Response {
+				user := appTestUser{Email: "new@example.com"}
+				if err := model.Create(r, &user); err != nil {
+					return web.Fail(err)
+				}
+				if err := auth.Login(r, &user, false); err != nil {
+					return web.Fail(err)
+				}
+
+				return web.Redirect("/profile")
+			})
+			route.Get("/profile", func(r *web.Request) *web.Response {
+				if user := r.User[appTestUser](); user != nil {
+					return web.Text(user.Email)
+				}
+
+				return web.Text("Guest")
+			})
+		}},
+	}).Freeze()
+
+	client.Post("/register", nil).AssertOK().AssertSee("new@example.com")
 }
 
 func TestTheSessionLotteryDecidesWhenExpiredSessionsAreRemoved(t *testing.T) {
@@ -820,7 +855,7 @@ func TestNamedReachesAnotherCacheStoreBesideTheDefault(t *testing.T) {
 		cfg.Cache.Store = "memory"
 		ctx := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: databaseDrivers}).Context()
 
-		if err := cache.Named(ctx, "database").Put(ctx, "report", "ready", time.Hour); err != nil {
+		if err := cache.Use("database").Put(ctx, "report", "ready", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if value, err := conn.SelectOne[string](t.Context(), "select value from apptest_cache where "+conn.Dialect().Quote("key")+" = ?", "laravel_cache_report"); err != nil || value != `"ready"` {
@@ -833,23 +868,23 @@ func TestNamedReachesAnotherCacheStoreBesideTheDefault(t *testing.T) {
 		if err := cache.Put(ctx, "theme", "dark", time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok, _ := cache.Named(ctx, "memory").Get[string](ctx, "theme"); got != "dark" || !ok {
-			t.Errorf("Named(memory) read %q, %t, want the default store's dark", got, ok)
+		if got, ok, _ := cache.Use("memory").Get[string](ctx, "theme"); got != "dark" || !ok {
+			t.Errorf("Use(memory) read %q, %t, want the default store's dark", got, ok)
 		}
-		if got, ok, _ := cache.Named(ctx, "database").Get[string](ctx, "report"); got != "ready" || !ok {
-			t.Errorf("a second Named(database) read %q, %t, want ready", got, ok)
+		if got, ok, _ := cache.Use("database").Get[string](ctx, "report"); got != "ready" || !ok {
+			t.Errorf("a second Use(database) read %q, %t, want ready", got, ok)
 		}
-		if got, ok, _ := cache.Named(ctx, "failover").Get[string](ctx, "report"); got != "ready" || !ok {
-			t.Errorf("Named(failover) read %q, %t, want the database store's ready, the first that CACHE_FAILOVER_STORES lists", got, ok)
+		if got, ok, _ := cache.Use("failover").Get[string](ctx, "report"); got != "ready" || !ok {
+			t.Errorf("Use(failover) read %q, %t, want the database store's ready, the first that CACHE_FAILOVER_STORES lists", got, ok)
 		}
 
 		defer func() {
-			want := `laravel: cache.Named is given "memcached", which isn't a cache store: use memory, database, redis, failover, or discard`
+			want := `laravel: cache.Use is given "memcached", which isn't a cache store: use memory, database, redis, failover, or discard`
 			if message, _ := recover().(string); !strings.HasPrefix(message, want) {
-				t.Errorf("Named(memcached) panicked with %q, want %q", message, want)
+				t.Errorf("Use(memcached) panicked with %q, want %q", message, want)
 			}
 		}()
-		cache.Named(ctx, "memcached")
+		_, _ = cache.Use("memcached").Has(ctx, "report")
 	})
 }
 
@@ -905,6 +940,17 @@ func TestThrottleLimitsEachClientsRequests(t *testing.T) {
 	client.GetJSON("/api/comments").AssertStatus(429)
 	client.GetJSON("/api/uploads").AssertOK().AssertHeader("X-RateLimit-Remaining", "2")
 	from(client.Client, "203.0.113.7", "/api/messages").AssertOK().AssertHeader("X-RateLimit-Remaining", "2")
+}
+
+func TestGuestsShareALimitWithinAnIPv6Network(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: throttledRoutes}})
+
+	client.WithIP("2001:db8:1:2::1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
+	client.WithIP("2001:db8:1:2:8000::2").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "1")
+	client.WithIP("2001:db8:1:3::1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
+	client.WithIP("::ffff:192.0.2.1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
+	client.WithIP("192.0.2.1").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "1")
+	client.WithIP("::ffff:192.0.2.2").Get("/api/messages").AssertHeader("X-RateLimit-Remaining", "2")
 }
 
 func TestAGlobalThrottleCountsEveryClientTogether(t *testing.T) {

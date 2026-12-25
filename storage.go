@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/scope"
@@ -19,12 +20,17 @@ import (
 // the routes, so a route at the same path wins. Each is a fallback named
 // storage.<disk>, such as storage.public.
 func mountDisks(router *routing.Router, cfg config.Filesystems) {
+	var mounts mountedDisks
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
 		if local, ok := cfg.Disks[name].(config.LocalDisk); ok && local.Mount != "" {
-			router.Prefix(local.Mount).Fallback(mountedDisk{name: name, public: local.Public}.serve).
-				Middleware(web.MiddlewareFunc(unparsedBody)).
-				Name("storage." + name)
+			mounts = append(mounts, mountedDisk{name: name, mount: local.Mount, public: local.Public})
 		}
+	}
+	slices.SortFunc(mounts, func(a, b mountedDisk) int { return len(b.mount) - len(a.mount) })
+	for _, m := range mounts {
+		router.Prefix(m.mount).Match([]string{http.MethodGet, http.MethodPut}, "/{path...}", mounts.serve).
+			Middleware(web.MiddlewareFunc(unparsedBody)).
+			Name("storage." + m.name)
 	}
 }
 
@@ -42,17 +48,35 @@ func unparsedBody(r *web.Request, next web.Next) *web.Response {
 // A mountedDisk is a local disk that the application serves.
 type mountedDisk struct {
 	name   string
+	mount  string
 	public bool
+}
+
+// mountedDisks are the disks the application serves, longest mount first.
+type mountedDisks []mountedDisk
+
+// serve answers a request with the disk whose mount is the longest prefix
+// of the decoded path without empty or . segments.
+func (mounts mountedDisks) serve(r *web.Request) *web.Response {
+	segments := slices.DeleteFunc(strings.Split(r.URL.Path, "/"), func(segment string) bool { return segment == "" || segment == "." })
+	path := "/" + strings.Join(segments, "/")
+	for _, m := range mounts {
+		if path == m.mount {
+			break
+		}
+		if rest, ok := strings.CutPrefix(path, m.mount+"/"); ok {
+			return m.serve(r, rest)
+		}
+	}
+
+	return web.Abort(http.StatusNotFound)
 }
 
 // serve answers requests for the disk's files. A public disk's files
 // download without a signature. Every other request needs a temporary URL
 // for its operation: a download, or an upload that PUTs the file.
-func (m mountedDisk) serve(r *web.Request) *web.Response {
+func (m mountedDisk) serve(r *web.Request, path string) *web.Response {
 	upload := r.Method == http.MethodPut
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !upload {
-		return web.Fail(&web.Error{Status: http.StatusMethodNotAllowed, Header: http.Header{"Allow": {"GET, HEAD, PUT"}}})
-	}
 
 	query := r.URL.Query()
 	if !m.public || upload || query.Has("operation") {
@@ -69,14 +93,25 @@ func (m mountedDisk) serve(r *web.Request) *web.Response {
 	}
 
 	disk := storage.From(r).Disk(m.name)
-	path := r.PathValue("fallback")
 	if !upload {
 		res := web.DiskFile(disk, path)
+		if query.Has("operation") {
+			if value := query.Get("response-content-disposition"); value != "" {
+				res.Header.Set("Content-Disposition", value)
+			}
+			if value := query.Get("response-content-type"); value != "" {
+				res.Header.Set("Content-Type", value)
+			}
+		}
 		if !m.public {
 			res.Header.Set("Cache-Control", "private, no-store")
 		}
 
 		return res
+	}
+
+	if expected := query.Get("upload-content-type"); expected != "" && !slices.Equal(r.Header.Values("Content-Type"), []string{expected}) {
+		return web.Abort(http.StatusForbidden)
 	}
 
 	// The body streams to the disk whatever its type, so it's held to

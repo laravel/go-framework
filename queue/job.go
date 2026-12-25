@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,16 @@ type Options struct {
 	// the queue's cache. Zero imposes no separate error limit beyond Tries or
 	// RetryFor.
 	MaxErrors int
+	// Unique ignores duplicate dispatches while a matching job is queued or
+	// running, holding the lock until the job finishes or fails permanently. A
+	// lost or cleared job can leave the lock held indefinitely, so prefer
+	// UniqueFor to cap the wait.
+	Unique bool
+	// UniqueFor ignores duplicate dispatches until the job finishes, fails
+	// permanently, or this duration passes, including delays and retries.
+	// Setting a positive UniqueFor enables uniqueness without also setting
+	// Unique.
+	UniqueFor time.Duration
 	// DebounceFor delays each dispatch by this duration and discards it
 	// without running if a newer dispatch with the same DebounceID arrives
 	// before it runs.
@@ -85,6 +96,8 @@ type optionsJSON struct {
 	Timeout               string   `json:"timeout,omitzero"`
 	RetryFor              string   `json:"retry_for,omitzero"`
 	MaxErrors             int      `json:"max_errors,omitzero"`
+	Unique                bool     `json:"unique,omitzero"`
+	UniqueFor             string   `json:"unique_for,omitzero"`
 	DebounceFor           string   `json:"debounce_for,omitzero"`
 	MaxWait               string   `json:"max_wait,omitzero"`
 	FailWhenMissingModels bool     `json:"fail_when_missing_models,omitzero"`
@@ -105,7 +118,8 @@ func (o Options) MarshalJSON() ([]byte, error) {
 
 	return json.Marshal(optionsJSON{
 		Queue: o.Queue, Tries: o.Tries, Backoff: backoff, Timeout: duration(o.Timeout), RetryFor: duration(o.RetryFor),
-		MaxErrors: o.MaxErrors, DebounceFor: duration(o.DebounceFor), MaxWait: duration(o.MaxWait),
+		MaxErrors: o.MaxErrors, Unique: o.Unique, UniqueFor: duration(o.UniqueFor),
+		DebounceFor: duration(o.DebounceFor), MaxWait: duration(o.MaxWait),
 		FailWhenMissingModels: o.FailWhenMissingModels,
 	})
 }
@@ -127,7 +141,8 @@ func (o *Options) UnmarshalJSON(data []byte) error {
 	}
 	*o = Options{
 		Queue: in.Queue, Tries: in.Tries, Timeout: duration(in.Timeout), RetryFor: duration(in.RetryFor),
-		MaxErrors: in.MaxErrors, DebounceFor: duration(in.DebounceFor), MaxWait: duration(in.MaxWait),
+		MaxErrors: in.MaxErrors, Unique: in.Unique, UniqueFor: duration(in.UniqueFor),
+		DebounceFor: duration(in.DebounceFor), MaxWait: duration(in.MaxWait),
 		FailWhenMissingModels: in.FailWhenMissingModels,
 	}
 	for _, wait := range in.Backoff {
@@ -162,6 +177,32 @@ func (o Options) backoff(attempt int) time.Duration {
 	}
 
 	return o.Backoff[min(max(attempt-1, 0), len(o.Backoff)-1)]
+}
+
+func (o Options) uniqueTTL() (time.Duration, bool) {
+	if o.UniqueFor > 0 {
+		return o.UniqueFor, true
+	}
+	if o.Unique {
+		return unboundedUniqueTTL, true
+	}
+
+	return 0, false
+}
+
+func (o Options) validate(job reflect.Type) error {
+	var errs []error
+	if o.UniqueFor < 0 {
+		errs = append(errs, fmt.Errorf("the job %s needs a positive UniqueFor duration, not %s", job, o.UniqueFor))
+	}
+	if (o.Unique || o.UniqueFor > 0) && o.DebounceFor > 0 {
+		errs = append(errs, fmt.Errorf("the job %s can't be both unique and debounced: choose Unique or UniqueFor to keep the first dispatch, or DebounceFor to keep the latest", job))
+	}
+	if o.DebounceFor > 0 && o.MaxWait > 0 && o.MaxWait < o.DebounceFor {
+		errs = append(errs, fmt.Errorf("the job %s waits at most %s, less than it debounces for", job, o.MaxWait))
+	}
+
+	return errors.Join(errs...)
 }
 
 // Middleware wraps a job's Handle method to add cross-cutting behavior such as
@@ -201,12 +242,11 @@ type definition struct {
 	catch      callbackMethod // func(ctx[, *Batch], error) error
 	finally    callbackMethod // func(ctx[, *Batch]) error
 	middleware reflect.Value  // func() []Middleware
-	debounceID func(job any) string
 	// models are the job's fields tagged queue:"model", or nil.
 	models *jobModels
-	// failWhenMissingModels is a callback's FailWhenMissingModels option,
-	// which its JobOptions method gives. A job's options travel in its
-	// payload instead.
+	// failWhenMissingModels caches a callback type's FailWhenMissingModels
+	// option, since callbacks are decoded once with their models rather than
+	// reading JobOptions beforehand.
 	failWhenMissingModels bool
 }
 
@@ -215,11 +255,18 @@ var (
 	middlewareType = reflect.TypeFor[[]Middleware]()
 	errorType      = reflect.TypeFor[error]()
 	batchType      = reflect.TypeFor[*Batch]()
+	stringType     = reflect.TypeFor[string]()
+	optionsType    = reflect.TypeFor[Options]()
 )
 
+var jobMethodNames = []string{
+	"Handle", "Failed", "Then", "Catch", "Finally",
+	"Middleware", "UniqueID", "DebounceID", "JobName", "JobOptions",
+}
+
 // define reads a job's methods. A job has Handle(ctx) error, and may
-// have Failed, Middleware, DebounceID, JobOptions, and JobName. A callback
-// has one or more of Then, Catch, and Finally.
+// have Failed, Middleware, UniqueID, DebounceID, JobOptions, and JobName. A
+// callback has one or more of Then, Catch, and Finally.
 func define(job any) (*definition, error) {
 	if job == nil {
 		return nil, errors.New("a job is nil: list a value of each job type, such as jobs.ProcessPodcast{}")
@@ -232,11 +279,18 @@ func define(job any) (*definition, error) {
 	_, d.hasOptions = job.(interface{ JobOptions() Options })
 	options := optionsOf(job)
 	d.failWhenMissingModels = options.FailWhenMissingModels
-	if _, ok := job.(interface{ DebounceID() string }); ok {
-		d.debounceID = func(job any) string { return job.(interface{ DebounceID() string }).DebounceID() }
-	}
 
 	var errs []error
+	if typ.Kind() != reflect.Pointer {
+		ptr := reflect.PointerTo(typ)
+		for _, name := range jobMethodNames {
+			if _, onValue := typ.MethodByName(name); !onValue {
+				if _, onPtr := ptr.MethodByName(name); onPtr {
+					errs = append(errs, fmt.Errorf("the method %s.%s has a pointer receiver, so the queue would ignore it: use a value receiver, or register a *%s instead", typ, name, typ))
+				}
+			}
+		}
+	}
 	// method returns the method named name, which takes ctx and then the
 	// params of one of the forms, and the index of the form it takes.
 	method := func(name string, forms ...[]reflect.Type) (reflect.Value, int) {
@@ -247,11 +301,7 @@ func define(job any) (*definition, error) {
 		ft := m.Func.Type()
 		for i, params := range forms {
 			want := append([]reflect.Type{typ, contextType}, params...)
-			matches := ft.NumIn() == len(want) && ft.NumOut() == 1 && ft.Out(0) == errorType
-			for i := 0; matches && i < len(want); i++ {
-				matches = ft.In(i) == want[i]
-			}
-			if matches {
+			if slices.Equal(slices.Collect(ft.Ins()), want) && ft.NumOut() == 1 && ft.Out(0) == errorType {
 				return m.Func, i
 			}
 		}
@@ -276,16 +326,36 @@ func define(job any) (*definition, error) {
 			d.middleware = m.Func
 		}
 	}
+	if m, ok := typ.MethodByName("UniqueID"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
+			errs = append(errs, fmt.Errorf("the method %s.UniqueID has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
+	if m, ok := typ.MethodByName("DebounceID"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
+			errs = append(errs, fmt.Errorf("the method %s.DebounceID has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
+	if m, ok := typ.MethodByName("JobName"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
+			errs = append(errs, fmt.Errorf("the method %s.JobName has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
+	if m, ok := typ.MethodByName("JobOptions"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != optionsType {
+			errs = append(errs, fmt.Errorf("the method %s.JobOptions has the wrong signature: it takes no arguments and returns queue.Options", typ))
+		}
+	}
 	d.handle, _ = method("Handle", nil)
 	d.failed, _ = method("Failed", []reflect.Type{errorType})
 	d.then = callback("Then")
 	d.catch = callback("Catch", errorType)
 	d.finally = callback("Finally")
-	elem := typ
-	if typ.Kind() == reflect.Pointer {
-		elem = typ.Elem()
-	}
-	models, err := modelsOf(elem)
+	models, err := modelsOf(deref(typ))
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -300,8 +370,8 @@ func define(job any) (*definition, error) {
 	case d.handle.IsValid() && (d.then.fn.IsValid() || d.catch.fn.IsValid() || d.finally.fn.IsValid()):
 		errs = append(errs, fmt.Errorf("%s is a job and a callback: give its Then, Catch, or Finally to a type of its own", typ))
 	}
-	if options.DebounceFor > 0 && options.MaxWait > 0 && options.MaxWait < options.DebounceFor {
-		errs = append(errs, fmt.Errorf("the job %s waits at most %s, less than it debounces for", typ, options.MaxWait))
+	if err := options.validate(typ); err != nil {
+		errs = append(errs, err)
 	}
 
 	return d, errors.Join(errs...)
@@ -347,12 +417,18 @@ func paramList(params []reflect.Type) string {
 	return list
 }
 
+func deref(t reflect.Type) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		return t.Elem()
+	}
+
+	return t
+}
+
 // defaultName is the job's type with its package path, such as
 // app/jobs.ProcessPodcast.
 func defaultName(typ reflect.Type) string {
-	if typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
+	typ = deref(typ)
 	if typ.PkgPath() == "" {
 		return typ.String()
 	}
@@ -379,10 +455,7 @@ func (d *definition) marshal(job any) ([]byte, error) {
 // points to, from its stored data. A job with model fields returns the
 // stored value that holds their keys too, and its model fields are empty.
 func (d *definition) read(data []byte) (job, stored reflect.Value, err error) {
-	elem := d.typ
-	if d.typ.Kind() == reflect.Pointer {
-		elem = d.typ.Elem()
-	}
+	elem := deref(d.typ)
 	if d.models != nil {
 		job, stored, err = d.models.read(data, elem)
 	} else {
@@ -442,3 +515,17 @@ func (e *UndecodableError) Error() string {
 
 // Unwrap returns the underlying decoding error.
 func (e *UndecodableError) Unwrap() error { return e.Err }
+
+// UnknownJobError reports that a queued job's registered name does not match
+// any type listed in laravel.Options.Jobs, such as after a job type was
+// renamed. Because retrying cannot resolve an unknown type, the worker fails
+// the job permanently.
+type UnknownJobError struct {
+	// Job is the unregistered job name read from the payload.
+	Job string
+}
+
+// Error returns a message naming the unknown job and how to register it.
+func (e *UnknownJobError) Error() string {
+	return "queue: no job type is named " + e.Job + ": list it in laravel.Options.Jobs, or give the renamed type a JobName method that returns its old name"
+}

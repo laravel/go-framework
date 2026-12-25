@@ -6,6 +6,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/auth/social"
+	"go.laravel.com/internal/authguard"
 	"go.laravel.com/webtest"
 )
 
@@ -19,9 +20,26 @@ import (
 // [Client.Context] also carries user for direct calls in tests:
 //
 //	err := billing.ChargeCart(client.ActingAs(&user).Context())
-func (c *Client) ActingAs[U any](user *U) *Client {
+func (c *Client) ActingAs[U auth.Authenticatable](user *U) *Client {
 	return c.WithContext(func(ctx context.Context) context.Context {
 		return auth.WithUser(ctx, user)
+	})
+}
+
+// WithScopes limits the [Client.ActingAs] user to the given token scopes
+// without creating a token. A subsequent ActingAs grants every scope again.
+//
+//	client.ActingAs(&user).WithScopes("orders:read").PostJSON("/api/orders", nil).AssertForbidden()
+func (c *Client) WithScopes(names ...string) *Client {
+	scopes := append([]string{}, names...)
+	return c.WithContext(func(ctx context.Context) context.Context {
+		g, ok := authguard.Find(ctx).(interface {
+			WithScopes([]string) authguard.Guard
+		})
+		if !ok {
+			panic("laraveltest: call ActingAs before WithScopes")
+		}
+		return authguard.With(ctx, g.WithScopes(scopes))
 	})
 }
 
@@ -64,6 +82,12 @@ func (c *Client) WithToken(token string) *Client {
 	return c.with(c.Client.WithToken(token))
 }
 
+// WithPrecognition returns a copy of c that sends live validation requests.
+// The returned client shares cookies with c.
+func (c *Client) WithPrecognition() *Client {
+	return c.with(c.Client.WithPrecognition())
+}
+
 // From returns a copy of c whose requests set the Referer header to page,
 // matching [webtest.Client.From]. The returned client shares cookies with c.
 func (c *Client) From(page string) *Client {
@@ -102,7 +126,6 @@ func (c *Client) WithContext(change func(ctx context.Context) context.Context) *
 	return &clone
 }
 
-// with returns a copy of c that sends its requests with client.
 func (c *Client) with(client *webtest.Client) *Client {
 	clone := *c
 	clone.Client = client

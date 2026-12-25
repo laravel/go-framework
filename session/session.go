@@ -84,7 +84,7 @@ func New(id string, encoded []byte) *Session {
 		s.payload.Data = map[string]any{}
 	}
 	if s.payload.Token == "" {
-		s.payload.Token = random(idLength)
+		s.payload.Token = random()
 	}
 
 	return s
@@ -105,7 +105,7 @@ func (s *Session) Encode() []byte {
 // NewID returns a cryptographically random 40-character alphanumeric session
 // ID.
 func NewID() string {
-	return random(idLength)
+	return random()
 }
 
 // ValidID reports whether id is a valid 40-character alphanumeric session ID.
@@ -122,20 +122,20 @@ func ValidID(id string) bool {
 	return true
 }
 
-func random(length int) string {
-	text := make([]byte, 0, length)
-	buffer := make([]byte, length)
-	for len(text) < length {
-		rand.Read(buffer)
+func random() string {
+	var text, buffer [idLength]byte
+	for n := 0; n < idLength; {
+		rand.Read(buffer[:])
 		for _, b := range buffer {
 			// Bytes at or above 248 would favor the start of the alphabet.
-			if b < 248 && len(text) < length {
-				text = append(text, alphabet[int(b)%len(alphabet)])
+			if b < 248 && n < idLength {
+				text[n] = alphabet[int(b)%len(alphabet)]
+				n++
 			}
 		}
 	}
 
-	return string(text)
+	return string(text[:])
 }
 
 // ID returns the session's current ID.
@@ -162,6 +162,16 @@ func (s *Session) Value[T any](key string) (T, bool) {
 	return decodeValue[T](s.Get(key))
 }
 
+// ValueOr reads key as T, returning fallback if the key is missing, nil, or
+// cannot be decoded into T. A stored zero value takes precedence over fallback.
+func (s *Session) ValueOr[T any](key string, fallback T) T {
+	if value, ok := s.Value[T](key); ok {
+		return value
+	}
+
+	return fallback
+}
+
 func decodeValue[T any](value any) (T, bool) {
 	var zero T
 	if value == nil {
@@ -183,7 +193,12 @@ func decodeValue[T any](value any) (T, bool) {
 
 // Has reports whether key is present and holds a non-nil value.
 func (s *Session) Has(key string) bool {
-	return s.Get(key) != nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	value, _ := dot.Get(s.payload.Data, key)
+
+	return value != nil
 }
 
 // Exists reports whether key is present in the session, even if its value is
@@ -264,14 +279,7 @@ func (s *Session) All() map[string]any {
 // Flash stores a JSON-cloned copy of value at key for the next request only.
 // It panics if value cannot be marshaled to JSON.
 func (s *Session) Flash(key string, value any) {
-	value = jsonCopy(value)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	dot.Set(s.payload.Data, key, value)
-	s.payload.FlashNew = appendUnique(s.payload.FlashNew, key)
-	s.payload.FlashOld = without(s.payload.FlashOld, key)
+	s.flashCopied(key, jsonCopy(value))
 }
 
 // Now stores a JSON-cloned copy of value at key for the current request only.
@@ -319,23 +327,25 @@ func (s *Session) AgeFlash() {
 	s.payload.FlashOld, s.payload.FlashNew = s.payload.FlashNew, nil
 }
 
-// passwordFields are left out of old input at any nesting depth, so a password
-// is never written to the session's store or sent back in a form.
-var passwordFields = []string{"password", "password_confirmation", "current_password"}
+const (
+	maxFlashedInputBytes = 256 << 10
+	maxFlashedInputUnits = 4096
+)
 
 // FlashInput flashes form input for the next request so a form can repopulate
 // what the visitor typed. Password fields (password, password_confirmation,
 // current_password) at any nesting depth and top-level _form are excluded
-// automatically.
+// automatically. Inputs exceeding the flash budget are truncated so oversized
+// submissions cannot blow up session storage.
 func (s *Session) FlashInput(input map[string]any) {
-	if input == nil {
-		s.flashCopied(oldInputKey, map[string]any{})
-		return
+	bounded := dot.CloneBounded(input, maxFlashedInputBytes, maxFlashedInputUnits)
+	copied, _ := jsonCopy(bounded).(map[string]any)
+	if copied == nil {
+		copied = map[string]any{}
 	}
-	copied, _ := jsonCopy(input).(map[string]any)
-	kept := scrubInputMap(copied, true)
-
-	s.flashCopied(oldInputKey, kept)
+	delete(copied, "_form")
+	scrubPasswords(copied)
+	s.flashCopied(oldInputKey, copied)
 }
 
 func (s *Session) flashCopied(key string, value any) {
@@ -347,30 +357,19 @@ func (s *Session) flashCopied(key string, value any) {
 	s.payload.FlashOld = without(s.payload.FlashOld, key)
 }
 
-func scrubInputMap(input map[string]any, root bool) map[string]any {
-	kept := make(map[string]any, len(input))
-	for key, value := range input {
-		if slices.Contains(passwordFields, key) || (root && key == "_form") {
-			continue
-		}
-		kept[key] = scrubInputValue(value)
-	}
-
-	return kept
-}
-
-func scrubInputValue(value any) any {
+func scrubPasswords(value any) {
 	switch v := value.(type) {
 	case map[string]any:
-		return scrubInputMap(v, false)
-	case []any:
-		kept := make([]any, len(v))
-		for i, item := range v {
-			kept[i] = scrubInputValue(item)
+		delete(v, "password")
+		delete(v, "password_confirmation")
+		delete(v, "current_password")
+		for _, item := range v {
+			scrubPasswords(item)
 		}
-		return kept
-	default:
-		return value
+	case []any:
+		for _, item := range v {
+			scrubPasswords(item)
+		}
 	}
 }
 
@@ -394,15 +393,13 @@ const DefaultBag = "default"
 // to use [DefaultBag]. Other error bags flashed during the same request are
 // preserved.
 func (s *Session) FlashErrors(bag string, fields validation.Errors) {
-	bags := s.ErrorBags()
-	bags[cmp.Or(bag, DefaultBag)] = fields
-
 	// Each bag is stored as a list, since the session keeps objects as maps,
 	// which would lose the order of the fields.
-	stored := make(map[string][]validation.FieldError, len(bags))
-	for name, fields := range bags {
-		stored[name] = fields
+	stored, _ := s.Value[map[string][]validation.FieldError](errorsKey)
+	if stored == nil {
+		stored = map[string][]validation.FieldError{}
 	}
+	stored[cmp.Or(bag, DefaultBag)] = fields
 	s.Flash(errorsKey, stored)
 }
 
@@ -436,7 +433,7 @@ func (s *Session) RegenerateToken() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.payload.Token = random(idLength)
+	s.payload.Token = random()
 }
 
 // Regenerate assigns a new session ID and CSRF token while keeping the
@@ -446,7 +443,7 @@ func (s *Session) Regenerate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.payload.Token = random(idLength)
+	s.payload.Token = random()
 	s.destroyed = append(s.destroyed, s.id)
 	s.id = NewID()
 }
@@ -454,8 +451,12 @@ func (s *Session) Regenerate() {
 // Invalidate clears all session data and assigns a new session ID and CSRF
 // token. Call Invalidate when a user signs out.
 func (s *Session) Invalidate() {
-	s.Flush()
-	s.Regenerate()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.payload = payload{Token: random(), Data: map[string]any{}}
+	s.destroyed = append(s.destroyed, s.id)
+	s.id = NewID()
 }
 
 // Destroyed returns the previous session IDs replaced by [Session.Regenerate]

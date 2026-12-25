@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/queryarg"
 )
 
 // A relation is a relationship field of a model, which a model tag
@@ -238,9 +239,9 @@ func fitsAggregate(fn string, t reflect.Type) bool {
 	}
 	switch fn {
 	case "count":
-		return isInteger(t)
+		return isInteger(t.Kind())
 	case "sum":
-		return isInteger(t) || t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64
+		return isNumber(t.Kind())
 	case "avg":
 		return t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64
 	case "exists":
@@ -296,8 +297,8 @@ func relatedType(t reflect.Type, f reflect.StructField, kind relationKind) refle
 	return related
 }
 
-func isInteger(t reflect.Type) bool {
-	switch t.Kind() {
+func isInteger(kind reflect.Kind) bool {
+	switch kind {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return true
@@ -309,9 +310,8 @@ func isInteger(t reflect.Type) bool {
 // relation returns the relationship called name. It panics when the model
 // has none by that name, naming the ones it has, as field does for columns.
 func (s *schema) relation(name string) *relation {
-	i := slices.IndexFunc(s.relations, func(r *relation) bool { return r.name == name })
-	if i >= 0 {
-		return s.relations[i]
+	if r, ok := s.relationByName[name]; ok {
+		return r
 	}
 
 	if len(s.relations) == 0 {
@@ -333,7 +333,7 @@ func (s *schema) path(name string) ([]string, *relation) {
 	for i, segment := range segments {
 		r = s.relation(segment)
 		if r.kind == morphTo && i < len(segments)-1 {
-			panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, so %q can't load past it: load each model's relationships with WithQuery(%q, func(q *model.Builder[M]) *model.Builder[M] { return q.With(...) })", s.name, segment, name, strings.Join(segments[:i+1], ".")))
+			panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, so %q can't load past it: load each model's relationships with WithWhere(%q, func(q *model.Builder[M]) *model.Builder[M] { return q.With(...) })", s.name, segment, name, strings.Join(segments[:i+1], ".")))
 		}
 		if r.kind != morphTo {
 			s = schemaFor(r.related)
@@ -459,30 +459,97 @@ func (r *relation) rows(parent, related *schema, keys []any) *db.Query {
 
 	remote := r.keys(parent, related).remote
 	key := related.table + "." + related.key.Column
+	agg := "min"
+	if r.ofMany.desc {
+		agg = "max"
+	}
+	scoped := func() *db.Query {
+		sub := r.scoped(r.base(parent, related), related).Reorder()
+		if keys != nil {
+			sub = sub.WhereIn(remote, keys)
+		}
+
+		return sub
+	}
+	extreme := func(base *db.Query, col string) *db.Query {
+		return base.Reselect(remote+" as laravel_partition", agg+"("+col+") as laravel_extreme").
+			GroupBy(remote)
+	}
+	joinExtreme := func(target, sub *db.Query, alias, col string) *db.Query {
+		return target.JoinSubOn(sub, alias, func(on *db.Query) *db.Query {
+			return on.WhereColumn(alias+".laravel_partition", "=", remote).
+				WhereColumn(alias+".laravel_extreme", "=", col)
+		})
+	}
+
+	byKey := r.ofMany.column == "" || related.column(r.ofMany.column) == key
+	// PostgreSQL has no max or min for uuid columns, so UUID primary keys fall
+	// back to row_number() when picking or breaking ties by key.
+	keyAggregates := related.key.typ != uuidType && related.key.generate != keyUUIDv7
+	if byKey {
+		if keyAggregates {
+			return joinExtreme(q, extreme(scoped(), key), "laravel_of_many", key)
+		}
+
+		return q.WhereIn(key, r.rankByKey(scoped(), related, remote))
+	}
+
+	column := related.column(r.ofMany.column)
+	values := extreme(scoped().WhereNotNull(column), column)
+	tied := joinExtreme(scoped(), values, "laravel_of_many_value", column)
+	if keyAggregates {
+		return joinExtreme(q, extreme(tied, key), "laravel_of_many", key)
+	}
+
+	return q.WhereIn(key, r.rankByKey(tied, related, remote))
+}
+
+func (r *relation) rankByKey(q *db.Query, related *schema, remote string) *db.Query {
+	key := related.table + "." + related.key.Column
 	order := (*db.Query).OrderBy
 	if r.ofMany.desc {
 		order = (*db.Query).OrderByDesc
 	}
-	picked := q.Select(key)
-	if keys != nil {
-		picked = picked.WhereIn(remote, keys)
-	}
-	if r.ofMany.column != "" {
-		column := related.column(r.ofMany.column)
-		picked = order(picked.WhereNotNull(column), column)
-	}
 
-	return q.WhereIn(key, order(picked, key).Limit(1).LimitPer(remote))
+	return order(q.Reselect(key), key).Limit(1).LimitPer(remote)
 }
 
 // scoped returns q, a query of r's related rows, with the clauses of the
 // related model's method that r's scope option names.
 func (r *relation) scoped(q *db.Query, related *schema) *db.Query {
+	q, _ = r.scopedQuery(q, related)
+
+	return q
+}
+
+// scopedQuery applies r's scope method to q and reports whether the scope
+// added clauses (such as joins, group by, having, distinct, or union) that
+// make the query unsuitable for single-table min/max correlation.
+func (r *relation) scopedQuery(q *db.Query, related *schema) (*db.Query, bool) {
 	if r.scope == "" {
-		return q
+		return q, false
 	}
 
 	return applyScope(q, r.related, related, r.scope, r.owner+"."+r.fieldName)
+}
+
+// shadowsOuter reports whether r's query reads outerTable (a self-relation or a
+// join/through relation referencing the parent table), in which case a
+// correlated subquery must wrap its inner query in a derived table so outer
+// column references stay bound to the parent query.
+func (r *relation) shadowsOuter(parent, related *schema, outerTable string) bool {
+	if related.table == outerTable {
+		return true
+	}
+	switch r.kind {
+	case belongsToMany, morphToMany, morphedByMany:
+		return r.joinTable(parent, related) == outerTable
+	case hasOneThrough, hasManyThrough:
+		_, intermediate, _ := r.hops(parent, related)
+		return intermediate.table == outerTable
+	}
+
+	return false
 }
 
 // A scopeBuilder is a *Builder[T] of a type that only reflection knows,
@@ -491,6 +558,9 @@ type scopeBuilder interface {
 	// start makes the builder a query of q, and returns its model.
 	start(q *db.Query) reflect.Type
 	built() *db.Query
+	// complex reports whether the scope added joins, grouping, distinct, union,
+	// or locking clauses.
+	complex() bool
 	// rows returns the models whose column is one of keys, as a []T.
 	rows(ctx context.Context, column string, keys []any) (reflect.Value, error)
 }
@@ -505,6 +575,10 @@ func (b *Builder[T]) built() *db.Query {
 	return b.query
 }
 
+func (b *Builder[T]) complex() bool {
+	return b.nonInline
+}
+
 func (b *Builder[T]) rows(ctx context.Context, column string, keys []any) (reflect.Value, error) {
 	models, err := b.WhereIn(column, keys).Get(ctx)
 
@@ -512,9 +586,11 @@ func (b *Builder[T]) rows(ctx context.Context, column string, keys []any) (refle
 }
 
 // applyScope returns q with the clauses of t's method called name, which
-// takes and returns a *Builder of t's model. field names the relationship
-// field whose tag names it. It panics when t has no such method.
-func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.Query {
+// takes and returns a *Builder of t's model, and reports whether the scope
+// added clauses that make single-table min/max correlation unsafe. field names
+// the relationship field whose tag names it. It panics when t has no such
+// method.
+func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) (*db.Query, bool) {
 	scope, ok := scopeOf(t, s, name)
 	if !ok {
 		panic(fmt.Sprintf("model: %s's tag has the option scope=%s, so %s has the method func (%[3]s) %[2]s(q *model.Builder[%[3]s]) *model.Builder[%[3]s]", field, name, t.Name()))
@@ -526,7 +602,7 @@ func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.
 // scopeOf returns the function that adds the clauses of t's method called
 // name to a query, and reports false when t has no method with that name
 // that takes and returns a *Builder of s's model.
-func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Query, bool) {
+func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) (*db.Query, bool), bool) {
 	method := reflect.New(t).MethodByName(name)
 	var b scopeBuilder
 	if method.IsValid() {
@@ -539,12 +615,16 @@ func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Quer
 		return nil, false
 	}
 
-	return func(q *db.Query) *db.Query {
-		return q.Scope(func(q *db.Query) *db.Query {
+	return func(q *db.Query) (*db.Query, bool) {
+		var isComplex bool
+		scoped := q.Scope(func(q *db.Query) *db.Query {
 			b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
 			b.start(q)
-			return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
+			out := method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder)
+			isComplex = out.complex()
+			return out.built()
 		})
+		return scoped, isComplex
 	}, true
 }
 
@@ -552,11 +632,12 @@ func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Quer
 // related table's, and the join row's when related holds one, as rowType
 // names them.
 func (r *relation) columns(parent, related *schema) []string {
-	columns := []string{related.table + ".*"}
+	columns := related.columns
 	if related.join == nil {
 		return columns
 	}
 	table := r.joinTable(parent, related)
+	columns = slices.Clone(columns)
 	for i, f := range related.join.fields {
 		columns = append(columns, table+"."+f.Column+" as laravel_join_"+strconv.Itoa(i))
 	}
@@ -598,8 +679,21 @@ func keyValue(v reflect.Value) (any, bool) {
 // types, such as an int64 ID and the int64 or []byte that a driver scans a
 // column of keys into.
 func keyString(value any) string {
-	if b, ok := value.([]byte); ok {
-		return string(b)
+	switch v := value.(type) {
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case int:
+		return strconv.Itoa(v)
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	case uint64:
+		return strconv.FormatUint(v, 10)
+	case int32:
+		return strconv.FormatInt(int64(v), 10)
+	case uint:
+		return strconv.FormatUint(uint64(v), 10)
 	}
 
 	return fmt.Sprint(value)
@@ -607,7 +701,7 @@ func keyString(value any) string {
 
 // has adds a condition to q, a query of s's table, that keeps the rows that
 // have a related row on the relationship path, or with exists false, the
-// rows that have none. query adds WhereHas's clauses to the last
+// rows that have none. query adds HasWhere's clauses to the last
 // relationship's rows, which are of the model of, through a morph_to
 // relationship.
 func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, of reflect.Type) *db.Query {
@@ -618,29 +712,30 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
 
-	sub := r.rows(s, related, nil)
+	sub := r.rows(s, related, nil).LimitPer(k.remote)
 	switch {
 	case len(path) > 1:
 		sub = related.has(sub, path[1:], true, query, of)
 	case query != nil:
 		sub, _ = query(sub)
 	}
-	sub = sub.Select(k.remote).WhereNotNull(k.remote)
-
+	sub = existsSubquery(s.table+"."+k.local, r.keyedRows(s, related, sub))
 	if exists {
-		return q.WhereIn(s.table+"."+k.local, sub)
+		return q.WhereExists(sub)
 	}
 
-	return whereNotIn(q, s.table+"."+k.local, sub)
+	return q.WhereNotExists(sub)
 }
 
-// whereNotIn keeps the rows whose local key isn't among sub's. A null key
-// has no related row, but not in compares it with null, which matches
-// nothing, so the condition keeps null keys too.
-func whereNotIn(q *db.Query, local string, sub *db.Query) *db.Query {
-	return q.WhereGroup(func(g *db.Query) *db.Query {
-		return g.WhereNull(local).OrWhereGroup(func(g *db.Query) *db.Query { return g.WhereNotIn(local, sub) })
-	})
+// existsSubquery returns a query of sub's rows whose laravel_key is local,
+// for WHERE EXISTS and WHERE NOT EXISTS. Wrapping sub in a derived table
+// keeps a self-referencing relationship from shadowing the outer table, keeps
+// rows with a null local key out of EXISTS and in NOT EXISTS, and lets
+// PostgreSQL plan a semi-join or anti-join instead of an unhashable SubPlan.
+func existsSubquery(local string, sub *db.Query) *db.Query {
+	return db.TableSub(sub, "laravel_exists").
+		SelectRaw("1").
+		WhereColumn("laravel_exists.laravel_key", "=", local)
 }
 
 // Has keeps models that have at least one related model on relation:
@@ -673,62 +768,62 @@ func (b *Builder[T]) OrDoesntHave(relation string) *Builder[T] {
 	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.DoesntHave(relation) })
 }
 
-// WhereHas keeps models that have at least one related model matching query's
+// HasWhere keeps models that have at least one related model matching query's
 // clauses:
 //
 //	popular, err := model.Query[User]().
-//		WhereHas("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//		HasWhere("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
 //
 // R must match the relationship's model type (or for a dotted path, the final
 // segment's model type). For a morph_to relationship, set R to one of the
-// concrete models implementing the relationship interface; WhereHas keeps only
+// concrete models implementing the relationship interface; HasWhere keeps only
 // models pointing to a matching row of type R.
-func (b *Builder[T]) WhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+func (b *Builder[T]) HasWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereHas")
+	checkRelated[R](b.schema, relation, "HasWhere")
 
 	return b.with(b.schema.has(b.query, path, true, constrain(query), reflect.TypeFor[R]()))
 }
 
-// OrWhereHas adds a [Builder.WhereHas] condition joined to preceding
+// OrHasWhere adds a [Builder.HasWhere] condition joined to preceding
 // conditions with OR:
 //
 //	users, err := model.Query[User]().
 //		WhereLike("email", "%@laravel.com", false).
-//		OrWhereHas("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//		OrHasWhere("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
-func (b *Builder[T]) OrWhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereHas(relation, query) })
+func (b *Builder[T]) OrHasWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.HasWhere(relation, query) })
 }
 
-// WhereDoesntHave keeps models that have no related model matching query's
+// DoesntHaveWhere keeps models that have no related model matching query's
 // clauses, including models with no related models at all:
 //
 //	unrecognized, err := model.Query[User]().
-//		WhereDoesntHave("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//		DoesntHaveWhere("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
-func (b *Builder[T]) WhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+func (b *Builder[T]) DoesntHaveWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereDoesntHave")
+	checkRelated[R](b.schema, relation, "DoesntHaveWhere")
 
 	return b.with(b.schema.has(b.query, path, false, constrain(query), reflect.TypeFor[R]()))
 }
 
-// OrWhereDoesntHave adds a [Builder.WhereDoesntHave] condition joined to
+// OrDoesntHaveWhere adds a [Builder.DoesntHaveWhere] condition joined to
 // preceding conditions with OR.
-func (b *Builder[T]) OrWhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereDoesntHave(relation, query) })
+func (b *Builder[T]) OrDoesntHaveWhere[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.DoesntHaveWhere(relation, query) })
 }
 
 // WhereRelation keeps models that have at least one related model on relation
-// where column satisfies operator against value, avoiding a [Builder.WhereHas]
+// where column satisfies operator against value, avoiding a [Builder.HasWhere]
 // callback for single-condition filters:
 //
 //	popular, err := model.Query[User]().WhereRelation("posts", "votes", ">", 100).Get(ctx)
@@ -805,7 +900,7 @@ func (b *Builder[T]) OrWhereDoesntHaveRelationEq(relation, column string, value 
 func (b *Builder[T]) whereRelation(relation, column, operator string, value any, exists bool) *Builder[T] {
 	path, last := b.schema.path(relation)
 	if last.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which can point to different tables: filter it with WhereHas[Model](%q, ...)", b.schema.name, last.name, relation))
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which can point to different tables: filter it with HasWhere[Model](%q, ...)", b.schema.name, last.name, relation))
 	}
 	related := schemaFor(last.related)
 	filter := func(q *db.Query) (*db.Query, loading) {
@@ -834,17 +929,17 @@ func (b *Builder[T]) HasCount(relation, operator string, count int) *Builder[T] 
 	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, nil))
 }
 
-// WhereHasCount keeps models whose count of related rows matching query
+// HasCountWhere keeps models whose count of related rows matching query
 // satisfies operator against count, as described by [Builder.HasCount]:
 //
 //	popular, err := model.Query[User]().
-//		WhereHasCount("posts", ">=", 3, func(q *model.Builder[Post]) *model.Builder[Post] {
+//		HasCountWhere("posts", ">=", 3, func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
-func (b *Builder[T]) WhereHasCount[R any](relation, operator string, count int, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+func (b *Builder[T]) HasCountWhere[R any](relation, operator string, count int, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereHasCount")
+	checkRelated[R](b.schema, relation, "HasCountWhere")
 
 	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, constrain(query)))
 }
@@ -853,7 +948,6 @@ func (b *Builder[T]) WhereHasCount[R any](relation, operator string, count int, 
 // the operator that negates each.
 var counts = map[string]string{"=": "<>", "<>": "=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
-// checkCount panics unless operator compares a count.
 func checkCount(operator string) string {
 	if _, ok := counts[operator]; !ok {
 		panic(fmt.Sprintf("model: a count compares with =, <>, <, <=, >, or >=, not %q", operator))
@@ -880,31 +974,78 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	}
 
 	k := r.keys(s, related)
-	sub := r.rows(s, related, nil)
+	sub := r.rows(s, related, nil).LimitPer(k.remote)
 	if query != nil {
 		sub, _ = query(sub)
 	}
+	local := s.table + "." + k.local
+	keyed := r.keyedRows(s, related, sub)
+	// A count condition that only zero meets matches the same rows as
+	// DoesntHave, and one that every count but zero meets the same rows as
+	// Has, so neither groups the related rows.
+	if operator == "=" && count == 0 || operator == "<=" && count == 0 || operator == "<" && count == 1 {
+		return q.WhereNotExists(existsSubquery(local, keyed))
+	}
+	if operator == ">=" && count == 1 || operator == ">" && count == 0 || (operator == "!=" || operator == "<>") && count == 0 {
+		return q.WhereExists(existsSubquery(local, keyed))
+	}
+
+	rows, key, _ := r.aggregatedRows(s, related, sub.WhereNotNull(k.remote), "*")
+	counted := rows.GroupBy(key)
 	// A model without related rows has none in the subquery's groups, so
-	// when no rows compare, the condition keeps the models outside the
-	// groups that don't.
-	zero := compareCount(0, operator, count)
-	if zero {
-		operator = counts[operator]
+	// when zero compares, the condition keeps the models outside the groups
+	// whose count doesn't.
+	if !compareCount(0, operator, count) {
+		return q.WhereIn(local, counted.Select(key).HavingRaw("count(*) "+operator+" ?", count))
 	}
-	sub = sub.Select(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count)
+	failing := counted.Select(key+" as laravel_key").HavingRaw("count(*) "+counts[operator]+" ?", count)
 
-	if !zero {
-		return q.WhereIn(s.table+"."+k.local, sub)
+	return q.WhereNotExists(existsSubquery(local, failing))
+}
+
+// keyedRows returns a query of the laravel_key of q's rows, the related rows
+// of r, for existsSubquery. The keys of a limited q come from a subquery, since
+// a distinct q that selects only the key would limit keys instead of rows.
+func (r *relation) keyedRows(parent, related *schema, q *db.Query) *db.Query {
+	if queryarg.Limited(q) {
+		rows, key, _ := r.aggregatedRows(parent, related, q, "*")
+
+		return rows.Select(key + " as laravel_key")
 	}
 
-	return whereNotIn(q, s.table+"."+k.local, sub)
+	return q.Reselect(r.keys(parent, related).remote + " as laravel_key").Reorder()
+}
+
+// aggregatedRows returns a query of q's rows, the related rows of r, for an
+// aggregate of column to read, with the key to group them by, which matches
+// each row with its parent, and the name the rows give column. The rows of a
+// distinct or limited q come from a subquery, so the aggregate reads only the
+// rows that q keeps. A limited q keeps its order, which picks those rows.
+func (r *relation) aggregatedRows(parent, related *schema, q *db.Query, column string) (rows *db.Query, key, value string) {
+	remote := r.keys(parent, related).remote
+	limited := queryarg.Limited(q)
+	if !limited {
+		q = q.Reorder()
+	}
+	if !limited && !queryarg.Distinct(q) {
+		return q.Reselect(), remote, column
+	}
+
+	columns := []string{related.table + "." + related.key.Column, remote + " as laravel_parent"}
+	columns = append(columns, r.columns(parent, related)[len(related.columns):]...)
+	if column != "*" {
+		columns = append(columns, column+" as laravel_value")
+		column = "laravel_value"
+	}
+
+	return db.TableSub(q.Reselect(columns...), "laravel_related"), "laravel_parent", column
 }
 
 // OrderByCount sorts models by their related row count on relation in
 // ascending order (fewest first), treating models with no related rows as 0.
 // OrderByCount panics if relation is a morph_to relationship.
 func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
-	return b.orderByCount(relation, "asc")
+	return b.orderByAggregate(relation, "count", "", "asc")
 }
 
 // OrderByCountDesc sorts models by their related row count on relation in
@@ -912,33 +1053,96 @@ func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
 //
 //	busiest, err := model.Query[User]().OrderByCountDesc("posts").Limit(10).Get(ctx)
 func (b *Builder[T]) OrderByCountDesc(relation string) *Builder[T] {
-	return b.orderByCount(relation, "desc")
+	return b.orderByAggregate(relation, "count", "", "desc")
 }
 
-// orderByCount joins the number of each model's related rows, counted in
-// one grouped subquery, and sorts by it. A join rather than a subquery per
-// row keeps a relationship of a model to its own table, such as a
+// OrderBySum sorts models by the sum of column across their related rows on
+// relation, smallest first, treating models with no related rows as 0. The
+// model needs no field for the sum unless [Builder.WithSum] also loads it.
+// OrderBySum panics if relation is a morph_to relationship.
+func (b *Builder[T]) OrderBySum(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "sum", column, "asc")
+}
+
+// OrderBySumDesc sorts models like [Builder.OrderBySum], largest first:
+//
+//	users, err := model.Query[User]().
+//		WithSum("posts", "votes").
+//		OrderBySumDesc("posts", "votes").
+//		Paginate(r, r.Page(25))
+func (b *Builder[T]) OrderBySumDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "sum", column, "desc")
+}
+
+// OrderByAvg sorts models by the average of column across their related
+// rows on relation, smallest first. The average of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByAvg(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "avg", column, "asc")
+}
+
+// OrderByAvgDesc sorts models like [Builder.OrderByAvg], largest first.
+func (b *Builder[T]) OrderByAvgDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "avg", column, "desc")
+}
+
+// OrderByMin sorts models by the minimum value of column across their related
+// rows on relation, smallest first. The minimum of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByMin(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "min", column, "asc")
+}
+
+// OrderByMinDesc sorts models like [Builder.OrderByMin], largest first.
+func (b *Builder[T]) OrderByMinDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "min", column, "desc")
+}
+
+// OrderByMax sorts models by the maximum value of column across their related
+// rows on relation, smallest first. The maximum of a model with no related
+// rows is NULL, which PostgreSQL sorts as the largest value and other databases
+// as the smallest. Add [Builder.Has] to leave those models out.
+func (b *Builder[T]) OrderByMax(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "max", column, "asc")
+}
+
+// OrderByMaxDesc sorts models like [Builder.OrderByMax], largest first.
+func (b *Builder[T]) OrderByMaxDesc(relation, column string) *Builder[T] {
+	return b.orderByAggregate(relation, "max", column, "desc")
+}
+
+// orderByAggregate joins the aggregate fn of each model's related rows,
+// computed in one grouped subquery, and sorts by it. A join rather than a
+// subquery per row keeps a relationship of a model to its own table, such as a
 // category's children, from reading the inner table as the outer one.
-func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
+func (b *Builder[T]) orderByAggregate(relation, fn, column, direction string) *Builder[T] {
 	s := b.schema
 	r := s.relation(relation)
 	if r.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no count to order by", s.name, relation))
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no %s to order by", s.name, relation, fn))
 	}
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
-	alias := "laravel_count_" + relation
-	counts := r.rows(s, related, nil).
-		Select(k.remote + " as laravel_parent").
-		SelectRaw("count(*) as laravel_count").
-		WhereNotNull(k.remote).
-		GroupBy(k.remote)
-	q := b.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
+	alias := "laravel_" + fn + "_" + relation
+	operand := "*"
+	if column != "" {
+		alias += "_" + column
+		operand = related.column(column)
+	}
+	rows, key, operand := r.aggregatedRows(s, related, r.rows(s, related, nil).WhereNotNull(k.remote).LimitPer(k.remote), operand)
+	aggregates := rows.Select(key+" as laravel_parent", fn+"("+operand+") as laravel_aggregate").GroupBy(key)
+	q := b.query.LeftJoinSub(aggregates, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 
-	return b.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))
+	value := alias + ".laravel_aggregate"
+	if fn == "count" || fn == "sum" {
+		value = "coalesce(" + value + ", 0)"
+	}
+
+	return b.with(q.OrderByRaw(value + " " + direction))
 }
 
-// compareCount reports whether n compares with count by operator.
 func compareCount(n int, operator string, count int) bool {
 	switch operator {
 	case "=":
@@ -956,10 +1160,13 @@ func compareCount(n int, operator string, count int) bool {
 	return n >= count
 }
 
-// Related returns a [Builder] scoped to m's related models of type R on
-// relation:
+// Related returns a [Builder] scoped to m's related models of type R:
 //
-//	comments, err := model.Related[Comment](&post, "comments").Latest("id").Get(ctx)
+//	comments, err := model.Related[Comment](&post).Latest("id").Get(ctx)
+//
+// If more than one relationship holds R, pass its name explicitly:
+//
+//	editor, err := model.Related[User](&post, "editor").First(ctx)
 //
 // Any additional clauses chain onto the relationship filter with AND, so wrap
 // OR conditions in [Builder.WhereGroup]:
@@ -968,16 +1175,19 @@ func compareCount(n int, operator string, count int) bool {
 //		return q.Where("approved", "=", true).OrWhere("user_id", "=", user.ID)
 //	})
 //
-// Related panics if relation is a morph_to relationship (use [Load] or
-// [FindMorph] instead) or does not hold type R.
-func Related[R, T any](m *T, relation string) *Builder[R] {
+// Related panics if it can't identify a single relationship, if the named
+// relationship doesn't hold R, or if it's a morph_to relationship (use
+// [Load] or [FindMorph] instead).
+func Related[R, T any](m *T, name ...string) *Builder[R] {
 	s := schemaOf[T]()
-	r := s.relation(relation)
-	if r.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, relation))
-	}
-	checkRelated[R](s, relation, "Related")
 	related := schemaOf[R]()
+	r := s.relationFor(related.typ, name, "model.Related", func(r *relation) bool {
+		return (related.join == nil || r.kind.joined()) && r.holds(related.model)
+	})
+	if r.kind == morphTo {
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which Related can't query: load it with model.Load, or read it with model.FindMorph", s.name, r.name))
+	}
+	checkRelated[R](s, r.name, "Related")
 	k := r.keys(s, related)
 
 	value, ok := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
@@ -988,4 +1198,66 @@ func Related[R, T any](m *T, relation string) *Builder[R] {
 	q := r.rows(s, related, []any{value}).Select(r.columns(s, related)...).Where(k.remote, "=", value)
 
 	return &Builder[R]{schema: related, query: q}
+}
+
+// relationFor leaves explicit names to the caller's usual checks. When the
+// name is omitted, only relationships the operation can use compete.
+func (s *schema) relationFor(t reflect.Type, name []string, method string, matchesType func(*relation) bool) *relation {
+	if len(name) == 1 {
+		return s.relation(name[0])
+	}
+	if len(name) > 1 {
+		panic(fmt.Sprintf("model: pass at most one relationship name to %s", method))
+	}
+
+	var matches []string
+	for _, r := range s.relations {
+		if matchesType(r) {
+			matches = append(matches, r.name)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		panic(fmt.Sprintf("model: %s has no relationship that %s can use for %s", s.name, method, t))
+	case 1:
+		return s.relation(matches[0])
+	default:
+		panic(fmt.Sprintf("model: %s has multiple relationships for %s: pass one of %s to %s", s.name, t, strings.Join(matches, ", "), method))
+	}
+}
+
+func (r *relation) holds(t reflect.Type) bool {
+	if r.kind.joined() {
+		return schemaFor(r.related).model == t
+	}
+	return r.related == t
+}
+
+func (r *relation) acceptsParent(t reflect.Type) bool {
+	return (r.kind == belongsTo && r.related == t) || (r.kind == morphTo && reflect.PointerTo(t).Implements(r.related))
+}
+
+func (s *schema) parentRelation(t reflect.Type, name []string, method string) *relation {
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.acceptsParent(t)
+	})
+}
+
+func (s *schema) childRelation(t reflect.Type, name []string, method string) *relation {
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.kind != belongsTo && r.kind != morphTo && !r.kind.isThrough() && r.holds(t)
+	})
+}
+
+func (s *schema) joinRelation(t reflect.Type, name []string, method string) *relation {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if len(name) == 0 && t.Kind() != reflect.Struct {
+		panic(fmt.Sprintf("model: pass a relationship name to %s when using keys of type %s", method, t))
+	}
+	return s.relationFor(t, name, method, func(r *relation) bool {
+		return r.kind.joined() && r.holds(t)
+	})
 }

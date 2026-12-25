@@ -81,13 +81,13 @@ func formatUUID(b [16]byte) string {
 }
 
 // crockford is the base-32 alphabet used by ULIDs, omitting I, L, O, and U.
-const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 
-// ULID generates a 26-character Universally Unique Lexicographically Sortable
-// Identifier such as "01ARZ3NDEKTSV4RRFFQ69G5FAV", combining the current Unix
-// timestamp in milliseconds with random bits. Values sort chronologically as
-// both text and bytes; values created within the same millisecond sort in
-// random order.
+// ULID generates a 26-character lowercase Universally Unique Lexicographically
+// Sortable Identifier such as "01arz3ndektsv4rrffq69g5fav", combining the
+// current Unix timestamp in milliseconds with random bits. Values sort
+// chronologically as both text and bytes; values created within the same
+// millisecond sort in random order.
 func ULID() string {
 	var b [16]byte
 	putMilliseconds(b[:6])
@@ -104,7 +104,6 @@ func ULID() string {
 	return string(id[:])
 }
 
-// putMilliseconds writes the Unix time in milliseconds to b's 6 bytes.
 func putMilliseconds(b []byte) {
 	var ms [8]byte
 	binary.BigEndian.PutUint64(ms[:], uint64(time.Now().UnixMilli()))
@@ -124,7 +123,6 @@ func below(n int) int {
 	}
 }
 
-// shuffle puts items in a random order.
 func shuffle[T any](items []T) {
 	for i := len(items) - 1; i > 0; i-- {
 		j := below(i + 1)

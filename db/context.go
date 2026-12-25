@@ -54,7 +54,7 @@ func inside(ctx context.Context) *DB {
 func InTransaction(ctx context.Context) bool {
 	conn := inside(ctx)
 
-	return conn != nil && conn.InTransaction()
+	return conn != nil && conn.InTransaction() && conn.tx.frame != nil
 }
 
 // Context returns a copy of ctx bound to d so top-level helpers and models run
@@ -91,13 +91,14 @@ func (d *DB) Within(ctx context.Context) *DB {
 // configured in config.Database.Connections:
 //
 //	reporting := db.Connection(r, "reporting")
-//	err := db.Table("sales").GroupBy("region").Get(reporting, &totals)
+//	totals, err := db.Table("sales").GroupBy("region").Get[RegionTotal](reporting)
 //
-// Models, [Transaction], and [From] all respect the selected connection.
-// Connection panics if ctx carries no application or if no connection with that
-// name is configured.
+// Models, [Transaction], and [From] all respect the selected connection. If ctx
+// is already inside a transaction on that connection, Connection keeps the
+// active transaction. Connection panics if ctx carries no application or if no
+// connection with that name is configured.
 func Connection(ctx context.Context, name string) context.Context {
-	return scope.Get[application](ctx, "db.Connection").Connection(name).Context(ctx)
+	return scope.Get[application](ctx, "db.Connection").Connection(name).Within(ctx).Context(ctx)
 }
 
 // Outside returns a copy of ctx bound to the underlying connection pool outside
@@ -207,7 +208,7 @@ func SelectSets(ctx context.Context, dsts []any, query string, args ...any) erro
 //		if err != nil {
 //			return err
 //		}
-//		// Send the newsletter...
+//		// Send the newsletter.
 //	}
 //
 // Cursor holds a database connection open until iteration ends, so keep slow
@@ -219,13 +220,7 @@ func Cursor[T any](ctx context.Context, query string, args ...any) iter.Seq2[T, 
 	conn := connection(ctx, "db.Cursor")
 
 	return func(yield func(T, error) bool) {
-		query, args, err := expand(query, args)
-		if err != nil {
-			var zero T
-			yield(zero, err)
-			return
-		}
-		rows, err := conn.rows(ctx, cursorHold, conn.rebind(query), args...)
+		rows, err := conn.query(ctx, cursorHold, query, args)
 		yieldRows(rows, source{}, err, yield)
 	}
 }
@@ -234,8 +229,7 @@ func Cursor[T any](ctx context.Context, query string, args ...any) iter.Seq2[T, 
 // u". The query executes on the connection carried by the ctx passed to its
 // terminal method (see [From]):
 //
-//	var users []User
-//	err := db.Table("users").Where("votes", ">", 100).OrderBy("name").Get(ctx, &users)
+//	users, err := db.Table("users").Where("votes", ">", 100).OrderBy("name").Get[User](ctx)
 //
 // Call [Query.On] to target a specific [*DB] instead.
 func Table(name string) *Query {

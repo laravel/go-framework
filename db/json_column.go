@@ -34,6 +34,13 @@ func NewJSON[T any](v T) JSON[T] {
 	return JSON[T]{V: v}
 }
 
+// jsonDocument is a [JSON] of any type, or a pointer to one.
+type jsonDocument interface {
+	jsonDocument()
+}
+
+func (j JSON[T]) jsonDocument() {}
+
 // Value encodes V as a JSON string for database drivers.
 func (j JSON[T]) Value() (driver.Value, error) {
 	data, err := json.Marshal(j.V)
@@ -71,7 +78,7 @@ func (j *JSON[T]) Scan(src any) error {
 
 // MarshalJSON encodes V directly as JSON.
 func (j JSON[T]) MarshalJSON() ([]byte, error) {
-	return json.Marshal(j.V)
+	return json.Marshal(j.V, json.Deterministic(true))
 }
 
 // UnmarshalJSON decodes data directly into V.

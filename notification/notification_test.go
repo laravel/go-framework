@@ -89,7 +89,7 @@ type invoicePaid struct {
 	id int
 }
 
-func (n invoicePaid) Messages(u *user) (notification.Messages, error) {
+func (n invoicePaid) Messages(_ context.Context, u *user) (notification.Messages, error) {
 	if u.name == "" {
 		return notification.Messages{}, errors.New("the user has no name")
 	}
@@ -182,7 +182,7 @@ func TestAProviderFailureStopsTheSendAndKeepsWhatWasSent(t *testing.T) {
 
 type deployed struct{}
 
-func (deployed) Messages(notification.Routes) (notification.Messages, error) {
+func (deployed) Messages(context.Context, notification.Routes) (notification.Messages, error) {
 	return notification.Messages{
 		Mail:     mail.Message{Subject: "Deployed", Text: "Deployed."},
 		Channels: []any{chatMessage{Text: "Deployed"}},
@@ -223,7 +223,7 @@ func TestNewRejectsChannelsThatShareANameOrMessageType(t *testing.T) {
 
 type pager struct{}
 
-func (pager) Messages(*user) (notification.Messages, error) {
+func (pager) Messages(context.Context, *user) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{struct{ Page string }{"up"}}}, nil
 }
 
@@ -250,17 +250,22 @@ func TestAQueuedMessageForAChannelThatIsGoneFails(t *testing.T) {
 	}
 }
 
-func TestSendAllAndQueueAllAcceptValueSlices(t *testing.T) {
+func TestSendAllSendsToEachElementOfAValueSlice(t *testing.T) {
 	var out outbox
-	notifier := out.notifier(t)
 	users := []user{
 		{name: "Taylor", email: "taylor@laravel.com"},
 		{name: "Abigail", email: "abigail@laravel.com"},
 	}
-	if err := notifier.SendAll(t.Context(), invoicePaid{id: 42}, users); err != nil {
-		t.Fatalf("SendAll returned %v", err)
+
+	if err := out.notifier(t).SendAll(t.Context(), invoicePaid{id: 42}, users); err != nil {
+		t.Fatal(err)
 	}
-	if len(out.delivered) != 2 {
-		t.Fatalf("sent %d emails, want 2", len(out.delivered))
+
+	want := []delivered{
+		{"mail", "taylor@laravel.com", "Invoice #42 is paid"},
+		{"mail", "abigail@laravel.com", "Invoice #42 is paid"},
+	}
+	if diff := cmp.Diff(want, out.delivered, cmp.AllowUnexported(delivered{})); diff != "" {
+		t.Errorf("delivered (-want +got):\n%s", diff)
 	}
 }

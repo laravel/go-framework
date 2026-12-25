@@ -25,7 +25,15 @@
 // Request-dependent helpers such as csrfField, old, error, session, auth, and
 // head work when rendering a view for an HTTP request. Rendering them in a
 // mail view or background job returns an error. Application-scoped helpers such
-// as route, url, config, vite, viteAsset, and vendorAsset work in any view.
+// as route, url, config, vite, viteAsset, vendorAsset, and __ work in any view.
+//
+// The __ and transChoice helpers translate text into the context's language as
+// lang.Get and lang.Choice do, and htmlLang returns that language as an HTML
+// lang attribute's value, such as pt-BR:
+//
+//	<html lang="{{htmlLang}}">
+//	<h1>{{__ "Welcome back, :name!" "name" .User.Name}}</h1>
+//	<p>{{transChoice .Count ":count comment" ":count comments"}}</p>
 //
 // Formatting and list helpers take options first and the value last so they
 // compose cleanly in template pipelines:
@@ -55,7 +63,9 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/head"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/viewrequest"
+	"go.laravel.com/lang"
 	"go.laravel.com/mail"
 	"go.laravel.com/str"
 	"go.laravel.com/urls"
@@ -119,7 +129,8 @@ func Funcs(ctx context.Context) template.FuncMap {
 		"vite":      func(entries ...string) (template.HTML, error) { return viteTags(current(), entries) },
 		"viteAsset": func(path string) (string, error) { return viteAsset(current(), path) },
 		"viteReactRefresh": func() template.HTML {
-			return vite.From(current()).ReactRefresh(current())
+			ctx := current()
+			return vite.From(ctx).ReactRefresh(ctx)
 		},
 		"vendorAsset": func(namespace, name string) string { return VendorAsset(current(), namespace, name) },
 		"cspNonce":    func() string { return vite.CSPNonce(current()) },
@@ -145,6 +156,14 @@ func Funcs(ctx context.Context) template.FuncMap {
 			allowed, err := can(current(), ability)
 			return !allowed, err
 		},
+
+		"__": func(text string, pairs ...any) (string, error) {
+			return translations.Get(current(), text, pairs...)
+		},
+		"transChoice": func(count any, singular, plural string, pairs ...any) (string, error) {
+			return translations.Choice(current(), count, singular, plural, pairs...)
+		},
+		"htmlLang": func() string { return strings.ReplaceAll(lang.Locale(current()), "_", "-") },
 
 		"merge":     merge,
 		"json":      toJSON,
@@ -216,7 +235,6 @@ func request(ctx context.Context) *web.Request {
 	return r
 }
 
-// sessionValue returns the session's value at key, or nil.
 func sessionValue(ctx context.Context, key string) any {
 	r := request(ctx)
 	if !r.HasSession() {
@@ -227,8 +245,6 @@ func sessionValue(ctx context.Context, key string) any {
 	return value
 }
 
-// headTags renders the page's head metadata, with title over what the
-// routes and handlers merged.
 func headTags(ctx context.Context, title []string) (template.HTML, error) {
 	request(ctx)
 	var above []head.Head

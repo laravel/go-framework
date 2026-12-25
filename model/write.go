@@ -12,6 +12,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/event"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/scope"
 )
 
@@ -40,7 +41,7 @@ func FindMany[T any](ctx context.Context, keys any) ([]T, error) {
 //
 // Every column is written, including zero values, except a zero ID and zero
 // fields tagged db:",default", which let the database apply column defaults.
-// PostgreSQL and SQLite return the stored row via RETURNING *; MySQL and
+// PostgreSQL and SQLite return the stored row via RETURNING; MySQL and
 // MariaDB read it back by ID in a second query.
 //
 // If *T implements [CreatingHook], Creating runs inside a transaction with the
@@ -89,19 +90,23 @@ func CreateMany[T any](ctx context.Context, models []T) error {
 // inserting it with [Create]:
 //
 //	comment := models.Comment{UserID: user.ID, Body: form.Body}
-//	err := model.CreateRelated(ctx, &post, "comments", &comment)
+//	err := model.CreateRelated(ctx, &post, &comment)
+//
+// If several writable relationships hold R, pass the name last:
+//
+//	err := model.CreateRelated(ctx, &post, &comment, "comments")
 //
 // For a belongs_to_many or morph_to_many relationship, CreateRelated inserts
 // both the related model and the join table row in one transaction:
 //
 //	tag := models.Tag{Name: "Go"}
-//	err := model.CreateRelated(ctx, &post, "tags", &tag)
+//	err := model.CreateRelated(ctx, &post, &tag)
 //
 // CreateRelated runs [CreatingHook] and dispatches [Created] for related. It
-// returns an error if m has a zero ID, and panics if relation is belongs_to,
-// morph_to, read-only, or does not hold type R.
-func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related *R) error {
-	create, err := creator[T, R](m, relation, "CreateRelated")
+// returns an error if m has a zero ID and panics if it can't identify one
+// writable relationship to R.
+func CreateRelated[T, R any](ctx context.Context, m *T, related *R, name ...string) error {
+	create, err := creator[T, R](m, name, "CreateRelated")
 	if err != nil {
 		return err
 	}
@@ -114,9 +119,9 @@ func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related
 // any insert fails, the transaction rolls back and related is left unchanged:
 //
 //	tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
-//	err := model.CreateManyRelated(ctx, &post, "tags", tags)
-func CreateManyRelated[T, R any](ctx context.Context, m *T, relation string, related []R) error {
-	create, err := creator[T, R](m, relation, "CreateManyRelated")
+//	err := model.CreateManyRelated(ctx, &post, tags, "tags")
+func CreateManyRelated[T, R any](ctx context.Context, m *T, related []R, name ...string) error {
+	create, err := creator[T, R](m, name, "CreateManyRelated")
 	if err != nil {
 		return err
 	}
@@ -150,9 +155,10 @@ func createAll[T any](ctx context.Context, models []T, create func(context.Conte
 // creator returns the function that creates an R through m's relationship.
 // It panics when the relationship doesn't read R models or is belongs_to,
 // and returns an error when m has no ID yet.
-func creator[T, R any](m *T, relation, operation string) (func(context.Context, *R) error, error) {
+func creator[T, R any](m *T, name []string, operation string) (func(context.Context, *R) error, error) {
 	s := writeSchema[T](operation)
-	r := s.relation(relation)
+	r := s.childRelation(reflect.TypeFor[R](), name, "model."+operation)
+	relation := r.name
 	if r.kind == morphTo {
 		panic(fmt.Sprintf("model: %s creates a model whose row refers to the %s, but %s's %s is the %s's own type and key columns: create the parent with model.Create, then set it with model.Associate", operation, s.name, s.name, relation, s.name))
 	}
@@ -171,13 +177,14 @@ func creator[T, R any](m *T, relation, operation string) (func(context.Context, 
 
 	if r.kind.joined() {
 		j := r.joinFor(s, related, s.keyOf(v))
+		modelSchema := schemaOf[R]()
 		return func(ctx context.Context, m *R) error {
 			return db.Transaction(ctx, func(ctx context.Context) error {
 				if err := Create(ctx, m); err != nil {
 					return err
 				}
 
-				return j.insert(ctx, []any{schemaFor(related.model).keyOf(reflect.ValueOf(m).Elem())}, nil)
+				return j.insert(ctx, []any{modelSchema.keyOf(reflect.ValueOf(m).Elem())}, nil)
 			})
 		}, nil
 	}
@@ -244,13 +251,12 @@ func writeSchema[T any](operation string) *schema {
 	return s
 }
 
-// create sets the timestamps of the model that v holds and inserts it.
 func (s *schema) create(ctx context.Context, v reflect.Value) error {
 	at := stampTime(ctx)
 	stamp(v, s.createdAt, at, true)
 	stamp(v, s.updatedAt, at, true)
 
-	values := db.Values{}
+	values := make(db.Values, len(s.fields))
 	for _, f := range s.fields {
 		value := f.Value(v)
 		if value.IsZero() && (f.fallback || f.Column == s.key.Column) {
@@ -268,7 +274,8 @@ func (s *schema) create(ctx context.Context, v reflect.Value) error {
 //
 // If *T implements [UpdatingHook], Updating runs first. Save then dispatches
 // an [Updated] event; when listeners are registered, Save locks and reads the
-// previous row in the same transaction to populate [Updated.Changes].
+// previous row in the same transaction to populate [Updated.Changes]. A
+// rollback puts m's fields back as [Update] describes.
 func Save[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Save")
 	v := reflect.ValueOf(m).Elem()
@@ -284,18 +291,7 @@ func Save[T any](ctx context.Context, m *T) error {
 		}
 	}
 
-	if !dispatcher(ctx).HasListeners(ctx, Updated[T]{}) {
-		return updating(ctx, m, values, false, nil)
-	}
-
-	return db.Transaction(ctx, func(ctx context.Context) error {
-		before, err := Query[T]().Where(s.key.Column, "=", s.keyOf(v)).LockForUpdate().First(ctx)
-		if err != nil {
-			return err
-		}
-
-		return updating(ctx, m, values, false, &before)
-	})
+	return updatingStored(ctx, m, values, false)
 }
 
 // Update writes only the columns in values whose new value differs from m's
@@ -306,21 +302,37 @@ func Save[T any](ctx context.Context, m *T) error {
 //	err := model.Update(ctx, &post, db.Values{"title": form.Title, "views": db.Raw("views + 1")})
 //
 // If every entry in values matches m's current fields, Update runs no query,
-// skips hooks, and dispatches no event. Update returns an error if m has a
+// skips hooks, and dispatches no event. A value that shares a map, slice, or
+// pointer with m's field is always written, since changing it in place
+// changes the field too. Update returns an error if m has a
 // zero ID, or [*db.NotFoundError] if the row no longer exists. If *T
 // implements [UpdatingHook], Updating runs before the write, and Update
 // dispatches an [Updated] event afterward.
+//
+// If ctx's transaction or savepoint rolls back, the fields that Update wrote go
+// back to the values they had before it.
 func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	s := writeSchema[T]("Update")
 	v := reflect.ValueOf(m).Elem()
 	if err := s.requireID(v, "Update"); err != nil {
 		return err
 	}
-	values = s.dirty(v, s.expand(resolveValues(values)))
-	if len(values) == 0 {
+	resolved := s.expand(resolveValues(values))
+	dirty, shared := s.dirty(v, resolved)
+	if len(dirty) == 0 {
 		return nil
 	}
-	values = s.touched(ctx, values)
+	if s.updatedAt != nil {
+		if explicit, ok := resolved[s.updatedAt.Column]; ok {
+			if _, changed := dirty[s.updatedAt.Column]; !changed {
+				dirty[s.updatedAt.Column] = explicit
+			}
+		}
+	}
+	values = s.touched(ctx, dirty)
+	if shared {
+		return updatingStored(ctx, m, values, true)
+	}
 	before := *m
 
 	return updating(ctx, m, values, true, &before)
@@ -374,10 +386,27 @@ func Decrement[T any](ctx context.Context, m *T, column string, by int64) error 
 	return Update(ctx, m, db.Values{column: adding(ctx, column, -by)})
 }
 
-// adding returns the expression that adds by to column on ctx's
-// connection.
 func adding(ctx context.Context, column string, by int64) db.Expr {
 	return db.Raw(quote(db.From(ctx), column)+" + ?", by)
+}
+
+// updatingStored is updating for a model whose fields may no longer hold what
+// its row does. When an [Updated] event has listeners, it locks and reads the
+// row first, so the event's changes start from the stored values.
+func updatingStored[T any](ctx context.Context, m *T, values db.Values, named bool) error {
+	if !dispatcher(ctx).HasListeners(ctx, Updated[T]{}) {
+		return updating(ctx, m, values, named, nil)
+	}
+
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		s := schemaOf[T]()
+		before, err := Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).LockForUpdate().First(ctx)
+		if err != nil {
+			return err
+		}
+
+		return updating(ctx, m, values, named, &before)
+	})
 }
 
 // updating writes values to the model's row, after its Updating hook when
@@ -434,11 +463,11 @@ func Delete[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Delete")
 	remove := func(ctx context.Context) error {
 		deleted, err := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).Delete(ctx)
-		if err == nil && deleted == 0 {
-			return &db.NotFoundError{Table: s.table}
-		}
 		if err != nil {
 			return err
+		}
+		if deleted == 0 {
+			return &db.NotFoundError{Table: s.table}
 		}
 
 		return dispatcher(ctx).Dispatch(ctx, Deleted[T]{Model: *m})
@@ -459,18 +488,24 @@ func Delete[T any](ctx context.Context, m *T) error {
 }
 
 // Is reports whether a and b represent the same database row by comparing
-// their non-zero primary keys while ignoring other fields:
+// their non-zero primary keys and, for structs embedding [Model], the
+// connection that returned each row:
 //
 //	fromAuthor := model.Is(comment.User, post.User)
 //
-// Is returns false if either pointer is nil or has a zero primary key.
+// Is returns false if either pointer is nil, either key is zero, or only
+// one of the models has a recorded connection.
 func Is[T any](a, b *T) bool {
 	if a == nil || b == nil {
 		return false
 	}
 	s := schemaOf[T]()
-	ka, okA := keyValue(s.key.Value(reflect.ValueOf(a).Elem()))
-	kb, okB := keyValue(s.key.Value(reflect.ValueOf(b).Elem()))
+	va, vb := reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem()
+	if s.stateIndex != nil && !modelstate.SameConnection(s.state(va), s.state(vb)) {
+		return false
+	}
+	ka, okA := keyValue(s.key.Value(va))
+	kb, okB := keyValue(s.key.Value(vb))
 
 	return okA && okB && !reflect.ValueOf(ka).IsZero() && keyString(ka) == keyString(kb)
 }
@@ -487,6 +522,9 @@ func Is[T any](a, b *T) bool {
 func Replicate[T any](m T) T {
 	s := writeSchema[T]("Replicate")
 	v := WithoutRelations(reflect.ValueOf(m))
+	if s.stateIndex != nil {
+		*s.state(v) = Model{}
+	}
 	for _, f := range []*field{&s.key, s.createdAt, s.updatedAt} {
 		if f != nil {
 			unshared(v, f.Index).SetZero()
@@ -515,7 +553,7 @@ func unshared(v reflect.Value, index []int) reflect.Value {
 	return v
 }
 
-// Refresh reloads m's row from the database in place and re-fetches any
+// Refresh reloads m's row from the write connection in place and re-fetches any
 // relationships that are currently loaded on m. If the row no longer exists,
 // Refresh returns [*db.NotFoundError] and leaves m unchanged.
 func Refresh[T any](ctx context.Context, m *T) error {
@@ -523,11 +561,11 @@ func Refresh[T any](ctx context.Context, m *T) error {
 	var held []string
 	v := reflect.ValueOf(m).Elem()
 	for _, r := range s.relations {
-		if field := v.FieldByIndex(r.index); !field.IsNil() {
+		if s.holds(v, r) {
 			held = append(held, r.name)
 		}
 	}
-	fresh, err := Query[T]().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(ctx)
+	fresh, err := Query[T]().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(db.Writer(ctx))
 	if err == nil {
 		*m = fresh
 	}
@@ -535,13 +573,13 @@ func Refresh[T any](ctx context.Context, m *T) error {
 	return err
 }
 
-// Fresh fetches a fresh copy of m's row from the database without modifying m
-// or loading relationships. If the row no longer exists, Fresh returns
-// [*db.NotFoundError].
+// Fresh fetches a fresh copy of m's row from the write connection without
+// modifying m or loading relationships. If the row no longer exists, Fresh
+// returns [*db.NotFoundError].
 func Fresh[T any](ctx context.Context, m *T) (T, error) {
 	s := writeSchema[T]("Fresh")
 
-	return Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(ctx)
+	return Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(db.Writer(ctx))
 }
 
 // Destroy loads and deletes the models whose primary keys are in keys inside a
@@ -604,8 +642,16 @@ func Keys[T any](models []T) []any {
 // the unique constraint violation and returns the existing row with created
 // set to false.
 func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
-	s := schemaOf[T]()
+	return firstOrCreate[T](ctx, "FirstOrCreate", attributes, values)
+}
+
+func firstOrCreate[T any](ctx context.Context, operation string, attributes, values db.Values) (m T, created bool, err error) {
 	query := Query[T]()
+	s := query.schema
+	attributes = s.expand(attributes)
+	if len(attributes) == 0 {
+		return m, false, fmt.Errorf("model: %s needs at least one lookup attribute: use model.Create to insert without a lookup", operation)
+	}
 	for _, column := range slices.Sorted(maps.Keys(attributes)) {
 		query = query.Where(column, "=", attributes[column])
 	}
@@ -614,13 +660,15 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 		s.field(column)
 	}
 
+	conn := db.From(ctx)
+	query = query.On(conn.Writer())
 	m, err = query.First(ctx)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return m, false, err
 	}
 
 	row := db.Values{}
-	maps.Copy(row, s.expand(attributes))
+	maps.Copy(row, attributes)
 	maps.Copy(row, values)
 	at := stampTime(ctx)
 	for _, f := range []*field{s.createdAt, s.updatedAt} {
@@ -647,7 +695,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 
 		return dispatcher(ctx).Dispatch(ctx, Created[T]{Model: m})
 	}
-	if _, hooked := any(&m).(CreatingHook); hooked || db.From(ctx).InTransaction() {
+	if _, hooked := any(&m).(CreatingHook); hooked || conn.InTransaction() {
 		err = db.Transaction(ctx, insert)
 	} else {
 		err = insert(ctx)
@@ -669,7 +717,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 // new row was inserted.
 func UpdateOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
 	values = resolveValues(values)
-	m, created, err = FirstOrCreate[T](ctx, attributes, values)
+	m, created, err = firstOrCreate[T](ctx, "UpdateOrCreate", attributes, values)
 	if err != nil || created || len(values) == 0 {
 		return m, created, err
 	}
@@ -801,7 +849,7 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		}
 	}
 	conn := db.From(ctx)
-	values, err := s.encrypting(values)
+	values, err := s.wrapping(values)
 	if err != nil {
 		return err
 	}
@@ -809,7 +857,7 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		return s.insertDefaults(ctx, conn, v)
 	}
 	if returns(conn) {
-		return db.Table(s.table).InsertReturningInto(ctx, v.Addr().Interface(), values)
+		return s.returningQuery.InsertReturningInto(ctx, v.Addr().Interface(), values)
 	}
 
 	key, ok := values[s.key.Column]
@@ -821,14 +869,14 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		return err
 	}
 
-	return db.Table(s.table).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
+	return s.readBack(ctx, conn, v, key)
 }
 
 // insertDefaults inserts a row whose columns all take their database defaults
 // and scans it into v.
 func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Value) error {
 	if returns(conn) {
-		return conn.SelectOneInto(ctx, v.Addr().Interface(), "insert into "+quote(conn, s.table)+" default values returning *")
+		return conn.SelectOneInto(ctx, v.Addr().Interface(), "insert into "+quote(conn, s.table)+" default values returning "+s.quotedColumns(conn))
 	}
 	result, err := conn.Exec(ctx, "insert into "+quote(conn, s.table)+" () values ()")
 	if err != nil {
@@ -839,22 +887,31 @@ func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Valu
 		return err
 	}
 
-	return db.Table(s.table).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
+	return s.readBack(ctx, conn, v, key)
+}
+
+// readBack scans the stored row whose ID is key into v, reading from the
+// writer so the row is there on a replica-backed connection.
+func (s *schema) readBack(ctx context.Context, conn *db.DB, v reflect.Value, key any) error {
+	return s.baseQuery.On(conn.Writer()).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
 }
 
 // update sets values on the model's row and scans the returned columns of
-// the stored row into v. Nil returned means every column.
+// the stored row into v. Nil returned means every column of the model.
 func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, returned []string) error {
-	values, err := s.encrypting(values)
+	values, err := s.wrapping(values)
 	if err != nil {
 		return err
 	}
 
-	query := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(v))
-	if returned != nil {
-		query = query.Select(returned...)
+	conn := db.From(ctx)
+	query := db.Table(s.table).On(conn.Writer()).Where(s.key.Column, "=", s.keyOf(v))
+	if returned == nil {
+		returned = s.columnNames
 	}
-	if returns(db.From(ctx)) {
+	s.restoreOnRollback(ctx, v, returned)
+	query = query.Select(returned...)
+	if returns(conn) {
 		return query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
 	}
 	if _, err := query.Update(ctx, values); err != nil {
@@ -862,6 +919,40 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 	}
 
 	return query.FirstInto(ctx, v.Addr().Interface())
+}
+
+// restoreOnRollback puts back the fields of columns if the transaction that ctx
+// is in rolls back, so the model that v holds matches its row again. A variable
+// that has since been given another row's model keeps that model's values.
+func (s *schema) restoreOnRollback(ctx context.Context, v reflect.Value, columns []string) {
+	if !db.InTransaction(ctx) {
+		return
+	}
+	key := s.keyOf(v)
+	before := make([]reflect.Value, len(columns))
+	for i, column := range columns {
+		current := s.field(column).Value(v)
+		before[i] = reflect.New(current.Type()).Elem()
+		before[i].Set(current)
+	}
+
+	modelstate.OnRollback(ctx, func() {
+		if !reflect.DeepEqual(s.keyOf(v), key) {
+			return
+		}
+		for i, column := range columns {
+			s.field(column).Value(v).Set(before[i])
+		}
+	})
+}
+
+func (s *schema) quotedColumns(conn *db.DB) string {
+	quoted := make([]string, len(s.columnNames))
+	for i, column := range s.columnNames {
+		quoted[i] = quote(conn, column)
+	}
+
+	return strings.Join(quoted, ", ")
 }
 
 // returns reports whether the database returns the rows a write changes.

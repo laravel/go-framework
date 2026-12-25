@@ -22,11 +22,13 @@ import (
 func TestDefault(t *testing.T) {
 	want := &config.Config{
 		App: config.App{
-			Name:     "Laravel",
-			Env:      config.Production,
-			URL:      "http://localhost",
-			Cipher:   crypt.AES256CBC,
-			BasePath: ".",
+			Name:           "Laravel",
+			Env:            config.Production,
+			URL:            "http://localhost",
+			Locale:         "en",
+			FallbackLocale: "en",
+			Cipher:         crypt.AES256CBC,
+			BasePath:       ".",
 		},
 		Server: config.Server{
 			Host:            "127.0.0.1",
@@ -35,6 +37,7 @@ func TestDefault(t *testing.T) {
 			MaxFileUploads:  20,
 			MaxInputVars:    1000,
 			MaxConnections:  8192,
+			BodyTimeout:     60 * time.Second,
 		},
 		Session: config.Session{
 			Driver:   "cookie",
@@ -74,6 +77,8 @@ func TestDefault(t *testing.T) {
 			FromAddress: "hello@example.com",
 			FromName:    "Laravel",
 			SES:         config.SES{},
+			Tries:       3,
+			Backoff:     []time.Duration{10 * time.Second, time.Minute},
 		},
 		SMS:     config.SMS{Sender: "log"},
 		Hashing: config.Hashing{Rounds: 12},
@@ -101,11 +106,84 @@ func TestDefault(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{Region: "gcp-us-central1"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		AI:      defaultAIConfig(),
 		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
 
 	if diff := cmp.Diff(want, config.Default(), cmp.AllowUnexported(lottery.Lottery{})); diff != "" {
 		t.Errorf("Default() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func defaultAIConfig() config.AI {
+	return config.AI{
+		Default:                     "laravel-cloud",
+		EmbeddingsProvider:          "laravel-cloud",
+		ImagesProvider:              "gemini",
+		AudioProvider:               "openai",
+		TranscriptionProvider:       "openai",
+		ClassificationProvider:      "laravel-cloud",
+		EmbeddingsCacheIndividually: true,
+		EmbeddingsCacheTTL:          30 * 24 * time.Hour,
+		Anthropic: config.AIAnthropic{
+			BaseURL:       "https://api.anthropic.com",
+			Version:       "2023-06-01",
+			DefaultModel:  "claude-sonnet-5-5",
+			CheapestModel: "claude-haiku-5-5",
+			SmartestModel: "claude-fable-5-2",
+		},
+		OpenAI: config.AIOpenAI{
+			BaseURL:            "https://api.openai.com/v1",
+			DefaultModel:       "gpt-6.2-sol",
+			CheapestModel:      "gpt-6-luna",
+			SmartestModel:      "gpt-6.3-astra",
+			EmbeddingModel:     "text-embedding-3-small",
+			ImageModel:         "gpt-image-2.6-flare",
+			AudioModel:         "gpt-4o-mini-tts",
+			TranscriptionModel: "gpt-transcribe",
+		},
+		Gemini: config.AIGemini{
+			BaseURL:             "https://generativelanguage.googleapis.com",
+			DefaultModel:        "gemini-4-hydrogen",
+			CheapestModel:       "gemini-3.5-flash-lite",
+			SmartestModel:       "gemini-4-carbon",
+			EmbeddingModel:      "gemini-embedding-2",
+			ClassificationModel: "gemini-decision-2",
+			ImageModel:          "gemini-nano-banana-3",
+			AudioModel:          "gemini-3.8-flash-lite-tts",
+			TranscriptionModel:  "gemini-3.5-transcribe",
+		},
+		LaravelCloud: config.AILaravelCloud{
+			BaseURL:             "https://gateway.laravel.cloud",
+			DefaultModel:        "anthropic/claude-sonnet-5-5",
+			CheapestModel:       "anthropic/claude-haiku-5-5",
+			SmartestModel:       "anthropic/claude-fable-5-2",
+			EmbeddingModel:      "amazon/nova-2-multimodal-embeddings",
+			ClassificationModel: "cloudflare/clef-2",
+		},
+		XAI: config.AIXAI{
+			BaseURL:       "https://api.x.ai/v1",
+			DefaultModel:  "grok-4.7",
+			CheapestModel: "grok-4.20-non-reasoning",
+			SmartestModel: "grok-4.7",
+			ImageModel:    "grok-imagine-image-2.0",
+		},
+		ElevenLabs: config.AIElevenLabs{
+			BaseURL:            "https://api.elevenlabs.io/v1",
+			AudioModel:         "eleven_multilingual_v2",
+			TranscriptionModel: "scribe_v2",
+		},
+		TypeSafe: config.AITypeSafe{
+			BaseURL:             "https://api.typesafe.ai/v1",
+			ClassificationModel: "jev-1.14.0",
+		},
+		Ollama: config.AIOpenAICompatible{
+			BaseURL:        "http://localhost:11434/v1",
+			DefaultModel:   "llama3.2",
+			CheapestModel:  "llama3.2",
+			SmartestModel:  "llama3.2",
+			EmbeddingModel: "nomic-embed-text",
+		},
 	}
 }
 
@@ -137,6 +215,8 @@ func TestFromEnv(t *testing.T) {
 		"APP_ENV":                      "staging",
 		"APP_DEBUG":                    "On",
 		"APP_URL":                      "https://orders.test/",
+		"APP_LOCALE":                   "es",
+		"APP_FALLBACK_LOCALE":          "pt_BR",
 		"APP_KEY":                      "base64:c2VjcmV0",
 		"APP_PREVIOUS_KEYS":            "base64:b25l, base64:dHdv,",
 		"APP_CIPHER":                   "AES-128-GCM",
@@ -148,6 +228,7 @@ func TestFromEnv(t *testing.T) {
 		"SERVER_MAX_FILE_UPLOADS":      "3",
 		"SERVER_MAX_INPUT_VARS":        "50",
 		"SERVER_MAX_CONNECTIONS":       "2048",
+		"SERVER_BODY_TIMEOUT":          "45",
 		"SESSION_DRIVER":               "File",
 		"SESSION_CONNECTION":           "sessions",
 		"SESSION_TABLE":                "web_sessions",
@@ -161,6 +242,7 @@ func TestFromEnv(t *testing.T) {
 		"SESSION_SAME_SITE":            "Strict",
 		"DATABASE_URL":                 "postgres://orders@db.internal/orders",
 		"DB_MAX_CONNECTIONS":           "25",
+		"DB_STICKY":                    "false",
 		"DB_TIME_PRECISION":            "3",
 		"CACHE_STORE":                  "Database",
 		"DB_CACHE_CONNECTION":          "cache",
@@ -213,6 +295,8 @@ func TestFromEnv(t *testing.T) {
 		"DB_QUEUE_FAILED_TABLE":        "app_failed_jobs",
 		"MAIL_QUEUE_CONNECTION":        "sync",
 		"MAIL_QUEUE":                   "mail",
+		"MAIL_TRIES":                   "8",
+		"MAIL_BACKOFF":                 "10, 60,600",
 		"SMS_SENDER":                   "Telnyx",
 		"SMS_FROM":                     "+15555550100",
 		"SMS_QUEUE_CONNECTION":         "sync",
@@ -264,6 +348,8 @@ func TestFromEnv(t *testing.T) {
 			Env:             config.Staging,
 			Debug:           true,
 			URL:             "https://orders.test",
+			Locale:          "es",
+			FallbackLocale:  "pt_BR",
 			Key:             "base64:c2VjcmV0",
 			PreviousKeys:    []string{"base64:b25l", "base64:dHdv"},
 			Cipher:          crypt.AES128GCM,
@@ -277,6 +363,7 @@ func TestFromEnv(t *testing.T) {
 			MaxFileUploads:  3,
 			MaxInputVars:    50,
 			MaxConnections:  2048,
+			BodyTimeout:     45 * time.Second,
 		},
 		Session: config.Session{
 			Driver:        "file",
@@ -292,7 +379,7 @@ func TestFromEnv(t *testing.T) {
 			Secure:        config.SecureNever,
 			SameSite:      http.SameSiteStrictMode,
 		},
-		Database: config.Database{URL: "postgres://orders@db.internal/orders", MaxConnections: 25, TimePrecision: time.Millisecond},
+		Database: config.Database{URL: "postgres://orders@db.internal/orders", MaxConnections: 25, Sticky: config.NeverSticky, TimePrecision: time.Millisecond},
 		Cache: config.Cache{
 			Store: "database", Connection: "cache", Prefix: "caf_orders_eu_cache_", Table: "app_cache", LockConnection: "locks", LockTable: "app_cache_locks",
 			RedisConnection: "values", RedisLockConnection: "locks", FailoverStores: []string{"redis", "database"},
@@ -341,6 +428,8 @@ func TestFromEnv(t *testing.T) {
 			SES:             config.SES{Region: "eu-west-1", Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, ConfigurationSet: "transactional"},
 			QueueConnection: "sync",
 			Queue:           "mail",
+			Tries:           8,
+			Backoff:         []time.Duration{10 * time.Second, time.Minute, 10 * time.Minute},
 		},
 		SMS: config.SMS{
 			Sender:          "telnyx",
@@ -390,6 +479,7 @@ func TestFromEnv(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1", EmbeddingModel: "nvidia/nemotron-3-embed-8b"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		AI:      defaultAIConfig(),
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
 		},
@@ -440,7 +530,7 @@ func TestReverbReadsTheServerAndOneApplication(t *testing.T) {
 	}
 
 	// Without an ID there's no application, and an invalid setting keeps its
-	// default...
+	// default.
 	env = config.NewEnv(map[string]string{"REVERB_APP_KEY": "key"})
 	if apps := config.FromEnv(env).Reverb.Apps; apps != nil {
 		t.Errorf("Apps = %v, want none without REVERB_APP_ID", apps)
@@ -475,6 +565,8 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		"LOG_CHANNEL":       "stderr,slack",
 		"BCRYPT_ROUNDS":     "40",
 		"DB_TIME_PRECISION": "9",
+		"MAIL_TRIES":        "0",
+		"MAIL_BACKOFF":      "10,1m",
 	})
 
 	cfg := config.FromEnv(env)
@@ -496,6 +588,8 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		`config: LOG_LEVEL is set to "verbose", which isn't a log level`,
 		`config: LOG_CHANNEL is set to "stderr,slack", which isn't a list of the log channels stderr, stdout, daily, and laravel-cloud-socket`,
 		`config: BCRYPT_ROUNDS is set to "40", which isn't a whole number from 4 to 31`,
+		`config: MAIL_TRIES is set to "0", which isn't a whole number from 1 up`,
+		`config: MAIL_BACKOFF is set to "10,1m", which isn't a list of whole seconds separated by commas, such as 10,60,600`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Err() = %v\nwant it to contain %q", err, want)

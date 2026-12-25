@@ -141,6 +141,11 @@ func (c *Client) WithToken(token string) *Client {
 	return c.WithHeader("Authorization", "Bearer "+token)
 }
 
+// WithPrecognition returns a copy of c that sends live validation requests.
+func (c *Client) WithPrecognition() *Client {
+	return c.WithHeader("Precognition", "true").WithHeader("Accept", "application/json")
+}
+
 // From returns a copy of c that sets the Referer header to page (a path or
 // full URL) on every request. Pair it with [Response.AssertRedirectBack] to
 // test redirects back to the referring page. The returned client shares its
@@ -288,20 +293,16 @@ func (c *Client) GetJSON(path string) *Response {
 func (c *Client) DeleteJSON(path string, body ...any) *Response {
 	c.t.Helper()
 
-	switch len(body) {
-	case 0:
-		return c.WithHeader("Accept", "application/json").Delete(path)
-	case 1:
-		if body[0] == nil {
-			return c.WithHeader("Accept", "application/json").Delete(path)
-		}
-
-		return c.json(http.MethodDelete, path, body[0])
-	default:
+	switch {
+	case len(body) > 1:
 		c.t.Fatalf("webtest: DeleteJSON accepts at most one body argument, got %d", len(body))
 
 		return nil
+	case len(body) == 0 || body[0] == nil:
+		return c.WithHeader("Accept", "application/json").Delete(path)
 	}
+
+	return c.json(http.MethodDelete, path, body[0])
 }
 
 // File describes a file to upload in a multipart form request through
@@ -401,7 +402,6 @@ func (c *Client) Do(request *http.Request) *Response {
 	return res
 }
 
-// do sends one request.
 func (c *Client) do(request *http.Request) *Response {
 	for key, values := range c.header {
 		if _, set := request.Header[key]; !set {

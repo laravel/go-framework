@@ -2,21 +2,22 @@ package laravel
 
 import (
 	"context"
+	"fmt"
 	"html/template"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/views"
 	"go.laravel.com/internal/viewset"
 	"go.laravel.com/view"
 )
 
-// viewNamespaces returns the views of Laravel and its packages, by
-// namespace.
 func viewNamespaces(packages map[string]fs.FS) map[string]fs.FS {
 	namespaces := views.Namespaces()
 	maps.Copy(namespaces, packages)
@@ -46,8 +47,31 @@ func newViews(cfg *config.Config, namespaces map[string]fs.FS, packages []func(c
 	})
 }
 
-// otherViewFuncs returns the view functions of the packages, then the
-// application's, or nil when there are none.
+// newTranslations reads the translations of the application and its packages.
+// In debug mode, the application's are read from lang on disk when it has
+// any, and read again when they change, as its views are.
+func newTranslations(cfg *config.Config, logger *slog.Logger, packages []*translations.Files, options Options) (*translations.Set, error) {
+	app, reload := options.Translations, false
+	if dir := filepath.Join(cfg.App.BasePath, langDir); cfg.App.Debug && app != nil {
+		if files, _ := fs.Glob(os.DirFS(dir), "*.json"); len(files) > 0 {
+			app, reload = os.DirFS(dir), true
+		}
+	}
+	set, err := translations.New(translations.Options{
+		Locale:   cfg.App.Locale,
+		Fallback: cfg.App.FallbackLocale,
+		Packages: packages,
+		App:      app,
+		Reload:   reload,
+		Logger:   logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("laravel: Options.Translations: %w", err)
+	}
+
+	return set, nil
+}
+
 func otherViewFuncs(packages []func(ctx context.Context) template.FuncMap, app func(ctx context.Context) template.FuncMap) func(ctx context.Context) template.FuncMap {
 	if app != nil {
 		packages = append(slices.Clip(packages), app)
