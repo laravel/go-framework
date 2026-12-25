@@ -288,6 +288,13 @@ func (r *run) admit(ctx context.Context, task *Task) (admitted bool, release fun
 		return false, release, err
 	}
 
+	if task.onOneRunner {
+		won, err := r.elect(ctx, task)
+		if err != nil || !won {
+			return false, release, err
+		}
+	}
+
 	if task.overlapFor > 0 {
 		lock := r.schedule.config.Cache.Lock(task.overlapKey(), task.overlapFor)
 		ok, err := lock.Acquire(ctx)
@@ -301,26 +308,26 @@ func (r *run) admit(ctx context.Context, task *Task) (admitted bool, release fun
 		}
 	}
 
-	if task.onOneRunner {
-		won, err := r.elect(ctx, task)
-		if err != nil || !won {
-			return false, release, errors.Join(err, release())
-		}
-	}
-
 	return true, release, nil
 }
 
 // elect takes the task's lock for the minute, which the first server to
 // reach the task wins. The lock outlasts the run, so a server that reaches
-// the task late in the minute doesn't run it again. A task's repeats never
-// overlap within a run, so only one of them elects at a time.
+// the task late in the minute doesn't run it again. While an earlier run
+// holds the overlap lock, no server wins, so the minute stays open for a
+// later repeat. A task's repeats never overlap within a run, so only one of
+// them elects at a time.
 func (r *run) elect(ctx context.Context, task *Task) (bool, error) {
 	r.mu.Lock()
 	won, decided := r.won[task]
 	r.mu.Unlock()
 	if decided {
 		return won, nil
+	}
+	if task.overlapFor > 0 {
+		if locked, err := r.schedule.locked(ctx, task); err != nil || locked {
+			return false, err
+		}
 	}
 	name := fmt.Sprintf("%s:%d", task.lockName(), r.minute.Unix()/60)
 	won, err := r.schedule.config.Cache.Lock(name, time.Hour).Acquire(ctx)

@@ -163,7 +163,7 @@ func render(r *web.Request, res *web.Response, component string, props Props) er
 	}
 
 	// Escaping HTML lets the root view hold the page in a script element.
-	encoded, err := json.Marshal(p, modelstate.JSON, json.Deterministic(true), jsontext.EscapeForHTML(true))
+	encoded, err := json.Marshal(p, modelstate.JSON, jsontext.EscapeForHTML(true))
 	if err != nil {
 		return fmt.Errorf("inertia: encoding the props of %s: %w", component, err)
 	}
@@ -340,7 +340,7 @@ func Location(url string) *web.Response {
 func Flash(r *web.Request, key string, value any) {
 	// The session keeps each value's JSON, so a number reaches the page
 	// exactly as it encoded, rather than as a float64.
-	encoded, err := json.Marshal(value, modelstate.JSON, json.Deterministic(true))
+	encoded, err := json.Marshal(value, modelstate.JSON)
 	if err != nil {
 		panic(fmt.Sprintf("inertia.Flash: the %T flashed as %q can't encode as JSON: %v", value, key, err))
 	}
@@ -496,7 +496,7 @@ const maxSafeInteger = "9007199254740991"
 // JavaScript's safe range is {"$bigint": "digits"}, the marker that the
 // client turns into a BigInt.
 func bigIntegers(value any) (jsontext.Value, error) {
-	encoded, err := json.Marshal(value, modelstate.JSON, json.Deterministic(true))
+	encoded, err := json.Marshal(value, modelstate.JSON)
 	if err != nil {
 		return nil, err
 	}

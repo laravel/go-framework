@@ -1396,6 +1396,79 @@ func TestUpsertSetComputesValuesFromTheIncomingAndCurrentRow(t *testing.T) {
 	})
 }
 
+func TestUpsertFailsWhenARowMatchesAnotherUniqueIndex(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_products", func(table *db.Blueprint) {
+			table.ID()
+			table.String("sku").Nullable().Unique()
+			table.String("slug").Unique()
+			table.Integer("price")
+		})
+		products := db.Table("dbtest_products")
+		if err := products.Insert(ctx, db.Values{"sku": "RED", "slug": "tee", "price": 20}, db.Values{"sku": nil, "slug": "mug", "price": 10}); err != nil {
+			t.Fatal(err)
+		}
+
+		sku := []string{"sku"}
+		for name, upsert := range map[string]func() (int64, error){
+			"a new sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "RED", "slug": "tee", "price": 25}, {"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+			"a null sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": nil, "slug": "mug", "price": 30}}, sku, nil)
+			},
+			"nothing to update": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{})
+			},
+			"a sku left to its default": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+		} {
+			if affected, err := upsert(); !db.IsUniqueViolation(err) {
+				t.Errorf("%s: the upsert returned %d, %v, want a unique violation", name, affected, err)
+			}
+		}
+
+		prices, err := products.OrderBy("id").Pluck[int64](ctx, "price")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]int64{20, 10}, prices); diff != "" {
+			t.Errorf("prices after the failed upserts differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestUpsertReplacesTextAndJSONColumns(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_pages", func(table *db.Blueprint) {
+			table.String("slug").Unique()
+			table.Text("body")
+			table.JSON("meta")
+		})
+		pages := db.Table("dbtest_pages")
+		if err := pages.Insert(ctx, db.Values{"slug": "home", "body": "short", "meta": `{"size": 1}`}); err != nil {
+			t.Fatal(err)
+		}
+
+		rows := []db.Values{{"slug": "home", "body": "a much longer body", "meta": `{"size": 200}`}}
+		for _, column := range []string{"body", "meta"} {
+			if _, err := pages.Upsert(ctx, rows, []string{"slug"}, []string{column}); err != nil {
+				t.Errorf("upserting %s: %v", column, err)
+			}
+		}
+
+		if body, err := pages.Value[string](ctx, "body"); err != nil || body != "a much longer body" {
+			t.Errorf("the body is %q (%v), want the incoming one", body, err)
+		}
+		if matched, err := pages.Where("meta->size", "=", 200).Count(ctx); err != nil || matched != 1 {
+			t.Errorf("%d rows have the incoming meta (%v), want 1", matched, err)
+		}
+	})
+}
+
 func TestIncrementTakesIntegersFloatsAndDecimals(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

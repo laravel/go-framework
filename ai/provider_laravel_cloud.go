@@ -153,11 +153,21 @@ func (p *laravelCloudProvider) Classify(ctx context.Context, req ClassificationR
 		return nil, err
 	}
 	endpoint := p.root + "/v1/cloudflare/v1/evaluate"
-	body, err := encodeEvaluateBody(p.name, req)
+	body, err := classificationBody(p.name, req)
 	if err != nil {
 		return nil, err
 	}
-	return sendEvaluateRequest(ctx, p.client, p.name, endpoint, p.cfg.APIKey, p.cfg.Headers, req, body)
+	if len(req.Input.Attachments) > 0 {
+		images := make([]string, 0, len(req.Input.Attachments))
+		for _, att := range req.Input.Attachments {
+			if att.Data == "" {
+				return nil, fmt.Errorf("ai: classification attachment was not resolved before encoding")
+			}
+			images = append(images, "data:"+att.MediaType+";base64,"+att.Data)
+		}
+		body["images"] = images
+	}
+	return sendClassificationRequest(ctx, p.client, p.name, endpoint, p.cfg.APIKey, p.cfg.Headers, req, body)
 }
 
 func (p *laravelCloudProvider) Name() string { return p.name }

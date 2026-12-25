@@ -62,8 +62,11 @@ type Query struct {
 	lock     string
 	// wait is what a locking read does about rows that another
 	// transaction locked: "" waits, and "nowait" and "skip locked" don't.
-	wait   string
-	unions []union
+	wait string
+	// lockTables are the tables whose rows a locking read locks, or nil for
+	// every table.
+	lockTables []string
+	unions     []union
 	// keys are the columns a page of ChunkByID or CursorPaginate reads its
 	// keys from, or nil for another query.
 	keys *pageKeys
@@ -267,6 +270,10 @@ func (q *Query) Distinct() *Query {
 
 func init() {
 	queryarg.Distinct = func(query any) bool { return query.(*Query).distinct }
+	queryarg.Limited = func(query any) bool {
+		q := query.(*Query)
+		return q.hasLimit || q.offset > 0
+	}
 }
 
 // SelectSub appends a scalar subquery to the select list under alias:
@@ -818,9 +825,10 @@ func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
 			return Expr{SQL: left.SQL + " is not null", Args: left.Args}, nil
 		}
 	}
-	operand, err := conn.operand(value)
+	sql, bind := conn.dialect.comparedWhole(left.SQL, value)
+	operand, err := conn.operand(bind(value))
 
-	return Expr{SQL: left.SQL + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
+	return Expr{SQL: sql + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
 }
 
 // WhereDistinctFrom filters rows where column differs from value using
@@ -1483,12 +1491,47 @@ func (q *Query) LockForUpdate() *Query {
 	return c
 }
 
+// LockForNoKeyUpdate locks selected rows until the current transaction ends for
+// an update that doesn't change their keys (FOR NO KEY UPDATE). It blocks
+// concurrent updates and locks like [Query.LockForUpdate], but other
+// transactions can still insert rows whose foreign keys reference the locked
+// rows. Only PostgreSQL has this lock: MySQL and MariaDB use FOR UPDATE
+// instead, and on SQLite, LockForNoKeyUpdate is a no-op.
+func (q *Query) LockForNoKeyUpdate() *Query {
+	c := q.clone()
+	c.lock = "no key update"
+
+	return c
+}
+
 // SharedLock acquires a shared row lock on selected rows until the current
 // transaction ends, allowing concurrent reads while blocking writes. On SQLite,
 // SharedLock is a no-op.
 func (q *Query) SharedLock() *Query {
 	c := q.clone()
 	c.lock = "share"
+
+	return c
+}
+
+// LockOnly locks only the rows of tables instead of the rows of every table the
+// query joins. Name each table by its alias, or by its name without a schema
+// when it has no alias:
+//
+//	order, err := db.Table("orders as o").
+//		Join("customers as c", "c.id", "=", "o.customer_id").
+//		Select("o.*", "c.name as customer").
+//		Where("o.id", "=", id).
+//		LockForUpdate().
+//		LockOnly("o").
+//		First[Order](ctx)
+//
+// LockOnly modifies the query's lock mode and defaults to FOR UPDATE when no
+// lock was set. MariaDB can't limit a lock to some tables, so it locks the rows
+// of every table. On SQLite, LockOnly is a no-op.
+func (q *Query) LockOnly(tables ...string) *Query {
+	c := q.locking()
+	c.lockTables = slices.Clone(tables)
 
 	return c
 }
@@ -1513,8 +1556,16 @@ func (q *Query) NoWait() *Query {
 }
 
 func (q *Query) waiting(wait string) *Query {
-	c := q.clone()
+	c := q.locking()
 	c.wait = wait
+
+	return c
+}
+
+// locking returns a copy of q that locks the rows it reads, for update unless q
+// has a lock of its own.
+func (q *Query) locking() *Query {
+	c := q.clone()
 	if c.lock == "" {
 		c.lock = "update"
 	}

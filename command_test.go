@@ -511,7 +511,7 @@ func TestHelpDescribesTheCommands(t *testing.T) {
 		stdout, _, err := runCommand(t, app, args...)
 		if err != nil || !strings.HasPrefix(stdout, "Laravel for Go\n\nUsage: app [OPTIONS] <COMMAND>\n") ||
 			!strings.Contains(stdout, "\nOptions:\n  -q, --quiet           Show errors only\n  -v, --verbose         Increase output detail (-v, -vv, -vvv)\n  -n, --no-interaction  Use prompt defaults without asking questions\n  -h, --help            Print help\n") ||
-			!strings.Contains(stdout, "\n  serve                 Serve the application\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Prune expired cache entries\n\n db\n  db:seed               Seed the database\n\n event\n  event:list            List the application's events and their listeners\n\n feature\n  feature:purge         Delete stored feature values\n\n key\n  key:generate          Generate an application key\n\n lang\n  lang:publish          Add Laravel's messages to a language file\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        List migrations and their status\n\n queue\n  queue:clear           Delete all jobs on a queue\n  queue:continue        Continue a paused queue\n  queue:failed          List failed queue jobs\n  queue:flush           Delete failed queue jobs\n  queue:forget          Delete a failed queue job\n  queue:pause           Pause a queue\n  queue:prune-batches   Delete old batches\n  queue:restart         Restart the queue workers\n  queue:retry           Retry failed queue jobs\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Process jobs on the queue\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
+			!strings.Contains(stdout, "\n  serve                 Serve the application\n\n auth\n  auth:prune-tokens     Delete expired personal access tokens\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Prune expired cache entries\n\n db\n  db:seed               Seed the database\n\n event\n  event:list            List the application's events and their listeners\n\n feature\n  feature:purge         Delete stored feature values\n\n key\n  key:generate          Generate an application key\n\n lang\n  lang:publish          Add Laravel's messages to a language file\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        List migrations and their status\n\n queue\n  queue:clear           Delete all jobs on a queue\n  queue:continue        Continue a paused queue\n  queue:failed          List failed queue jobs\n  queue:flush           Delete failed queue jobs\n  queue:forget          Delete a failed queue job\n  queue:pause           Pause a queue\n  queue:prune-batches   Delete old batches\n  queue:restart         Restart the queue workers\n  queue:retry           Retry failed queue jobs\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Process jobs on the queue\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
 			t.Errorf("%v printed %q with error %v", args, stdout, err)
 		}
 	}
@@ -1611,6 +1611,40 @@ func TestACommandRunsByItsAliases(t *testing.T) {
 		`the command posts:store with the alias "archive", which isn't a name of its own`,
 		`the command posts:store with the alias "inspire:list", which isn't a name of its own`,
 		"a command named archive, which is another command's alias",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
+	}
+}
+
+type badArgumentsCommand struct{ testCommand }
+
+func (*badArgumentsCommand) Arguments() []string { return []string{"team"} }
+
+type pointerSignalsCommand struct{ name string }
+
+func (c pointerSignalsCommand) Name() string                              { return c.name }
+func (pointerSignalsCommand) Description() string                         { return "Test command" }
+func (pointerSignalsCommand) Run(context.Context, *console.Console) error { return nil }
+func (*pointerSignalsCommand) Signals() []os.Signal                       { return []os.Signal{os.Interrupt} }
+
+type ticksWithoutLongRunningCommand struct{ testCommand }
+
+func (*ticksWithoutLongRunningCommand) WithTicks() bool { return true }
+
+func TestCheckCommandsRejectsIgnoredOptionalMethods(t *testing.T) {
+	_, err := packagedApp(t,
+		&badArgumentsCommand{testCommand{name: "posts:bad-args"}},
+		pointerSignalsCommand{name: "posts:ptr-signals"},
+		&ticksWithoutLongRunningCommand{testCommand{name: "posts:bad-ticks"}},
+	)
+	for _, want := range []string{
+		"the Arguments method of command posts:bad-args",
+		"declare it as Arguments() []laravel.Argument",
+		"the Signals method of command posts:ptr-signals",
+		"has a pointer receiver",
+		"defines WithTicks without LongRunning",
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("New returned %v, want an error containing %q", err, want)

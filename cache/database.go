@@ -152,23 +152,34 @@ func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl
 	now := scope.Now(ctx)
 	expires := expiration(d.lockConn, now, ttl)
 
-	inserted, err := d.locks(ctx).InsertOrIgnore(ctx, db.Values{"key": name, "owner": owner, "expiration": expires})
-	if err != nil || inserted > 0 {
-		return inserted > 0, err
+	inserted, err := claimed(d.locks(ctx).InsertOrIgnore(ctx, db.Values{"key": name, "owner": owner, "expiration": expires}))
+	if err != nil || inserted {
+		return inserted, err
 	}
 
-	taken, err := d.locks(ctx).
+	taken, err := claimed(d.locks(ctx).
 		Where("key", "=", name).
 		WhereGroup(func(q *db.Query) *db.Query {
 			return q.Where("owner", "=", owner).OrWhere("expiration", "<=", now)
 		}).
-		Update(ctx, db.Values{"owner": owner, "expiration": expires})
-	if err != nil || taken == 0 {
+		Update(ctx, db.Values{"owner": owner, "expiration": expires}))
+	if err != nil || !taken {
 		return false, err
 	}
 	d.prune(ctx, now)
 
 	return true, nil
+}
+
+// claimed reports whether a statement claimed a lock. MySQL can cancel a
+// claim to break a deadlock between claims racing for a released lock, and a
+// canceled claim lost that race.
+func claimed(changed int64, err error) (bool, error) {
+	if db.FailureOf(err) == db.Deadlock {
+		return false, nil
+	}
+
+	return changed > 0, err
 }
 
 // ReleaseLock deletes the unexpired lock row for name when held by owner, or

@@ -1966,3 +1966,40 @@ func TestAnEarlyWakeUpReschedulesInsteadOfHangingTheRun(t *testing.T) {
 		})
 	})
 }
+
+type badWorkflowOptions struct{}
+
+func (badWorkflowOptions) Handle(*workflow.Run) error { return nil }
+func (badWorkflowOptions) WorkflowOptions() string    { return "workflows" }
+
+type badWorkflowName struct{}
+
+func (badWorkflowName) Handle(*workflow.Run) error { return nil }
+func (badWorkflowName) WorkflowName() int          { return 42 }
+
+type pointerOptionsWorkflow struct{}
+
+func (pointerOptionsWorkflow) Handle(*workflow.Run) error { return nil }
+func (*pointerOptionsWorkflow) WorkflowOptions() workflow.Options {
+	return workflow.Options{Queue: "workflows"}
+}
+
+func TestNewRejectsIgnoredWorkflowMethods(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Workflows: []any{
+			badWorkflowOptions{},
+			badWorkflowName{},
+			pointerOptionsWorkflow{},
+		},
+	})
+	for _, want := range []string{
+		"badWorkflowOptions.WorkflowOptions has the wrong signature",
+		"badWorkflowName.WorkflowName has the wrong signature",
+		"pointerOptionsWorkflow.WorkflowOptions has a pointer receiver",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
+	}
+}

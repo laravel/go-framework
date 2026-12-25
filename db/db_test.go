@@ -628,6 +628,70 @@ func TestUpdatesSetColumnsNamedWithTheirTable(t *testing.T) {
 	})
 }
 
+func TestUpdateFromReadsTheRowsOfAnotherSource(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		for _, table := range []string{"dbtest_products", "dbtest_returns"} {
+			create(t, conn, table, func(table *db.Blueprint) {
+				table.ID()
+				table.BigInteger("product_id").Nullable()
+				table.BigInteger("stock")
+				table.JSON("options").Nullable()
+			})
+		}
+		products := db.Table("dbtest_products as p").On(conn)
+		for id := range 4 {
+			if err := products.Insert(ctx, db.Values{"id": id + 1, "stock": 10, "options": `{"size": 3}`}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, returned := range [][2]int{{1, 2}, {1, 3}, {2, 4}, {4, 1}} {
+			if err := db.Table("dbtest_returns").On(conn).Insert(ctx, db.Values{"product_id": returned[0], "stock": returned[1]}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stock := func(want ...int64) {
+			t.Helper()
+			got, err := products.OrderBy("id").Pluck[int64](ctx, "stock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("stock differs (-want +got):\n%s", diff)
+			}
+		}
+
+		// Both sources have stock and options columns.
+		returned := db.Table("dbtest_returns as r").
+			Select("product_id").
+			SelectRaw("sum(stock) as stock, max(id) as options").
+			Where("stock", ">", 1).
+			GroupBy("product_id")
+		n, err := products.Where("p.id", "=", 1).OrWhere("p.id", ">", 2).UpdateFrom(ctx, returned, func(q *db.Query) *db.Query {
+			return q.WhereColumn("r.product_id", "=", "p.id")
+		}, db.Values{"stock": db.Raw("p.stock + r.stock"), "options->restocked": 1})
+		if err != nil || n != 1 {
+			t.Fatalf("UpdateFrom a query = (%d, %v), want 1 row", n, err)
+		}
+		stock(15, 10, 10, 10)
+		sizes, err := products.Where("options->restocked", "=", 1).Pluck[int64](ctx, "options->size")
+		if diff := cmp.Diff([]int64{3}, sizes); err != nil || diff != "" {
+			t.Errorf("the restocked product's size differs (%v) (-want +got):\n%s", err, diff)
+		}
+
+		if conn.Dialect() == db.Postgres {
+			counts := db.Raw("unnest(?::bigint[], ?::bigint[]) as counted (id, stock)", []int64{3, 4}, []int64{7, 8})
+			n, err := products.UpdateFrom(ctx, counts, func(q *db.Query) *db.Query {
+				return q.WhereColumn("counted.id", "=", "p.id")
+			}, db.Values{"stock": db.Raw("counted.stock")})
+			if err != nil || n != 2 {
+				t.Fatalf("UpdateFrom unnest = (%d, %v), want 2 rows", n, err)
+			}
+			stock(15, 10, 7, 8)
+		}
+	})
+}
+
 func TestChunkingByIDSurvivesDeletingTheRowsItReads(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1558,6 +1622,44 @@ func TestSkipLockedClaimsRowsThatNoOtherTransactionLocked(t *testing.T) {
 		}
 		if _, err := posts(other).NoWait().First[Post](ctx); db.FailureOf(err) != db.LockTimeout {
 			t.Errorf("NoWait on the locked Hello returned %v, want a LockTimeout failure", err)
+		}
+	})
+}
+
+func TestLockOnlyLeavesTheRowsOfJoinedTablesUnlocked(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if d := conn.Dialect(); d == db.SQLite || d == db.MariaDB {
+			t.Skip("it can't lock only some tables")
+		}
+		ctx := conn.Context(t.Context())
+		begin := func() *db.DB {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(ctx) })
+			return tx
+		}
+
+		authors := db.Table("dbtest_posts as p").On(begin()).Join("dbtest_users as u", "u.id", "=", "p.user_id").LockOnly("u")
+		if names, err := authors.LockForNoKeyUpdate().Pluck[string](ctx, "u.name"); err != nil || len(names) != 3 {
+			t.Fatalf("the locked query read %v (%v), want 3 names", names, err)
+		}
+
+		other := begin()
+		if ids, err := db.Table("dbtest_posts").On(other).NoWait().Pluck[int64](ctx, "id"); err != nil || len(ids) != 3 {
+			t.Errorf("locking the joined posts returned %v (%v), want 3 unlocked rows", ids, err)
+		}
+		if conn.Dialect() == db.Postgres {
+			if _, err := other.Exec(ctx, "set local lock_timeout = '1s'"); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Table("dbtest_posts").On(other).Insert(ctx, db.Values{"user_id": 1, "title": "New"}); err != nil {
+				t.Errorf("inserting a row that references the locked user: %v", err)
+			}
+		}
+		if _, err := db.Table("dbtest_users").On(other).NoWait().Pluck[int64](ctx, "id"); db.FailureOf(err) != db.LockTimeout {
+			t.Errorf("locking the locked user returned %v, want a LockTimeout failure", err)
 		}
 	})
 }
@@ -2893,6 +2995,95 @@ func TestScanReusedSliceZerosUnselectedFields(t *testing.T) {
 		}
 		if len(rows) != 1 || rows[0].Secret != "" {
 			t.Fatalf("second scan reused stale field: %+v, want Secret empty", rows)
+		}
+	})
+}
+
+func TestIntoMethodsValidateDestinationBeforeRunningSQL(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		_ = conn.Schema().DropIfExists(ctx, "dbtest_dest_check")
+		t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_dest_check") })
+
+		if _, err := conn.Exec(ctx, "create table dbtest_dest_check (id integer primary key, name varchar(255))"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "insert into dbtest_dest_check (id, name) values (1, 'Taylor')"); err != nil {
+			t.Fatal(err)
+		}
+
+		type row struct {
+			ID   int64
+			Name string
+		}
+
+		expectPanic := func(name, want string, fn func()) {
+			t.Helper()
+			defer func() {
+				got, _ := recover().(string)
+				if !strings.Contains(got, want) {
+					t.Errorf("%s panicked with %q, want substring %q", name, got, want)
+				}
+			}()
+			fn()
+		}
+
+		var single row
+		var list []row
+		var nilRow *row
+		var nilList *[]row
+
+		// Slice-pointer methods
+		expectPanic("GetInto non-pointer", "db: scanning rows needs a pointer to a slice", func() {
+			_ = db.Table("dbtest_dest_check").GetInto(ctx, list)
+		})
+		expectPanic("GetInto nil pointer", "db: scanning rows needs a non-nil pointer to a slice", func() {
+			_ = db.Table("dbtest_dest_check").GetInto(ctx, nilList)
+		})
+		expectPanic("SelectInto struct pointer", "db: scanning rows needs a pointer to a slice", func() {
+			_ = conn.SelectInto(ctx, &single, "select id, name from dbtest_dest_check")
+		})
+		expectPanic("SelectSets bad second dest", "db: scanning rows needs a pointer to a slice", func() {
+			_ = conn.SelectSets(ctx, []any{&list, list}, "select id, name from dbtest_dest_check")
+		})
+
+		// Row-pointer methods (no raw reflect panics)
+		expectPanic("FirstInto non-pointer", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").FirstInto(ctx, single)
+		})
+		expectPanic("FirstInto nil pointer", "db: scanning a row needs a non-nil pointer", func() {
+			_ = db.Table("dbtest_dest_check").FirstInto(ctx, nilRow)
+		})
+		expectPanic("FindInto nil", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").FindInto(ctx, nil, 1)
+		})
+		expectPanic("SelectOneInto non-pointer", "db: scanning a row needs a pointer", func() {
+			_ = conn.SelectOneInto(ctx, single, "select id, name from dbtest_dest_check")
+		})
+		expectPanic("SoleInto non-pointer", "db: Sole needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").SoleInto(ctx, single)
+		})
+		expectPanic("SoleInto nil pointer", "db: Sole needs a non-nil pointer", func() {
+			_ = db.Table("dbtest_dest_check").SoleInto(ctx, nilRow)
+		})
+
+		// ReturningInto write methods must panic before mutating the database.
+		expectPanic("InsertReturningInto non-pointer", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").InsertReturningInto(ctx, single, db.Values{"id": 2, "name": "Abigail"})
+		})
+		expectPanic("UpdateReturningInto nil pointer", "db: scanning a row needs a non-nil pointer", func() {
+			_ = db.Table("dbtest_dest_check").WhereEq("id", 1).UpdateReturningInto(ctx, nilRow, db.Values{"name": "Changed"})
+		})
+		expectPanic("DeleteReturningInto nil", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").WhereEq("id", 1).DeleteReturningInto(ctx, nil)
+		})
+
+		got, err := db.Table("dbtest_dest_check").Get[row](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].ID != 1 || got[0].Name != "Taylor" {
+			t.Errorf("table was mutated before panicking: got %+v, want single row (1, Taylor)", got)
 		}
 	})
 }

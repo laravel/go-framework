@@ -256,7 +256,13 @@ var (
 	errorType      = reflect.TypeFor[error]()
 	batchType      = reflect.TypeFor[*Batch]()
 	stringType     = reflect.TypeFor[string]()
+	optionsType    = reflect.TypeFor[Options]()
 )
+
+var jobMethodNames = []string{
+	"Handle", "Failed", "Then", "Catch", "Finally",
+	"Middleware", "UniqueID", "DebounceID", "JobName", "JobOptions",
+}
 
 // define reads a job's methods. A job has Handle(ctx) error, and may
 // have Failed, Middleware, UniqueID, DebounceID, JobOptions, and JobName. A
@@ -275,6 +281,16 @@ func define(job any) (*definition, error) {
 	d.failWhenMissingModels = options.FailWhenMissingModels
 
 	var errs []error
+	if typ.Kind() != reflect.Pointer {
+		ptr := reflect.PointerTo(typ)
+		for _, name := range jobMethodNames {
+			if _, onValue := typ.MethodByName(name); !onValue {
+				if _, onPtr := ptr.MethodByName(name); onPtr {
+					errs = append(errs, fmt.Errorf("the method %s.%s has a pointer receiver, so the queue would ignore it: use a value receiver, or register a *%s instead", typ, name, typ))
+				}
+			}
+		}
+	}
 	// method returns the method named name, which takes ctx and then the
 	// params of one of the forms, and the index of the form it takes.
 	method := func(name string, forms ...[]reflect.Type) (reflect.Value, int) {
@@ -314,6 +330,24 @@ func define(job any) (*definition, error) {
 		ft := m.Func.Type()
 		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
 			errs = append(errs, fmt.Errorf("the method %s.UniqueID has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
+	if m, ok := typ.MethodByName("DebounceID"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
+			errs = append(errs, fmt.Errorf("the method %s.DebounceID has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
+	if m, ok := typ.MethodByName("JobName"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
+			errs = append(errs, fmt.Errorf("the method %s.JobName has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
+	if m, ok := typ.MethodByName("JobOptions"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != optionsType {
+			errs = append(errs, fmt.Errorf("the method %s.JobOptions has the wrong signature: it takes no arguments and returns queue.Options", typ))
 		}
 	}
 	d.handle, _ = method("Handle", nil)

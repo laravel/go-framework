@@ -164,10 +164,11 @@ func pathLiteral(steps []jsonStep) string {
 // numbers and booleans as JSON on PostgreSQL, whose ->> reads text, and
 // booleans as true and false on MySQL, whose JSON functions return text.
 func (d Dialect) compared(column string, values ...any) (string, func(any) any, error) {
-	same := func(value any) any { return value }
 	if !strings.Contains(column, "->") {
-		return d.Quote(column), same, nil
+		left, bind := d.comparedWhole(d.Quote(column), values...)
+		return left, bind, nil
 	}
+	same := func(value any) any { return value }
 	path, err := parseColumn(column)
 	if err != nil {
 		return "", nil, err
@@ -196,6 +197,52 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 	}
 
 	return d.jsonText(path), same, nil
+}
+
+// comparedWhole returns left as it compares with values, and the function
+// that binds each value. MariaDB stores JSON as text, so two equal documents
+// match only once both are normalized.
+func (d Dialect) comparedWhole(left string, values ...any) (string, func(any) any) {
+	if !d.normalizesJSON(values) {
+		return left, d.castJSON
+	}
+
+	return "json_normalize(" + left + ")", func(value any) any {
+		if isNilValue(value) {
+			return value
+		}
+		return Expr{SQL: "json_normalize(?)", Args: []any{value}}
+	}
+}
+
+// normalizesJSON reports whether a comparison with values normalizes JSON:
+// on MariaDB, when every value that isn't nil is a [JSON].
+func (d Dialect) normalizesJSON(values []any) bool {
+	if d != MariaDB {
+		return false
+	}
+	found := false
+	for _, value := range values {
+		if isNilValue(value) {
+			continue
+		}
+		if _, ok := value.(jsonDocument); !ok {
+			return false
+		}
+		found = true
+	}
+
+	return found
+}
+
+// castJSON returns value as it compares with a whole column. MySQL compares a
+// JSON column with bound text as a JSON string, so a [JSON] value needs a cast.
+func (d Dialect) castJSON(value any) any {
+	if _, ok := value.(jsonDocument); ok && d == MySQL && !isNilValue(value) {
+		return Expr{SQL: "cast(? as json)", Args: []any{value}}
+	}
+
+	return value
 }
 
 // jsonScalar reports whether value is a number or a boolean.
@@ -371,18 +418,11 @@ func (q *Query) WhereJSONLength(column, operator string, length int) *Query {
 	})
 }
 
-// jsonAssignment returns the SQL that sets the keys of one JSON column, as
-// in column = json_set(column, path, value), and the values it binds. The
-// writes are sorted by path, so the writes under one parent are adjacent.
-func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []any, error) {
-	sql, args, err := d.jsonDocument(column, 0, writes)
-
-	return d.Quote(column) + " = " + sql, args, err
-}
-
 // jsonDocument returns the SQL for the document that the first depth steps of
-// every write lead to, with the writes in it. It sets each nested document
-// whole, because the databases' JSON functions don't create a missing parent.
+// every write lead to, with the writes in it, and the values it binds. The
+// writes are sorted by path, so the writes under one parent are adjacent. It
+// sets each nested document whole, because the databases' JSON functions don't
+// create a missing parent.
 func (d Dialect) jsonDocument(column string, depth int, writes []jsonWrite) (string, []any, error) {
 	var document string
 	var args []any

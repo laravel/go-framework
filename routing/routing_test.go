@@ -305,6 +305,7 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 		Destroy: say("destroy", "blog_post"),
 	})
 	router.Resource("people", routing.Resource{Show: say("show", "person")})
+	router.Resource("caches", routing.Resource{Show: say("show", "cache")})
 	router.Resource("news", routing.Resource{Show: say("show", "news")})
 	router.Resource("statuses", routing.Resource{Show: say("show", "status")})
 	router.Resource("categories", routing.Resource{Show: say("show", "slug"), Parameter: "slug"})
@@ -334,6 +335,7 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 		"PUT|PATCH /blog-posts/{blog_post} blog-posts.update",
 		"DELETE /blog-posts/{blog_post} blog-posts.destroy",
 		"GET|HEAD /people/{person} people.show",
+		"GET|HEAD /caches/{cache} caches.show",
 		"GET|HEAD /news/{news} news.show",
 		"GET|HEAD /statuses/{status} statuses.show",
 		"GET|HEAD /categories/{slug} categories.show",

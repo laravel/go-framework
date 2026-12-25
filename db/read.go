@@ -451,8 +451,16 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 			continue
 		}
 
-		bind := func(value any) any { return value }
-		if strings.Contains(c.column, "->") {
+		if c.kind == condIn && d.normalizesJSON(c.values) {
+			var err error
+			if args, err = writeJSONIn(sb, args, conn, c); err != nil {
+				return nil, err
+			}
+			continue
+		}
+
+		bind := d.castJSON
+		if strings.Contains(c.column, "->") || d == MariaDB {
 			values := c.values
 			if c.kind == condCompare {
 				values = []any{c.value}
@@ -506,6 +514,35 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 	return args, nil
 }
 
+// writeJSONIn writes an IN of [JSON] values as one comparison per value.
+// MariaDB servers without the fix for MDEV-37640 crash on json_normalize in
+// an IN list.
+func writeJSONIn(sb *strings.Builder, args []any, conn *DB, c condition) ([]any, error) {
+	left, bind, err := conn.dialect.compared(c.column, c.values...)
+	if err != nil {
+		return nil, err
+	}
+	operator, connective := " = ", " or "
+	if c.op == "not in" {
+		operator, connective = " <> ", " and "
+	}
+
+	sb.WriteByte('(')
+	for i, value := range c.values {
+		if i > 0 {
+			sb.WriteString(connective)
+		}
+		sb.WriteString(left)
+		sb.WriteString(operator)
+		if args, err = writeOperand(sb, args, conn, bind(value)); err != nil {
+			return nil, err
+		}
+	}
+	sb.WriteByte(')')
+
+	return args, nil
+}
+
 func (q *Query) writeLimit(sb *strings.Builder, d Dialect) {
 	var numBuf [20]byte
 	switch {
@@ -544,12 +581,24 @@ func (q *Query) writeLock(sb *strings.Builder, d Dialect) {
 		return
 	}
 	switch {
-	case q.lock == "update":
+	case q.lock == "no key update" && d == Postgres:
+		sb.WriteString(" for no key update")
+	case q.lock != "share":
 		sb.WriteString(" for update")
 	case d == MariaDB:
 		sb.WriteString(" lock in share mode")
 	default:
 		sb.WriteString(" for share")
+	}
+	if d != MariaDB {
+		for i, table := range q.lockTables {
+			if i == 0 {
+				sb.WriteString(" of ")
+			} else {
+				sb.WriteString(", ")
+			}
+			d.writeQuotedPart(sb, table)
+		}
 	}
 	if q.wait != "" {
 		sb.WriteByte(' ')
@@ -606,6 +655,7 @@ func (q *Query) Get[T any](ctx context.Context) ([]T, error) {
 // be a pointer to a slice of structs or scalar values. GetInto panics if dst
 // is not a pointer to a slice.
 func (q *Query) GetInto(ctx context.Context, dst any) error {
+	checkSlicePointer(dst)
 	rows, source, err := q.query(ctx, statementHold)
 	if err != nil {
 		return err
@@ -630,6 +680,7 @@ func (q *Query) First[T any](ctx context.Context) (T, error) {
 // row into dst, which must be a pointer to a struct or scalar value. If no row
 // matches, FirstInto returns a [*NotFoundError], which maps to HTTP 404.
 func (q *Query) FirstInto(ctx context.Context, dst any) error {
+	checkRowPointer(dst, "scanning a row")
 	rows, source, err := q.Limit(1).query(ctx, statementHold)
 	if err != nil {
 		return err
@@ -694,12 +745,9 @@ func (q *Query) Sole[T any](ctx context.Context) (T, error) {
 // returns a [*NotFoundError] when no rows match, a [*MultipleRowsError] when
 // more than one row matches, and panics if dst is not a pointer.
 func (q *Query) SoleInto(ctx context.Context, dst any) error {
-	target := reflect.ValueOf(dst)
-	if target.Kind() != reflect.Pointer {
-		panic(fmt.Sprintf("db: Sole needs a pointer, but it was given %T", dst))
-	}
+	elem := checkRowPointer(dst, "Sole")
 
-	rows := reflect.New(reflect.SliceOf(target.Elem().Type()))
+	rows := reflect.New(reflect.SliceOf(elem.Type()))
 	if err := q.Limit(2).GetInto(ctx, rows.Interface()); err != nil {
 		return err
 	}
@@ -707,7 +755,7 @@ func (q *Query) SoleInto(ctx context.Context, dst any) error {
 	case 0:
 		return &NotFoundError{Table: q.table}
 	case 1:
-		target.Elem().Set(rows.Elem().Index(0))
+		elem.Set(rows.Elem().Index(0))
 		return nil
 	}
 

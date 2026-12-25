@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -60,6 +61,9 @@ type s3 struct {
 	// public URLs.
 	private     bool
 	credentials aws.Provider
+	// writeOptions are the headers that set the encryption and storage class
+	// of each object the disk creates.
+	writeOptions http.Header
 }
 
 // newS3 returns the disk that cfg describes. A disk without a bucket, such
@@ -94,16 +98,35 @@ func newS3(cfg config.S3Disk) (driver, error) {
 	}
 
 	return &s3{
-		client:      client,
-		timeout:     cfg.Timeout,
-		bucket:      cfg.Bucket,
-		endpoint:    strings.TrimRight(cfg.Endpoint, "/"),
-		endpointURL: endpointURL,
-		pathStyle:   cfg.PathStyle,
-		region:      aws.Region(cfg.Region, cfg.Endpoint),
-		public:      strings.TrimRight(cfg.URL, "/"),
-		credentials: aws.CredentialsFor(cfg.Credentials),
+		client:       client,
+		timeout:      cfg.Timeout,
+		bucket:       cfg.Bucket,
+		endpoint:     strings.TrimRight(cfg.Endpoint, "/"),
+		endpointURL:  endpointURL,
+		pathStyle:    cfg.PathStyle,
+		region:       aws.Region(cfg.Region, cfg.Endpoint),
+		public:       strings.TrimRight(cfg.URL, "/"),
+		credentials:  aws.CredentialsFor(cfg.Credentials),
+		writeOptions: writeOptions(cfg),
 	}, nil
+}
+
+func writeOptions(cfg config.S3Disk) http.Header {
+	header := http.Header{}
+	if cfg.ServerSideEncryption != "" {
+		header.Set("X-Amz-Server-Side-Encryption", cfg.ServerSideEncryption)
+	}
+	if cfg.KMSKeyID != "" {
+		header.Set("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", cfg.KMSKeyID)
+	}
+	if cfg.BucketKeyEnabled {
+		header.Set("X-Amz-Server-Side-Encryption-Bucket-Key-Enabled", "true")
+	}
+	if cfg.StorageClass != "" {
+		header.Set("X-Amz-Storage-Class", cfg.StorageClass)
+	}
+
+	return header
 }
 
 func parseHTTPURL(link string) (*url.URL, error) {
@@ -396,7 +419,7 @@ func (s *s3) stat(ctx context.Context, key string) (Metadata, error) {
 // write sends a stream that fits in one part as one upload, and a larger
 // one as a multipart upload, a part at a time.
 func (s *s3) write(ctx context.Context, key string, r io.Reader) error {
-	header := http.Header{}
+	header := s.writeOptions.Clone()
 	if kind := contentType(key); kind != "" {
 		header.Set("Content-Type", kind)
 	}
@@ -582,7 +605,8 @@ func (s *s3) copyFrom(ctx context.Context, source *s3, key, destination string) 
 		return false, nil
 	}
 
-	header := http.Header{"X-Amz-Copy-Source": {"/" + source.bucket + "/" + aws.Escape(key, true)}}
+	header := s.writeOptions.Clone()
+	header.Set("X-Amz-Copy-Source", "/"+source.bucket+"/"+aws.Escape(key, true))
 	res, err := s.do(ctx, http.MethodPut, destination, nil, header, nil, 0)
 	if answered, ok := errors.AsType[*s3Error](err); ok && (answered.code == "AccessDenied" || answered.code == "NotImplemented") {
 		return false, nil
@@ -680,7 +704,7 @@ func (s *s3) listPage(ctx context.Context, query url.Values) (listing, error) {
 }
 
 func (s *s3) makeDirectory(ctx context.Context, key string) error {
-	_, err := s.send(ctx, http.MethodPut, key+"/", nil, nil, http.NoBody, 0)
+	_, err := s.send(ctx, http.MethodPut, key+"/", nil, s.writeOptions, http.NoBody, 0)
 
 	return err
 }
@@ -713,6 +737,9 @@ func (s *s3) deleteDirectory(ctx context.Context, key string) error {
 func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Duration, query url.Values, header http.Header) (SignedRequest, error) {
 	if lifetime < time.Second || lifetime > 7*24*time.Hour {
 		return SignedRequest{}, fmt.Errorf("storage: S3 signs URLs for a second to a week, not %s", lifetime)
+	}
+	if method == http.MethodPut {
+		maps.Copy(header, s.writeOptions)
 	}
 	region := s.region()
 	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, query), header, lifetime)

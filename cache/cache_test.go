@@ -625,6 +625,39 @@ func TestDatabaseLocksStayOutsideTheCallersTransaction(t *testing.T) {
 	}
 }
 
+func TestAContendedDatabaseLockOutlastsMySQLDeadlocks(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_MYSQL_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_MYSQL_URL isn't set")
+	}
+	conn := open(t, url)
+	c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
+
+	var waiters sync.WaitGroup
+	for range 30 {
+		waiters.Go(func() {
+			for range 20 {
+				lock := c.Lock("report", time.Minute)
+				for {
+					acquired, err := lock.Acquire(t.Context())
+					if err != nil {
+						t.Errorf("acquiring the contended lock failed: %v", err)
+						return
+					}
+					if acquired {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
+				if released, err := lock.Release(t.Context()); err != nil || !released {
+					t.Errorf("released = %v, %v; want true", released, err)
+				}
+			}
+		})
+	}
+	waiters.Wait()
+}
+
 func TestAFailedRefreshKeepsTheStaleValue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()

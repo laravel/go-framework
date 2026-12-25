@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"slices"
 	"sync"
 	"time"
@@ -9,18 +10,21 @@ import (
 
 // Step records the observable outcome of one model turn inside an agent run.
 type Step struct {
-	Number       int           `json:"number"`
-	Provider     string        `json:"provider"`
-	Model        string        `json:"model"`
-	Text         string        `json:"text,omitzero"`
-	Reasoning    string        `json:"reasoning,omitzero"`
-	ToolCalls    []ToolCall    `json:"tool_calls,omitzero"`
-	ToolResults  []ToolResult  `json:"tool_results,omitzero"`
-	Citations    []Citation    `json:"citations,omitzero"`
-	Usage        Usage         `json:"usage"`
-	FinishReason FinishReason  `json:"finish_reason"`
-	ResponseID   string        `json:"response_id,omitzero"`
-	Duration     time.Duration `json:"-"`
+	Number      int          `json:"number"`
+	Provider    string       `json:"provider"`
+	Model       string       `json:"model"`
+	Text        string       `json:"text,omitzero"`
+	Reasoning   string       `json:"reasoning,omitzero"`
+	ToolCalls   []ToolCall   `json:"tool_calls,omitzero"`
+	ToolResults []ToolResult `json:"tool_results,omitzero"`
+	Citations   []Citation   `json:"citations,omitzero"`
+	Usage       Usage        `json:"usage"`
+	// RawUsage is the provider's own usage object, including details [Usage] has no field for, or nil
+	// if it reported none.
+	RawUsage     jsontext.Value `json:"raw_usage,omitzero"`
+	FinishReason FinishReason   `json:"finish_reason"`
+	ResponseID   string         `json:"response_id,omitzero"`
+	Duration     time.Duration  `json:"-"`
 }
 
 // PendingStep is the mutable per-step configuration passed to [PrepareStepFn]
@@ -44,6 +48,7 @@ type PendingStep struct {
 	CacheToolDefinitions bool
 	ProviderOptions      map[string]any
 	Headers              map[string]string
+	Timeout              time.Duration
 	PreviousSteps        []Step
 	TotalUsage           Usage
 }

@@ -238,7 +238,7 @@ type AITypeSafe struct {
 	// TYPESAFE_BASE_URL. Defaults to "https://api.typesafe.ai/v1".
 	BaseURL string
 	// ClassificationModel is the default classification model, read from
-	// TYPESAFE_CLASSIFICATION_MODEL. Defaults to "jev-1.14".
+	// TYPESAFE_CLASSIFICATION_MODEL. Defaults to "jev-1.14.0".
 	ClassificationModel string
 	// Headers are extra HTTP headers sent on every request.
 	Headers map[string]string
@@ -347,7 +347,7 @@ func aiFromEnv(env *Env) AI {
 		TypeSafe: AITypeSafe{
 			APIKey:              env.String("TYPESAFE_API_KEY", ""),
 			BaseURL:             strings.TrimRight(cmp.Or(env.String("TYPESAFE_URL", ""), env.String("TYPESAFE_BASE_URL", ""), "https://api.typesafe.ai/v1"), "/"),
-			ClassificationModel: env.String("TYPESAFE_CLASSIFICATION_MODEL", "jev-1.14"),
+			ClassificationModel: env.String("TYPESAFE_CLASSIFICATION_MODEL", "jev-1.14.0"),
 		},
 		Ollama: AIOpenAICompatible{
 			APIKey:         env.String("OLLAMA_API_KEY", ""),

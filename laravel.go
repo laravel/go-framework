@@ -374,9 +374,8 @@ type Routes struct {
 	// application's [config.Config] so you can register routes conditionally
 	// by environment.
 	Web func(route *routing.Router, cfg *config.Config)
-	// API registers stateless routes mounted under [Routes.APIPrefix]. They
-	// run with the API middleware stack and render errors as JSON, including a
-	// JSON 404 for unmatched paths under the prefix.
+	// API registers routes under [Routes.APIPrefix]. They render errors as
+	// JSON and are stateless unless [Middleware.StatefulAPI] is enabled.
 	API func(route *routing.Router, cfg *config.Config)
 	// APIPrefix sets the URL path prefix for [Routes.API], such as /api/v1.
 	// When empty, it defaults to /api.
@@ -427,6 +426,8 @@ type App struct {
 	lottery      lottery.Results
 	passwordRule rule.PasswordRule
 	users        map[reflect.Type]any
+	tokenOwner   reflect.Type
+	tokenPrefix  string
 	services     []any
 	searcher     *search.Searcher
 	ai           *ai.Registry
@@ -531,6 +532,7 @@ func New(options Options) (*App, error) {
 	}
 	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
 
+	tokenOwner, tokenPrefix, apiErr := m.configureAPI()
 	router := newRouter(cfg, m, packages, options)
 	public := cfg.App.PublicPath()
 
@@ -601,6 +603,7 @@ func New(options Options) (*App, error) {
 		cacheLockConnErr,
 		cacheErr,
 		sessionsErr,
+		apiErr,
 		proxiesErr,
 		routesErr,
 		hiddenByHealth(router, health),
@@ -682,6 +685,8 @@ func New(options Options) (*App, error) {
 		lottery:      options.Lottery,
 		passwordRule: options.Password,
 		users:        users,
+		tokenOwner:   tokenOwner,
+		tokenPrefix:  tokenPrefix,
 		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
 		searcher:     searcher,
 		ai:           aiRegistry,
@@ -797,10 +802,17 @@ func (a *App) Routes() []web.Route {
 }
 
 // BuildServices adapts a typed services constructor for [Options.Services].
-// The application stores a pointer to the value that build returns:
+// If build returns a pointer or interface, the application stores it as
+// returned; otherwise it stores a pointer to the returned value:
 //
 //	Services: laravel.BuildServices(services.New),
 func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *config.Env, app *App) any {
+	if kind := reflect.TypeFor[S]().Kind(); kind == reflect.Pointer || kind == reflect.Interface {
+		return func(env *config.Env, app *App) any {
+			return build(env, app)
+		}
+	}
+
 	return func(env *config.Env, app *App) any {
 		s := build(env, app)
 
@@ -820,12 +832,23 @@ func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *con
 // It panics when ctx does not carry an application scope or when no services
 // of type T are registered.
 func ServicesOf[T any](ctx context.Context) T {
-	for _, s := range scope.Get[interface{ Services() []any }](ctx, "laravel.ServicesOf").Services() {
+	services := scope.Get[interface{ Services() []any }](ctx, "laravel.ServicesOf").Services()
+	for _, s := range services {
 		if found, ok := s.(T); ok {
 			return found
 		}
 	}
-	panic(fmt.Sprintf("laravel: the application has no services of type %s: build them in laravel.Options.Services, or install the package that registers them in laravel.Options.Packages", reflect.TypeFor[T]()))
+	want := reflect.TypeFor[T]()
+	for _, s := range services {
+		if s == nil {
+			continue
+		}
+		have := reflect.TypeOf(s)
+		if have == reflect.PointerTo(want) || (want.Kind() == reflect.Pointer && have == want.Elem()) {
+			panic(fmt.Sprintf("laravel: the application has services of type %s, not %s: pass %s to laravel.ServicesOf, or register %s instead", have, want, have, want))
+		}
+	}
+	panic(fmt.Sprintf("laravel: the application has no services of type %s: build them in laravel.Options.Services, or install the package that registers them in laravel.Options.Packages", want))
 }
 
 // newAppLogger returns the application's logger: [Options.Logger] or the
@@ -1031,6 +1054,16 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
+	// Tokens enables personal access tokens on API routes for the user type
+	// registered with [go.laravel.com/auth.Session] on web routes.
+	Tokens bool
+	// TokenPrefix identifies new tokens to secret scanners. It may contain
+	// ASCII letters, digits, and -._~+/. Changing it leaves existing tokens
+	// valid. Laravel ignores it when Tokens is false.
+	TokenPrefix string
+	// StatefulAPI lets API routes use the web session and CSRF protection
+	// when a browser sends its cookies without an Authorization header.
+	StatefulAPI bool
 	// Reverb runs on every request to reverb:start, including WebSocket
 	// upgrades, the publishing API, and /up. It starts empty.
 	Reverb web.Stack
@@ -1086,6 +1119,8 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 	if change != nil {
 		change(m, cfg)
 	}
+	m.Web = orderWebMiddleware(m.Web)
+
 	// An unknown driver is fine once the app has replaced StartSession
 	// with one that has its own store.
 	if !keepsCookieSessions(m) {
@@ -1093,6 +1128,29 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 	}
 
 	return m, err
+}
+
+// Choose the writer as soon as the session is available, before authentication loads the user.
+func orderWebMiddleware(stack web.Stack) web.Stack {
+	var reads web.Stack
+	ordered := make(web.Stack, 0, len(stack))
+	afterSession := 0
+	for _, m := range stack {
+		switch m.(type) {
+		case middleware.PreventStaleDatabaseReads, *middleware.PreventStaleDatabaseReads:
+			reads = append(reads, m)
+			continue
+		case middleware.StartSession, *middleware.StartSession:
+			afterSession = len(ordered) + 1
+		}
+		ordered = append(ordered, m)
+	}
+
+	if afterSession == 0 || len(reads) == 0 {
+		return stack
+	}
+
+	return slices.Insert(ordered, afterSession, reads...)
 }
 
 // storeConnection returns the database that a session or cache store keeps

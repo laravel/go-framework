@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -186,7 +187,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 
 		for ev, sseErr := range httpclient.Events(res.Body) {
 			if sseErr != nil {
-				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: sseErr.Error(), Err: sseErr})
+				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: sseErr.Error(), Retryable: errors.Is(sseErr, errTimedOut), Err: sseErr})
 				return
 			}
 			data := strings.TrimSpace(ev.Data)
@@ -301,7 +302,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 			}
 		}
 
-		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &parsed.Usage}, nil) {
+		if !yield(StreamChunk{Kind: ChunkUsage, Usage: &parsed.Usage, RawUsage: parsed.RawUsage}, nil) {
 			return
 		}
 		yield(StreamChunk{
@@ -319,6 +320,7 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 		Model:      stringField(payload, "model"),
 		ResponseID: stringField(payload, "id"),
 		Usage:      parseGeminiUsage(payload),
+		RawUsage:   rawUsage(mapField(payload, "usage")),
 		Raw:        jsontext.Value(raw),
 	}
 	if step.Model == "" {
@@ -472,14 +474,16 @@ func parseGeminiUsage(payload map[string]any) Usage {
 }
 
 func mapGeminiFinishReason(payload map[string]any, hasToolCalls bool) FinishReason {
+	status := stringField(payload, "status")
+	if status == "incomplete" {
+		return FinishLength
+	}
 	if hasToolCalls {
 		return FinishToolCalls
 	}
-	switch stringField(payload, "status") {
+	switch status {
 	case "completed":
 		return FinishStop
-	case "incomplete":
-		return FinishLength
 	case "requires_action":
 		return FinishToolCalls
 	case "failed":

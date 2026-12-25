@@ -34,6 +34,7 @@ func (a *App) commands(program string) []Command {
 		&routeListCommand{app: a},
 		&eventListCommand{app: a},
 		&keyGenerateCommand{app: a},
+		&pruneTokensCommand{app: a},
 		&cacheClearCommand{app: a},
 		&cachePruneCommand{app: a},
 		&migrateCommand{app: a},
