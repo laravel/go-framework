@@ -59,7 +59,6 @@ When only one relationship matches, you may omit its name in calls like `model.R
 * Laravel sorts template blocks once when it compiles views instead of sorting them on every render. [#660](https://github.com/laravel/go-framework/pull/660)
 * The [login throttling example](docs/authentication.md#throttling-login-attempts) now counts attempts before checking passwords so concurrent requests can't bypass the limit. It clears the count after a successful login. [#653](https://github.com/laravel/go-framework/pull/653)
 * The [Sentry guide](docs/logging.md#sentry) now uses `sentry-go` v0.50. The [session guide](docs/session.md#the-database-session-table) describes the separate migration for the `sessions` table in new applications. [#607](https://github.com/laravel/go-framework/pull/607), [#630](https://github.com/laravel/go-framework/pull/630)
-* Multipart bodies not read as a Laravel form, such as in a standard handler, are now held to `Limits.Body` instead of `Limits.Uploads`.
 
 ### Fixed
 
