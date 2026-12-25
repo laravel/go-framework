@@ -613,6 +613,7 @@ func (q *Query) InsertReturning[T any](ctx context.Context, rows ...Values) (T, 
 // InsertReturningInto inserts rows and scans the stored rows into dst,
 // following the same scanning rules as [Query.InsertReturning].
 func (q *Query) InsertReturningInto(ctx context.Context, dst any, rows ...Values) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	if len(rows) == 0 {
 		return errors.New("db: InsertReturning needs at least one row")
@@ -643,6 +644,7 @@ func (q *Query) UpdateReturning[T any](ctx context.Context, values Values) (T, e
 // updated rows into dst, following the same scanning rules as
 // [Query.UpdateReturning].
 func (q *Query) UpdateReturningInto(ctx context.Context, dst any, values Values) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	values, _ = resolveValues(values)
 	if len(values) == 0 {
@@ -733,6 +735,7 @@ func (q *Query) DeleteReturning[T any](ctx context.Context) (T, error) {
 // DeleteReturningInto deletes matching rows and scans the deleted rows into
 // dst, following the same scanning rules as [Query.DeleteReturning].
 func (q *Query) DeleteReturningInto(ctx context.Context, dst any) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	sql, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
 	if err != nil {

@@ -608,14 +608,38 @@ func (p *scanPlan) fillTargets(d *DB, dests []any, elem reflect.Value, discard *
 	}
 }
 
+// checkSlicePointer returns the slice that dst points to, or panics when dst
+// is not a non-nil pointer to a slice.
+func checkSlicePointer(dst any) reflect.Value {
+	slice := reflect.ValueOf(dst)
+	if slice.Kind() != reflect.Pointer || slice.Type().Elem().Kind() != reflect.Slice {
+		panic(fmt.Sprintf("db: scanning rows needs a pointer to a slice, but it was given %T", dst))
+	}
+	if slice.IsNil() {
+		panic(fmt.Sprintf("db: scanning rows needs a non-nil pointer to a slice, but it was given a nil %T", dst))
+	}
+
+	return slice.Elem()
+}
+
+// checkRowPointer returns the value that dst points to, or panics when dst is
+// not a non-nil pointer.
+func checkRowPointer(dst any, what string) reflect.Value {
+	ptr := reflect.ValueOf(dst)
+	if ptr.Kind() != reflect.Pointer {
+		panic(fmt.Sprintf("db: %s needs a pointer, but it was given %T", what, dst))
+	}
+	if ptr.IsNil() {
+		panic(fmt.Sprintf("db: %s needs a non-nil pointer, but it was given a nil %T", what, dst))
+	}
+
+	return ptr.Elem()
+}
+
 // scanSet scans every row of the current result set into dst, a pointer to
 // a slice, and leaves rows open for the next set.
 func scanSet(rows *rows, dst any, from source) error {
-	slice := reflect.ValueOf(dst)
-	if slice.Kind() != reflect.Pointer || slice.Elem().Kind() != reflect.Slice {
-		panic(fmt.Sprintf("db: scanning rows needs a pointer to a slice, but it was given %T", dst))
-	}
-	slice = slice.Elem()
+	slice := checkSlicePointer(dst)
 	reused := slice.Cap()
 	slice.SetLen(0)
 
@@ -664,12 +688,11 @@ func scanSet(rows *rows, dst any, from source) error {
 func scanOne(rows *rows, dst any, from source) error {
 	defer rows.Close()
 
+	elem := checkRowPointer(dst, "scanning a row")
 	columns, err := rows.Columns()
 	if err != nil {
 		return err
 	}
-	ptr := reflect.ValueOf(dst)
-	elem := ptr.Elem()
 	var planBuf scanPlan
 	hasPlan, err := resolvePlanInto(&planBuf, elem.Type(), rows.db.dialect, columns, from)
 	if err != nil {

@@ -562,6 +562,67 @@ func TestS3URLs(t *testing.T) {
 	}
 }
 
+func TestS3WriteOptionsApplyToEveryRequestThatCreatesAnObject(t *testing.T) {
+	want := map[string]string{
+		"X-Amz-Server-Side-Encryption":                    "aws:kms",
+		"X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id":     "alias/uploads",
+		"X-Amz-Server-Side-Encryption-Bucket-Key-Enabled": "true",
+		"X-Amz-Storage-Class":                             "STANDARD_IA",
+	}
+	assertWriteOptions := func(request string, header http.Header) {
+		t.Helper()
+		for name, value := range want {
+			if got := header.Get(name); got != value {
+				t.Errorf("%s sent %s = %q, want %q", request, name, got, value)
+			}
+		}
+	}
+
+	var created []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		query := r.URL.Query()
+		switch {
+		case query.Has("uploadId"):
+			_, _ = io.WriteString(w, "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>")
+			return
+		case r.Method == http.MethodHead:
+			return
+		case query.Has("uploads"):
+			_, _ = io.WriteString(w, "<InitiateMultipartUploadResult><UploadId>1</UploadId></InitiateMultipartUploadResult>")
+		case r.Header.Get("X-Amz-Copy-Source") != "":
+			_, _ = io.WriteString(w, "<CopyObjectResult></CopyObjectResult>")
+		}
+		created = append(created, r.URL.Path)
+		assertWriteOptions(r.Method+" "+r.URL.String(), r.Header)
+	}))
+	defer server.Close()
+	cfg := s3At(server.URL, "acme")
+	cfg.ServerSideEncryption = "aws:kms"
+	cfg.KMSKeyID = "alias/uploads"
+	cfg.BucketKeyEnabled = true
+	cfg.StorageClass = "STANDARD_IA"
+	disk := open(t, map[string]config.Disk{"main": cfg})
+	ctx := t.Context()
+
+	must(t, disk.Put(ctx, "small.txt", []byte("small")))
+	must(t, disk.Put(ctx, "large.bin", make([]byte, 8<<20)))
+	must(t, disk.Copy(ctx, "small.txt", "copy.txt"))
+	must(t, disk.MakeDirectory(ctx, "reports"))
+	if diff := cmp.Diff([]string{"/acme/small.txt", "/acme/large.bin", "/acme/copy.txt", "/acme/reports/"}, created); diff != "" {
+		t.Errorf("created objects (-want +got):\n%s", diff)
+	}
+
+	upload, err := disk.TemporaryUploadURL(ctx, "direct.txt", time.Minute)
+	must(t, err)
+	assertWriteOptions("TemporaryUploadURL", upload.Header)
+	link, err := url.Parse(upload.URL)
+	must(t, err)
+	if got, want := link.Query().Get("X-Amz-SignedHeaders"), "host;x-amz-server-side-encryption;x-amz-server-side-encryption-aws-kms-key-id;x-amz-server-side-encryption-bucket-key-enabled;x-amz-storage-class"; got != want {
+		t.Errorf("signed headers = %s, want %s", got, want)
+	}
+}
+
 func TestS3CopiesInsideS3(t *testing.T) {
 	cfg := s3Config(t)
 	disk := open(t, map[string]config.Disk{"main": cfg, "local": config.LocalDisk{Root: t.TempDir()}})

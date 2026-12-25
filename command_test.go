@@ -1617,3 +1617,37 @@ func TestACommandRunsByItsAliases(t *testing.T) {
 		}
 	}
 }
+
+type badArgumentsCommand struct{ testCommand }
+
+func (*badArgumentsCommand) Arguments() []string { return []string{"team"} }
+
+type pointerSignalsCommand struct{ name string }
+
+func (c pointerSignalsCommand) Name() string                              { return c.name }
+func (pointerSignalsCommand) Description() string                         { return "Test command" }
+func (pointerSignalsCommand) Run(context.Context, *console.Console) error { return nil }
+func (*pointerSignalsCommand) Signals() []os.Signal                       { return []os.Signal{os.Interrupt} }
+
+type ticksWithoutLongRunningCommand struct{ testCommand }
+
+func (*ticksWithoutLongRunningCommand) WithTicks() bool { return true }
+
+func TestCheckCommandsRejectsIgnoredOptionalMethods(t *testing.T) {
+	_, err := packagedApp(t,
+		&badArgumentsCommand{testCommand{name: "posts:bad-args"}},
+		pointerSignalsCommand{name: "posts:ptr-signals"},
+		&ticksWithoutLongRunningCommand{testCommand{name: "posts:bad-ticks"}},
+	)
+	for _, want := range []string{
+		"the Arguments method of command posts:bad-args",
+		"declare it as Arguments() []laravel.Argument",
+		"the Signals method of command posts:ptr-signals",
+		"has a pointer receiver",
+		"defines WithTicks without LongRunning",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("New returned %v, want an error containing %q", err, want)
+		}
+	}
+}

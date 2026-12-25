@@ -2896,3 +2896,92 @@ func TestScanReusedSliceZerosUnselectedFields(t *testing.T) {
 		}
 	})
 }
+
+func TestIntoMethodsValidateDestinationBeforeRunningSQL(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		_ = conn.Schema().DropIfExists(ctx, "dbtest_dest_check")
+		t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_dest_check") })
+
+		if _, err := conn.Exec(ctx, "create table dbtest_dest_check (id integer primary key, name varchar(255))"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "insert into dbtest_dest_check (id, name) values (1, 'Taylor')"); err != nil {
+			t.Fatal(err)
+		}
+
+		type row struct {
+			ID   int64
+			Name string
+		}
+
+		expectPanic := func(name, want string, fn func()) {
+			t.Helper()
+			defer func() {
+				got, _ := recover().(string)
+				if !strings.Contains(got, want) {
+					t.Errorf("%s panicked with %q, want substring %q", name, got, want)
+				}
+			}()
+			fn()
+		}
+
+		var single row
+		var list []row
+		var nilRow *row
+		var nilList *[]row
+
+		// Slice-pointer methods
+		expectPanic("GetInto non-pointer", "db: scanning rows needs a pointer to a slice", func() {
+			_ = db.Table("dbtest_dest_check").GetInto(ctx, list)
+		})
+		expectPanic("GetInto nil pointer", "db: scanning rows needs a non-nil pointer to a slice", func() {
+			_ = db.Table("dbtest_dest_check").GetInto(ctx, nilList)
+		})
+		expectPanic("SelectInto struct pointer", "db: scanning rows needs a pointer to a slice", func() {
+			_ = conn.SelectInto(ctx, &single, "select id, name from dbtest_dest_check")
+		})
+		expectPanic("SelectSets bad second dest", "db: scanning rows needs a pointer to a slice", func() {
+			_ = conn.SelectSets(ctx, []any{&list, list}, "select id, name from dbtest_dest_check")
+		})
+
+		// Row-pointer methods (no raw reflect panics)
+		expectPanic("FirstInto non-pointer", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").FirstInto(ctx, single)
+		})
+		expectPanic("FirstInto nil pointer", "db: scanning a row needs a non-nil pointer", func() {
+			_ = db.Table("dbtest_dest_check").FirstInto(ctx, nilRow)
+		})
+		expectPanic("FindInto nil", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").FindInto(ctx, nil, 1)
+		})
+		expectPanic("SelectOneInto non-pointer", "db: scanning a row needs a pointer", func() {
+			_ = conn.SelectOneInto(ctx, single, "select id, name from dbtest_dest_check")
+		})
+		expectPanic("SoleInto non-pointer", "db: Sole needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").SoleInto(ctx, single)
+		})
+		expectPanic("SoleInto nil pointer", "db: Sole needs a non-nil pointer", func() {
+			_ = db.Table("dbtest_dest_check").SoleInto(ctx, nilRow)
+		})
+
+		// ReturningInto write methods must panic before mutating the database.
+		expectPanic("InsertReturningInto non-pointer", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").InsertReturningInto(ctx, single, db.Values{"id": 2, "name": "Abigail"})
+		})
+		expectPanic("UpdateReturningInto nil pointer", "db: scanning a row needs a non-nil pointer", func() {
+			_ = db.Table("dbtest_dest_check").WhereEq("id", 1).UpdateReturningInto(ctx, nilRow, db.Values{"name": "Changed"})
+		})
+		expectPanic("DeleteReturningInto nil", "db: scanning a row needs a pointer", func() {
+			_ = db.Table("dbtest_dest_check").WhereEq("id", 1).DeleteReturningInto(ctx, nil)
+		})
+
+		got, err := db.Table("dbtest_dest_check").Get[row](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].ID != 1 || got[0].Name != "Taylor" {
+			t.Errorf("table was mutated before panicking: got %+v, want single row (1, Taylor)", got)
+		}
+	})
+}

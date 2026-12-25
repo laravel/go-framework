@@ -1174,6 +1174,66 @@ func TestDateComparisonsNeedTwoValuesOfOneKind(t *testing.T) {
 	}
 }
 
+type season struct {
+	OpensOn string `json:"opens_on"`
+}
+
+func (s *season) Rules() validation.Rules {
+	return validation.For(s, rule.Field(&s.OpensOn, rule.DateFormat("02/01/2006")))
+}
+
+func TestDateComparisonsReadEachFieldInItsOwnDateFormat(t *testing.T) {
+	type stay struct {
+		Season   season    `json:"season"`
+		StartsOn string    `json:"starts_on"`
+		EndsOn   string    `json:"ends_on"`
+		BookedOn date.Date `json:"booked_on"`
+		Reminder string    `json:"reminder"`
+		CheckIn  string    `json:"check_in"`
+		CheckOut string    `json:"check_out"`
+	}
+	var s stay
+	rules := validation.For(&s,
+		rule.Field(&s.StartsOn, rule.DateFormat("02/01/2006"), rule.AfterOrEqual(&s.Season.OpensOn)),
+		rule.Field(&s.EndsOn, rule.DateFormat("01-02-2006"), rule.After(&s.StartsOn)),
+		rule.Field(&s.Reminder, rule.DateFormat("02/01/2006"), rule.Before(&s.BookedOn)),
+		rule.Field(&s.CheckIn, rule.DateFormat("15:04")),
+		rule.Field(&s.CheckOut, rule.DateFormat("15:04"), rule.Before(&s.CheckIn)),
+	)
+
+	got := validateAs(t, reflect.TypeFor[stay](), rules, map[string]any{
+		"season":    map[string]any{"opens_on": "28/01/2026"},
+		"starts_on": "10/02/2026",
+		"ends_on":   "03-01-2026",
+		"booked_on": "2026-02-10",
+		"reminder":  "09/02/2026",
+		"check_in":  "15:00",
+		"check_out": "09:30",
+	})
+	if len(got) != 0 {
+		t.Errorf("ordered dates failed: %v", got)
+	}
+
+	got = validateAs(t, reflect.TypeFor[stay](), rules, map[string]any{
+		"season":    map[string]any{"opens_on": "11/01/2026"},
+		"starts_on": "10/01/2026",
+		"ends_on":   "01-10-2026",
+		"booked_on": "2026-01-10",
+		"reminder":  "01/02/2026",
+		"check_in":  "09:00",
+		"check_out": "15:00",
+	})
+	want := map[string][]string{
+		"starts_on": {"The starts on field must be a date after or equal to season.opens on."},
+		"ends_on":   {"The ends on field must be a date after starts on."},
+		"reminder":  {"The reminder field must be a date before booked on."},
+		"check_out": {"The check out field must be a date before check in."},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("errors differ (-want +got):\n%s", diff)
+	}
+}
+
 func TestDateComparisonRulesAcceptFixedDateAndTimeValues(t *testing.T) {
 	minDate := date.Date{Year: 2026, Month: time.May, Day: 1}
 	maxDate := date.Date{Year: 2026, Month: time.May, Day: 10}

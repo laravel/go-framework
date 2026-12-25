@@ -767,7 +767,7 @@ A stream yields the following `ai.StreamEventKind` values:
 - **Lifecycle**: `StreamEventStart`, `StreamEventStepStart`, `StreamEventStepFinish`, `StreamEventFinish`
 - **Text**: `StreamEventTextStart`, `StreamEventTextDelta`, `StreamEventTextEnd`
 - **Reasoning**: `StreamEventReasoningStart`, `StreamEventReasoningDelta`, `StreamEventReasoningEnd`
-- **Tools**: `StreamEventToolInputDelta`, `StreamEventToolCall`, `StreamEventToolProgress`, `StreamEventToolResult`, `StreamEventApprovalRequest`
+- **Tools**: `StreamEventToolInputDelta`, `StreamEventToolInputError`, `StreamEventToolCall`, `StreamEventToolProgress`, `StreamEventToolResult`, `StreamEventApprovalRequest`
 - **Provider metadata**: `StreamEventCitation`
 
 If you only need the final response after draining the stream, call `res, err := stream.Finish()`.

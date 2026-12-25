@@ -561,6 +561,19 @@ func (f Field) Other(path string) Field {
 	return other
 }
 
+// Rules returns the rules declared for the field, such as when a rule reads
+// another field the way that field's own rules do. Rules inside [rule.When] are
+// included when its condition is true.
+//
+// [rule.When]: https://pkg.go.dev/go.laravel.com/validation/rule#When
+func (f Field) Rules() []Rule {
+	if f.run == nil {
+		return nil
+	}
+
+	return f.run.rulesAt(f.pathSegments())
+}
+
 // Confirmation returns the sibling confirmation field (<name>_confirmation)
 // checked by [go.laravel.com/validation/rule.Confirmed]. When the confirmation
 // field is not declared on the target struct, it applies this field's
