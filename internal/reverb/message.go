@@ -40,8 +40,6 @@ type message struct {
 	// covers, and hasChannelData whether it has any.
 	channelData    string
 	hasChannelData bool
-	// member is who channelData says subscribes.
-	member member
 
 	// event names a client event.
 	event string
@@ -125,9 +123,6 @@ func parsePusher(event string, data jsontext.Value) (message, pusherError) {
 	}
 	m.auth = auth
 	if hasData {
-		if m.member, ok = parseMember(channelData); !ok {
-			return message{}, errInvalidMessage
-		}
 		m.channelData, m.hasChannelData = channelData, true
 	}
 
@@ -147,7 +142,7 @@ func parseMember(channelData string) (member, bool) {
 	}
 
 	var m member
-	if len(fields.UserID) > 0 && fields.UserID[0] != 'n' {
+	if isScalarUserID(fields.UserID) {
 		m.id, m.key = fields.UserID, userKey(fields.UserID)
 	}
 	if len(fields.UserInfo) > 0 && fields.UserInfo[0] != 'n' {
@@ -155,6 +150,15 @@ func parseMember(channelData string) (member, bool) {
 	}
 
 	return m, true
+}
+
+func isScalarUserID(id jsontext.Value) bool {
+	if len(id) == 0 {
+		return false
+	}
+	c := id[0]
+
+	return c == '"' || c == '-' || (c >= '0' && c <= '9')
 }
 
 // userKey compares user IDs by their text, so the number 1 and the string

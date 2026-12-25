@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"strings"
 	"syscall"
@@ -16,7 +15,6 @@ import (
 	"go.laravel.com/laraveltest"
 )
 
-// createUser asks for a user's details, as a command that creates one would.
 type createUser struct {
 	admin bool
 }
@@ -72,7 +70,6 @@ func TestACommandRunsWithScriptedAnswers(t *testing.T) {
 		AssertErrorOutputContains("Cancelled.")
 }
 
-// pickRoles asks which roles to grant, from a menu.
 type pickRoles struct{}
 
 func (pickRoles) Name() string        { return "roles:pick" }
@@ -111,8 +108,6 @@ func TestAMistakeOnTheCommandLineExitsWithStatus2(t *testing.T) {
 	commandClient(t).CommandArgs([]string{"user:create", "--admin=maybe"}).AssertExitCode(2)
 }
 
-// sendDigest fails with an error, as a command whose mail server refuses
-// the digest would.
 type sendDigest struct{}
 
 func (sendDigest) Name() string        { return "digest:send" }
@@ -138,16 +133,6 @@ func TestACommandsErrorIsPrintedOnStandardErrorAsItIsWhenItRuns(t *testing.T) {
 	if got := strings.TrimSpace(cancelled.Stderr); !strings.HasSuffix(got, "Cancelled.") {
 		t.Errorf("a command that exits with console.Exit printed %q on standard error, want only its own warning", cancelled.Stderr)
 	}
-}
-
-// recording is a test that records its failures instead of failing.
-type recording struct {
-	testing.TB
-	failures []string
-}
-
-func (r *recording) Errorf(format string, args ...any) {
-	r.failures = append(r.failures, fmt.Sprintf(format, args...))
 }
 
 func TestAnswersThatDontMatchTheQuestionsFailTheTest(t *testing.T) {
@@ -177,13 +162,13 @@ func TestAnswersThatDontMatchTheQuestionsFailTheTest(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			recorder := &recording{TB: t}
-			client := laraveltest.New(recorder, laravel.Options{Commands: []laravel.Command{&createUser{}}})
+			failing := &recorder{TB: t}
+			client := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}})
 
 			client.Command("user:create", test.answers...)
 
-			if !strings.Contains(strings.Join(recorder.failures, "\n"), test.want) {
-				t.Errorf("the test recorded %q, want a failure containing %q", recorder.failures, test.want)
+			if !strings.Contains(strings.Join(failing.failures, "\n"), test.want) {
+				t.Errorf("the test recorded %q, want a failure containing %q", failing.failures, test.want)
 			}
 		})
 	}
@@ -198,7 +183,6 @@ func TestCommandSplitsTheLineAsAShellWould(t *testing.T) {
 	commandClient(t).Command(`help "user:create"`).AssertSuccessful().AssertOutputContains("Make the user an administrator")
 }
 
-// watchFeeds refreshes feeds until a signal it traps stops it.
 type watchFeeds struct{}
 
 func (watchFeeds) Name() string         { return "feeds:watch" }
@@ -223,14 +207,14 @@ func TestASignalReachesACommandThatTrapsIt(t *testing.T) {
 		AssertErrorOutputContains("Stopped on interrupt.").
 		AssertOutputMissing("Stopped")
 
-	recorder := &recording{TB: t}
-	laraveltest.New(recorder, laravel.Options{Commands: []laravel.Command{&createUser{}}}).
+	failing := &recorder{TB: t}
+	laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}}).
 		Command("user:create --admin", laraveltest.Signal(syscall.SIGHUP),
 			laraveltest.Answer("What is the user's name?", "Taylor"),
 			laraveltest.Answer("Create the user?", "yes"),
 		)
-	if want := "the command didn't receive the signal hangup"; !strings.Contains(strings.Join(recorder.failures, "\n"), want) {
-		t.Errorf("the test recorded %q, want %q", recorder.failures, want)
+	if want := "the command didn't receive the signal hangup"; !strings.Contains(strings.Join(failing.failures, "\n"), want) {
+		t.Errorf("the test recorded %q, want %q", failing.failures, want)
 	}
 }
 
@@ -252,32 +236,22 @@ func TestOutputMissingAssertions(t *testing.T) {
 		{"anything", "yes", func(r *laraveltest.CommandResult) { r.AssertNoOutput() }, "the command printed output, want none"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			recorder := &recording{TB: t}
-			result := laraveltest.New(recorder, laravel.Options{Commands: []laravel.Command{&createUser{}}}).
+			failing := &recorder{TB: t}
+			result := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}}).
 				Command("user:create",
 					laraveltest.Answer("What is the user's name?", "Taylor"),
 					laraveltest.Answer("Create the user?", test.confirm),
 				)
 			test.assert(result)
-			if !strings.Contains(strings.Join(recorder.failures, "\n"), test.want) {
-				t.Errorf("the test recorded %q, want %q", recorder.failures, test.want)
+			if !strings.Contains(strings.Join(failing.failures, "\n"), test.want) {
+				t.Errorf("the test recorded %q, want %q", failing.failures, test.want)
 			}
 		})
 	}
 }
 
-// failures is a testing.TB that keeps the failures reported to it.
-type failures struct {
-	testing.TB
-	messages []string
-}
-
-func (f *failures) Errorf(format string, args ...any) {
-	f.messages = append(f.messages, fmt.Sprintf(format, args...))
-}
-
 func TestAnOutputAssertionNamesTheStreamThatHasTheText(t *testing.T) {
-	failing := &failures{TB: t}
+	failing := &recorder{TB: t}
 	client := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}})
 
 	// "User created." is a message, on standard error, and the user's line
@@ -288,12 +262,231 @@ func TestAnOutputAssertionNamesTheStreamThatHasTheText(t *testing.T) {
 		AssertOutputContains("Not printed")
 
 	want := []string{"check them with AssertErrorOutputContains", "check it with AssertOutputContains", ""}
-	if len(failing.messages) != len(want) {
-		t.Fatalf("%d assertions failed, want %d: %q", len(failing.messages), len(want), failing.messages)
+	if len(failing.failures) != len(want) {
+		t.Fatalf("%d assertions failed, want %d: %q", len(failing.failures), len(want), failing.failures)
 	}
 	for i, hint := range want {
-		if hint == "" && strings.Contains(failing.messages[i], "check") || !strings.Contains(failing.messages[i], hint) {
-			t.Errorf("failure %d is %q, want the hint %q", i, failing.messages[i], hint)
+		if hint == "" && strings.Contains(failing.failures[i], "check") || !strings.Contains(failing.failures[i], hint) {
+			t.Errorf("failure %d is %q, want the hint %q", i, failing.failures[i], hint)
 		}
+	}
+}
+
+type purgeCommand struct {
+	force bool
+}
+
+func (*purgeCommand) Name() string        { return "purge" }
+func (*purgeCommand) Description() string { return "Purge records" }
+
+func (p *purgeCommand) Flags(flags *flag.FlagSet) {
+	flags.BoolVar(&p.force, "force", false, "Run without asking in production")
+}
+
+func (p *purgeCommand) Run(ctx context.Context, c *console.Console) error {
+	ok, err := c.ConfirmToProceed(ctx, p.force)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return console.Exit(1)
+	}
+	c.Line("Purged.")
+
+	return nil
+}
+
+func TestConfirmToProceedGuardsDestructiveCommandsInProduction(t *testing.T) {
+	options := laravel.Options{Commands: []laravel.Command{&purgeCommand{}}}
+
+	laraveltest.New(t, options, laraveltest.Env(map[string]string{"APP_ENV": "local"})).
+		Command("purge").
+		AssertSuccessful().
+		AssertOutputContains("Purged.")
+
+	production := laraveltest.New(t, options, laraveltest.Env(map[string]string{"APP_ENV": "production"}))
+
+	production.Command("purge",
+		laraveltest.Answer("Are you sure you want to run this command?", "n"),
+	).
+		AssertExitCode(1).
+		AssertErrorOutputContains("The application is in production.").
+		AssertErrorOutputContains("Command cancelled.")
+
+	production.Command("purge").
+		AssertExitCode(1).
+		AssertErrorOutputContains("Command cancelled.")
+
+	production.Command("purge",
+		laraveltest.Answer("Are you sure you want to run this command?", "yes"),
+	).
+		AssertSuccessful().
+		AssertOutputContains("Purged.")
+
+	production.Command("purge --force").
+		AssertSuccessful().
+		AssertOutputContains("Purged.").
+		AssertErrorOutputMissing("production")
+}
+
+type banUser struct {
+	failOnce bool
+}
+
+func (*banUser) Name() string        { return "users:ban" }
+func (*banUser) Description() string { return "Ban a user" }
+
+func (b *banUser) Run(ctx context.Context, c *console.Console) error {
+	directory := []console.Item[int64]{
+		{Value: 1, Label: "Taylor Otwell", Hint: "taylor@laravel.com"},
+		{Value: 2, Label: "Jess Archer", Hint: "jess@laravel.com"},
+		{Value: 3, Label: "Taylor Swift", Hint: "swift@example.com"},
+	}
+	search := func(_ context.Context, query string) ([]console.Item[int64], error) {
+		if query == "fail" {
+			return nil, errors.New("search service unavailable")
+		}
+		var matches []console.Item[int64]
+		for _, item := range directory {
+			if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
+				matches = append(matches, item)
+			}
+		}
+
+		return matches, nil
+	}
+	validate := console.Validate(func(id int64) error {
+		if id == 1 {
+			return errors.New("That user is protected.")
+		}
+
+		return nil
+	})
+
+	id, err := c.Search(ctx, "Which user?", search, validate)
+	if err != nil {
+		if !b.failOnce {
+			return err
+		}
+		c.Warn("Retrying search.")
+		id, err = c.Search(ctx, "Which user?", search, validate)
+		if err != nil {
+			return err
+		}
+	}
+
+	confirmed, err := c.Confirm(ctx, "Ban this user?", false)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		c.Warn("Cancelled.")
+		return console.Exit(3)
+	}
+	c.Linef("Banned user %d", id)
+
+	return nil
+}
+
+func TestAnswerSearchScriptsSearchPrompts(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&banUser{}}})
+
+	// Pick by label.
+	client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Swift"),
+		laraveltest.Answer("Ban this user?", "yes"),
+	).
+		AssertSuccessful().
+		AssertOutputContains("Banned user 3")
+
+	// Pick by 1-based position in the filtered results.
+	client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "jess", "1"),
+		laraveltest.Answer("Ban this user?", "yes"),
+	).
+		AssertSuccessful().
+		AssertOutputContains("Banned user 2")
+
+	// Answer not among results for the query.
+	notFound := client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "jess", "Taylor Swift"),
+	)
+	if notFound.Code == 0 || notFound.Err == nil || !strings.Contains(notFound.Err.Error(), `isn't among the results for "jess"`) {
+		t.Errorf("notFound = (%d, %v), want error naming query", notFound.Code, notFound.Err)
+	}
+
+	// Validate rejects the chosen value.
+	rejected := client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Otwell"),
+	)
+	if rejected.Code == 0 || rejected.Err == nil || !strings.Contains(rejected.Err.Error(), "That user is protected.") {
+		t.Errorf("rejected = (%d, %v), want validation error", rejected.Code, rejected.Err)
+	}
+
+	// Failed search returns its error to the command without failing scripted assertions.
+	client.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "fail", "Taylor Swift"),
+	).
+		AssertFailed().
+		AssertErrorOutputContains("search service unavailable")
+
+	// Command can catch a failed search and retry with a second scripted search.
+	retrying := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&banUser{failOnce: true}}})
+	retrying.Command("users:ban",
+		laraveltest.AnswerSearch("Which user?", "fail", "Taylor Swift"),
+		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Swift"),
+		laraveltest.Answer("Ban this user?", "yes"),
+	).
+		AssertSuccessful().
+		AssertErrorOutputContains("Retrying search.").
+		AssertOutputContains("Banned user 3")
+}
+
+func TestAnswerSearchMismatchesFailTheTest(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		cmd     string
+		answers []laraveltest.CommandOption
+		want    string
+	}{
+		{
+			"Answer used for a search prompt",
+			"users:ban",
+			[]laraveltest.CommandOption{laraveltest.Answer("Which user?", "Taylor Swift")},
+			`the command asked a search prompt "Which user?"; answer it with AnswerSearch instead of Answer`,
+		},
+		{
+			"AnswerSearch used for a non-search prompt",
+			"user:create",
+			[]laraveltest.CommandOption{laraveltest.AnswerSearch("What is the user's name?", "tay", "Taylor")},
+			`the command asked "What is the user's name?", which isn't a search prompt; answer it with Answer instead of AnswerSearch`,
+		},
+		{
+			"wrong question for search prompt",
+			"users:ban",
+			[]laraveltest.CommandOption{laraveltest.AnswerSearch("Which team?", "tay", "Taylor Swift")},
+			`the command asked "Which user?", but the test's next answer is to "Which team?"`,
+		},
+		{
+			"unused AnswerSearch",
+			"users:ban",
+			[]laraveltest.CommandOption{
+				laraveltest.AnswerSearch("Which user?", "tay", "Taylor Swift"),
+				laraveltest.Answer("Ban this user?", "no"),
+				laraveltest.AnswerSearch("Extra?", "q", "a"),
+			},
+			`the command didn't ask "Extra?"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failing := &recorder{TB: t}
+			client := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&banUser{}, &createUser{}}})
+
+			client.Command(test.cmd, test.answers...)
+
+			if !strings.Contains(strings.Join(failing.failures, "\n"), test.want) {
+				t.Errorf("the test recorded %q, want a failure containing %q", failing.failures, test.want)
+			}
+		})
 	}
 }

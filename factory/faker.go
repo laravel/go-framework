@@ -155,8 +155,8 @@ func (f *Faker) Email() string {
 	})
 }
 
-// emailPart lowercases an ASCII name for an email local-part or username,
-// stripping punctuation such as apostrophes (for example, "O'Reilly" -> "oreilly").
+// emailPart lowercases an ASCII name for an email local part or username,
+// dropping punctuation, so O'Reilly becomes oreilly.
 func emailPart(name string) string {
 	var b strings.Builder
 	b.Grow(len(name))
@@ -274,12 +274,9 @@ func (f *Faker) Decimal(low, high int64, scale int) numeric.Decimal {
 	for range scale {
 		factor *= 10
 	}
-	lowScaled, ok := mulInt64(low, factor)
-	if !ok {
-		panic("factory: Decimal range overflows when scaled")
-	}
-	highScaled, ok := mulInt64(high, factor)
-	if !ok {
+	lowScaled, lowOK := mulInt64(low, factor)
+	highScaled, highOK := mulInt64(high, factor)
+	if !lowOK || !highOK {
 		panic("factory: Decimal range overflows when scaled")
 	}
 	span := uint64(highScaled) - uint64(lowScaled)
@@ -514,8 +511,8 @@ func (f *Faker) UUID() string {
 	})
 }
 
-// ULID returns a random ULID stamped with [Faker.Now], such as
-// "01JD4V9Q8Y6X0F3W2K7RNC5MZB".
+// ULID returns a random lowercase ULID stamped with [Faker.Now], such as
+// "01jd4v9q8y6x0f3w2k7rnc5mzb".
 func (f *Faker) ULID() string {
 	ms := uint64(f.Now().UnixMilli())
 
@@ -534,7 +531,7 @@ func (f *Faker) ULID() string {
 
 // crockford is the alphabet of Crockford's base32, which a ULID is written
 // in.
-const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 
 const alphanumerics = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
@@ -598,7 +595,6 @@ type Unique struct {
 // draws is how many repeated values Unique draws before it adds a number.
 const draws = 10
 
-// numbered adds n to value after a space, as in "Ayla Hirthe 2".
 func numbered(value string, n int) string {
 	return value + " " + strconv.Itoa(n)
 }

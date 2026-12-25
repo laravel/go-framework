@@ -59,6 +59,26 @@ func (p listeningPackage) Register(app *laravel.Registrar) error {
 
 var errListener = errors.New("the warehouse is closed")
 
+func TestHasListenersChecksRegistrationsInTheCurrentApplication(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Listeners: []laravel.Listener{
+			laravel.Listen(func(context.Context, announced) error { return nil }),
+		},
+	})
+	if !event.HasListeners[orderPlaced](event.Muted(client.Context())) {
+		t.Error("a matching interface listener should count even when events are muted")
+	}
+	if event.HasListeners[OrderShipped](client.Context()) {
+		t.Error("broadcasting alone should not count as a registered listener")
+	}
+
+	other := laraveltest.New(t, laravel.Options{})
+	eventtest.New(other)
+	if event.HasListeners[orderPlaced](other.Context()) {
+		t.Error("an event fake should not count as a registered listener")
+	}
+}
+
 func TestListenersRunWhenAnApplicationWithoutADatabaseDispatches(t *testing.T) {
 	h := &heard{}
 	options := laravel.Options{
@@ -194,52 +214,21 @@ func TestListenersOfEventsDispatchedInATransactionWaitForTheCommit(t *testing.T)
 	}
 }
 
-func TestAnEventFakeRecordsEventsInPlaceOfTheirListeners(t *testing.T) {
-	h := &heard{}
-	options := laravel.Options{
-		Listeners: []laravel.Listener{
-			laravel.Listen(func(_ context.Context, e orderPlaced) error {
-				h.add("listener " + e.Name)
-				return nil
-			}),
-		},
-		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
-			route.Post("/orders", func(r *web.Request) *web.Response {
-				var body struct {
-					ID   int    `json:"id"`
-					Name string `json:"name"`
-				}
-				if err := r.BindInto(&body); err != nil {
-					return web.Fail(err)
-				}
-				if err := event.Dispatch(r, orderPlaced{OrderID: body.ID, Name: body.Name}); err != nil {
-					return web.Fail(err)
-				}
-				return web.NoContent()
-			})
-		}},
-	}
-	client := laraveltest.New(t, options)
-	fake := eventtest.New(client)
-
-	client.PostJSON("/api/orders", map[string]any{"id": 42, "name": "Taylor"}).AssertNoContent()
-
-	fake.AssertDispatched[orderPlaced]()
-	fake.AssertDispatched(func(e orderPlaced) bool { return e.OrderID == 42 && e.Name == "Taylor" })
-	fake.AssertDispatchedTimes[orderPlaced](1)
-	fake.AssertNotDispatched(func(e orderPlaced) bool { return e.OrderID == 7 })
-	if len(h.all()) > 0 {
-		t.Errorf("the faked event ran its listeners: %v", h.all())
-	}
-}
-
-func TestTheEventFakeRecordsWhatCommandsAndTestsDispatch(t *testing.T) {
+func TestTheEventFakeRecordsWhatRequestsCommandsAndTestsDispatch(t *testing.T) {
 	h := &heard{}
 	options := laravel.Options{
 		Listeners: []laravel.Listener{laravel.Listen(func(_ context.Context, e orderPlaced) error {
 			h.add(e.Name)
 			return nil
 		})},
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Post("/orders", func(r *web.Request) *web.Response {
+				if err := event.Dispatch(r, orderPlaced{OrderID: 42, Name: "Request"}); err != nil {
+					return web.Fail(err)
+				}
+				return web.NoContent()
+			})
+		}},
 		Commands: []laravel.Command{dispatchCommand(func(ctx context.Context) error {
 			return event.Dispatch(ctx, orderPlaced{OrderID: 1, Name: "Command"})
 		})},
@@ -247,12 +236,14 @@ func TestTheEventFakeRecordsWhatCommandsAndTestsDispatch(t *testing.T) {
 	client := laraveltest.New(t, options)
 	events := eventtest.New(client)
 
+	client.PostJSON("/api/orders", nil).AssertNoContent()
 	client.Command("dispatch:check").AssertSuccessful()
 	if err := event.Dispatch(client.Context(), orderPlaced{OrderID: 2, Name: "Test"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if diff := cmp.Diff([]orderPlaced{{OrderID: 1, Name: "Command"}, {OrderID: 2, Name: "Test"}}, events.Dispatched[orderPlaced]()); diff != "" {
+	want := []orderPlaced{{OrderID: 42, Name: "Request"}, {OrderID: 1, Name: "Command"}, {OrderID: 2, Name: "Test"}}
+	if diff := cmp.Diff(want, events.Dispatched[orderPlaced]()); diff != "" {
 		t.Errorf("the fake recorded (-want +got):\n%s", diff)
 	}
 	if got := h.all(); len(got) != 0 {

@@ -8,11 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 
 	"go.laravel.com/console"
 	"go.laravel.com/internal/reverb"
+	"go.laravel.com/web"
 )
 
 // reverbStartCommand runs a Reverb server, which browsers connect to with
@@ -88,7 +90,7 @@ func (r *reverbStartCommand) Run(ctx context.Context, c *console.Console) error 
 	c.Infof("Reverb running at `%s://%s%s`. Press Ctrl+C to stop.", scheme, listener.Addr(), path)
 
 	served := make(chan error, 1)
-	go func() { served <- reverb.Serve(ctx, listener, settings, tlsConfig, log) }()
+	go func() { served <- reverb.Serve(ctx, listener, settings, tlsConfig, log, r.app.reverbHandler) }()
 	for {
 		select {
 		case err := <-served:
@@ -101,4 +103,37 @@ func (r *reverbStartCommand) Run(ctx context.Context, c *console.Console) error 
 			}
 		}
 	}
+}
+
+func (a *App) reverbHandler(routes http.Handler) http.Handler {
+	if len(a.reverb) == 0 {
+		return routes
+	}
+
+	// Reverb has no view reload endpoint, even when the application is debugging.
+	cfg := *a.Config()
+	cfg.App.Debug = false
+	limit := cfg.Reverb.MaxRequestSize
+	kernel := &web.Kernel{
+		Config:  &cfg,
+		Handler: web.WrapHandler(routes).Through(a.reverb...),
+		Scope: func(r *web.Request) context.Context {
+			limits := r.Limits()
+			limits.Body, limits.Uploads = limit, limit
+			r.SetLimits(limits)
+
+			return a.requestContext(r)
+		},
+		Logger:     a.kernel.Logger,
+		Background: a.kernel.Background,
+		Errors: web.Errors{
+			Ignore: a.kernel.Errors.Ignore,
+			Report: a.kernel.Errors.Report,
+			Render: func(_ *web.Request, err error) *web.Response {
+				return web.NoContent().WithStatus(web.StatusOf(err))
+			},
+		},
+	}
+
+	return http.MaxBytesHandler(kernel, limit)
 }

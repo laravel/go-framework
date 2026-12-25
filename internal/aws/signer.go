@@ -59,8 +59,15 @@ func (s Signer) signAt(credentials Credentials, req *http.Request, payloadHash s
 		req.Header.Set("X-Amz-Security-Token", credentials.SessionToken)
 	}
 
-	headers := map[string]string{"host": cmp.Or(req.Host, req.URL.Host)}
-	for name, values := range req.Header {
+	canonical, signed := canonicalHeaders(cmp.Or(req.Host, req.URL.Host), req.Header)
+	request := strings.Join([]string{req.Method, canonicalPath(req.URL), Query(req.URL.Query()), canonical, signed, payloadHash}, "\n")
+	scope := s.scope(stamp)
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+credentials.AccessKeyID+"/"+scope+", SignedHeaders="+signed+", Signature="+s.signature(credentials, stamp, scope, request))
+}
+
+func canonicalHeaders(host string, header http.Header) (string, string) {
+	headers := map[string]string{"host": host}
+	for name, values := range header {
 		if name := strings.ToLower(name); strings.HasPrefix(name, "x-amz-") || name == "content-type" {
 			headers[name] = strings.Join(values, ",")
 		}
@@ -70,41 +77,39 @@ func (s Signer) signAt(credentials Credentials, req *http.Request, payloadHash s
 	for _, name := range names {
 		canonical.WriteString(name + ":" + strings.Join(strings.Fields(headers[name]), " ") + "\n")
 	}
-	signed := strings.Join(names, ";")
 
-	request := strings.Join([]string{req.Method, canonicalPath(req.URL), Query(req.URL.Query()), canonical.String(), signed, payloadHash}, "\n")
-	scope := s.scope(stamp)
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+credentials.AccessKeyID+"/"+scope+", SignedHeaders="+signed+", Signature="+s.signature(credentials, stamp, scope, request))
+	return canonical.String(), strings.Join(names, ";")
 }
 
 // Presign returns link with a signature in its query that lets anyone send
-// method to it until lifetime has passed, without a body hash, as S3's
-// presigned URLs work.
-func (s Signer) Presign(ctx context.Context, method string, link *url.URL, lifetime time.Duration) (string, error) {
+// method to it until lifetime has passed. It covers the same headers as
+// [Signer.Sign] but leaves the body unsigned.
+func (s Signer) Presign(ctx context.Context, method string, link *url.URL, header http.Header, lifetime time.Duration) (string, error) {
 	credentials, err := s.Credentials.Retrieve(ctx)
 	if err != nil {
 		return "", err
 	}
 
-	return s.presignAt(credentials, method, link, lifetime, time.Now()), nil
+	return s.presignAt(credentials, method, link, header, lifetime, time.Now()), nil
 }
 
-func (s Signer) presignAt(credentials Credentials, method string, link *url.URL, lifetime time.Duration, now time.Time) string {
+func (s Signer) presignAt(credentials Credentials, method string, link *url.URL, header http.Header, lifetime time.Duration, now time.Time) string {
 	stamp := now.UTC().Format("20060102T150405Z")
 	scope := s.scope(stamp)
+	headers, names := canonicalHeaders(link.Host, header)
 
 	query := link.Query()
 	query.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
 	query.Set("X-Amz-Credential", credentials.AccessKeyID+"/"+scope)
 	query.Set("X-Amz-Date", stamp)
 	query.Set("X-Amz-Expires", strconv.Itoa(int(lifetime/time.Second)))
-	query.Set("X-Amz-SignedHeaders", "host")
+	query.Set("X-Amz-SignedHeaders", names)
 	if credentials.SessionToken != "" {
 		query.Set("X-Amz-Security-Token", credentials.SessionToken)
 	}
 
 	canonical := Query(query)
-	request := strings.Join([]string{method, canonicalPath(link), canonical, "host:" + link.Host + "\n", "host", UnsignedPayload}, "\n")
+	request := strings.Join([]string{method, canonicalPath(link), canonical, headers, names, UnsignedPayload}, "\n")
 
 	signed := *link
 	signed.RawQuery = canonical + "&X-Amz-Signature=" + s.signature(credentials, stamp, scope, request)
@@ -156,13 +161,16 @@ func Query(query url.Values) string {
 // requires, keeping slashes when path is set. Build a request's path and
 // query with it, so the request sends what was signed.
 func Escape(value string, path bool) string {
+	const hexDigits = "0123456789ABCDEF"
+
 	var escaped strings.Builder
-	for _, b := range []byte(value) {
+	for i := range len(value) {
+		b := value[i]
 		switch {
 		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9', b == '-', b == '.', b == '_', b == '~', path && b == '/':
 			escaped.WriteByte(b)
 		default:
-			escaped.WriteString("%" + strings.ToUpper(hex.EncodeToString([]byte{b})))
+			escaped.Write([]byte{'%', hexDigits[b>>4], hexDigits[b&0xf]})
 		}
 	}
 

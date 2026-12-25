@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/hostpattern"
 	"go.laravel.com/web"
 )
 
@@ -19,15 +20,21 @@ import (
 type TrustHosts struct {
 	// Hosts lists trusted host patterns: "example.com" matches that exact
 	// host, "*.example.com" matches any subdomain, and "*" matches every host.
-	// When empty, TrustHosts trusts the host in APP_URL and its subdomains.
+	// When empty, TrustHosts trusts the host in APP_URL and its subdomains. On
+	// Laravel Cloud, it also trusts every host that Laravel Cloud routes to the
+	// application, but not a host from X-Forwarded-Host.
 	Hosts []string
 }
 
-// Handle checks r's Host header against m.Hosts in non-local, non-testing
-// environments and aborts with 400 Bad Request if untrusted.
+// Handle aborts with 400 Bad Request when r's host isn't trusted.
 func (m TrustHosts) Handle(r *web.Request, next web.Next) *web.Response {
 	cfg := config.From(r)
 	if cfg.App.Env == config.Local || cfg.App.Env == config.Testing {
+		return next(r)
+	}
+	// Laravel Cloud routes only the environment's own domains here, but the
+	// visitor may still forge X-Forwarded-Host.
+	if cfg.App.Cloud && len(m.Hosts) == 0 && r.Header.Get("X-Forwarded-Host") == "" {
 		return next(r)
 	}
 
@@ -42,28 +49,21 @@ func (m TrustHosts) Handle(r *web.Request, next web.Next) *web.Response {
 func (m TrustHosts) trusts(host, appURL string) bool {
 	patterns := m.Hosts
 	if len(patterns) == 0 {
-		app := strings.ToLower(appHost(appURL))
-		return app == "*" || host == app || isSubdomain(host, app)
+		app := appHost(appURL)
+		return app == "*" || host == app || hostpattern.Subdomain(host, app)
 	}
 
-	return slices.ContainsFunc(patterns, func(pattern string) bool {
-		pattern = strings.ToLower(pattern)
-		if parent, ok := strings.CutPrefix(pattern, "*."); ok {
-			return isSubdomain(host, parent)
-		}
-
-		return pattern == "*" || pattern == host
-	})
+	return slices.ContainsFunc(patterns, func(pattern string) bool { return hostpattern.Match(pattern, host) })
 }
 
-// appHost returns the host of appURL, parsing each URL once.
+// appHost returns the lowercase host of appURL, parsing each URL once.
 func appHost(appURL string) string {
 	if host, ok := appHosts.Load(appURL); ok {
 		return host.(string)
 	}
 	var host string
 	if parsed, err := url.Parse(appURL); err == nil {
-		host = parsed.Hostname()
+		host = strings.ToLower(parsed.Hostname())
 	}
 	appHosts.Store(appURL, host)
 
@@ -72,9 +72,3 @@ func appHost(appURL string) string {
 
 // appHosts holds the host of each APP_URL that appHost has parsed.
 var appHosts sync.Map
-
-func isSubdomain(host, parent string) bool {
-	subdomain, ok := strings.CutSuffix(host, "."+parent)
-
-	return ok && subdomain != "" && parent != ""
-}

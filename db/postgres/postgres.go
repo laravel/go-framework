@@ -26,7 +26,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/internal/dbpool"
 )
 
 // Driver is the [db.Driver] implementation for PostgreSQL databases.
@@ -41,17 +43,45 @@ func (driver) Schemes() []string {
 // Open reads the URL as psql does. Sessions are in UTC unless the URL sets
 // timezone, so CURRENT_TIMESTAMP is the time that Go reads back.
 func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
-	config, err := pgx.ParseConfig(cfg.URL)
+	pgxConfig, err := pgx.ParseConfig(cfg.URL)
 	if err != nil {
 		return nil, 0, err
 	}
-	if _, set := config.RuntimeParams["timezone"]; !set {
-		config.RuntimeParams["timezone"] = "UTC"
+	if _, set := pgxConfig.RuntimeParams["timezone"]; !set {
+		pgxConfig.RuntimeParams["timezone"] = "UTC"
 	}
-	pool := sql.OpenDB(cfg.WrapConnector(connector{stdlib.GetConnector(*config, stdlib.OptionAfterConnect(encodeExactly))}))
+	policy := dbpool.Policy{
+		IdleTimeout: cfg.IdleTimeout,
+		MaxLifetime: cfg.MaxLifetime,
+	}
+	opts := []stdlib.OptionOpenDB{
+		stdlib.OptionAfterConnect(encodeExactly),
+		stdlib.OptionShouldPing(noPing),
+	}
+	if cfg.Password != nil {
+		opts = append(opts, stdlib.OptionBeforeConnect(func(ctx context.Context, connConfig *pgx.ConnConfig) error {
+			password, err := cfg.ResolvePassword(ctx, config.PasswordRequest{
+				Host:     connConfig.Host,
+				Port:     int(connConfig.Port),
+				Username: connConfig.User,
+			})
+			if err != nil {
+				return err
+			}
+			connConfig.Password = password
+
+			return nil
+		}))
+	}
+	pgxConnector := stdlib.GetConnector(*pgxConfig, opts...)
+	pool := sql.OpenDB(cfg.WrapConnector(connector{Connector: pgxConnector, policy: policy}))
 	cfg.Apply(pool)
 
 	return pool, db.Postgres, nil
+}
+
+func noPing(context.Context, stdlib.ShouldPingParams) bool {
+	return false
 }
 
 // encodeExactly stops pgx from changing a value to fit a parameter's type.
@@ -111,10 +141,16 @@ func (p encodePlan) Encode(value any, buf []byte) ([]byte, error) {
 // connector reports a connection that failed by its last attempt. pgx
 // tries TLS first and then the fallback without it, and a server without TLS
 // refuses the first attempt before the second says what's wrong.
-type connector struct{ sqldriver.Connector }
+type connector struct {
+	sqldriver.Connector
+	policy dbpool.Policy
+}
 
 func (c connector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 	conn, err := c.Connector.Connect(ctx)
+	if pgxConn, ok := conn.(*stdlib.Conn); ok {
+		return &replanning{pgxConn: pgxConn, liveness: dbpool.New(c.policy)}, err
+	}
 	connectErr, ok := errors.AsType[*pgconn.ConnectError](err)
 	if !ok {
 		return conn, err
@@ -125,6 +161,52 @@ func (c connector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 	}
 
 	return conn, err
+}
+
+// replanning runs a statement once more on its connection when PostgreSQL
+// refuses the plan the connection prepared, because the statement's columns
+// changed since, as a select * does when a deploy's migration adds a column.
+// pgx has already dropped the statement, so the second run prepares it again.
+// The first run failed before it did anything, so running it again is safe.
+// In a transaction the failure has aborted the transaction, so it stands.
+type replanning struct {
+	*pgxConn
+	liveness dbpool.Tracker
+}
+
+// pgxConn names the embedded connection, so its Conn method stays promoted.
+type pgxConn = stdlib.Conn
+
+func (c *replanning) IsValid() bool {
+	return !c.Conn().IsClosed() && c.liveness.Valid()
+}
+
+func (c *replanning) ResetSession(ctx context.Context) error {
+	return c.liveness.Check(ctx, c.pgxConn.ResetSession, c.pgxConn.Ping)
+}
+
+func (c *replanning) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
+	result, err := c.pgxConn.ExecContext(ctx, query, args)
+	if c.replan(err) {
+		return c.pgxConn.ExecContext(ctx, query, args)
+	}
+
+	return result, err
+}
+
+func (c *replanning) QueryContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
+	rows, err := c.pgxConn.QueryContext(ctx, query, args)
+	if c.replan(err) {
+		return c.pgxConn.QueryContext(ctx, query, args)
+	}
+
+	return rows, err
+}
+
+func (c *replanning) replan(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+
+	return ok && pgErr.Code == "0A000" && pgErr.Routine == "RevalidateCachedQuery" && c.Conn().PgConn().TxStatus() == 'I'
 }
 
 type lastAttempt struct {
@@ -154,10 +236,25 @@ func (driver) Code(err error) string {
 	return ""
 }
 
+func (d driver) CommitRejected(err error) bool {
+	if errors.Is(err, pgx.ErrTxCommitRollback) {
+		return true
+	}
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok {
+		return false
+	}
+	if pgErr.Code == "40003" || d.Failure(err) == db.LostConnection {
+		return false
+	}
+
+	return true
+}
+
 func (driver) Failure(err error) db.Failure {
-	var code string
+	var code, message string
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
-		code = pgErr.Code
+		code, message = pgErr.Code, pgErr.Message
 	}
 	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
 		if code == "3D000" {
@@ -179,12 +276,10 @@ func (driver) Failure(err error) db.Failure {
 		return db.InvalidValue
 	case "23514":
 		return db.CheckViolation
-	// An administrator or a crash ended the session, the server is
-	// starting or stopping, or a demoted primary refuses writes.
-	case "57P01", "57P02", "57P03", "25006", "08000", "08003", "08006":
+	case "57P01", "57P02", "57P03", "57P05", "25006", "25P03":
 		return db.LostConnection
 	}
-	if code == "" && lostConnection(err) {
+	if dbpool.LostConnection(code, message) || (code == "" && lostConnection(err)) {
 		return db.LostConnection
 	}
 

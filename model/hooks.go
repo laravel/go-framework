@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 
 	"go.laravel.com/db"
@@ -94,10 +95,7 @@ func (s *schema) creating(ctx context.Context, v reflect.Value, row db.Values) (
 		return nil, err
 	}
 
-	changed := db.Values{}
-	for column, value := range row {
-		changed[column] = value
-	}
+	changed := maps.Clone(row)
 	for i, f := range s.fields {
 		if after := f.Value(v).Interface(); !reflect.DeepEqual(before[i], after) {
 			changed[f.Column] = after
@@ -107,9 +105,10 @@ func (s *schema) creating(ctx context.Context, v reflect.Value, row db.Values) (
 	return changed, nil
 }
 
-// assign sets the field to value: a value of its type, a value its pointer
-// type points to, or a number or a string that converts to it. Nil leaves
-// the field at its zero value.
+// assign sets the field to value: a value of its type or of the type its
+// pointer type points to, a number or a string that converts to it, or a
+// pointer to one of these. Nil, or a nil pointer, leaves the field at its
+// zero value.
 func assign(field reflect.Value, value any) error {
 	if value == nil {
 		return nil
@@ -120,14 +119,20 @@ func assign(field reflect.Value, value any) error {
 	switch {
 	case v.Type().AssignableTo(t):
 		field.Set(v)
-	case t.Kind() == reflect.Pointer && v.Type().AssignableTo(t.Elem()):
-		p := reflect.New(t.Elem())
-		p.Elem().Set(v)
-		field.Set(p)
+	case v.Kind() == reflect.Pointer:
+		if !v.IsNil() {
+			return assign(field, v.Elem().Interface())
+		}
 	case (isNumber(v.Kind()) && isNumber(t.Kind())) || (v.Kind() == reflect.String && t.Kind() == reflect.String):
 		field.Set(v.Convert(t))
+	case t.Kind() == reflect.Pointer:
+		p := reflect.New(t.Elem())
+		if err := assign(p.Elem(), value); err != nil {
+			return err
+		}
+		field.Set(p)
 	default:
-		if encrypted, err := fillEncrypted(field, value); encrypted {
+		if wrapped, err := fillWrapped(field, value); wrapped {
 			return err
 		}
 		return fmt.Errorf("a %s isn't a %s", v.Type(), t)
@@ -137,12 +142,5 @@ func assign(field reflect.Value, value any) error {
 }
 
 func isNumber(kind reflect.Kind) bool {
-	switch kind {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64:
-		return true
-	}
-
-	return false
+	return isInteger(kind) || kind == reflect.Float32 || kind == reflect.Float64
 }

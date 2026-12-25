@@ -20,6 +20,7 @@ type payload struct {
 	Data         jsontext.Value `json:"data"`
 	DispatchedAt int64          `json:"dispatched_at"`
 	DebounceID   string         `json:"debounce_id,omitempty"`
+	Unique       *uniqueLock    `json:"unique,omitempty"`
 	Chain        chain          `json:"chain,omitzero"`
 	Batch        BatchID        `json:"batch,omitempty"`
 	// Group and DeduplicationID are for SQS: the job's message group, and
@@ -34,6 +35,9 @@ type payload struct {
 	// restores.
 	Context       jsontext.Value `json:"context,omitempty"`
 	HiddenContext jsontext.Value `json:"hidden_context,omitempty"`
+	// Locale is the language chosen with lang.WithLocale where the job was
+	// dispatched, which each attempt runs in, or "" for the application's.
+	Locale string `json:"locale,omitempty"`
 }
 
 // encoded is a job ready to store: its name and its JSON.
@@ -42,6 +46,7 @@ type encoded struct {
 	Job        string         `json:"job"`
 	Data       jsontext.Value `json:"data"`
 	DebounceID string         `json:"debounce_id,omitempty"`
+	Unique     *uniqueLock    `json:"unique,omitempty"`
 
 	// value is the job that was encoded, for the fake.
 	value any
@@ -89,28 +94,31 @@ func newPayload(ctx context.Context, job encoded) *payload {
 		Job:          job.Job,
 		Data:         job.Data,
 		DebounceID:   job.DebounceID,
+		Unique:       cloneUnique(job.Unique),
 		DispatchedAt: scope.Now(ctx).Unix(),
 	}
 }
 
-// carry records what ctx carries into the job: the trace context of its
-// span and its log values.
-func (p *payload) carry(ctx context.Context) error {
+// marshal records ctx's trace context, log values, and language into p and
+// encodes p as JSON.
+func (p *payload) marshal(ctx context.Context) ([]byte, error) {
 	p.Trace = telemetry.Carrier(ctx)
+	p.Locale = values.Locale(ctx)
 
 	var err error
 	p.Context, p.HiddenContext, err = values.Encode(ctx)
 	if err != nil {
-		return fmt.Errorf("queue: the job %s couldn't carry its context: %w", p.Job, err)
+		return nil, fmt.Errorf("queue: the job %s couldn't carry its context: %w", p.Job, err)
 	}
 
-	return nil
+	return p.encode()
 }
 
-// restore returns ctx with the log values that the job was dispatched
-// with, in place of ctx's own, and the job's name and ID on each log line.
+// restore returns ctx with the log values and language that the job was
+// dispatched with, in place of ctx's own, and the job's name and ID on each
+// log line.
 func (p *payload) restore(ctx context.Context) (context.Context, error) {
-	ctx, err := values.Restore(ctx, p.Context, p.HiddenContext)
+	ctx, err := values.Restore(ctx, p.Context, p.HiddenContext, p.Locale)
 	if err != nil {
 		return ctx, fmt.Errorf("queue: the context of the job %s couldn't be read: %w", p.Job, err)
 	}

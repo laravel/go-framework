@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"iter"
+	"maps"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,19 +29,28 @@ import (
 // that ends sooner is one plain upload.
 const partSize = 8 << 20
 
-// s3Client disables automatic gzip negotiation so S3 objects stored with
-// Content-Encoding: gzip keep their stored bytes and Content-Length.
-var s3Client = newS3Client()
+// maxDeletes is how many objects S3 deletes with one request.
+const maxDeletes = 1000
 
-func newS3Client() *http.Client {
+var defaultS3Client = newS3Client(0)
+
+// Disable automatic gzip negotiation so S3 objects stored with
+// Content-Encoding: gzip keep their stored bytes and Content-Length.
+func newS3Client(connectTimeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	if connectTimeout > 0 {
+		dialer := &net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}
+		transport.DialContext = dialer.DialContext
+	}
 
 	return &http.Client{Transport: transport}
 }
 
 // s3 keeps files in an S3-compatible bucket, through its REST API.
 type s3 struct {
+	client      *http.Client
+	timeout     time.Duration
 	bucket      string
 	endpoint    string
 	endpointURL *url.URL
@@ -47,7 +61,9 @@ type s3 struct {
 	// public URLs.
 	private     bool
 	credentials aws.Provider
-	client      *http.Client
+	// writeOptions are the headers that set the encryption and storage class
+	// of each object the disk creates.
+	writeOptions http.Header
 }
 
 // newS3 returns the disk that cfg describes. A disk without a bucket, such
@@ -76,16 +92,41 @@ func newS3(cfg config.S3Disk) (driver, error) {
 		return nil, fmt.Errorf("the bucket %s can't be part of a host name: set AWS_USE_PATH_STYLE_ENDPOINT", cfg.Bucket)
 	}
 
+	client := defaultS3Client
+	if cfg.ConnectTimeout > 0 {
+		client = newS3Client(cfg.ConnectTimeout)
+	}
+
 	return &s3{
-		bucket:      cfg.Bucket,
-		endpoint:    strings.TrimRight(cfg.Endpoint, "/"),
-		endpointURL: endpointURL,
-		pathStyle:   cfg.PathStyle,
-		region:      aws.Region(cfg.Region, cfg.Endpoint),
-		public:      strings.TrimRight(cfg.URL, "/"),
-		credentials: aws.CredentialsFor(cfg.Credentials),
-		client:      s3Client,
+		client:       client,
+		timeout:      cfg.Timeout,
+		bucket:       cfg.Bucket,
+		endpoint:     strings.TrimRight(cfg.Endpoint, "/"),
+		endpointURL:  endpointURL,
+		pathStyle:    cfg.PathStyle,
+		region:       aws.Region(cfg.Region, cfg.Endpoint),
+		public:       strings.TrimRight(cfg.URL, "/"),
+		credentials:  aws.CredentialsFor(cfg.Credentials),
+		writeOptions: writeOptions(cfg),
 	}, nil
+}
+
+func writeOptions(cfg config.S3Disk) http.Header {
+	header := http.Header{}
+	if cfg.ServerSideEncryption != "" {
+		header.Set("X-Amz-Server-Side-Encryption", cfg.ServerSideEncryption)
+	}
+	if cfg.KMSKeyID != "" {
+		header.Set("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", cfg.KMSKeyID)
+	}
+	if cfg.BucketKeyEnabled {
+		header.Set("X-Amz-Server-Side-Encryption-Bucket-Key-Enabled", "true")
+	}
+	if cfg.StorageClass != "" {
+		header.Set("X-Amz-Storage-Class", cfg.StorageClass)
+	}
+
+	return header
 }
 
 func parseHTTPURL(link string) (*url.URL, error) {
@@ -153,7 +194,6 @@ func (s *s3) signer(region string) aws.Signer {
 	return aws.Signer{Credentials: s.credentials, Region: region, Service: "s3"}
 }
 
-// object returns the URL of key in the bucket.
 func (s *s3) object(region, key string, query url.Values) *url.URL {
 	link := s.base(region)
 	link.Path += "/" + key
@@ -181,7 +221,7 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
 
-	res, err := s.client.Do(req)
+	res, err := s.request(req)
 	if err != nil {
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
@@ -192,6 +232,44 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	}
 
 	return res, nil
+}
+
+// http.Client.Timeout would interrupt a download while the caller reads it.
+// Stop the timer at the headers for object reads, but keep it for XML responses.
+func (s *s3) request(req *http.Request) (*http.Response, error) {
+	if s.timeout <= 0 {
+		return s.client.Do(req)
+	}
+
+	ctx, cancel := context.WithCancelCause(req.Context())
+	timer := time.AfterFunc(s.timeout, func() { cancel(context.DeadlineExceeded) })
+	res, err := s.client.Do(req.WithContext(ctx))
+	if err != nil {
+		timer.Stop()
+		cancel(nil)
+		return nil, err
+	}
+	download := req.Method == http.MethodGet && req.URL.RawQuery == "" && res.StatusCode < 300
+	if download && !timer.Stop() {
+		cancel(context.DeadlineExceeded)
+		res.Body.Close()
+		return nil, context.Cause(ctx)
+	}
+	res.Body = &s3Body{ReadCloser: res.Body, timer: timer, cancel: cancel}
+
+	return res, nil
+}
+
+type s3Body struct {
+	io.ReadCloser
+	timer  *time.Timer
+	cancel context.CancelCauseFunc
+}
+
+func (b *s3Body) Close() error {
+	b.timer.Stop()
+	defer b.cancel(nil)
+	return b.ReadCloser.Close()
 }
 
 // send sends a request like do, for an answer whose body says nothing, and
@@ -341,7 +419,7 @@ func (s *s3) stat(ctx context.Context, key string) (Metadata, error) {
 // write sends a stream that fits in one part as one upload, and a larger
 // one as a multipart upload, a part at a time.
 func (s *s3) write(ctx context.Context, key string, r io.Reader) error {
-	header := http.Header{}
+	header := s.writeOptions.Clone()
 	if kind := contentType(key); kind != "" {
 		header.Set("Content-Type", kind)
 	}
@@ -453,6 +531,64 @@ func (s *s3) delete(ctx context.Context, key string) error {
 	return err
 }
 
+// deleteMany deletes keys in batches. A request that fails fails its own
+// batch, and the later batches are still sent.
+func (s *s3) deleteMany(ctx context.Context, keys []string) []DeleteFailure {
+	var failures []DeleteFailure
+	for batch := range slices.Chunk(keys, maxDeletes) {
+		refused, err := s.deleteBatch(ctx, batch)
+		if err != nil {
+			refused = failAll(batch, err)
+		}
+		failures = append(failures, refused...)
+	}
+
+	return failures
+}
+
+// deleteBatch deletes up to maxDeletes keys with one request, and returns the
+// keys that S3 refused to delete.
+func (s *s3) deleteBatch(ctx context.Context, keys []string) ([]DeleteFailure, error) {
+	type object struct{ Key string }
+	objects := make([]object, len(keys))
+	for i, key := range keys {
+		objects[i].Key = key
+	}
+	body, err := xml.Marshal(struct {
+		XMLName xml.Name `xml:"Delete"`
+		Quiet   bool
+		Objects []object `xml:"Object"`
+	}{Quiet: true, Objects: objects})
+	if err != nil {
+		return nil, err
+	}
+
+	// S3 requires a digest of the body for this request.
+	digest := md5.Sum(body)
+	header := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(digest[:])}}
+	res, err := s.do(ctx, http.MethodPost, "", url.Values{"delete": {""}}, header, bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		XMLName xml.Name                              `xml:"DeleteResult"`
+		Errors  []struct{ Key, Code, Message string } `xml:"Error"`
+	}
+	if err := decodeXML(res, &result); err != nil {
+		return nil, err
+	}
+
+	var refused []DeleteFailure
+	for _, failure := range result.Errors {
+		refused = append(refused, DeleteFailure{
+			Path: failure.Key,
+			Err:  &s3Error{status: http.StatusOK, code: failure.Code, message: failure.Message},
+		})
+	}
+
+	return refused, nil
+}
+
 // copyFrom copies key from source to destination inside S3, without the
 // bytes passing through the application. It reports false when S3 can't,
 // such as across regions or for an object over 5 GiB, so the caller
@@ -469,7 +605,8 @@ func (s *s3) copyFrom(ctx context.Context, source *s3, key, destination string) 
 		return false, nil
 	}
 
-	header := http.Header{"X-Amz-Copy-Source": {"/" + source.bucket + "/" + aws.Escape(key, true)}}
+	header := s.writeOptions.Clone()
+	header.Set("X-Amz-Copy-Source", "/"+source.bucket+"/"+aws.Escape(key, true))
 	res, err := s.do(ctx, http.MethodPut, destination, nil, header, nil, 0)
 	if answered, ok := errors.AsType[*s3Error](err); ok && (answered.code == "AccessDenied" || answered.code == "NotImplemented") {
 		return false, nil
@@ -567,7 +704,7 @@ func (s *s3) listPage(ctx context.Context, query url.Values) (listing, error) {
 }
 
 func (s *s3) makeDirectory(ctx context.Context, key string) error {
-	_, err := s.send(ctx, http.MethodPut, key+"/", nil, nil, http.NoBody, 0)
+	_, err := s.send(ctx, http.MethodPut, key+"/", nil, s.writeOptions, http.NoBody, 0)
 
 	return err
 }
@@ -583,10 +720,12 @@ func (s *s3) deleteDirectory(ctx context.Context, key string) error {
 		if err != nil {
 			return err
 		}
-		for _, object := range page.Contents {
-			if err := s.delete(ctx, object.Key); err != nil {
-				return err
-			}
+		keys := make([]string, len(page.Contents))
+		for i, object := range page.Contents {
+			keys[i] = object.Key
+		}
+		if err := deleteError(s.deleteMany(ctx, keys)); err != nil {
+			return err
 		}
 	}
 
@@ -595,15 +734,18 @@ func (s *s3) deleteDirectory(ctx context.Context, key string) error {
 
 // presign returns a URL that sends method to key until lifetime has passed.
 // S3 accepts lifetimes of a second to a week.
-func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Duration) (SignedRequest, error) {
+func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Duration, query url.Values, header http.Header) (SignedRequest, error) {
 	if lifetime < time.Second || lifetime > 7*24*time.Hour {
 		return SignedRequest{}, fmt.Errorf("storage: S3 signs URLs for a second to a week, not %s", lifetime)
 	}
+	if method == http.MethodPut {
+		maps.Copy(header, s.writeOptions)
+	}
 	region := s.region()
-	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, nil), lifetime)
+	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, query), header, lifetime)
 	if err != nil {
 		return SignedRequest{}, fmt.Errorf("storage: S3: %w", err)
 	}
 
-	return SignedRequest{URL: link, Method: method, Header: http.Header{}}, nil
+	return SignedRequest{URL: link, Method: method, Header: header}, nil
 }

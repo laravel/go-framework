@@ -1,7 +1,6 @@
 package db
 
 import (
-	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -165,10 +164,11 @@ func pathLiteral(steps []jsonStep) string {
 // numbers and booleans as JSON on PostgreSQL, whose ->> reads text, and
 // booleans as true and false on MySQL, whose JSON functions return text.
 func (d Dialect) compared(column string, values ...any) (string, func(any) any, error) {
-	same := func(value any) any { return value }
 	if !strings.Contains(column, "->") {
-		return d.Quote(column), same, nil
+		left, bind := d.comparedWhole(d.Quote(column), values...)
+		return left, bind, nil
 	}
+	same := func(value any) any { return value }
 	path, err := parseColumn(column)
 	if err != nil {
 		return "", nil, err
@@ -181,7 +181,9 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 				return d.jsonText(path), same, nil
 			}
 		}
-		return d.jsonb(path), func(value any) any {
+		// -> reads a JSON null as the jsonb value null, which compares like
+		// any other value, so nullif reads it as NULL, as ->> does.
+		return "nullif(" + d.Quote(path.column) + "::jsonb" + arrows(path.steps, false) + ", 'null'::jsonb)", func(value any) any {
 			encoded, _ := json.Marshal(value)
 			return string(encoded)
 		}, nil
@@ -195,6 +197,52 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 	}
 
 	return d.jsonText(path), same, nil
+}
+
+// comparedWhole returns left as it compares with values, and the function
+// that binds each value. MariaDB stores JSON as text, so two equal documents
+// match only once both are normalized.
+func (d Dialect) comparedWhole(left string, values ...any) (string, func(any) any) {
+	if !d.normalizesJSON(values) {
+		return left, d.castJSON
+	}
+
+	return "json_normalize(" + left + ")", func(value any) any {
+		if isNilValue(value) {
+			return value
+		}
+		return Expr{SQL: "json_normalize(?)", Args: []any{value}}
+	}
+}
+
+// normalizesJSON reports whether a comparison with values normalizes JSON:
+// on MariaDB, when every value that isn't nil is a [JSON].
+func (d Dialect) normalizesJSON(values []any) bool {
+	if d != MariaDB {
+		return false
+	}
+	found := false
+	for _, value := range values {
+		if isNilValue(value) {
+			continue
+		}
+		if _, ok := value.(jsonDocument); !ok {
+			return false
+		}
+		found = true
+	}
+
+	return found
+}
+
+// castJSON returns value as it compares with a whole column. MySQL compares a
+// JSON column with bound text as a JSON string, so a [JSON] value needs a cast.
+func (d Dialect) castJSON(value any) any {
+	if _, ok := value.(jsonDocument); ok && d == MySQL && !isNilValue(value) {
+		return Expr{SQL: "cast(? as json)", Args: []any{value}}
+	}
+
+	return value
 }
 
 // jsonScalar reports whether value is a number or a boolean.
@@ -359,64 +407,109 @@ func (q *Query) WhereJSONLength(column, operator string, length int) *Query {
 
 	return q.add("and", func(conn *DB) (Expr, error) {
 		d := conn.dialect
-		function := map[Dialect]string{Postgres: "jsonb_array_length", SQLite: "json_array_length"}[d]
-		return Expr{SQL: cmp.Or(function, "json_length") + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
+		function := "json_length"
+		switch d {
+		case Postgres:
+			function = "jsonb_array_length"
+		case SQLite:
+			function = "json_array_length"
+		}
+		return Expr{SQL: function + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
 	})
 }
 
-// jsonAssignment returns the SQL that sets the keys of one JSON column, as
-// in column = json_set(column, path, value), and the values it binds.
-func (d Dialect) jsonAssignment(column string, writes []jsonWrite) (string, []any, error) {
+// jsonDocument returns the SQL for the document that the first depth steps of
+// every write lead to, with the writes in it, and the values it binds. The
+// writes are sorted by path, so the writes under one parent are adjacent. It
+// sets each nested document whole, because the databases' JSON functions don't
+// create a missing parent.
+func (d Dialect) jsonDocument(column string, depth int, writes []jsonWrite) (string, []any, error) {
+	var document string
 	var args []any
-	var sb strings.Builder
-	switch d {
-	case Postgres:
-		sb.WriteString(strings.Repeat("jsonb_set(", len(writes)) + d.Quote(column) + "::jsonb")
-		for _, w := range writes {
-			sb.WriteString(", '{")
-			for i, step := range w.steps {
-				if i > 0 {
-					sb.WriteString(",")
-				}
-				if step.key == "" {
-					sb.WriteString(strconv.Itoa(step.index))
-				} else {
-					sb.WriteString(`"` + step.key + `"`)
-				}
-			}
-			sb.WriteString("}', ")
-			value, more, err := jsonValue(w.value, "?", "to_jsonb(", ")")
-			if err != nil {
-				return "", nil, err
-			}
-			sb.WriteString(value + ")")
-			args = append(args, more...)
+	for len(writes) > 0 && len(writes[0].steps) == depth {
+		var err error
+		if document, args, err = d.jsonWritten(writes[0].value); err != nil {
+			return "", nil, err
 		}
-	default:
-		sb.WriteString("json_set(" + d.Quote(column))
-		for _, w := range writes {
-			sb.WriteString(", " + pathLiteral(w.steps) + ", ")
-			placeholder := "json(?)"
-			if d != SQLite {
-				placeholder = "json_extract(?, '$')"
-			}
-			value, more, err := jsonValue(w.value, placeholder, "", "")
-			if err != nil {
-				return "", nil, err
-			}
-			sb.WriteString(value)
-			args = append(args, more...)
-		}
-		sb.WriteString(")")
+		writes = writes[1:]
+	}
+	if document == "" {
+		document = d.jsonContainer(column, writes[0].steps[:depth], writes[0].steps[depth])
 	}
 
-	return d.Quote(column) + " = " + sb.String(), args, nil
+	for len(writes) > 0 {
+		step := writes[0].steps[depth : depth+1]
+		siblings := 1
+		for siblings < len(writes) && writes[siblings].steps[depth] == step[0] {
+			siblings++
+		}
+		value, more, err := d.jsonDocument(column, depth+1, writes[:siblings])
+		if err != nil {
+			return "", nil, err
+		}
+		if d == Postgres {
+			document = "jsonb_set(" + document + ", " + postgresPath(step) + ", " + value + ")"
+		} else {
+			document = "json_set(" + document + ", " + pathLiteral(step) + ", " + value + ")"
+		}
+		args = append(args, more...)
+		writes = writes[siblings:]
+	}
+
+	return document, args, nil
+}
+
+// jsonContainer returns the SQL for the object or array at path that holds
+// next, or for an empty one when path is missing or holds a JSON null.
+func (d Dialect) jsonContainer(column string, path []jsonStep, next jsonStep) string {
+	empty := "'{}'"
+	if next.key == "" {
+		empty = "'[]'"
+	}
+
+	switch d {
+	case Postgres:
+		return "coalesce(nullif(" + d.Quote(column) + "::jsonb #> " + postgresPath(path) + ", 'null'::jsonb), " + empty + "::jsonb)"
+	case SQLite:
+		return "coalesce(nullif(" + d.Quote(column) + " -> " + pathLiteral(path) + ", 'null'), " + empty + ")"
+	}
+	value := "json_extract(" + d.Quote(column) + ", " + pathLiteral(path) + ")"
+
+	return "case when json_type(" + value + ") <> json_type('null') then " + value + " else json_extract(" + empty + ", '$') end"
+}
+
+// postgresPath writes the path that PostgreSQL's jsonb_set and #> take, such
+// as '{"languages",0}'.
+func postgresPath(steps []jsonStep) string {
+	parts := make([]string, len(steps))
+	for i, step := range steps {
+		if step.key == "" {
+			parts[i] = strconv.Itoa(step.index)
+		} else {
+			parts[i] = `"` + step.key + `"`
+		}
+	}
+
+	return "'{" + strings.Join(parts, ",") + "}'"
 }
 
 // A jsonWrite is a value an update writes at a path in a JSON column.
 type jsonWrite struct {
 	steps []jsonStep
 	value any
+}
+
+// jsonWritten returns the SQL for a value an update writes into a JSON
+// document, and the values it binds.
+func (d Dialect) jsonWritten(value any) (string, []any, error) {
+	switch d {
+	case Postgres:
+		return jsonValue(value, "?", "coalesce(to_jsonb(", "), 'null'::jsonb)")
+	case SQLite:
+		return jsonValue(value, "json(?)", "", "")
+	}
+
+	return jsonValue(value, "json_extract(?, '$')", "", "")
 }
 
 // jsonValue returns the SQL for a value written into a JSON document: an

@@ -153,13 +153,27 @@ func (e *Env) Lookup(name string) (string, bool) {
 	return value, true
 }
 
-// String returns the value of name, or fallback when name is unset.
-func (e *Env) String(name, fallback string) string {
+// String returns the value of name, or the empty string when name is unset.
+// Pass at most one fallback to use instead of the empty string.
+func (e *Env) String(name string, fallback ...string) string {
+	otherwise := envFallback("String", fallback)
 	if value, ok := e.Lookup(name); ok {
 		return value
 	}
 
-	return fallback
+	return otherwise
+}
+
+func envFallback[T any](method string, values []T) T {
+	switch len(values) {
+	case 0:
+		var zero T
+		return zero
+	case 1:
+		return values[0]
+	default:
+		panic("config.Env." + method + " accepts at most one fallback; pass the variable name and a single default value")
+	}
 }
 
 // Require returns the value of name. When name is unset, Require returns an
@@ -173,17 +187,17 @@ func (e *Env) Require(name string) string {
 	return ""
 }
 
-// Bool parses name as a boolean, returning fallback when name is unset or
-// invalid. It accepts true, 1, on, yes, and (true) for true, and false, 0,
-// off, no, and (false) for false, in any letter case.
-func (e *Env) Bool(name string, fallback bool) bool {
-	return e.Value(name, fallback, parseBool)
+// Bool parses name as a boolean, returning false or the optional fallback
+// when name is unset or invalid. It accepts true, 1, on, yes, and (true) for
+// true, and false, 0, off, no, and (false) for false, in any letter case.
+func (e *Env) Bool(name string, fallback ...bool) bool {
+	return e.Value(name, envFallback("Bool", fallback), parseBool)
 }
 
-// Int parses name as a base-10 integer, returning fallback when name is unset
-// or invalid.
-func (e *Env) Int(name string, fallback int) int {
-	return e.Value(name, fallback, func(value string) (int, error) {
+// Int parses name as a base-10 integer, returning zero or the optional
+// fallback when name is unset or invalid.
+func (e *Env) Int(name string, fallback ...int) int {
+	return e.Value(name, envFallback("Int", fallback), func(value string) (int, error) {
 		n, err := strconv.Atoi(value)
 		if err != nil {
 			return 0, errors.New("isn't a whole number")
@@ -278,10 +292,8 @@ func isBlank(value string) bool {
 // unquote removes the quotes that some tools, such as Docker's env files,
 // leave around a value.
 func unquote(value string) string {
-	for _, quote := range []string{`"`, `'`} {
-		if len(value) >= 2 && strings.HasPrefix(value, quote) && strings.HasSuffix(value, quote) {
-			return value[1 : len(value)-1]
-		}
+	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+		return value[1 : len(value)-1]
 	}
 
 	return value

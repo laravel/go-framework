@@ -5,6 +5,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
@@ -30,6 +31,8 @@ func (c *Client) Tick(name string) error {
 			if tracer := telemetry.Tracer(ctx); tracer != nil {
 				ctx, span = tracer.Start(ctx, tick.Name)
 			}
+			ctx, finish := scope.WithFinish(ctx)
+			defer finish.Close(ctx)
 			err := tick.Run(ctx)
 			if span != nil {
 				telemetry.End(span, err)

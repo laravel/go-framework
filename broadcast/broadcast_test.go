@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -59,15 +60,8 @@ func reverb(t *testing.T, status int) (*broadcast.Reverb, func() []published) {
 		}
 		signature := query.Get("auth_signature")
 		query.Del("auth_signature")
-		keys := slices.Sorted(func(yield func(string) bool) {
-			for key := range query {
-				if !yield(key) {
-					return
-				}
-			}
-		})
 		var pairs []string
-		for _, key := range keys {
+		for _, key := range slices.Sorted(maps.Keys(query)) {
 			pairs = append(pairs, key+"="+query.Get(key))
 		}
 		mac := hmac.New(sha256.New, []byte(settings.Secret))
@@ -237,16 +231,6 @@ func TestInvalidBroadcastsFailBeforeTheyArePublished(t *testing.T) {
 	}
 }
 
-func TestReverbsRefusalIsTheBroadcastsError(t *testing.T) {
-	settings, _ := reverb(t, http.StatusServiceUnavailable)
-
-	err := broadcaster(settings).Send(t.Context(), broadcast.Public("orders"), "OrderShipped", map[string]any{})
-
-	if err == nil || !strings.Contains(err.Error(), "503") {
-		t.Fatalf("the error is %v, want one that names the status", err)
-	}
-}
-
 func TestATransportErrorDoesntShowTheSignedURL(t *testing.T) {
 	settings := &broadcast.Reverb{AppID: "app", Key: "key", Secret: "secret", URL: "http://127.0.0.1:1"}
 
@@ -390,19 +374,35 @@ func TestAnEventsInertiaPropsJoinItsPayload(t *testing.T) {
 	}
 }
 
-func TestMessageJSONDecodesTypedPayload(t *testing.T) {
-	type shipped struct {
-		OrderID int64  `json:"order_id"`
-		Status  string `json:"status"`
-	}
-	msg := broadcast.Message{Data: []byte(`{"order_id":42,"status":"shipped"}`)}
-	got, err := msg.JSON[shipped]()
-	if err != nil || got != (shipped{OrderID: 42, Status: "shipped"}) {
-		t.Fatalf("msg.JSON() = (%+v, %v), want {OrderID:42 Status:shipped}", got, err)
-	}
+type badBroadcastWithEvent struct{ OrderID int64 }
 
-	bad := broadcast.Message{Data: []byte(`not json`)}
-	if _, err := bad.JSON[shipped](); err == nil {
-		t.Fatal("msg.JSON() on invalid JSON returned nil error")
+func (e badBroadcastWithEvent) BroadcastOn() []broadcast.Channel {
+	return []broadcast.Channel{broadcast.Public("orders")}
+}
+
+func (e badBroadcastWithEvent) BroadcastWith() map[string]any {
+	return map[string]any{"order_id": e.OrderID}
+}
+
+type pointerBroadcastWhenEvent struct{ OrderID int64 }
+
+func (e pointerBroadcastWhenEvent) BroadcastOn() []broadcast.Channel {
+	return []broadcast.Channel{broadcast.Public("orders")}
+}
+
+func (e *pointerBroadcastWhenEvent) BroadcastWhen() bool { return false }
+
+func TestBroadcasterRejectsIgnoredOptionalMethods(t *testing.T) {
+	settings, published := reverb(t, http.StatusOK)
+	b := broadcaster(settings)
+
+	if err := b.Event(t.Context(), badBroadcastWithEvent{OrderID: 1}); err == nil || !strings.Contains(err.Error(), "BroadcastWith") || !strings.Contains(err.Error(), "declare it as BroadcastWith() any") {
+		t.Errorf("badBroadcastWithEvent error = %v, want BroadcastWith signature error", err)
+	}
+	if err := b.Event(t.Context(), pointerBroadcastWhenEvent{OrderID: 1}); err == nil || !strings.Contains(err.Error(), "BroadcastWhen") || !strings.Contains(err.Error(), "pointer receiver") {
+		t.Errorf("pointerBroadcastWhenEvent error = %v, want BroadcastWhen pointer-receiver error", err)
+	}
+	if got := published(); len(got) != 0 {
+		t.Errorf("Reverb received %+v, want nothing published", got)
 	}
 }

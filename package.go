@@ -12,11 +12,13 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/ai"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/feature"
+	"go.laravel.com/internal/translations"
 	"go.laravel.com/internal/views"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -64,6 +66,7 @@ type Registrar struct {
 	seeders        []Seeder
 	assets         map[string]fs.FS
 	views          map[string]fs.FS
+	translations   []*translations.Files
 	commands       []Command
 	channels       []func(channel *routing.Channels)
 	features       []feature.Definition
@@ -71,6 +74,8 @@ type Registrar struct {
 	listeners        []Listener
 	mailers          map[string]mail.Transport
 	searchEngines    map[string]search.Engine
+	aiProviders      map[string]ai.TextProvider
+	aiDrivers        map[string]ai.DriverFactory
 	jobs             []any
 	queueConnections map[string]queue.Connection
 
@@ -92,6 +97,13 @@ type Registrar struct {
 
 	socialProviders map[social.Provider]social.OAuth2
 
+	// subpackages collects packages registered via Registrar.Packages during
+	// the current Register call, to run right after it.
+	subpackages []Package
+	// builders holds package-owned builders created by Builder, keyed by *T.
+	builders     map[reflect.Type]any
+	builderOrder []reflect.Type
+
 	// app is true while Options.Register runs, allowing the application to
 	// override registrations from packages or built-in defaults.
 	app bool
@@ -112,6 +124,63 @@ func (r *Registrar) Env() *config.Env {
 // Config returns the application's final [config.Config].
 func (r *Registrar) Config() *config.Config {
 	return r.cfg
+}
+
+// Packages registers additional [Package] values bundled with this package.
+// Each added package runs right after the package that added it, in the order
+// listed, and may register additional packages of its own. Each added package
+// type runs at most once; if the application already listed that package type
+// in [Options.Packages] or an earlier package already added it, the duplicate
+// addition is ignored.
+func (r *Registrar) Packages(packages ...Package) {
+	for _, pkg := range packages {
+		if isNilPackage(pkg) {
+			r.problems = append(r.problems, errors.New("Packages is given nil: pass the value that the package's constructor returns, such as inspire.New()"))
+			continue
+		}
+		r.subpackages = append(r.subpackages, pkg)
+	}
+}
+
+// Builder returns the mutable builder of type *T stored on app, allocating
+// new(T) on the first call.
+//
+// Packages that other packages or the application extend can use Builder to
+// collect registrations during [Package.Register] and [Options.Register].
+// After all packages and [Options.Register] have run, each builder is
+// registered as a service of type *T (unless a service of type *T was already
+// registered with [Registrar.Services]), so handlers, jobs, and commands can
+// retrieve it with [ServicesOf].
+//
+// Wrap Builder in a package helper so callers do not use the generic call
+// directly, and call it from your own package's Register method if the service
+// must be available even when nothing registers into it:
+//
+//	func For(app *laravel.Registrar) *Checks {
+//		return laravel.Builder[Checks](app)
+//	}
+//
+//	func From(ctx context.Context) *Checks {
+//		return laravel.ServicesOf[*Checks](ctx)
+//	}
+func Builder[T any](app *Registrar) *T {
+	if app == nil {
+		panic("laravel.Builder: registrar is nil")
+	}
+
+	t := reflect.TypeFor[*T]()
+	if existing, ok := app.builders[t]; ok {
+		return existing.(*T)
+	}
+	if app.builders == nil {
+		app.builders = map[reflect.Type]any{}
+	}
+
+	value := new(T)
+	app.builders[t] = value
+	app.builderOrder = append(app.builderOrder, t)
+
+	return value
 }
 
 // Web registers browser routes alongside [Routes.Web], running with the web
@@ -200,6 +269,39 @@ func (r *Registrar) Views(namespace string, files fs.FS) {
 	r.namespace("views", r.views, namespace, files)
 }
 
+// Translations registers the package's translation files alongside
+// [Options.Translations], from an fs.FS with files such as es.json at its
+// root:
+//
+//	//go:embed lang/*.json
+//	var files embed.FS
+//
+//	func (q *Quotes) Register(app *laravel.Registrar) error {
+//		translations, err := fs.Sub(files, "lang")
+//		if err != nil {
+//			return err
+//		}
+//		app.Translations(translations)
+//
+//		return nil
+//	}
+//
+// The application's own translation of the same text replaces the package's. A
+// file that isn't valid, or an fs.FS with no translation files at its root,
+// causes [New] to return an error.
+func (r *Registrar) Translations(files fs.FS) {
+	if files == nil {
+		r.problems = append(r.problems, errors.New("the translations have no files: give them an fs.FS, such as an embed.FS"))
+		return
+	}
+	read, err := translations.Read(files)
+	if err != nil {
+		r.problems = append(r.problems, err)
+		return
+	}
+	r.translations = append(r.translations, read)
+}
+
 // Commands registers CLI [Command] implementations alongside
 // [Options.Commands]. An application command with the same name replaces the
 // package's command.
@@ -253,12 +355,50 @@ func (r *Registrar) SearchEngine(name string, engine search.Engine) {
 	}
 }
 
+// AIProvider registers a named [ai.TextProvider] that AI_PROVIDER or
+// [ai.Provider] can select. A provider with the same name in
+// [Options.AIProviders] replaces the package's provider.
+func (r *Registrar) AIProvider(name string, provider ai.TextProvider) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the AI provider has no name: give it a name, such as bedrock"))
+	case provider == nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI provider %s is nil: give it an ai.TextProvider value", name))
+	case !r.app && r.aiProviders[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI provider %s is already taken by another package", name))
+	default:
+		if r.aiProviders == nil {
+			r.aiProviders = map[string]ai.TextProvider{}
+		}
+		r.aiProviders[name] = provider
+	}
+}
+
+// AIDriver registers a named [ai.DriverFactory] that [ai.Driver] can construct
+// at runtime. A driver with the same name in [Options.AIDrivers] replaces the
+// package's driver.
+func (r *Registrar) AIDriver(name string, factory ai.DriverFactory) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the AI driver has no name: give it a name, such as bedrock"))
+	case factory == nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI driver %s is nil: give it an ai.DriverFactory function", name))
+	case !r.app && r.aiDrivers[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the AI driver %s is already taken by another package", name))
+	default:
+		if r.aiDrivers == nil {
+			r.aiDrivers = map[string]ai.DriverFactory{}
+		}
+		r.aiDrivers[name] = factory
+	}
+}
+
 // SocialProvider adds an [social.OAuth2] login provider under name, such as
 // gitlab, that [social.Redirect] and [social.User] accept. A provider with the
 // same name in [Options.SocialProviders] replaces the package's provider.
-// Passing a provider without a User function, an empty name, the name of one of Laravel's providers (google,
-// github, or microsoft), or a name already taken by another package causes
-// [New] to return an error.
+// Passing a provider without a User function, an empty name, the name of one
+// of Laravel's providers (google, github, or microsoft), or a name already
+// taken by another package causes [New] to return an error.
 func (r *Registrar) SocialProvider(name social.Provider, provider social.OAuth2) {
 	switch {
 	case name == "" || (!r.app && (name == social.Google || name == social.GitHub || name == social.Microsoft)):
@@ -305,7 +445,11 @@ func (r *Registrar) Services(services any) {
 	case services == nil:
 		r.problems = append(r.problems, errors.New("Services is given nil: give it the package's own value, such as the one its constructor returns"))
 	case r.app:
-		r.services = append(r.services, services)
+		if i := slices.IndexFunc(r.services, sameType); i >= 0 {
+			r.services[i] = services
+		} else {
+			r.services = append(r.services, services)
+		}
 	case slices.ContainsFunc(r.services[:r.ownServices], sameType):
 		r.problems = append(r.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", services))
 	case slices.ContainsFunc(r.services[r.ownServices:], sameType):
@@ -330,6 +474,9 @@ func (r *Registrar) QueueConnection(name string, connection queue.Connection) {
 	case !r.app && taken:
 		r.problems = append(r.problems, fmt.Errorf("the queue connection %s is already taken by another package", name))
 	default:
+		if r.queueConnections == nil {
+			r.queueConnections = map[string]queue.Connection{}
+		}
 		r.queueConnections[name] = connection
 	}
 }
@@ -363,7 +510,9 @@ func (r *Registrar) Ticks(ticks ...Tick) {
 //		s.Command("reports:generate").DailyAt("06:00")
 //	})
 func (r *Registrar) Schedule(define func(ctx context.Context, s *schedule.Schedule)) {
-	r.schedules = append(r.schedules, define)
+	if define != nil {
+		r.schedules = append(r.schedules, define)
+	}
 }
 
 // CacheStore registers a named [cache.Store] that CACHE_STORE or
@@ -457,28 +606,40 @@ func (r *Registrar) Errors(errs web.Errors) {
 	r.errorHandlers = append(r.errorHandlers, errs)
 }
 
+// ViewFuncs registers template functions available in every view alongside
+// [Options.ViewFuncs]. The closure receives a context that carries each
+// render's scope when the returned functions are called; read from ctx inside
+// the returned functions rather than before returning the map, because Laravel
+// also invokes the closure at startup with an empty context to discover
+// function names. Functions with the same name as built-in functions replace
+// them, and functions in [Options.ViewFuncs] override package functions.
+func (r *Registrar) ViewFuncs(funcs func(ctx context.Context) template.FuncMap) {
+	if funcs != nil {
+		r.viewFuncs = append(r.viewFuncs, funcs)
+	}
+}
+
 // errors returns the application's error handling, after the packages'.
 func (r *Registrar) errors(own web.Errors) web.Errors {
 	all := append(slices.Clone(r.errorHandlers), own)
 	if len(all) == 1 {
 		return own
 	}
-	// Render asks the application first, so it reads the list backwards.
-	slices.Reverse(all)
 
 	combined := web.Errors{
 		Ignore: func(err error) bool {
 			return slices.ContainsFunc(all, func(e web.Errors) bool { return e.Ignore != nil && e.Ignore(err) })
 		},
 		Report: func(ctx context.Context, err error) {
-			for _, e := range slices.Backward(all) {
+			for _, e := range all {
 				if e.Report != nil {
 					e.Report(ctx, err)
 				}
 			}
 		},
+		// Render asks the application first, then packages in reverse order.
 		Render: func(req *web.Request, err error) *web.Response {
-			for _, e := range all {
+			for _, e := range slices.Backward(all) {
 				if e.Render != nil {
 					if res := e.Render(req, err); res != nil {
 						return res
@@ -489,7 +650,7 @@ func (r *Registrar) errors(own web.Errors) web.Errors {
 			return nil
 		},
 		Respond: func(req *web.Request, res *web.Response, err error) *web.Response {
-			for _, e := range slices.Backward(all) {
+			for _, e := range all {
 				if e.Respond != nil {
 					if adjusted := e.Respond(req, res, err); adjusted != nil {
 						res = adjusted
@@ -505,19 +666,6 @@ func (r *Registrar) errors(own web.Errors) web.Errors {
 	}
 
 	return combined
-}
-
-// ViewFuncs registers template functions available in every view alongside
-// [Options.ViewFuncs]. The closure receives a context that carries each
-// render's scope when the returned functions are called; read from ctx inside
-// the returned functions rather than before returning the map, because Laravel
-// also invokes the closure at startup with an empty context to discover
-// function names. Functions with the same name as built-in functions replace
-// them, and functions in [Options.ViewFuncs] override package functions.
-func (r *Registrar) ViewFuncs(funcs func(ctx context.Context) template.FuncMap) {
-	if funcs != nil {
-		r.viewFuncs = append(r.viewFuncs, funcs)
-	}
 }
 
 // logger returns logger, with its handler wrapped by the packages' log
@@ -547,39 +695,79 @@ func (r *Registrar) namespace(kind string, into map[string]fs.FS, namespace stri
 	}
 }
 
+func isNilPackage(pkg Package) bool {
+	return pkg == nil || reflect.ValueOf(pkg).Kind() == reflect.Pointer && reflect.ValueOf(pkg).IsNil()
+}
+
+// bindBuilders registers each package builder as a service unless a service of
+// the same type was already registered explicitly.
+func (r *Registrar) bindBuilders() {
+	for _, t := range r.builderOrder {
+		alreadyBound := slices.ContainsFunc(r.services, func(other any) bool {
+			return reflect.TypeOf(other) == t
+		})
+		if !alreadyBound {
+			r.services = append(r.services, r.builders[t])
+		}
+	}
+}
+
 // register runs each package's Register in order, followed by appRegister when
-// set. The error names each package (or Options.Register) that failed.
+// set. Any packages added via Registrar.Packages run right after the package
+// that added them, deduplicated by type. The error names each package (or
+// Options.Register) that failed.
 func register(packages []Package, appRegister func(*Registrar) error, env *config.Env, cfg *config.Config) (*Registrar, error) {
 	registrar := &Registrar{
 		env:    env,
 		cfg:    cfg,
 		assets: map[string]fs.FS{},
 		views:  map[string]fs.FS{},
+	}
 
-		queueConnections: map[string]queue.Connection{},
+	// Seed seen with every top-level package type so a sub-package added via
+	// Registrar.Packages never duplicates or overrides a package listed in
+	// Options.Packages.
+	seen := map[reflect.Type]bool{}
+	for _, pkg := range packages {
+		if !isNilPackage(pkg) {
+			seen[reflect.TypeOf(pkg)] = true
+		}
 	}
 
 	var errs []error
-	run := func(name string, register func(*Registrar) error) {
-		registrar.problems, registrar.ownServices = nil, len(registrar.services)
-		if err := register(registrar); err != nil {
+	var run func(name string, asApp bool, fn func(*Registrar) error)
+	run = func(name string, asApp bool, fn func(*Registrar) error) {
+		registrar.app = asApp
+		registrar.problems, registrar.ownServices, registrar.subpackages = nil, len(registrar.services), nil
+		if err := fn(registrar); err != nil {
 			registrar.problems = append(registrar.problems, err)
 		}
 		for _, problem := range registrar.problems {
 			errs = append(errs, fmt.Errorf("laravel: %s: %w", name, problem))
 		}
+		added := registrar.subpackages
+		registrar.subpackages = nil
+		for _, child := range added {
+			t := reflect.TypeOf(child)
+			if seen[t] {
+				continue
+			}
+			seen[t] = true
+			run(fmt.Sprintf("the package %T", child), false, child.Register)
+		}
 	}
+
 	for i, pkg := range packages {
-		if pkg == nil || reflect.ValueOf(pkg).Kind() == reflect.Pointer && reflect.ValueOf(pkg).IsNil() {
+		if isNilPackage(pkg) {
 			errs = append(errs, fmt.Errorf("laravel: Options.Packages[%d] is nil: list the value that the package's constructor returns, such as inspire.New()", i))
 			continue
 		}
-		run(fmt.Sprintf("the package %T", pkg), pkg.Register)
+		run(fmt.Sprintf("the package %T", pkg), false, pkg.Register)
 	}
 	if appRegister != nil {
-		registrar.app = true
-		run("Options.Register", appRegister)
+		run("Options.Register", true, appRegister)
 	}
+	registrar.bindBuilders()
 
 	return registrar, errors.Join(errs...)
 }

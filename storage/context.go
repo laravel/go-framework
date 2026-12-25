@@ -6,6 +6,7 @@ import (
 	"iter"
 	"time"
 
+	"go.laravel.com/config"
 	"go.laravel.com/internal/scope"
 )
 
@@ -73,6 +74,12 @@ func Delete(ctx context.Context, path string) error {
 	return from(ctx, "storage.Delete").Delete(ctx, path)
 }
 
+// DeleteMany removes paths from the default disk of the application in ctx, as
+// [Disk.DeleteMany] does. It panics if ctx does not carry an application scope.
+func DeleteMany(ctx context.Context, paths []string) error {
+	return from(ctx, "storage.DeleteMany").DeleteMany(ctx, paths)
+}
+
 // Copy copies path to destination on the default disk of the application in
 // ctx, as [Disk.Copy] does. It panics if ctx does not carry an application
 // scope.
@@ -120,6 +127,19 @@ func LastModified(ctx context.Context, path string) (time.Time, error) {
 // an application scope.
 func MimeType(ctx context.Context, path string) (string, error) {
 	return from(ctx, "storage.MimeType").MimeType(ctx, path)
+}
+
+// Stat returns the size, content type, and last modification time of path on
+// the default disk of the application in ctx, as [Disk.Stat] does. It panics
+// if ctx does not carry an application scope.
+func Stat(ctx context.Context, path string) (Metadata, error) {
+	return from(ctx, "storage.Stat").Stat(ctx, path)
+}
+
+// Build creates an on-demand [*Disk] from disk using the application in ctx,
+// as [Disk.Build] does. It panics if ctx does not carry an application scope.
+func Build(ctx context.Context, disk config.Disk) (*Disk, error) {
+	return from(ctx, "storage.Build").Build(disk)
 }
 
 // Files lists the files directly inside directory on the default disk of the
@@ -181,8 +201,8 @@ func URL(ctx context.Context, path string) (string, error) {
 // TemporaryURL returns a time-limited download URL for path on the default
 // disk of the application in ctx, as [Disk.TemporaryURL] does. It panics if
 // ctx does not carry an application scope.
-func TemporaryURL(ctx context.Context, path string, lifetime time.Duration) (string, error) {
-	return from(ctx, "storage.TemporaryURL").TemporaryURL(ctx, path, lifetime)
+func TemporaryURL(ctx context.Context, path string, lifetime time.Duration, options ...URLOption) (string, error) {
+	return from(ctx, "storage.TemporaryURL").TemporaryURL(ctx, path, lifetime, options...)
 }
 
 // TemporaryUploadURL returns a presigned upload request for path on the
@@ -190,6 +210,20 @@ func TemporaryURL(ctx context.Context, path string, lifetime time.Duration) (str
 // It panics if ctx does not carry an application scope.
 func TemporaryUploadURL(ctx context.Context, path string, lifetime time.Duration) (SignedRequest, error) {
 	return from(ctx, "storage.TemporaryUploadURL").TemporaryUploadURL(ctx, path, lifetime)
+}
+
+// TemporaryUploadURLWithType requires a Content-Type header on uploads to
+// the default disk, as [Disk.TemporaryUploadURLWithType] does. It panics if
+// ctx does not carry an application scope.
+func TemporaryUploadURLWithType(ctx context.Context, path string, lifetime time.Duration, contentType string) (SignedRequest, error) {
+	return from(ctx, "storage.TemporaryUploadURLWithType").TemporaryUploadURLWithType(ctx, path, lifetime, contentType)
+}
+
+// Path returns the local filesystem path for path on the default disk of the
+// application in ctx, as [Disk.Path] does. It panics if ctx does not carry an
+// application scope.
+func Path(ctx context.Context, path string) (string, error) {
+	return from(ctx, "storage.Path").Path(ctx, path)
 }
 
 // from returns the default disk of the application that ctx carries.

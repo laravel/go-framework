@@ -1,12 +1,12 @@
 package laravel_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +26,7 @@ import (
 
 type orderShipped struct{ Order int }
 
-func (m orderShipped) Build() mail.Message {
+func (m orderShipped) Build(context.Context) mail.Message {
 	return mail.Message{Subject: "Order shipped", Text: "Your order has shipped"}
 }
 
@@ -48,27 +48,7 @@ func (o *outbox) Send(_ context.Context, email *mail.Email) error {
 	return nil
 }
 
-// logs is a log writer that requests and the worker may write at once.
-type logs struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *logs) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.buf.Write(p)
-}
-
-func (l *logs) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.buf.String()
-}
-
-func queuedMailClient(t *testing.T, cfg *config.Config, transport mail.Transport, written ...*logs) *laraveltest.Client {
+func queuedMailClient(t *testing.T, cfg *config.Config, transport mail.Transport, written ...*lockedBuffer) *laraveltest.Client {
 	options := queueOptions(cfg)
 	options.Mailers = map[string]mail.Transport{"log": transport}
 	if len(written) > 0 {
@@ -82,7 +62,7 @@ func TestAQueuedEmailIsEncryptedAndTheWorkerSendsIt(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		useQueueTables(t, cfg, conn)
 		sent := &outbox{}
-		written := &logs{}
+		written := &lockedBuffer{}
 		client := queuedMailClient(t, cfg, sent, written)
 
 		customer := mail.Address{Email: "taylor@laravel.com"}
@@ -128,13 +108,43 @@ func TestAQueuedEmailFailsForGoodOnlyWhenTheProviderRejectsItForGood(t *testing.
 			}
 			client.Command("queue:work --stop-when-empty").AssertSuccessful()
 
-			permanent := status == 422
-			failed, waiting := 0, 1
-			if permanent {
-				failed, waiting = 1, 0
+			assertFailedForGood(client, status == 422)
+		}
+	})
+}
+
+func TestAQueuedEmailRetriesAsItsOwnTriesAndBackoffOrTheConfiguredOnesSay(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		cfg.Mail.Tries = 2
+		cfg.Mail.Backoff = []time.Duration{5 * time.Second}
+		client := queuedMailClient(t, cfg, &outbox{err: &mail.RejectedError{Status: 503, Err: errors.New("the provider is down")}})
+		client.TravelTo(time.Date(2030, time.March, 4, 9, 0, 0, 0, time.UTC))
+		mailer := mail.To(mail.Address{Email: "taylor@laravel.com"})
+
+		for _, queued := range []struct {
+			mailer *mail.Mailer
+			waits  []time.Duration
+		}{
+			{mailer, []time.Duration{5 * time.Second}},
+			{mailer.Tries(4).Backoff(10*time.Second, time.Minute), []time.Duration{10 * time.Second, time.Minute, time.Minute}},
+		} {
+			if err := db.Table("apptest_failed_jobs").On(conn).Truncate(t.Context()); err != nil {
+				t.Fatal(err)
 			}
-			client.AssertDatabaseCount("apptest_failed_jobs", failed)
-			client.AssertDatabaseCount("apptest_jobs", waiting)
+			if err := queued.mailer.Queue(client.Context(), orderShipped{}); err != nil {
+				t.Fatal(err)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			for i, wait := range queued.waits {
+				client.Travel(wait - time.Second)
+				client.Command("queue:work --stop-when-empty").AssertSuccessful()
+				client.AssertDatabaseHas("apptest_jobs", db.Values{"attempts": i + 1})
+				client.Travel(time.Second)
+				client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			}
+
+			assertFailedForGood(client, true)
 		}
 	})
 }
@@ -157,12 +167,7 @@ func TestAQueuedEmailThroughTheFailoverMailerRetriesWhileAMailerMayStillSendIt(t
 			}
 			client.Command("queue:work --stop-when-empty").AssertSuccessful()
 
-			failed, waiting := 0, 1
-			if second == 422 {
-				failed, waiting = 1, 0
-			}
-			client.AssertDatabaseCount("apptest_failed_jobs", failed)
-			client.AssertDatabaseCount("apptest_jobs", waiting)
+			assertFailedForGood(client, second == 422)
 		}
 	})
 }
@@ -178,15 +183,15 @@ func TestTheMailFakeRecordsQueuedEmailWithWhereItWent(t *testing.T) {
 	if err := mailer.Delay(10*time.Minute).Queue(ctx, orderShipped{Order: 42}); err != nil {
 		t.Fatal(err)
 	}
-	if err := mailer.OnConnection("sync").OnQueue("priority").Queue(ctx, orderShipped{Order: 7}); err != nil {
+	if err := mailer.OnConnection("sync").OnQueue("priority").Tries(8).Backoff(10*time.Minute).Queue(ctx, orderShipped{Order: 7}); err != nil {
 		t.Fatal(err)
 	}
 
 	fake.AssertQueued(func(m orderShipped, email mail.QueuedEmail) bool {
-		return m.Order == 42 && email.Queue == "mail" && email.Connection == "" && email.Delay == 10*time.Minute && email.HasTo("taylor@laravel.com")
+		return m.Order == 42 && email.Queue == "mail" && email.Connection == "" && email.Delay == 10*time.Minute && email.Tries == 3 && email.HasTo("taylor@laravel.com")
 	})
 	fake.AssertQueued(func(m orderShipped, email mail.QueuedEmail) bool {
-		return m.Order == 7 && email.Queue == "priority" && email.Connection == "sync" && email.Delay == 0
+		return m.Order == 7 && email.Queue == "priority" && email.Connection == "sync" && email.Delay == 0 && email.Tries == 8 && slices.Equal(email.Backoff, []time.Duration{10 * time.Minute})
 	})
 	fake.AssertQueuedTimes[orderShipped](2)
 	fake.AssertSentTimes[orderShipped](0)

@@ -17,7 +17,7 @@ func TestWhereBelongsToKeepsTheParentsModels(t *testing.T) {
 		b := related(t, conn)
 		ctx := conn.Context(t.Context())
 
-		articles, err := model.Query[Article]().WhereBelongsTo("user", &b.abigail).Get(ctx)
+		articles, err := model.Query[Article]().WhereBelongsTo(&b.abigail, "user").Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -26,7 +26,7 @@ func TestWhereBelongsToKeepsTheParentsModels(t *testing.T) {
 		}
 
 		// A belongs_to with an owner key compares with that column.
-		authored, err := model.Query[Article]().WhereBelongsTo("author", &b.abigail).OrWhereBelongsTo("author", &b.nuno).Get(ctx)
+		authored, err := model.Query[Article]().WhereBelongsTo(&b.abigail, "author").OrWhereBelongsTo(&b.nuno, "author").Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,14 +42,14 @@ func TestWhereBelongsToAMorphParentComparesItsType(t *testing.T) {
 		ctx := conn.Context(t.Context())
 
 		// Intro and the clip share an ID, so only the type tells them apart.
-		onIntro, err := model.Query[Remark]().WhereBelongsTo("commentable", &b.intro).Get(ctx)
+		onIntro, err := model.Query[Remark]().WhereBelongsTo(&b.intro).Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if diff := cmp.Diff([]string{"First", "Second"}, names(onIntro, remarkBody)); diff != "" {
 			t.Errorf("the remarks on Intro differ (-want +got):\n%s", diff)
 		}
-		onClip, err := model.Query[Remark]().WhereBelongsTo("commentable", &b.clip).Get(ctx)
+		onClip, err := model.Query[Remark]().WhereBelongsTo(&b.clip, "commentable").Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,10 +61,10 @@ func TestWhereBelongsToAMorphParentComparesItsType(t *testing.T) {
 
 func TestWhereBelongsToPanicsOnTheWrongParent(t *testing.T) {
 	for name, call := range map[string]func(){
-		"another model":  func() { model.Query[Article]().WhereBelongsTo("user", &Tag{ID: 1}) },
-		"has_many":       func() { model.Query[User]().WhereBelongsTo("articles", &Article{ID: 1}) },
-		"not a pointer":  func() { model.Query[Article]().WhereBelongsTo("user", User{ID: 1}) },
-		"no morph model": func() { model.Query[Remark]().WhereBelongsTo("commentable", &Tag{ID: 1}) },
+		"another model":  func() { model.Query[Article]().WhereBelongsTo(&Tag{ID: 1}, "user") },
+		"has_many":       func() { model.Query[User]().WhereBelongsTo(&Article{ID: 1}, "articles") },
+		"not a pointer":  func() { model.Query[Article]().WhereBelongsTo(User{ID: 1}, "user") },
+		"no morph model": func() { model.Query[Remark]().WhereBelongsTo(&Tag{ID: 1}, "commentable") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
@@ -92,7 +92,7 @@ func TestOrHasJoinsTheExistenceConditionWithOr(t *testing.T) {
 		}
 
 		popular := func(q *model.Builder[Article]) *model.Builder[Article] { return q.Where("votes", ">", 20) }
-		users, err = model.Query[User]().Where("id", "=", b.abigail.ID).OrWhereHas("articles", popular).Get(ctx)
+		users, err = model.Query[User]().Where("id", "=", b.abigail.ID).OrHasWhere("articles", popular).Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestOrHasJoinsTheExistenceConditionWithOr(t *testing.T) {
 			t.Errorf("Taylor or the users without articles differ (-want +got):\n%s", diff)
 		}
 
-		users, err = model.Query[User]().Where("id", "=", b.nuno.ID).OrWhereDoesntHave("articles", popular).Get(ctx)
+		users, err = model.Query[User]().Where("id", "=", b.nuno.ID).OrDoesntHaveWhere("articles", popular).Get(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,6 +199,20 @@ func TestUpdateWritesOneKeyOfAJSONColumn(t *testing.T) {
 			t.Errorf("after the query update, Abigail's preferences are %+v", fresh.Preferences.V)
 		}
 
+		// So does an update that reads another source, whose columns share the model's names.
+		if _, err := db.Table("modeltest_members").On(conn).Update(ctx, db.Values{"updated_at": nil}); err != nil {
+			t.Fatal(err)
+		}
+		n, err := model.Query[Member]().WhereEq("name", "Abigail").UpdateFrom(ctx, "modeltest_members as source", func(q *db.Query) *db.Query {
+			return q.WhereColumn("source.id", "<>", "modeltest_members.id")
+		}, db.Values{"preferences->theme": db.Raw("source.name")})
+		if err != nil || n != 1 {
+			t.Fatalf("UpdateFrom = (%d, %v), want 1 row", n, err)
+		}
+		if fresh, _ := model.Fresh(ctx, &other); fresh.Preferences.V != (Settings{Theme: "Taylor Otwell"}) || fresh.UpdatedAt == nil {
+			t.Errorf("after UpdateFrom, Abigail is %+v", fresh)
+		}
+
 		defer func() {
 			if recover() == nil {
 				t.Error("a JSON path on a column the model doesn't have didn't panic")
@@ -227,9 +241,35 @@ type Invoice struct {
 func TestAssociateCopiesAKeyThatIsADriverValuer(t *testing.T) {
 	account := Account{ID: AccountID{0xca, 0xfe, 0xf0, 0x0d}}
 	var invoice Invoice
-	model.Associate(&invoice, "account", &account)
+	model.Associate(&invoice, &account)
 
 	if invoice.AccountID != account.ID || invoice.Account == nil || *invoice.Account != account {
 		t.Errorf("the invoice is %+v, want account_id %v and the account", invoice, account.ID)
+	}
+}
+
+type TeamCode string
+
+type CodedTeam struct {
+	ID   int
+	Code TeamCode
+}
+
+type TeamMember struct {
+	ID       int64
+	TeamID   *int64
+	Team     *CodedTeam `model:"belongs_to"`
+	TeamCode *string
+	ByCode   *CodedTeam `model:"belongs_to,foreign_key=team_code,owner_key=code"`
+}
+
+func TestAssociateConvertsKeysIntoNullableFields(t *testing.T) {
+	team := CodedTeam{ID: 7, Code: "core"}
+	var member TeamMember
+
+	model.Associate(&member, &team, "team")
+	model.Associate(&member, &team, "by_code")
+	if member.TeamID == nil || *member.TeamID != 7 || member.TeamCode == nil || *member.TeamCode != "core" {
+		t.Errorf("the member is %+v, want team_id 7 and team_code core", member)
 	}
 }

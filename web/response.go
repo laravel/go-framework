@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -18,6 +19,8 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
+	"go.laravel.com/internal/disposition"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/urls"
 )
@@ -51,12 +54,12 @@ type Response struct {
 }
 
 func newResponse(contentType string, body []byte) *Response {
-	res := &Response{Status: http.StatusOK, Header: http.Header{}, Body: body}
+	header := http.Header{}
 	if contentType != "" {
-		res.Header.Set("Content-Type", contentType)
+		header["Content-Type"] = []string{contentType}
 	}
 
-	return res
+	return &Response{Status: http.StatusOK, Header: header, Body: body}
 }
 
 // Text returns a 200 OK plain-text [*Response] with Content-Type
@@ -75,7 +78,7 @@ func HTML(html string) *Response {
 // Content-Type "application/json". If marshaling fails, the response renders
 // as a 500 Internal Server Error.
 func JSON(value any) *Response {
-	body, err := json.Marshal(value)
+	body, err := json.Marshal(value, modelstate.JSON)
 	res := newResponse("application/json", body)
 	if err != nil {
 		res.err = fmt.Errorf("web: encoding a JSON response: %w", err)
@@ -109,7 +112,9 @@ func Redirect(location string) *Response {
 // RedirectRoute returns a 302 Found redirect [*Response] to the named route,
 // accepting route parameters the same way as [urls.Route]:
 //
-//	return web.RedirectRoute("posts.show", "post", &post)
+//	return web.RedirectRoute("posts.show", &post)
+//
+// You may also name the parameter: web.RedirectRoute("posts.show", "post", &post).
 //
 // If the route name or parameters are invalid, the response renders as a 500
 // Internal Server Error.
@@ -123,8 +128,9 @@ func RedirectRoute(name string, params ...any) *Response {
 }
 
 // Back returns a 302 Found redirect [*Response] to the visitor's previous
-// page: the request's Referer header, falling back to the session's previous
-// URL, and finally to the application root ("/").
+// page: the request's Referer header when it's a path or a URL on the
+// application's origin, falling back to the session's previous URL, and
+// finally to the application root ("/").
 func Back() *Response {
 	return Redirect("").Then(func(r *Request, res *Response) error {
 		res.Header.Set("Location", r.previousURL())
@@ -134,7 +140,8 @@ func Back() *Response {
 }
 
 func (r *Request) previousURL() string {
-	if referer := r.Header.Get("Referer"); referer != "" {
+	root := r.Root() + "/"
+	if referer := r.Header.Get("Referer"); strings.HasPrefix(referer, root) || isLocalPath(referer) {
 		return referer
 	}
 	if r.HasSession() {
@@ -143,7 +150,15 @@ func (r *Request) previousURL() string {
 		}
 	}
 
-	return r.Root() + "/"
+	return root
+}
+
+// isLocalPath reports whether browsers read path as a path on this host. They
+// read "//evil.example" and "/\evil.example" as another host, and drop tabs
+// and newlines first, so "/\t/evil.example" is one too.
+func isLocalPath(path string) bool {
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") && !strings.HasPrefix(path, `/\`) &&
+		!strings.ContainsAny(path, "\t\r\n")
 }
 
 // Then registers a finalization hook that runs when the response meets its
@@ -161,7 +176,7 @@ func (r *Request) previousURL() string {
 func (res *Response) Then(finish func(r *Request, res *Response) error) *Response {
 	res.pending = append(res.pending, finish)
 	if res.origin[0] == 0 {
-		// Skip runtime.Callers and Then...
+		// Skip runtime.Callers and Then.
 		runtime.Callers(2, res.origin[:])
 	}
 
@@ -173,11 +188,7 @@ func (res *Response) Then(finish func(r *Request, res *Response) error) *Respons
 // [Responder] or [Errors.Render]. On an unrendered [Fail] response returned
 // directly by a handler in a unit test, Cause returns the underlying error.
 func (res *Response) Cause() error {
-	if res.cause != nil {
-		return res.cause
-	}
-
-	return res.err
+	return cmp.Or(res.cause, res.err)
 }
 
 // WithStatus sets the HTTP status code on res and returns res.
@@ -191,6 +202,61 @@ func (res *Response) WithStatus(status int) *Response {
 // and returns res.
 func (res *Response) WithHeader(key, value string) *Response {
 	res.Header.Set(key, value)
+
+	return res
+}
+
+var replacedBodyHeaders = [...]string{
+	"Content-Length",
+	"Content-Encoding",
+	"Content-Range",
+	"Transfer-Encoding",
+	"Content-Type",
+	"ETag",
+}
+
+// WithBody replaces res's body with body's while keeping res's status,
+// non-body headers (such as Retry-After and Set-Cookie), cookies, and error
+// cause. Headers that describe the body itself (Content-Type, Content-Length,
+// Content-Encoding, Content-Range, Transfer-Encoding, and ETag) come from body
+// instead.
+//
+// If res already carries an error, WithBody returns res unchanged. If body
+// carries an error (such as a [JSON] marshaling failure), WithBody returns
+// body without modifying res.
+func (res *Response) WithBody(body *Response) *Response {
+	if res.err != nil {
+		return res
+	}
+	if body != nil && body.err != nil {
+		return body
+	}
+
+	if res.Header == nil {
+		res.Header = http.Header{}
+	}
+	for _, key := range replacedBodyHeaders {
+		res.Header.Del(key)
+	}
+
+	if body == nil {
+		res.Body = nil
+		res.stream = nil
+		res.view = nil
+
+		return res
+	}
+
+	for key, values := range body.Header {
+		res.Header[key] = slices.Clone(values)
+	}
+	res.Body = body.Body
+	res.stream = body.stream
+	res.view = body.view
+	res.pending = append(res.pending, body.pending...)
+	if res.origin[0] == 0 {
+		res.origin = body.origin
+	}
 
 	return res
 }
@@ -327,9 +393,7 @@ func (res *Response) finish(r *Request) error {
 // write sends the response to the client.
 func (res *Response) write(w http.ResponseWriter, r *Request) {
 	header := w.Header()
-	for key, values := range res.Header {
-		header[key] = values
-	}
+	maps.Copy(header, res.Header)
 	for _, cookie := range res.cookies {
 		http.SetCookie(w, r.finishCookie(cookie))
 	}
@@ -370,21 +434,17 @@ func File(path string) *Response {
 // resolution, Range requests, and 404 behavior match [File].
 //
 // To delete a temporary file after the response finishes, register cleanup
-// with [Request.OnFinish]:
+// with [Request.AfterResponse]:
 //
-//	r.OnFinish(func() { os.Remove(path) })
+//	r.AfterResponse(func() { os.Remove(path) })
 func Download(path, name string) *Response {
-	if name == "" {
-		name = filepath.Base(path)
-	}
-
-	return fileResponse(path, "attachment", name)
+	return fileResponse(path, "attachment", cmp.Or(name, filepath.Base(path)))
 }
 
 func fileResponse(path, kind, name string) *Response {
 	res := newResponse("", nil)
 	if name != "" {
-		res.Header.Set("Content-Disposition", contentDisposition(kind, name))
+		res.Header.Set("Content-Disposition", disposition.Format(kind, name))
 	}
 
 	return res.Then(func(r *Request, res *Response) error {
@@ -465,46 +525,11 @@ func Attachment(name string, content io.Reader) *Response {
 // Streaming lifecycle and error handling match [Stream]. Content-Type is
 // inferred from name's extension unless set explicitly.
 func StreamDownload(name string, produce func(w io.Writer) error) *Response {
-	contentType := mime.TypeByExtension(filepath.Ext(name))
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	contentType := cmp.Or(mime.TypeByExtension(filepath.Ext(name)), "application/octet-stream")
 
 	return Stream(produce).
 		WithHeader("Content-Type", contentType).
-		WithHeader("Content-Disposition", contentDisposition("attachment", name))
-}
-
-// contentDisposition returns a Content-Disposition value with an ASCII
-// filename for every browser and, when the name has more than ASCII, the
-// exact name in filename*, as RFC 6266 defines.
-func contentDisposition(kind, name string) string {
-	var fallback strings.Builder
-	for _, char := range name {
-		switch {
-		case char == '%':
-		case char < ' ' || char >= 0x7f || char == '"' || char == '\\' || char == '/':
-			fallback.WriteByte('_')
-		default:
-			fallback.WriteRune(char)
-		}
-	}
-
-	value := fmt.Sprintf(`%s; filename="%s"`, kind, fallback.String())
-	if fallback.String() == name {
-		return value
-	}
-
-	var exact strings.Builder
-	for _, b := range []byte(name) {
-		if b < 0x80 && (isAlphanumeric(b) || strings.IndexByte("!#$&+-.^_`|~", b) >= 0) {
-			exact.WriteByte(b)
-		} else {
-			fmt.Fprintf(&exact, "%%%02X", b)
-		}
-	}
-
-	return value + "; filename*=UTF-8''" + exact.String()
+		WithHeader("Content-Disposition", disposition.Format("attachment", name))
 }
 
 func isAlphanumeric(b byte) bool {

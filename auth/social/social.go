@@ -20,8 +20,8 @@
 //		// sign them in with auth.Login.
 //	})
 //
-// An application adds other providers, such as GitLab or Okta, as an
-// [OAuth2] providers in laravel.Options.SocialProviders.
+// An application adds other providers, such as GitLab or Okta, as [OAuth2]
+// providers in laravel.Options.SocialProviders.
 package social
 
 import (
@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -177,8 +178,12 @@ func providerError(provider Provider, format string, args ...any) error {
 	return &ProviderError{Provider: provider, Reason: fmt.Sprintf(format, args...)}
 }
 
-// Options customizes the authorization redirect sent by [RedirectWith].
+// Options customizes a login with [RedirectWith] and [UserWith].
 type Options struct {
+	// Client replaces the provider's configured OAuth client for this login.
+	// Pass the same client on both routes. Laravel keeps the callback URL
+	// in the session, but never the client secret.
+	Client *config.OAuthClient
 	// Scopes lists additional OAuth scopes to request alongside the provider's
 	// defaults, such as "repo" for GitHub repository access.
 	Scopes []string
@@ -204,8 +209,8 @@ func Redirect(r *web.Request, provider Provider) *web.Response {
 	return RedirectWith(r, provider, Options{})
 }
 
-// RedirectWith starts a social login redirect like [Redirect], adding the
-// extra scopes and authorization parameters in options:
+// RedirectWith starts a login like [Redirect] with a custom OAuth client,
+// additional scopes, or authorization parameters:
 //
 //	return social.RedirectWith(r, social.GitHub, social.Options{Scopes: []string{"repo"}})
 //
@@ -224,7 +229,7 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 	if _, faked := fakeOf(r.Context(), provider); faked {
 		return inertia.Location("https://social.fake/" + string(provider) + "/authorize")
 	}
-	flow, err := flowOf(r, provider, driver)
+	flow, err := flowOf(r, provider, driver, options.Client)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -256,20 +261,14 @@ func (f *flow) authorization(login pendingLogin, options Options) (string, error
 	// The authorization URL may carry parameters of its own, such as a
 	// tenant, which the login's parameters join.
 	query := authorize.Query()
-	for name, values := range options.Params {
-		query[name] = values
-	}
-	for name, value := range map[string]string{
-		"client_id":             f.client.ClientID,
-		"redirect_uri":          login.CallbackURL,
-		"response_type":         "code",
-		"scope":                 strings.Join(scopes, " "),
-		"state":                 login.State,
-		"code_challenge":        base64.RawURLEncoding.EncodeToString(challenge[:]),
-		"code_challenge_method": "S256",
-	} {
-		query.Set(name, value)
-	}
+	maps.Copy(query, options.Params)
+	query.Set("client_id", f.client.ClientID)
+	query.Set("redirect_uri", login.CallbackURL)
+	query.Set("response_type", "code")
+	query.Set("scope", strings.Join(scopes, " "))
+	query.Set("state", login.State)
+	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
+	query.Set("code_challenge_method", "S256")
 	authorize.RawQuery = query.Encode()
 
 	return authorize.String(), nil
@@ -286,6 +285,12 @@ func (f *flow) authorization(login pendingLogin, options Options) (string, error
 // an HTTP 404 [*web.Error] for an unknown provider. It panics if r has no
 // session.
 func User(r *web.Request, provider Provider) (*Profile, error) {
+	return UserWith(r, provider, Options{})
+}
+
+// UserWith completes a login like [User] using the OAuth client passed to
+// [RedirectWith]. Scopes and Params apply only to the redirect.
+func UserWith(r *web.Request, provider Provider, options Options) (*Profile, error) {
 	driver, ok := driverOf(r, provider)
 	if !ok {
 		return nil, &web.Error{Status: http.StatusNotFound}
@@ -293,7 +298,7 @@ func User(r *web.Request, provider Provider) (*Profile, error) {
 	if fake, faked := fakeOf(r.Context(), provider); faked {
 		return fake.profile, fake.err
 	}
-	flow, err := flowOf(r, provider, driver)
+	flow, err := flowOf(r, provider, driver, options.Client)
 	if err != nil {
 		return nil, err
 	}
@@ -356,8 +361,8 @@ func callback(r *web.Request, provider Provider) (pendingLogin, string, error) {
 
 // flowOf returns how provider logs users in, or ErrNotConfigured with a
 // warning that says what to set.
-func flowOf(r *web.Request, provider Provider, driver driver) (*flow, error) {
-	flow, err := driver(r, provider)
+func flowOf(r *web.Request, provider Provider, driver driver, client *config.OAuthClient) (*flow, error) {
+	flow, err := driver(r, provider, client)
 	if missing, ok := errors.AsType[*notConfigured](err); ok {
 		slog.WarnContext(r, missing.warning)
 
@@ -379,10 +384,8 @@ func sessionKey(provider Provider) string {
 	return "_social." + string(provider)
 }
 
-// fakeKey is the context key of the fakes [Fake] and [FakeDenied] set.
-type fakeKey struct{}
+type fakeKey Provider
 
-// A fake is the outcome of a faked login.
 type fake struct {
 	profile *Profile
 	err     error
@@ -398,33 +401,18 @@ func Fake(ctx context.Context, provider Provider, profile *Profile) context.Cont
 	faked := *profile
 	faked.Provider = provider
 
-	return withFake(ctx, provider, fake{profile: &faked})
+	return context.WithValue(ctx, fakeKey(provider), fake{profile: &faked})
 }
 
 // FakeDenied returns a copy of ctx that short-circuits social login for
 // provider like [Fake], causing [User] to return [ErrDenied] as if the user
 // cancelled authorization at the provider.
 func FakeDenied(ctx context.Context, provider Provider) context.Context {
-	return withFake(ctx, provider, fake{err: ErrDenied})
-}
-
-func withFake(ctx context.Context, provider Provider, outcome fake) context.Context {
-	// A copy leaves the contexts that already hold fakes as they are.
-	fakes := map[Provider]fake{provider: outcome}
-	if outer, ok := ctx.Value(fakeKey{}).(map[Provider]fake); ok {
-		for other, faked := range outer {
-			if other != provider {
-				fakes[other] = faked
-			}
-		}
-	}
-
-	return context.WithValue(ctx, fakeKey{}, fakes)
+	return context.WithValue(ctx, fakeKey(provider), fake{err: ErrDenied})
 }
 
 func fakeOf(ctx context.Context, provider Provider) (fake, bool) {
-	fakes, _ := ctx.Value(fakeKey{}).(map[Provider]fake)
-	outcome, ok := fakes[provider]
+	outcome, ok := ctx.Value(fakeKey(provider)).(fake)
 
 	return outcome, ok
 }

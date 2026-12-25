@@ -2,6 +2,7 @@ package laravel_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -16,9 +17,12 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/config"
+	"go.laravel.com/head"
 	"go.laravel.com/inertia"
 	"go.laravel.com/internal/testviews"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/middleware"
+	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -60,6 +64,115 @@ func inertiaApp(t *testing.T, o inertiaOptions) *webtest.Client {
 func visit(client *webtest.Client) *webtest.Client {
 	return client.WithHeader("X-Inertia", "true").WithHeader("X-Inertia-Version", "v1").WithHeader("X-Requested-With", "XMLHttpRequest").
 		WithHeader("Accept", "text/html, application/xhtml+xml")
+}
+
+func TestInertiaDevToolsRecordsOnlyLocalOptIn(t *testing.T) {
+	const discovery = "X-Inertia-Devtools-Id"
+	for _, tc := range []struct {
+		name    string
+		env     config.Environment
+		enabled bool
+	}{
+		{"opted in", config.Local, true},
+		{"disabled", config.Local, false},
+		{"production", config.Production, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := laraveltest.Config()
+			cfg.App.Env, cfg.Inertia.DevTools = tc.env, tc.enabled
+			app, err := laravel.New(laravel.Options{
+				Config: cfg, Views: testviews.Files, ViewFuncs: testviews.Funcs,
+				Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(inertia.Middleware{}) },
+				Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+					route.Get("/settings", func(*web.Request) *web.Response {
+						return inertia.Render("Settings", inertia.Props{"profile": map[string]string{"name": "Avery", "api_token": "private-value"}})
+					})
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = app.Close() })
+			request := func(path, remote string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodGet, "http://localhost"+path, nil)
+				r.RemoteAddr = remote
+				r.Header.Set("Authorization", "Bearer private-value")
+				w := httptest.NewRecorder()
+				app.ServeHTTP(w, r)
+				return w
+			}
+			initial := request("/settings", "127.0.0.1:10000")
+			id := initial.Header().Get(discovery)
+			if !tc.enabled || tc.env != config.Local {
+				if id != "" || strings.Contains(initial.Body.String(), "data-inertia-devtools-id") {
+					t.Fatal("DevTools discovery was enabled")
+				}
+				return
+			}
+			if id == "" || !strings.Contains(initial.Body.String(), `data-inertia-devtools-id type="application/json">"`+id+`"`) {
+				t.Fatal("the page did not publish a matching discovery tag and header")
+			}
+			path := "/_inertia/devtools/entries/" + id
+			entry := request(path, "127.0.0.1:10000")
+			var body struct {
+				Props struct {
+					Profile map[string]string `json:"profile"`
+				} `json:"propValues"`
+			}
+			if err := json.Unmarshal(entry.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Code != http.StatusOK || entry.Header().Get(discovery) != "" || body.Props.Profile["name"] != "Avery" || body.Props.Profile["api_token"] != "[REDACTED]" || strings.Contains(entry.Body.String(), "private-value") {
+				t.Fatalf("unexpected DevTools entry: %d %s", entry.Code, entry.Body.String())
+			}
+			if remote := request(path, "192.0.2.4:10000"); remote.Code != http.StatusNotFound {
+				t.Fatalf("remote DevTools request returned %d, want 404", remote.Code)
+			}
+		})
+	}
+}
+
+func TestInertiaDevToolsRecordsListedHostsFromAnyAddress(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Env, cfg.Inertia.DevTools, cfg.Inertia.DevToolsHosts = config.Local, true, []string{"*.tunnel.test"}
+	app, err := laravel.New(laravel.Options{
+		Config: cfg, Views: testviews.Files, ViewFuncs: testviews.Funcs,
+		Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(inertia.Middleware{}) },
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/settings", func(*web.Request) *web.Response {
+				return inertia.Render("Settings", inertia.Props{"name": "Avery"})
+			})
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	request := func(host, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		r.RemoteAddr = "192.0.2.4:10000"
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		return w
+	}
+
+	id := request("dev.tunnel.test", "/settings").Header().Get("X-Inertia-Devtools-Id")
+	if id == "" {
+		t.Fatal("a listed host was not recorded")
+	}
+	entry := request("dev.tunnel.test", "/_inertia/devtools/entries/"+id)
+	var body struct {
+		Meta struct {
+			Component string `json:"component"`
+		} `json:"__meta"`
+	}
+	if err := json.Unmarshal(entry.Body.Bytes(), &body); err != nil || entry.Code != http.StatusOK || body.Meta.Component != "Settings" {
+		t.Fatalf("unexpected DevTools entry: %d %s", entry.Code, entry.Body.String())
+	}
+
+	if id := request("tunnel.test.example", "/settings").Header().Get("X-Inertia-Devtools-Id"); id != "" {
+		t.Fatal("an unlisted host was recorded")
+	}
 }
 
 func TestAFullVisitRendersThePageIntoTheRootView(t *testing.T) {
@@ -178,6 +291,36 @@ func TestAnInertiaVisitReceivesThePageAsJSON(t *testing.T) {
 			"version":     "v1",
 			"sharedProps": []string{"errors", "head"},
 		})
+}
+
+func TestInertiaDistinguishesUnloadedAndMissingRelationships(t *testing.T) {
+	type Editor struct {
+		ID int64 `json:"id"`
+	}
+	type Post struct {
+		model.Model
+		ID       int64   `json:"id"`
+		EditorID *int64  `json:"-"`
+		Editor   *Editor `json:"editedBy,omitzero" model:"belongs_to"`
+		Owner    *Editor `json:"-" model:"belongs_to,foreign_key=editor_id"`
+	}
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/posts", func(r *web.Request) *web.Response {
+			posts := []Post{{ID: 1}, {ID: 2}, {ID: 3}}
+			if err := model.Load(r, &posts[1], "editor", "owner"); err != nil {
+				return web.Fail(err)
+			}
+			model.Associate(&posts[2], &Editor{ID: 42}, "editor")
+
+			return inertia.Render("Posts/Index", inertia.Props{"posts": posts})
+		})
+	}})
+
+	visit(client).Get("/posts").AssertOK().AssertInertia("Posts/Index").AssertProp("posts", []any{
+		map[string]any{"id": 1},
+		map[string]any{"id": 2, "editedBy": nil},
+		map[string]any{"id": 3, "editedBy": map[string]any{"id": 42}},
+	})
 }
 
 func TestFlashDataLastsUntilAPageShowsIt(t *testing.T) {
@@ -395,7 +538,7 @@ func TestARootViewReceivesItsOwnDataAndAPageMayKeepTheFragment(t *testing.T) {
 	visit(client).Get("/plain").AssertDontSee("preserveFragment")
 }
 
-func TestAnExpiredInertiaFormGoesBackWithTheRespondHooksFlash(t *testing.T) {
+func TestAnExpiredInertiaFormGoesBackWithTheRenderHooksFlash(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{
 		middleware: inertia.Middleware{Share: func(r *web.Request) (inertia.Props, error) {
 			return inertia.Props{"notice": r.Session().Get("notice")}, nil
@@ -403,19 +546,24 @@ func TestAnExpiredInertiaFormGoesBackWithTheRespondHooksFlash(t *testing.T) {
 		routes: func(route *routing.Router, _ *config.Config) {
 			route.Inertia("/profile", "Profile")
 			route.Patch("/profile", func(r *web.Request) *web.Response { return web.Text("saved") })
+			route.Patch("/forbidden", func(r *web.Request) *web.Response { return web.Abortf(http.StatusForbidden, "Denied.") })
 		},
-		errors: web.Errors{Respond: func(r *web.Request, res *web.Response, err error) *web.Response {
-			if res.Status == 419 && r.Header.Get("X-Inertia") != "" {
+		errors: web.Errors{Render: func(r *web.Request, err error) *web.Response {
+			if errors.Is(err, middleware.ErrCSRFTokenMismatch) && r.Header.Get("X-Inertia") != "" {
 				return web.Back().WithStatus(http.StatusSeeOther).With("notice", "The page expired. Please try again.")
 			}
-			return res
+			return nil
 		}},
 	})
 	crossSite := client.WithoutRedirects().WithHeader("Sec-Fetch-Site", "cross-site")
 
 	visit(crossSite).WithHeader("Referer", "/profile").Patch("/profile", url.Values{"_token": {"stale"}}).AssertStatus(http.StatusSeeOther).AssertRedirect("/profile")
 	visit(client).Get("/profile").AssertProp("notice", "The page expired. Please try again.")
-	crossSite.Patch("/profile", nil).AssertStatus(419)
+	crossSite.Patch("/profile", nil).AssertForbidden().AssertHeader("X-CSRF-Error", "token-mismatch")
+	visit(client.WithoutRedirects()).WithHeader("Referer", "/profile").Patch("/forbidden", nil).
+		AssertForbidden().
+		AssertHeaderMissing("X-CSRF-Error").
+		AssertSee("Denied.")
 }
 
 func TestAFuncPropMayReturnAPropOrMap(t *testing.T) {
@@ -657,6 +805,34 @@ func TestHistoryEncryptionAndClearing(t *testing.T) {
 	visit(everywhere).Get("/public").AssertOK().AssertDontSee("encryptHistory")
 }
 
+func TestHistoryFlagsWaitForThePageThroughRedirects(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Post("/logout", func(r *web.Request) *web.Response {
+			inertia.ClearHistory(r)
+			return web.Redirect("/")
+		})
+		route.Post("/comments", func(r *web.Request) *web.Response {
+			inertia.PreserveFragment(r)
+			return web.Redirect("/")
+		})
+		// The home page sends a guest on to the login page, as
+		// auth.Authenticate does.
+		route.Get("/", func(*web.Request) *web.Response { return web.Redirect("/login") })
+		route.Inertia("/login", "Login")
+	}})
+	client = client.WithoutRedirects()
+
+	client.Post("/logout", nil).AssertRedirect("/")
+	visit(client).Get("/").AssertRedirect("/login")
+	visit(client).Get("/login").AssertJSONPath("clearHistory", true)
+	visit(client).Get("/login").AssertOK().AssertDontSee("clearHistory")
+
+	client.Post("/comments", nil).AssertRedirect("/")
+	visit(client).Get("/").AssertRedirect("/login")
+	visit(client).Get("/login").AssertJSONPath("preserveFragment", true)
+	visit(client).Get("/login").AssertOK().AssertDontSee("preserveFragment")
+}
+
 func TestServerSideRenderingFillsTheRootView(t *testing.T) {
 	var received string
 	ssr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -676,7 +852,8 @@ func TestServerSideRenderingFillsTheRootView(t *testing.T) {
 	routes := func(route *routing.Router, _ *config.Config) { route.Inertia("/", "Welcome") }
 
 	inertiaApp(t, inertiaOptions{cfg: enable(ssr.URL), routes: routes}).Get("/").AssertOK().
-		AssertSee("<head><title data-inertia=\"title\">Laravel</title>\n<title inertia>Welcome</title>\n<meta name=\"x\"></head>").
+		AssertTitle("Laravel").
+		AssertSee("<head><title data-inertia=\"title\">Laravel</title>\n<meta name=\"x\"></head>").
 		AssertSee(`<body><div id="app" data-server-rendered="true">Hi</div></body>`)
 	if !strings.HasPrefix(received, `/render {"component":"Welcome"`) {
 		t.Errorf("the SSR server received %q", received)
@@ -710,6 +887,51 @@ func TestServerSideRenderingFillsTheRootView(t *testing.T) {
 		if reported == nil || !strings.Contains(reported.Error(), "server-side rendering at "+url) {
 			t.Errorf("for the SSR server at %s, the report was %v", url, reported)
 		}
+	}
+}
+
+func TestServerSideRenderingKeepsTheServersTitle(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		title string
+	}{
+		{"empty key", `<title data-inertia="">SSR title</title>`},
+		{"different key", `<title data-inertia="client-title">SSR title</title>`},
+		{"matching key", `<title data-inertia="title">SSR title</title>`},
+		{"without key", `<title>SSR title</title>`},
+		{"uppercase", `<TITLE data-inertia="">SSR title</TITLE>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ssr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.MarshalWrite(w, map[string]any{
+					"head": []string{
+						tc.title,
+						`<meta data-inertia="description" name="description" content="SSR description">`,
+						`<meta data-inertia="client-extra" name="client-extra" content="Keep me">`,
+						`<link rel="preconnect" href="https://example.com">`,
+					},
+					"body": `<div id="app">Welcome</div>`,
+				})
+			}))
+			t.Cleanup(ssr.Close)
+
+			client := inertiaApp(t, inertiaOptions{
+				cfg: func(cfg *config.Config) {
+					cfg.App.Name = "Acme"
+					cfg.Inertia.SSR = true
+					cfg.Inertia.SSRURL = ssr.URL
+				},
+				routes: func(route *routing.Router, _ *config.Config) {
+					route.Inertia("/", "Welcome").WithHead(head.Head{Title: "Home", Description: "Server description"})
+				},
+			})
+			client.Get("/").AssertOK().AssertTitle("Home · Acme").
+				AssertMeta("description", "Server description").
+				AssertMeta("client-extra", "Keep me").
+				AssertLink("preconnect", "https://example.com").
+				AssertSee(`<body><div id="app">Welcome</div></body>`)
+		})
 	}
 }
 
@@ -990,37 +1212,57 @@ type showPostPage struct {
 
 func (showPostPage) Component() string { return "Posts/Show" }
 
-func TestInertiaOptionalPropsAndRenderPage(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{
-		Views:     testviews.Files,
-		ViewFuncs: testviews.Funcs,
-		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Web.Append(inertia.Middleware{})
-		},
-		Routes: laravel.Routes{
-			Web: func(route *routing.Router, _ *config.Config) {
-				route.Get("/dashboard", func(*web.Request) *web.Response {
-					return inertia.Render("Dashboard")
-				})
-				route.Get("/merged", func(*web.Request) *web.Response {
-					return inertia.Render("Dashboard", inertia.Props{"a": 1}, inertia.Props{"b": 2})
-				})
-				route.Get("/posts/1", func(*web.Request) *web.Response {
-					return inertia.RenderPage(&showPostPage{
-						PostAuthor: PostAuthor{Author: "Taylor"},
-						postStats:  postStats{Views: 3},
-						Title:      "Hello",
-						Comments:   inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
-						Ignored:    "secret",
-					})
-				})
-			},
-		},
-	})
+type optionalPropPage struct {
+	Title string        `json:"title"`
+	Stats *inertia.Prop `json:"stats"`
+}
 
-	v := client.WithHeader("X-Inertia", "true")
-	v.Get("/dashboard").AssertOK().AssertJSONPath("component", "Dashboard")
-	v.Get("/merged").AssertOK().
+func (optionalPropPage) Component() string { return "Dashboard" }
+
+func TestNilPropPointersRenderAsNull(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/page", func(*web.Request) *web.Response {
+			return inertia.RenderPage(optionalPropPage{Title: "Overview"})
+		})
+		route.Get("/props", func(*web.Request) *web.Response {
+			var stats *inertia.Prop
+			return inertia.Render("Dashboard", inertia.Props{
+				"stats":  stats,
+				"loaded": func(context.Context) (*inertia.Prop, error) { return nil, nil },
+				"always": inertia.Always(stats),
+			})
+		})
+	}})
+
+	v := visit(client)
+	v.Get("/page").AssertOK().
+		AssertProp("title", "Overview").
+		AssertProp("stats", nil)
+
+	v.Get("/props").AssertOK().
+		AssertProp("stats", nil).
+		AssertProp("loaded", nil).
+		AssertProp("always", nil)
+}
+
+func TestRenderMergesPropsAndRenderPageReadsAStruct(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/dashboard", func(*web.Request) *web.Response {
+			return inertia.Render("Dashboard", inertia.Props{"a": 1}, inertia.Props{"b": 2})
+		})
+		route.Get("/posts/1", func(*web.Request) *web.Response {
+			return inertia.RenderPage(&showPostPage{
+				PostAuthor: PostAuthor{Author: "Taylor"},
+				postStats:  postStats{Views: 3},
+				Title:      "Hello",
+				Comments:   inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
+				Ignored:    "secret",
+			})
+		})
+	}})
+
+	v := visit(client)
+	v.Get("/dashboard").AssertOK().
 		AssertProp("a", 1).
 		AssertProp("b", 2)
 

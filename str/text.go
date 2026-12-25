@@ -197,15 +197,36 @@ func Swap(s string, replacements map[string]string) string {
 // matching where * matches zero or more characters. For example,
 // Resembles("posts/1/edit", "posts/*") returns true.
 func Resembles(s, pattern string) bool {
-	text, wild := []rune(s), []rune(pattern)
+	first := strings.IndexByte(pattern, '*')
+	if first < 0 {
+		return s == pattern
+	}
+	if !strings.HasPrefix(s, pattern[:first]) {
+		return false
+	}
+	s = s[first:]
+	rest := pattern[first+1:]
+	last := strings.LastIndexByte(rest, '*')
+	if last < 0 {
+		return strings.HasSuffix(s, rest)
+	}
+	suffix := rest[last+1:]
+	if !strings.HasSuffix(s, suffix) {
+		return false
+	}
+	s = s[:len(s)-len(suffix)]
+	wild := pattern[first : first+1+last+1]
+
+	// UTF-8 is self-synchronizing and '*' is ASCII, so matching bytes gives the
+	// same result as matching runes without allocating []rune copies.
 	p, t := 0, 0
 	star, starText := -1, 0
-	for t < len(text) {
+	for t < len(s) {
 		switch {
 		case p < len(wild) && wild[p] == '*':
 			star, starText = p, t
 			p++
-		case p < len(wild) && wild[p] == text[t]:
+		case p < len(wild) && wild[p] == s[t]:
 			p++
 			t++
 		case star >= 0:
@@ -222,6 +243,13 @@ func Resembles(s, pattern string) bool {
 	return p == len(wild)
 }
 
+// Limit truncates s to at most n characters and appends "..." when characters
+// are removed. For example, Limit("The quick brown fox", 9) returns
+// "The quick...". To use a custom suffix, call [LimitWith].
+func Limit(s string, n int) string {
+	return LimitWith(s, n, "...")
+}
+
 // LimitWith truncates s to at most n characters like [Limit] and appends end
 // when characters are removed. For example,
 // LimitWith("The quick brown fox", 9, " →") returns "The quick →".
@@ -232,6 +260,14 @@ func LimitWith(s string, n int, end string) string {
 	}
 
 	return strings.TrimRightFunc(string(runes[:max(n, 0)]), unicode.IsSpace) + end
+}
+
+// Words truncates s to at most n whitespace-separated words and appends "..."
+// when words are removed. For example,
+// Words("Perfectly balanced, as all things should be.", 3) returns
+// "Perfectly balanced, as...". To use a custom suffix, call [WordsWith].
+func Words(s string, n int) string {
+	return WordsWith(s, n, "...")
 }
 
 // WordsWith truncates s to at most n words like [Words] and appends end when
@@ -274,9 +310,6 @@ func Excerpt(s, phrase string, radius int) (string, bool) {
 
 	before := []rune(strings.TrimLeftFunc(s[:start], unicode.IsSpace))
 	kept := strings.TrimLeftFunc(string(before[max(len(before)-radius, 0):]), unicode.IsSpace)
-	if radius == 0 {
-		kept = ""
-	}
 	if kept != string(before) {
 		kept = "..." + kept
 	}
@@ -326,7 +359,7 @@ func WordWrap(s string, width int) string {
 		for j, word := range strings.Split(line, " ") {
 			wordLength := utf8.RuneCountInString(word)
 			if j > 0 {
-				if length+1+wordLength > width {
+				if length > 0 && length+1+wordLength > width {
 					wrapped.WriteByte('\n')
 					length = 0
 				} else {
@@ -364,7 +397,6 @@ func PadBoth(s string, width int, pad rune) string {
 	return strings.Repeat(string(pad), n/2) + s + strings.Repeat(string(pad), n-n/2)
 }
 
-// missing returns how many characters s lacks to reach width.
 func missing(s string, width int) int {
 	return max(width-utf8.RuneCountInString(s), 0)
 }
@@ -384,10 +416,12 @@ func Mask(s string, mask rune, index int, length ...int) string {
 		start = max(len(runes)+start, 0)
 	}
 	end := len(runes)
-	if len(length) > 0 && length[0] >= 0 {
-		end = start + length[0]
-	} else if len(length) > 0 {
-		end = len(runes) + length[0]
+	if len(length) > 0 {
+		if length[0] >= 0 {
+			end = start + length[0]
+		} else {
+			end = len(runes) + length[0]
+		}
 	}
 
 	for i := start; i < min(end, len(runes)); i++ {

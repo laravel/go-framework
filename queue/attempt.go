@@ -68,13 +68,16 @@ func (f *failed) Unwrap() error { return f.err }
 // [Options.Timeout]. The worker cancels the attempt's context with this error
 // as the cause so context-aware operations stop promptly.
 type TimeoutError struct {
+	// Job is the name of the job that ran too long.
+	Job string
 	// Timeout is the duration limit that the attempt exceeded.
 	Timeout time.Duration
 }
 
-// Error returns a message describing the exceeded timeout.
+// Error returns a message naming the job and the timeout it exceeded, so a
+// report of the failure says which job ran too long.
 func (e *TimeoutError) Error() string {
-	return fmt.Sprintf("queue: the job ran longer than its %s timeout", e.Timeout)
+	return fmt.Sprintf("queue: %s ran longer than its %s timeout", e.Job, e.Timeout)
 }
 
 // PanicError reports that a job, middleware, or callback panicked during
@@ -112,8 +115,7 @@ type Attempt struct {
 	appended  []link
 	added     []link
 	cancel    bool
-	// queue is the queue that builds the jobs it adds.
-	q *Queue
+	q         *Queue
 	// errs are the jobs that couldn't be added.
 	errs []error
 }
@@ -272,7 +274,7 @@ func (r result) waitForLimit(ctx context.Context, p *payload, options Options) r
 		return r.outlived(p)
 	}
 
-	return result{kind: ranReleased, delay: delay}
+	return result{kind: ranReleased, delay: delay, err: r.err}
 }
 
 // withinRetryFor turns a failure that may be retried into a failure for
@@ -299,19 +301,19 @@ func failure(err error, retry bool) result {
 // ended reads what a job's error asks for: success, a release, a deletion,
 // or a failure, and whether a failure may be retried.
 func ended(err error) result {
-	var r *released
-	var f *failed
-	var undecodable *UndecodableError
-	switch {
-	case err == nil:
+	if err == nil {
 		return result{kind: ranSucceeded}
-	case errors.As(err, &r):
+	}
+	if r, ok := errors.AsType[*released](err); ok {
 		return result{kind: ranReleased, delay: r.delay}
-	case errors.Is(err, errDeleted):
+	}
+	if errors.Is(err, errDeleted) {
 		return result{kind: ranDeleted}
-	case errors.As(err, &f):
+	}
+	if f, ok := errors.AsType[*failed](err); ok {
 		return failure(f.err, false)
-	case errors.As(err, &undecodable):
+	}
+	if _, ok := errors.AsType[*UndecodableError](err); ok {
 		return failure(err, false)
 	}
 

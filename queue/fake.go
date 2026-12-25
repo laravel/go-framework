@@ -1,6 +1,13 @@
 package queue
 
-import "time"
+import (
+	"cmp"
+	"context"
+	"sync"
+	"time"
+
+	"go.laravel.com/internal/scope"
+)
 
 // Recorder intercepts dispatched jobs and batches in tests instead of pushing
 // them to a driver. Jobs for which Records returns false still dispatch
@@ -15,11 +22,35 @@ type Recorder interface {
 	RecordBatch(batch Batched)
 }
 
+// activeFake pairs an installed [Recorder] with its own unique-job lock table,
+// so faked unique jobs suppress duplicates without touching the application's
+// cache store.
+type activeFake struct {
+	recorder Recorder
+	mu       sync.Mutex
+	unique   map[string]time.Time
+}
+
+func (f *activeFake) suppressUnique(now time.Time, job string, u *uniqueLock) bool {
+	if u == nil {
+		return false
+	}
+	key := u.key(job)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if until, ok := f.unique[key]; ok && now.Before(until) {
+		return true
+	}
+	f.unique[key] = now.Add(u.ttl())
+
+	return false
+}
+
 // Fake installs r to record matching jobs and all batches instead of pushing
 // them to a driver. It returns false and makes no change if a fake is already
 // installed. Tests typically install a fake through queuetest.New.
 func (q *Queue) Fake(r Recorder) bool {
-	return q.shared.fake.Set(r)
+	return q.shared.fake.Set(&activeFake{recorder: r, unique: map[string]time.Time{}})
 }
 
 // Pushed describes a dispatched job captured by a [Recorder].
@@ -60,36 +91,50 @@ type Batched struct {
 	Connection, Queue string
 }
 
-// recorded hands the job to the fake, and reports whether the fake took
-// it.
-func (q *Queue) recorded(out routed, delay time.Duration) bool {
-	fake, ok := q.shared.fake.Get()
-	if !ok || !fake.Records(out.value) {
-		return false
+type recordOutcome int
+
+const (
+	recordNotFaked recordOutcome = iota
+	recordRecorded
+	recordSuppressed
+)
+
+// recorded hands the job to the fake and reports whether the fake recorded it,
+// suppressed it as a unique duplicate, or left it for the real driver.
+func (q *Queue) recorded(ctx context.Context, out routed, delay time.Duration) recordOutcome {
+	active, ok := q.shared.fake.Get()
+	if !ok || !active.recorder.Records(out.value) {
+		return recordNotFaked
 	}
 	p := out.p
+	if active.suppressUnique(scope.Now(ctx), p.Job, p.Unique) {
+		return recordSuppressed
+	}
 	job, err := q.readBack(p.Job, p.Data, out.value)
 	if err != nil {
 		panic(err)
 	}
-	fake.Record(Pushed{
+	active.recorder.Record(Pushed{
 		ID:         p.ID,
 		Job:        job,
 		Connection: out.connection,
 		Queue:      out.queue,
 		Delay:      delay,
-		Chain:      q.readBackChain(p.Chain.Jobs),
+		Chain:      q.readBackChain(p.Chain),
 		Batch:      p.Batch,
 	})
 
-	return true
+	return recordRecorded
 }
 
-func (q *Queue) readBackChain(links []link) []any {
-	jobs := make([]any, 0, len(links))
-	for _, l := range links {
+func (q *Queue) readBackChain(c chain) []any {
+	jobs := make([]any, 0, len(c.Jobs))
+	for _, l := range c.Jobs {
 		if l.Batch != nil {
-			jobs = append(jobs, q.batched(l.Batch))
+			spec := *l.Batch
+			spec.Connection = cmp.Or(spec.Connection, c.Connection)
+			spec.Queue = cmp.Or(spec.Queue, c.Queue)
+			jobs = append(jobs, q.batched(&spec))
 			continue
 		}
 		job, err := q.readBack(l.Job.Job, l.Job.Data, l.Job.value)
@@ -122,7 +167,7 @@ func (q *Queue) batched(spec *batchSpec) Batched {
 		Queue:         spec.Queue,
 	}
 	for _, member := range spec.Jobs {
-		jobs := q.readBackChain(member.Jobs)
+		jobs := q.readBackChain(member)
 		if len(jobs) == 1 {
 			b.Jobs = append(b.Jobs, jobs[0])
 		} else {
@@ -131,18 +176,4 @@ func (q *Queue) batched(spec *batchSpec) Batched {
 	}
 
 	return b
-}
-
-// UnknownJobError reports that a queued job's registered name does not match
-// any type listed in laravel.Options.Jobs, such as after a job type was
-// renamed. Because retrying cannot resolve an unknown type, the worker fails
-// the job permanently.
-type UnknownJobError struct {
-	// Job is the unregistered job name read from the payload.
-	Job string
-}
-
-// Error returns a message naming the unknown job and how to register it.
-func (e *UnknownJobError) Error() string {
-	return "queue: no job type is named " + e.Job + ": list it in laravel.Options.Jobs, or give the renamed type a JobName method that returns its old name"
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/internal/dbpool"
 	"go.laravel.com/numeric"
 )
 
@@ -106,7 +107,8 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 // can distinguish them from incoming columns. An empty set leaves conflicting
 // rows unchanged.
 func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, set Values) (int64, error) {
-	set = resolveValues(set)
+	rows = resolveRows(rows)
+	set, _ = resolveValues(set)
 	sets := make([]upsertSet, 0, len(set))
 	for _, column := range slices.Sorted(maps.Keys(set)) {
 		sets = append(sets, upsertSet{column, set[column]})
@@ -127,9 +129,21 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 	if len(rows) == 0 {
 		return 0, nil
 	}
+	if len(unique) == 0 {
+		return 0, errors.New("db: an upsert needs at least one unique column")
+	}
 	sql, args, err := q.insertSQL(conn, "insert into", rows)
 	if err != nil {
 		return 0, err
+	}
+
+	onDuplicateKey := conn.dialect == MySQL || conn.dialect == MariaDB
+	if onDuplicateKey && len(update) == 0 {
+		// The first assignment makes the unique match check, so one that
+		// changes nothing keeps it.
+		column := slices.Sorted(maps.Keys(rows[0]))[0]
+		current := conn.quote(q.into(conn.dialect) + "." + column)
+		update = []upsertSet{{column, Expr{SQL: current}}}
 	}
 
 	sets := make([]string, len(update))
@@ -142,27 +156,48 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 		if err != nil {
 			return 0, err
 		}
+		if onDuplicateKey && i == 0 {
+			value.SQL = q.requireUniqueMatch(conn, value.SQL, unique, rows[0])
+		}
 		sets[i] = conn.quote(set.column) + " = " + value.SQL
 		args = append(args, value.Args...)
 	}
 
 	switch {
-	case len(update) == 0 && (conn.dialect == MySQL || conn.dialect == MariaDB):
-		// MySQL can't do nothing on a duplicate, but setting a column to
-		// itself changes nothing.
-		noop := conn.quote(slices.Sorted(maps.Keys(rows[0]))[0])
-		sql += " on duplicate key update " + noop + " = " + noop
-	case len(update) == 0:
-		sql += " on conflict (" + conn.quoteAll(unique) + ") do nothing"
 	case conn.dialect == MySQL:
 		sql += " as " + conn.quote(mysqlUpsertAlias) + " on duplicate key update " + strings.Join(sets, ", ")
 	case conn.dialect == MariaDB:
 		sql += " on duplicate key update " + strings.Join(sets, ", ")
+	case len(update) == 0:
+		sql += " on conflict (" + conn.quoteAll(unique) + ") do nothing"
 	default:
 		sql += " on conflict (" + conn.quoteAll(unique) + ") do update set " + strings.Join(sets, ", ")
 	}
 
 	return affected(ctx, conn, sql, args)
+}
+
+// requireUniqueMatch returns an expression that is value when the existing row
+// matches the incoming one on unique, and fails the upsert when it doesn't.
+// MySQL and MariaDB run an upsert's update for a duplicate in any unique index,
+// and can't name the one it's for.
+func (q *Query) requireUniqueMatch(conn *DB, value string, unique []string, row Values) string {
+	table := q.into(conn.dialect) + "."
+	matches := make([]string, len(unique))
+	for i, name := range unique {
+		incoming := conn.excludedSQL(name)
+		if _, inserted := row[name]; !inserted {
+			// MySQL's alias has only the inserted columns, not one left to
+			// its default or generated.
+			incoming = "values(" + conn.quote(name) + ")"
+		}
+		matches[i] = conn.quote(table+name) + " = " + incoming
+	}
+
+	// exp overflows, and MySQL's error repeats the expression, so the driver
+	// recognizes the text as a unique violation.
+	return fmt.Sprintf("case when %s or exp(1000 + length('%s')) then %s end",
+		strings.Join(matches, " and "), dbpool.UpsertMismatch, value)
 }
 
 // mysqlUpsertAlias names the incoming row of a MySQL upsert, which MySQL
@@ -192,22 +227,24 @@ func (d *DB) resolveExcluded(expr Expr) (Expr, error) {
 	}
 	args := slices.Clone(expr.Args)
 	for i, arg := range args {
-		column, ok := arg.(excluded)
-		if !ok {
-			continue
-		}
-		switch d.dialect {
-		case MySQL:
-			args[i] = Expr{SQL: d.quote(mysqlUpsertAlias + "." + string(column))}
-		case MariaDB:
-			args[i] = Expr{SQL: "values(" + d.quote(string(column)) + ")"}
-		default:
-			args[i] = Expr{SQL: d.quote("excluded." + string(column))}
+		if column, ok := arg.(excluded); ok {
+			args[i] = Expr{SQL: d.excludedSQL(string(column))}
 		}
 	}
 	sql, args, err := expand(expr.SQL, args)
 
 	return Expr{SQL: sql, Args: args}, err
+}
+
+func (d *DB) excludedSQL(column string) string {
+	switch d.dialect {
+	case MySQL:
+		return d.quote(mysqlUpsertAlias + "." + column)
+	case MariaDB:
+		return "values(" + d.quote(column) + ")"
+	default:
+		return d.quote("excluded." + column)
+	}
 }
 
 func (q *Query) insert(ctx context.Context, verb, suffix string, rows []Values) (int64, error) {
@@ -228,46 +265,66 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 		return "", nil, err
 	}
 	rows = resolveRows(rows)
-	columns := slices.Sorted(maps.Keys(rows[0]))
+	columns := make([]string, 0, len(rows[0]))
+	for column := range rows[0] {
+		columns = append(columns, column)
+	}
+	slices.Sort(columns)
 	if len(columns) == 0 {
 		return "", nil, errors.New("db: an insert needs at least one column")
 	}
 
-	var tuples []string
-	var args []any
+	d := conn.dialect
+	var sb strings.Builder
+	sb.Grow(len(verb) + len(q.table) + len(columns)*16 + len(rows)*len(columns)*4 + 32)
+	sb.WriteString(verb)
+	sb.WriteByte(' ')
+	d.writeQuoted(&sb, q.into(d))
+	sb.WriteString(" (")
+	for i, col := range columns {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		d.writeQuoted(&sb, col)
+	}
+	sb.WriteString(") values ")
+
+	args := make([]any, 0, len(rows)*len(columns))
 	for i, row := range rows {
 		if len(row) != len(columns) {
 			return "", nil, fmt.Errorf("db: every inserted row needs the same columns, but row %d has %d and row 0 has %d", i, len(row), len(columns))
 		}
-		marks := make([]string, len(columns))
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteByte('(')
 		for j, column := range columns {
 			value, ok := row[column]
 			if !ok {
 				return "", nil, fmt.Errorf("db: every inserted row needs the same columns, but row %d has no %s", i, column)
 			}
-			operand, err := conn.operand(value)
-			if err != nil {
+			if j > 0 {
+				sb.WriteString(", ")
+			}
+			var err error
+			if args, err = writeOperand(&sb, args, conn, value); err != nil {
 				return "", nil, err
 			}
-			marks[j] = operand.SQL
-			args = append(args, operand.Args...)
 		}
-		tuples = append(tuples, "("+strings.Join(marks, ", ")+")")
+		sb.WriteByte(')')
 	}
 
-	sql := verb + " " + q.into(conn) + " (" + conn.quoteAll(columns) + ") values " + strings.Join(tuples, ", ")
-
-	return sql, args, nil
+	return sb.String(), args, nil
 }
 
 // into returns the table an insert writes to. MySQL and MariaDB refuse an
 // alias there, so they leave out the alias of a table such as "users as u".
-func (q *Query) into(conn *DB) string {
-	if conn.dialect == MySQL || conn.dialect == MariaDB {
-		return conn.quote(q.tableName())
+func (q *Query) into(d Dialect) string {
+	if d == MySQL || d == MariaDB {
+		return q.tableName()
 	}
 
-	return conn.quote(q.table)
+	return q.table
 }
 
 // InsertUsing inserts the rows selected by query into columns (in select order)
@@ -286,7 +343,7 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 		return 0, err
 	}
 
-	into := q.into(conn)
+	into := conn.quote(q.into(conn.dialect))
 	if len(columns) > 0 {
 		into += " (" + conn.quoteAll(columns) + ")"
 	}
@@ -304,11 +361,11 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 // query has joins, groups, orders, limits, or offsets.
 func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	conn := q.conn(ctx)
-	values = resolveValues(values)
+	values, _ = resolveValues(values)
 	if len(values) == 0 {
 		return 0, nil
 	}
-	statement, args, err := q.updateSQL(conn, values)
+	statement, args, err := q.updateSQL(conn, values, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -316,13 +373,77 @@ func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	return affected(ctx, conn, statement, args)
 }
 
+// UpdateFrom updates matching rows like [Query.Update], with values that can
+// read the rows of from, and returns the number of matched rows. from is a
+// table such as "returns as r", a [*Query] whose rows read under its table's
+// name or alias, or a raw [Expr] such as a call to unnest. on pairs those rows
+// with the table's rows, as in [Query.JoinOn], and a row without a pair doesn't
+// change:
+//
+//	returned := db.Table("returns as r").Select("product_id").SelectRaw("sum(quantity) as quantity").GroupBy("product_id")
+//	n, err := db.Table("products").UpdateFrom(ctx, returned, func(q *db.Query) *db.Query {
+//		return q.WhereColumn("r.product_id", "=", "products.id")
+//	}, db.Values{"stock": db.Raw("products.stock + r.quantity")})
+//
+// Name the table of each column that on, the values, and the query's conditions
+// read. When several rows of from match one row, the database picks which of
+// them to use.
+func (q *Query) UpdateFrom(ctx context.Context, from any, on func(q *Query) *Query, values Values) (int64, error) {
+	conn := q.conn(ctx)
+	values, _ = resolveValues(values)
+	if len(values) == 0 {
+		return 0, nil
+	}
+	source, err := updateSource(conn, from)
+	if err != nil {
+		return 0, err
+	}
+	inner := on(&Query{table: q.table})
+	if inner.err != nil {
+		return 0, inner.err
+	}
+	if len(inner.wheres) == 0 {
+		return 0, errors.New("db: UpdateFrom needs a condition that pairs the rows: add one in the function")
+	}
+	statement, args, err := q.updateSQL(conn, values, &updateFrom{source: source, on: inner.wheres})
+	if err != nil {
+		return 0, err
+	}
+
+	return affected(ctx, conn, statement, args)
+}
+
+// An updateFrom is the source an update reads besides its own table, and the
+// conditions that pair the rows of the two.
+type updateFrom struct {
+	source Expr
+	on     []condition
+}
+
+// updateSource returns the SQL for the source that UpdateFrom reads.
+func updateSource(conn *DB, from any) (Expr, error) {
+	switch from := from.(type) {
+	case string:
+		return Expr{SQL: conn.quote(from)}, nil
+	case *Query:
+		return subquery(from, unqualified(from.alias()))(conn)
+	case Expr:
+		return from, from.err
+	}
+
+	return Expr{}, fmt.Errorf("db: UpdateFrom reads a table's name, a *db.Query, or a db.Raw expression, but it was given %T", from)
+}
+
 // updateSQL returns the update statement that sets values on the matching
-// rows.
-func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
+// rows. An update that reads from too joins it to the table on MySQL and
+// MariaDB, and lists it after the values on PostgreSQL and SQLite.
+func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []any, error) {
 	// Writes to the keys of one JSON column set the column once.
-	writes := map[string][]jsonWrite{}
-	paths := map[string]jsonPath{}
+	var writes map[string][]jsonWrite
+	var paths map[string]jsonPath
+	columns := make([]string, 0, len(values))
 	for column, value := range values {
+		columns = append(columns, column)
 		if !strings.Contains(column, "->") {
 			continue
 		}
@@ -331,36 +452,86 @@ func (q *Query) updateSQL(conn *DB, values Values) (string, []any, error) {
 			return "", nil, err
 		}
 		path.column = unqualified(path.column)
+		if writes == nil {
+			writes = map[string][]jsonWrite{}
+			paths = map[string]jsonPath{}
+		}
 		paths[column] = path
 		writes[path.column] = append(writes[path.column], jsonWrite{path.steps, value})
 	}
 	for _, w := range writes {
 		slices.SortFunc(w, func(a, b jsonWrite) int { return strings.Compare(pathLiteral(a.steps), pathLiteral(b.steps)) })
 	}
+	slices.Sort(columns)
 
-	var sets []string
-	var args []any
-	for _, column := range slices.Sorted(maps.Keys(values)) {
-		sql, more, err := "", []any(nil), error(nil)
-		if path, ok := paths[column]; ok {
-			if writes[path.column] == nil {
+	d := conn.dialect
+	var sb strings.Builder
+	sb.Grow(len(q.table) + len(columns)*20 + 32)
+	sb.WriteString("update ")
+	d.writeQuoted(&sb, q.table)
+
+	args := make([]any, 0, len(columns)+len(q.wheres))
+	// The columns of from may share a name with the table's, so name the table.
+	// PostgreSQL and SQLite take it where a value reads the column, but not on
+	// the column that set names.
+	var read, set string
+	if from != nil {
+		read = q.alias() + "."
+		if d == MySQL || d == MariaDB {
+			set = read
+			on, onArgs, err := conditionSQL(conn, from.on)
+			if err != nil {
+				return "", nil, err
+			}
+			sb.WriteString(" inner join " + from.source.SQL + " on " + on)
+			args = append(append(args, from.source.Args...), onArgs...)
+		}
+	}
+	sb.WriteString(" set ")
+
+	first := true
+	for _, column := range columns {
+		if paths != nil {
+			if path, ok := paths[column]; ok {
+				if writes[path.column] == nil {
+					continue
+				}
+				sql, more, err := d.jsonDocument(read+path.column, 0, writes[path.column])
+				if err != nil {
+					return "", nil, err
+				}
+				writes[path.column] = nil
+				if !first {
+					sb.WriteString(", ")
+				}
+				first = false
+				d.writeQuoted(&sb, set+path.column)
+				sb.WriteString(" = ")
+				sb.WriteString(sql)
+				args = append(args, more...)
 				continue
 			}
-			sql, more, err = conn.dialect.jsonAssignment(path.column, writes[path.column])
-			writes[path.column] = nil
-		} else {
-			var operand Expr
-			operand, err = conn.operand(values[column])
-			sql, more = conn.quote(unqualified(column))+" = "+operand.SQL, operand.Args
 		}
-		if err != nil {
+		if !first {
+			sb.WriteString(", ")
+		}
+		first = false
+		d.writeQuoted(&sb, set+unqualified(column))
+		sb.WriteString(" = ")
+		var err error
+		if args, err = writeOperand(&sb, args, conn, values[column]); err != nil {
 			return "", nil, err
 		}
-		sets = append(sets, sql)
-		args = append(args, more...)
 	}
 
-	return q.writeSQL(conn, "update "+conn.quote(q.table)+" set "+strings.Join(sets, ", "), args)
+	if from != nil && set == "" {
+		sb.WriteString(" from " + from.source.SQL)
+		args = append(args, from.source.Args...)
+		q = q.grouped().clone()
+		q.wheres = append([]condition{{boolean: "and", sql: parenthesized(from.on)}}, q.wheres...)
+	}
+
+	return q.writeSQL(conn, sb.String(), args)
 }
 
 // unqualified returns a column without its table, as in votes for
@@ -438,7 +609,7 @@ func (q *Query) writeSQL(conn *DB, statement string, args []any) (string, []any,
 	switch err := q.writable(); {
 	case err != nil:
 		return "", nil, err
-	case len(q.joins) > 0 || len(q.groups) > 0 || len(q.havings) > 0 || len(q.orders) > 0 || q.limit != nil || q.offset > 0:
+	case len(q.joins) > 0 || len(q.groups) > 0 || len(q.havings) > 0 || len(q.orders) > 0 || q.hasLimit || q.offset > 0:
 		return "", nil, errors.New("db: an update or delete can't have joins, groups, an order, or a limit: filter by a subquery instead, such as WhereIn(\"id\", subquery)")
 	}
 
@@ -485,8 +656,14 @@ func (q *Query) writable() error {
 // can both insert a row. Use [Query.Upsert] backed by a unique index when
 // atomic deduplication is required.
 func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) error {
+	if err := q.writable(); err != nil {
+		return err
+	}
+	if len(q.wheres) == 0 && len(attributes) == 0 {
+		return errors.New("db: UpdateOrInsert needs at least one lookup attribute or Where condition: use Insert to insert without a lookup")
+	}
 	conn := q.conn(ctx)
-	values = resolveValues(values)
+	values, _ = resolveValues(values)
 	matching := q.grouped().On(conn.Writer())
 	for _, column := range slices.Sorted(maps.Keys(attributes)) {
 		matching = matching.Where(column, "=", attributes[column])
@@ -528,6 +705,7 @@ func (q *Query) InsertReturning[T any](ctx context.Context, rows ...Values) (T, 
 // InsertReturningInto inserts rows and scans the stored rows into dst,
 // following the same scanning rules as [Query.InsertReturning].
 func (q *Query) InsertReturningInto(ctx context.Context, dst any, rows ...Values) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	if len(rows) == 0 {
 		return errors.New("db: InsertReturning needs at least one row")
@@ -558,12 +736,13 @@ func (q *Query) UpdateReturning[T any](ctx context.Context, values Values) (T, e
 // updated rows into dst, following the same scanning rules as
 // [Query.UpdateReturning].
 func (q *Query) UpdateReturningInto(ctx context.Context, dst any, values Values) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
-	values = resolveValues(values)
+	values, _ = resolveValues(values)
 	if len(values) == 0 {
 		return errors.New("db: UpdateReturning needs at least one column to update")
 	}
-	sql, args, err := q.updateSQL(conn, values)
+	sql, args, err := q.updateSQL(conn, values, nil)
 	if err != nil {
 		return err
 	}
@@ -586,8 +765,9 @@ type optionalValue interface {
 }
 
 // resolveValues returns values with any optional values (such as
-// validation.Sometimes) unwrapped when present and omitted when absent.
-func resolveValues(values Values) Values {
+// validation.Sometimes) unwrapped when present and omitted when absent,
+// along with whether a new map was allocated.
+func resolveValues(values Values) (Values, bool) {
 	resolved, cloned := values, false
 	for column, value := range values {
 		opt, ok := value.(optionalValue)
@@ -608,13 +788,23 @@ func resolveValues(values Values) Values {
 		}
 	}
 
-	return resolved
+	return resolved, cloned
 }
 
 func resolveRows(rows []Values) []Values {
-	resolved := make([]Values, len(rows))
+	var resolved []Values
 	for i, row := range rows {
-		resolved[i] = resolveValues(row)
+		r, cloned := resolveValues(row)
+		if resolved == nil && cloned {
+			resolved = make([]Values, len(rows))
+			copy(resolved[:i], rows[:i])
+		}
+		if resolved != nil {
+			resolved[i] = r
+		}
+	}
+	if resolved == nil {
+		return rows
 	}
 
 	return resolved
@@ -637,6 +827,7 @@ func (q *Query) DeleteReturning[T any](ctx context.Context) (T, error) {
 // DeleteReturningInto deletes matching rows and scans the deleted rows into
 // dst, following the same scanning rules as [Query.DeleteReturning].
 func (q *Query) DeleteReturningInto(ctx context.Context, dst any) error {
+	checkRowPointer(dst, "scanning a row")
 	conn := q.conn(ctx)
 	sql, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
 	if err != nil {
@@ -653,18 +844,40 @@ func (q *Query) returning(ctx context.Context, conn *DB, verb, statement string,
 		return fmt.Errorf("db: %s has no returning clause for %s statements: run the %[2]s, then read the rows", databaseName(d), verb)
 	}
 
-	columns, err := compile(conn, fragments(q.columns))
-	if err != nil {
-		return err
-	}
-	clause := " returning *"
-	if len(columns) > 0 {
-		list, columnArgs := joined(columns)
-		clause = " returning " + list
-		args = append(args, columnArgs...)
+	var sb strings.Builder
+	sb.Grow(len(statement) + len(q.columns)*14 + 16)
+	sb.WriteString(statement)
+	if len(q.columns) == 0 {
+		sb.WriteString(" returning *")
+	} else {
+		sb.WriteString(" returning ")
+		d := conn.dialect
+		for i, col := range q.columns {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			if col.sql == nil {
+				if !strings.Contains(col.name, "->") {
+					d.writeQuoted(&sb, col.name)
+				} else {
+					sql, err := d.column(col.name)
+					if err != nil {
+						return err
+					}
+					sb.WriteString(sql)
+				}
+			} else {
+				expr, err := col.sql(conn)
+				if err != nil {
+					return err
+				}
+				sb.WriteString(expr.SQL)
+				args = append(args, expr.Args...)
+			}
+		}
 	}
 
-	rows, err := conn.rows(ctx, statementHold, conn.rebind(statement+clause), args...)
+	rows, err := conn.rows(ctx, statementHold, conn.rebind(sb.String()), args...)
 	if err != nil {
 		return err
 	}
@@ -679,5 +892,16 @@ var bytesType = reflect.TypeFor[[]byte]()
 
 // databaseName returns the dialect's database as people write it.
 func databaseName(d Dialect) string {
-	return map[Dialect]string{Postgres: "PostgreSQL", MySQL: "MySQL", MariaDB: "MariaDB", SQLite: "SQLite"}[d]
+	switch d {
+	case Postgres:
+		return "PostgreSQL"
+	case MySQL:
+		return "MySQL"
+	case MariaDB:
+		return "MariaDB"
+	case SQLite:
+		return "SQLite"
+	}
+
+	return ""
 }

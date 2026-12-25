@@ -12,6 +12,7 @@
 package mysql
 
 import (
+	"context"
 	"database/sql"
 	sqldriver "database/sql/driver"
 	"errors"
@@ -26,7 +27,9 @@ import (
 
 	driverpkg "github.com/go-sql-driver/mysql"
 
+	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/internal/dbpool"
 )
 
 // Driver is the [db.Driver] implementation for MySQL and MariaDB databases.
@@ -55,29 +58,57 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 		params[key] = values
 	}
 
+	addr := u.Host
+	if u.Port() == "" {
+		addr = net.JoinHostPort(u.Hostname(), "3306")
+	}
+
 	// The URL's query holds the driver's options. Parsing them from a DSN
-	// without an address keeps the credentials out of the DSN parser.
-	config, err := driverpkg.ParseDSN("/?" + params.Encode())
+	// with only the address keeps the credentials out of the DSN parser.
+	// The address has to be there, or tls=true checks the certificate
+	// against 127.0.0.1.
+	mysqlConfig, err := driverpkg.ParseDSN("tcp(" + addr + ")/?" + params.Encode())
 	if err != nil {
 		return nil, 0, fmt.Errorf("db: the MySQL URL's options aren't valid: %w", err)
 	}
-	config.Net, config.Addr = "tcp", u.Host
-	if u.Port() == "" {
-		config.Addr = net.JoinHostPort(u.Hostname(), "3306")
+	if mysqlConfig.AllowCleartextPasswords && !requiresTLS(mysqlConfig) {
+		return nil, 0, errors.New("db: allowCleartextPasswords requires TLS (such as tls=true, tls=skip-verify, or a registered TLS config)")
 	}
-	config.DBName = strings.TrimPrefix(u.Path, "/")
+	mysqlConfig.DBName = strings.TrimPrefix(u.Path, "/")
 	if u.User != nil {
-		config.User = u.User.Username()
-		config.Passwd, _ = u.User.Password()
+		mysqlConfig.User = u.User.Username()
+		mysqlConfig.Passwd, _ = u.User.Password()
 	}
-	if config.Timeout == 0 {
-		config.Timeout = 10 * time.Second
+	if mysqlConfig.Timeout == 0 {
+		mysqlConfig.Timeout = 10 * time.Second
 	}
-	connector, err := driverpkg.NewConnector(config)
+	if cfg.Password != nil {
+		if err := mysqlConfig.Apply(driverpkg.BeforeConnect(func(ctx context.Context, c *driverpkg.Config) error {
+			host, port := hostPort(c.Net, c.Addr)
+			password, err := cfg.ResolvePassword(ctx, config.PasswordRequest{
+				Host:     host,
+				Port:     port,
+				Username: c.User,
+			})
+			if err != nil {
+				return err
+			}
+			c.Passwd = password
+
+			return nil
+		})); err != nil {
+			return nil, 0, err
+		}
+	}
+	rawConnector, err := driverpkg.NewConnector(mysqlConfig)
 	if err != nil {
 		return nil, 0, err
 	}
-	pool := sql.OpenDB(cfg.WrapConnector(connector))
+	policy := dbpool.Policy{
+		IdleTimeout: cfg.IdleTimeout,
+		MaxLifetime: cfg.MaxLifetime,
+	}
+	pool := sql.OpenDB(cfg.WrapConnector(connector{Connector: rawConnector, policy: policy}))
 	cfg.Apply(pool)
 
 	dialect := db.MySQL
@@ -88,12 +119,89 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	return pool, dialect, nil
 }
 
+func requiresTLS(c *driverpkg.Config) bool {
+	return c.TLS != nil && !c.AllowFallbackToPlaintext
+}
+
+func hostPort(network, addr string) (string, int) {
+	if network == "unix" {
+		return addr, 0
+	}
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr, 3306
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return host, 3306
+	}
+
+	return host, port
+}
+
+type mysqlConn interface {
+	sqldriver.Conn
+	sqldriver.ConnPrepareContext
+	sqldriver.ConnBeginTx
+	sqldriver.ExecerContext
+	sqldriver.QueryerContext
+	sqldriver.Pinger
+	sqldriver.NamedValueChecker
+	sqldriver.SessionResetter
+	sqldriver.Validator
+}
+
+type connector struct {
+	sqldriver.Connector
+	policy dbpool.Policy
+}
+
+func (c connector) Connect(ctx context.Context) (sqldriver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mc, ok := conn.(mysqlConn)
+	if !ok {
+		return conn, nil
+	}
+
+	return &checkedConn{mysqlConn: mc, liveness: dbpool.New(c.policy)}, nil
+}
+
+type checkedConn struct {
+	mysqlConn
+	liveness dbpool.Tracker
+}
+
+func (c *checkedConn) IsValid() bool {
+	return c.mysqlConn.IsValid() && c.liveness.Valid()
+}
+
+func (c *checkedConn) ResetSession(ctx context.Context) error {
+	return c.liveness.Check(ctx, c.mysqlConn.ResetSession, c.mysqlConn.Ping)
+}
+
 func (driver) Code(err error) string {
 	if mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err); ok {
 		return strconv.Itoa(int(mysqlErr.Number))
 	}
 
 	return ""
+}
+
+func (driver) CommitRejected(err error) bool {
+	mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err)
+	if !ok {
+		return false
+	}
+
+	switch mysqlErr.Number {
+	case 1020, 1205, 1206, 1213:
+		return true
+	default:
+		return false
+	}
 }
 
 func (driver) Failure(err error) db.Failure {
@@ -126,9 +234,15 @@ func (driver) Failure(err error) db.Failure {
 		return db.InvalidValue
 	case 3819, 4025: // MySQL's and MariaDB's check constraint violations
 		return db.CheckViolation
-	// The server went away or lost the connection, is shutting down, or
-	// is a replica now and refuses writes under --read-only.
-	case 2006, 2013, 1053, 1290, 1836, 1927:
+	case 2006, 2013, 1053, 1836, 1927, 4031:
+		return db.LostConnection
+	case 1690:
+		if strings.Contains(mysqlErr.Message, dbpool.UpsertMismatch) {
+			return db.UniqueViolation
+		}
+	}
+	// Error 1290 also covers unrelated options such as --secure-file-priv.
+	if dbpool.LostConnection(string(mysqlErr.SQLState[:]), mysqlErr.Message) {
 		return db.LostConnection
 	}
 

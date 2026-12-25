@@ -1,6 +1,7 @@
 // Package reload reloads pages in the browser during development: when the
-// application restarts with new code, and when a view in resources/views
-// changes, which the application reads again without a restart.
+// application restarts with new code, and when a view in resources/views or a
+// translation in lang changes, which the application reads again without a
+// restart.
 //
 // Each page that loads Vite's development server gets a script with the
 // version it was rendered at. The script listens to [Path], which sends
@@ -20,6 +21,7 @@ import (
 	"io/fs"
 	"iter"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -64,26 +66,25 @@ func Versions(ctx context.Context, base string) iter.Seq[string] {
 	}
 }
 
-// version returns the application's current version: the process, and the
-// last change to a view in resources/views under base.
 func version(base string) string {
 	return fmt.Sprintf("%s-%d", boot, viewsChanged(base).UnixNano())
 }
 
-// viewsChanged returns when a view under base's resources/views last
-// changed.
+// viewsChanged returns when a view, or a translation it shows, last changed.
 func viewsChanged(base string) time.Time {
 	var latest time.Time
-	_ = filepath.WalkDir(filepath.Join(base, "resources", "views"), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info, err := entry.Info(); err == nil && info.ModTime().After(latest) {
-			latest = info.ModTime()
-		}
+	for _, dir := range []string{filepath.Join(base, "resources", "views"), filepath.Join(base, "lang")} {
+		_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if info, err := entry.Info(); err == nil && info.ModTime().After(latest) {
+				latest = info.ModTime()
+			}
 
-		return nil
-	})
+			return nil
+		})
+	}
 
 	return latest
 }
@@ -91,6 +92,9 @@ func viewsChanged(base string) time.Time {
 // Script returns the script that reloads the page, with the version the
 // page renders at. A nonce that isn't empty goes in the script's nonce
 // attribute, so a Content Security Policy that names it allows the script.
+// The script closes the stream while the page is in the browser's
+// back/forward cache, where it would hold one of the few connections the
+// browser allows per host.
 func Script(base, nonce string) string {
 	attributes := ""
 	if nonce != "" {
@@ -101,8 +105,10 @@ func Script(base, nonce string) string {
 if (!window.__laravelReload) {
     window.__laravelReload = true;
     let version = "` + version(base) + `";
+    let source;
+    let retry;
     const connect = () => {
-        const source = new EventSource("` + Path + `");
+        source = new EventSource("` + Path + `");
         source.addEventListener("version", (event) => {
             if (event.data === version) return;
             version = event.data;
@@ -110,10 +116,37 @@ if (!window.__laravelReload) {
         });
         source.onerror = () => {
             source.close();
-            setTimeout(connect, 500);
+            retry = setTimeout(connect, 500);
         };
     };
+    addEventListener("pagehide", () => {
+        clearTimeout(retry);
+        source.close();
+    });
+    addEventListener("pageshow", (event) => {
+        if (event.persisted) connect();
+    });
     connect();
 }
 </script>`
+}
+
+// Fingerprint describes the files of fsys, so a change to one changes it.
+func Fingerprint(fsys fs.FS) string {
+	if fsys == nil {
+		return ""
+	}
+	var stamp strings.Builder
+	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil {
+			fmt.Fprintf(&stamp, "%s %d %s\n", name, info.Size(), info.ModTime().Format(time.RFC3339Nano))
+		}
+
+		return nil
+	})
+
+	return stamp.String()
 }

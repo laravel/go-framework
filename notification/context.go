@@ -79,6 +79,15 @@ func Delay(d time.Duration) *Notifier {
 	return new(Notifier).Delay(d)
 }
 
+// Locale returns an unbound [Notifier] that writes every message in the
+// language locale. The application scope is resolved from ctx when a send or
+// queue method is called:
+//
+//	err := notification.Locale("es").Queue(r, notifications.InvoicePaid{Invoice: invoice}, customer)
+func Locale(locale string) *Notifier {
+	return new(Notifier).Locale(locale)
+}
+
 // bind returns n with the application that ctx carries, when n has none
 // yet. function names the exported function that needed it, for the panic
 // when ctx carries no application.

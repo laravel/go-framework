@@ -118,10 +118,10 @@ func TestFakeNumbersTimesAndAddressesStayInTheirRanges(t *testing.T) {
 		t.Error("Decimal(1, 999, 2) never returned a price with cents")
 	}
 
-	// 01KDVDNA3V is 2026-01-01T00:00:00.123Z in Crockford's base32.
+	// 01kdvdna3v is 2026-01-01T00:00:00.123Z in Crockford's base32.
 	first, second := fake.ULID(), fake.ULID()
-	if len(first) != 26 || !strings.HasPrefix(first, "01KDVDNA3V") || strings.Trim(first, "0123456789ABCDEFGHJKMNPQRSTVWXYZ") != "" || first == second {
-		t.Errorf("ULID returned %q and %q, want two ULIDs of the faker's time", first, second)
+	if len(first) != 26 || !strings.HasPrefix(first, "01kdvdna3v") || strings.Trim(first, "0123456789abcdefghjkmnpqrstvwxyz") != "" || first == second {
+		t.Errorf("ULID returned %q and %q, want two lowercase ULIDs of the faker's time", first, second)
 	}
 }
 
@@ -129,7 +129,7 @@ func TestUniqueValuesDontRepeat(t *testing.T) {
 	fake := &factory.Faker{Seed: 1}
 
 	// Far more emails than the lists of names can make, so Unique has to
-	// add numbers to them...
+	// add numbers to them.
 	seen := map[string]bool{}
 	for range 20_000 {
 		email := fake.Unique().Email()
@@ -140,7 +140,7 @@ func TestUniqueValuesDontRepeat(t *testing.T) {
 	}
 
 	// Three words from the list repeat soon, and so do phone numbers in the
-	// 555 range...
+	// 555 range.
 	for name, next := range map[string]func() string{"Slug": fake.Unique().Slug, "PhoneNumber": fake.Unique().PhoneNumber, "URL": fake.Unique().URL} {
 		seen := map[string]bool{}
 		for range 5_000 {

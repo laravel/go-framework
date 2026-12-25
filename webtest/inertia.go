@@ -118,6 +118,17 @@ func (res *Response) AssertProp(path string, want any) *Response {
 	return res
 }
 
+// AssertPropCount fails the test unless the Inertia prop at dot path is an
+// array or object with exactly n items, and returns res for chaining.
+func (res *Response) AssertPropCount(path string, n int) *Response {
+	res.t.Helper()
+
+	return res.AssertInertiaMatches(func(props *JSON) {
+		res.t.Helper()
+		props.Count(path, n)
+	})
+}
+
 // AssertInertiaMatches inspects the Inertia page's props with a fluent
 // [*JSON] assertion callback (just as [Response.AssertJSONMatches] inspects a
 // JSON body), and returns res for chaining:
@@ -134,7 +145,7 @@ func (res *Response) AssertInertiaMatches(assert func(props *JSON)) *Response {
 	res.t.Helper()
 
 	if page, ok := res.page(); ok {
-		res.matches(map[string]any(page.Props), "the Inertia page's props", assert, true, page.PreserveBigIntegers)
+		res.matches(page.Props, "the Inertia page's props", assert, true, page.PreserveBigIntegers)
 	}
 
 	return res
@@ -460,6 +471,7 @@ func reviveBigInts(value any) any {
 	return value
 }
 
+// isJSONInteger reports whether s is written as a JSON integer.
 func isJSONInteger(s string) bool {
 	digits := strings.TrimPrefix(s, "-")
 	if len(digits) == 0 || (len(digits) > 1 && digits[0] == '0') {
@@ -469,13 +481,13 @@ func isJSONInteger(s string) bool {
 	return !strings.ContainsFunc(digits, func(c rune) bool { return c < '0' || c > '9' })
 }
 
+// unsafeInteger reports whether number is a JSON integer beyond
+// JavaScript's safe range.
 func unsafeInteger(number string) bool {
 	digits := strings.TrimPrefix(number, "-")
-	if len(digits) == 0 || strings.ContainsFunc(digits, func(c rune) bool { return c < '0' || c > '9' }) {
-		return false
-	}
 
-	return len(digits) > len(maxSafeInteger) || len(digits) == len(maxSafeInteger) && digits > maxSafeInteger
+	return isJSONInteger(number) &&
+		(len(digits) > len(maxSafeInteger) || len(digits) == len(maxSafeInteger) && digits > maxSafeInteger)
 }
 
 func unmarshalWithBigInts(data []byte) (any, error) {

@@ -29,6 +29,7 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/factory"
 	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/lottery"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
@@ -111,7 +112,15 @@ func New(t testing.TB, options laravel.Options, with ...Option) *Client {
 	}
 	t.Cleanup(func() { _ = app.Close() })
 
-	client := &Client{Client: webtest.New(t, waitingHandler{t, app}), t: t, cfg: app.Config(), sessions: sessions, app: app, reported: reported, faker: fakerFor(t, app)}
+	client := &Client{
+		Client:   webtest.New(t, waitingHandler{t, app}),
+		t:        t,
+		cfg:      app.Config(),
+		sessions: sessions,
+		app:      app,
+		reported: reported,
+		faker:    fakerFor(t, app),
+	}
 	if seeds != nil && seeds.once != nil && !seededOnce {
 		client.Seed(seeds.once.names...)
 	}
@@ -152,6 +161,8 @@ func (c *Client) Context() context.Context {
 	for _, change := range c.contexts {
 		ctx = change(ctx)
 	}
+	ctx, finish := scope.WithFinish(ctx)
+	c.t.Cleanup(func() { finish.Close(context.WithoutCancel(ctx)) })
 
 	return ctx
 }

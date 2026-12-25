@@ -68,7 +68,7 @@ func (s *chatService) channel() notification.Channel {
 
 type deployFinished struct{ Version string }
 
-func (n deployFinished) Messages(m member) (notification.Messages, error) {
+func (n deployFinished) Messages(_ context.Context, m member) (notification.Messages, error) {
 	return notification.Messages{
 		Mail:     mail.Message{Subject: "Deployed " + n.Version, Text: "Hi " + m.Name},
 		Channels: []any{chatPost{Text: fmt.Sprintf("%s deployed for %s", n.Version, m.Name)}},
@@ -145,7 +145,7 @@ func (m pagedMember) SMSNumber() string { return m.Phone }
 
 type outage struct{}
 
-func (outage) Messages(pagedMember) (notification.Messages, error) {
+func (outage) Messages(context.Context, pagedMember) (notification.Messages, error) {
 	return notification.Messages{
 		Mail:     mail.Message{Subject: "The site is down", Text: "We're on it"},
 		Channels: []any{sms.Text{Body: "The site is down"}, chatPost{Text: "The site is down"}},
@@ -201,12 +201,7 @@ func TestAQueuedNotificationFailsForGoodOnlyWhenTheChannelSaysSo(t *testing.T) {
 			}
 			client.Command("queue:work --stop-when-empty").AssertSuccessful()
 
-			failed, waiting := 0, 1
-			if permanent {
-				failed, waiting = 1, 0
-			}
-			client.AssertDatabaseCount("apptest_failed_jobs", failed)
-			client.AssertDatabaseCount("apptest_jobs", waiting)
+			assertFailedForGood(client, permanent)
 		}
 	})
 }
@@ -234,7 +229,6 @@ func TestTheNotificationFakeRecordsQueuedNotifications(t *testing.T) {
 	if len(chat.posts) != 0 {
 		t.Errorf("the fake let the chat channel post %q", chat.posts)
 	}
-
 }
 
 func TestTheFakesRecordWhatATransactionQueuesOnlyOnceItCommits(t *testing.T) {

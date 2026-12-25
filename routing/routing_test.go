@@ -235,25 +235,6 @@ func TestWithoutSkipsAStandardMiddlewareByItsFunction(t *testing.T) {
 	client.Get("/sniffable").AssertHeader("X-Powered-By", "Laravel").AssertHeaderMissing("X-Content-Type-Options")
 }
 
-func TestRoutesListTheMiddlewareTheyRun(t *testing.T) {
-	router := routing.New()
-	admin := router.Middleware(audit{}, web.WrapMiddleware(poweredBy))
-	admin.Get("/admin", say("admin")).Middleware(tag("route")).Without(audit{})
-	router.Get("/open", say("open"))
-
-	var got [][]string
-	for _, route := range router.Routes() {
-		got = append(got, route.Middleware)
-	}
-	want := [][]string{
-		{"go.laravel.com/routing_test.poweredBy", "go.laravel.com/routing_test.tag.func1"},
-		nil,
-	}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("middleware (-want +got):\n%s", diff)
-	}
-}
-
 func TestDomainsRouteByHost(t *testing.T) {
 	client := serve(t, func(route *routing.Router) {
 		route.Domain("{account}.example.com").Group(func(route *routing.Router) {
@@ -324,6 +305,7 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 		Destroy: say("destroy", "blog_post"),
 	})
 	router.Resource("people", routing.Resource{Show: say("show", "person")})
+	router.Resource("caches", routing.Resource{Show: say("show", "cache")})
 	router.Resource("news", routing.Resource{Show: say("show", "news")})
 	router.Resource("statuses", routing.Resource{Show: say("show", "status")})
 	router.Resource("categories", routing.Resource{Show: say("show", "slug"), Parameter: "slug"})
@@ -353,6 +335,7 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 		"PUT|PATCH /blog-posts/{blog_post} blog-posts.update",
 		"DELETE /blog-posts/{blog_post} blog-posts.destroy",
 		"GET|HEAD /people/{person} people.show",
+		"GET|HEAD /caches/{cache} caches.show",
 		"GET|HEAD /news/{news} news.show",
 		"GET|HEAD /statuses/{status} statuses.show",
 		"GET|HEAD /categories/{slug} categories.show",
@@ -394,7 +377,7 @@ func TestRoutesDescribeTheirHandlers(t *testing.T) {
 	router.Inertia("/pricing", "Pricing")
 	router.Fallback(say("fallback"))
 	router.Prefix("/api").Fallback(showUser)
-	audited := router.Middleware(&audit{}, web.MiddlewareFunc(pass))
+	audited := router.Middleware(&audit{}, web.WrapMiddleware(poweredBy), web.MiddlewareFunc(pass))
 	audited.Get("/audited", showUser).Middleware(tag("route")).Without(web.MiddlewareFunc(pass))
 
 	got := router.Routes()
@@ -409,10 +392,10 @@ func TestRoutesDescribeTheirHandlers(t *testing.T) {
 			URI:        "/audited",
 			Methods:    []string{"GET", "HEAD"},
 			Handler:    "go.laravel.com/routing_test.showUser",
-			Middleware: []string{"go.laravel.com/routing_test.audit", "go.laravel.com/routing_test.tag.func1"},
+			Middleware: []string{"go.laravel.com/routing_test.audit", "go.laravel.com/routing_test.poweredBy", "go.laravel.com/routing_test.tag.func1"},
 		},
-		{URI: "/{fallback...}", Handler: "go.laravel.com/routing_test.say.func1"},
-		{URI: "/api/{fallback...}", Handler: "go.laravel.com/routing_test.showUser"},
+		{URI: "/{fallback...}", Methods: []string{"GET", "HEAD"}, Handler: "go.laravel.com/routing_test.say.func1"},
+		{URI: "/api/{fallback...}", Methods: []string{"GET", "HEAD"}, Handler: "go.laravel.com/routing_test.showUser"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("routes (-want +got):\n%s", diff)
@@ -532,6 +515,56 @@ func TestFallbacksAnswerUnmatchedRequestsUnderTheirPrefix(t *testing.T) {
 	client.Do(request).AssertSee("account fallback account=acme")
 }
 
+func TestFallbacksOnlyHandleGetAndHead(t *testing.T) {
+	t.Run("single host", func(t *testing.T) {
+		client := serve(t, func(route *routing.Router) {
+			route.Get("/users", say("users"))
+			route.Middleware(tag("site")).Fallback(say("site fallback", "fallback"))
+			route.Prefix("/api").JSON().Middleware(tag("api")).Fallback(say("api fallback", "fallback"))
+		})
+
+		client.Get("/missing").AssertOK().AssertSee("site fallback fallback=missing").AssertHeader("X-Ran", "site")
+		client.Head("/missing").AssertOK().AssertHeader("X-Ran", "site")
+		client.Get("/api/missing").AssertOK().AssertSee("api fallback fallback=missing").AssertHeader("X-Ran", "api")
+		client.Head("/api/missing").AssertOK().AssertHeader("X-Ran", "api")
+
+		for _, method := range []string{http.MethodPost, http.MethodDelete, http.MethodOptions} {
+			req, _ := http.NewRequest(method, "/missing", nil)
+			client.Do(req).AssertNotFound().AssertHeaderMissing("X-Ran").AssertHeaderMissing("Allow").AssertSee("<!DOCTYPE html>")
+
+			apiReq, _ := http.NewRequest(method, "/api/missing", nil)
+			client.Do(apiReq).AssertNotFound().AssertHeaderMissing("X-Ran").AssertHeaderMissing("Allow").AssertJSON(map[string]any{"message": "Not Found"})
+		}
+
+		client.Post("/users", url.Values{}).AssertStatus(http.StatusMethodNotAllowed).AssertHeader("Allow", "GET, HEAD")
+		opt, _ := http.NewRequest(http.MethodOptions, "/users", nil)
+		client.Do(opt).AssertOK().AssertHeader("Allow", "GET, HEAD")
+	})
+
+	t.Run("multi host", func(t *testing.T) {
+		client := serve(t, func(route *routing.Router) {
+			route.Domain("admin.example.com").Get("/users", say("admin users"))
+			route.Domain("{account}.example.com").JSON().Middleware(tag("account")).Fallback(say("account fallback", "account", "fallback"))
+			route.Middleware(tag("site")).Fallback(say("site fallback", "fallback"))
+		})
+
+		getReq, _ := http.NewRequest(http.MethodGet, "http://acme.example.com/missing", nil)
+		client.Do(getReq).AssertOK().AssertSee("account fallback account=acme fallback=missing").AssertHeader("X-Ran", "account")
+
+		headReq, _ := http.NewRequest(http.MethodHead, "http://acme.example.com/missing", nil)
+		client.Do(headReq).AssertOK().AssertHeader("X-Ran", "account")
+
+		postReq, _ := http.NewRequest(http.MethodPost, "http://acme.example.com/missing", nil)
+		client.Do(postReq).AssertNotFound().AssertHeaderMissing("X-Ran").AssertHeaderMissing("Allow").AssertJSON(map[string]any{"message": "Not Found"})
+
+		otherHead, _ := http.NewRequest(http.MethodHead, "http://other.test/missing", nil)
+		client.Do(otherHead).AssertOK().AssertHeader("X-Ran", "site")
+
+		otherPost, _ := http.NewRequest(http.MethodPost, "http://other.test/missing", nil)
+		client.Do(otherPost).AssertNotFound().AssertHeaderMissing("X-Ran").AssertHeaderMissing("Allow").AssertSee("<!DOCTYPE html>")
+	})
+}
+
 func TestStaticFilesAreServedAfterRoutesAndBeforeTheFallback(t *testing.T) {
 	public := t.TempDir()
 	write := func(name, content string) {
@@ -570,7 +603,7 @@ func TestStaticFilesAreServedAfterRoutesAndBeforeTheFallback(t *testing.T) {
 	client.Get("/docs/").AssertSee("docs index")
 	client.Get("/build").AssertSee("fallback")
 	client.Get("/build/").AssertSee("fallback")
-	client.Post("/build/app.css", url.Values{}).AssertSee("fallback")
+	client.Post("/build/app.css", url.Values{}).AssertNotFound()
 
 	request, _ := http.NewRequest(http.MethodGet, "/build/../../"+filepath.Base(filepath.Dir(public))+"/secret.txt", nil)
 	request.URL.Path = "/../secret.txt"
@@ -626,6 +659,7 @@ func TestEveryProblemIsReportedWhenTheHandlerIsBuilt(t *testing.T) {
 	router.Get("/files/{path...}/raw", say("f"))
 	router.Get("/users/post-{id}", say("g"))
 	router.Get("/a/{id}/b/{id}", say("h"))
+	router.Get("/files/{path:name...}", say("n"))
 	router.Get("/account", say("i")).Name("users.show")
 	router.Domain("{account}.example.com").Get("/{account}", say("j"))
 	router.Domain("https://example.com").Get("/", say("k"))
@@ -643,7 +677,7 @@ func TestEveryProblemIsReportedWhenTheHandlerIsBuilt(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"routing: 14 of the routes can't be registered",
+		"routing: 15 of the routes can't be registered",
 		`routing_test.go`,
 		`GET /users/{id}: pattern "GET /users/{id}" conflicts with pattern "GET /users/{user}"`,
 		`GET /teams/all/{view}: pattern "GET /teams/all/{view}" conflicts with pattern "GET /teams/{team}/new"`,
@@ -651,14 +685,15 @@ func TestEveryProblemIsReportedWhenTheHandlerIsBuilt(t *testing.T) {
 		`"{path...}" matches the rest of the path, so it must come last`,
 		`"post-{id}" mixes text and a parameter`,
 		`the parameter "id" appears twice`,
+		`"{path:name...}" isn't a parameter: write {name}, {name?}, {name...}, or {name:field}`,
 		`GET /account: the name "users.show" already belongs to GET /users/{user}`,
 		`the parameter "account" is in both the domain and the path`,
 		`the domain "https://example.com" must be host labels or {parameters}`,
 		`it redirects to "/new/{id}", but the route has no "id" parameter`,
 		`GET /nil: the handler is nil`,
-		`ANY /teams/{team}/{team}/{fallback...}: the parameter "team" appears twice`,
-		`ANY {team}.example.com/teams/{team}/{fallback...}: the parameter "team" is in both the domain and the path`,
-		`ANY /nil/{fallback...}: the handler is nil`,
+		`GET /teams/{team}/{team}/{fallback...}: the parameter "team" appears twice`,
+		`GET {team}.example.com/teams/{team}/{fallback...}: the parameter "team" is in both the domain and the path`,
+		`GET /nil/{fallback...}: the handler is nil`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error doesn't mention %q:\n%v", want, err)
@@ -729,6 +764,50 @@ func TestConstraintsAnswerValuesThatDontFitWithA404(t *testing.T) {
 	on("acme1.example.com").AssertNotFound()
 }
 
+func TestAValueThatDoesntFitContinuesAsAnUnknownPath(t *testing.T) {
+	public := t.TempDir()
+	if err := os.WriteFile(filepath.Join(public, "robots.txt"), []byte("robots file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	router := routing.New()
+	router.Static(public)
+	tenants := router.Domain("{account}.example.com").Where("account", routing.Matches(`[a-z]+-co`))
+	tenants.Get("/", say("tenant", "account"))
+	tenants.Fallback(say("tenant fallback", "account"))
+	router.Get("/", say("home", "account"))
+	router.Get("/{page}", say("page", "page")).Where("page", routing.In("about", "pricing"))
+	router.Post("/{form}", say("form", "form")).Where("form", routing.In("contact"))
+	localized := router.Where("locale", routing.In("en", "fr"))
+	localized.Prefix("/{locale}").Fallback(say("localized fallback", "locale"))
+	localized.Fallback(say("fallback", "fallback"))
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := kernel(handler, router)
+	k.Public = public
+	client := webtest.New(t, k)
+
+	client.Get("http://acme-co.example.com/").AssertSee("tenant account=acme-co")
+	client.Get("http://acme-co.example.com/missing").AssertSee("tenant fallback account=acme-co")
+	client.Get("http://www.example.com/").AssertOK().AssertSee("home account=")
+	client.Get("http://www.example.com/a/b").AssertOK().AssertSee("fallback fallback=a/b")
+
+	client.Get("/about").AssertSee("page page=about")
+	client.Get("/robots.txt").AssertOK().AssertSee("robots file")
+	client.Get("/missing").AssertOK().AssertSee("fallback fallback=missing")
+	client.Get("/fr/missing").AssertSee("localized fallback locale=fr")
+	client.Get("/contact").AssertOK().AssertSee("fallback fallback=contact")
+	client.Post("/about", nil).AssertNotFound()
+	client.Delete("/about").AssertStatus(http.StatusMethodNotAllowed).AssertHeader("Allow", "GET, HEAD")
+
+	api := serve(t, func(route *routing.Router) {
+		route.JSON().Get("/api/users/{user}", say("user", "user")).Where("user", routing.Number)
+	})
+	api.Get("/api/users/taylor").AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
+	api.Post("/api/users/taylor", nil).AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
+}
+
 func TestAConstraintOnAMissingParameterStopsTheApplication(t *testing.T) {
 	router := routing.New()
 	router.Get("/users/{user}", say("user")).Where("id", routing.Number)
@@ -785,14 +864,5 @@ func TestAParameterMayNameTheFieldItFindsItsModelBy(t *testing.T) {
 	}
 	if want := "http://example.com/posts/hello-world/comments/7?sort=new"; link != want {
 		t.Errorf("Route = %q, want %q", link, want)
-	}
-}
-
-func TestAFieldOnAWildcardIsAnError(t *testing.T) {
-	router := routing.New()
-	router.Get("/files/{path:name...}", say("file"))
-
-	if _, err := router.Handler(); err == nil || !strings.Contains(err.Error(), "{name:field}") {
-		t.Errorf("Handler() = %v, want the parameter syntax explained", err)
 	}
 }

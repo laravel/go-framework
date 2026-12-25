@@ -30,6 +30,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,13 +140,10 @@ func New(cfg Config) (*Workflows, error) {
 		store:  cfg.Store,
 		byName: map[string]*definition{},
 		byType: map[reflect.Type]*definition{},
-		logger: cfg.Logger,
+		logger: cmp.Or(cfg.Logger, slog.Default()),
 	}
 	if w.store == nil {
 		w.store = NewMemoryStore()
-	}
-	if w.logger == nil {
-		w.logger = slog.Default()
 	}
 
 	var errs []error
@@ -165,11 +163,8 @@ func New(cfg Config) (*Workflows, error) {
 	return w, errors.Join(errs...)
 }
 
-// From returns the [Workflows] registry from the application scope in ctx. Use
-// it for operations not covered by package-level helpers, such as querying the
-// backing [Store] directly:
-//
-//	runs, err := workflow.From(ctx).Store().List(ctx, workflow.Filter{Status: workflow.Failed})
+// From returns the [Workflows] registry from the application scope in ctx.
+// Use [Runs] to list runs without accessing the backing [Store] directly.
 //
 // From panics if ctx does not carry an application scope or if the application
 // has no workflows service registered.
@@ -216,7 +211,13 @@ var (
 	runType     = reflect.TypeFor[*Run]()
 	contextType = reflect.TypeFor[context.Context]()
 	errorType   = reflect.TypeFor[error]()
+	stringType  = reflect.TypeFor[string]()
+	optionsType = reflect.TypeFor[Options]()
 )
+
+var workflowMethodNames = []string{
+	"Handle", "Failed", "WorkflowName", "WorkflowOptions",
+}
 
 // define reads a workflow's methods. A workflow has Handle(run *Run) error
 // or Handle(run *Run) (T, error), and may have Failed, WorkflowName, and
@@ -233,31 +234,64 @@ func define(workflow any) (*definition, error) {
 	if with, ok := workflow.(interface{ WorkflowOptions() Options }); ok {
 		d.options = with.WorkflowOptions()
 	}
+
+	var errs []error
+	hasPointerHandle := false
+	if typ.Kind() != reflect.Pointer {
+		ptr := reflect.PointerTo(typ)
+		for _, name := range workflowMethodNames {
+			if _, onValue := typ.MethodByName(name); !onValue {
+				if _, onPtr := ptr.MethodByName(name); onPtr {
+					if name == "Handle" {
+						hasPointerHandle = true
+					}
+					errs = append(errs, fmt.Errorf("the method %s.%s has a pointer receiver, so workflows would ignore it: use a value receiver, or register a *%s instead", typ, name, typ))
+				}
+			}
+		}
+	}
+	if m, ok := typ.MethodByName("WorkflowName"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != stringType {
+			errs = append(errs, fmt.Errorf("the method %s.WorkflowName has the wrong signature: it takes no arguments and returns a string", typ))
+		}
+	}
+	if m, ok := typ.MethodByName("WorkflowOptions"); ok {
+		ft := m.Func.Type()
+		if ft.NumIn() != 1 || ft.NumOut() != 1 || ft.Out(0) != optionsType {
+			errs = append(errs, fmt.Errorf("the method %s.WorkflowOptions has the wrong signature: it takes no arguments and returns workflow.Options", typ))
+		}
+	}
 	if d.name == "" {
-		return nil, fmt.Errorf("the workflow %s has an empty WorkflowName", typ)
+		errs = append(errs, fmt.Errorf("the workflow %s has an empty WorkflowName", typ))
 	}
 
-	handle, ok := typ.MethodByName("Handle")
-	if !ok {
-		return nil, fmt.Errorf("%s isn't a workflow: give it a method Handle(run *workflow.Run) error", typ)
+	if handle, ok := typ.MethodByName("Handle"); ok {
+		ft := handle.Func.Type()
+		takesRun := ft.NumIn() == 2 && ft.In(1) == runType
+		switch {
+		case takesRun && ft.NumOut() == 1 && ft.Out(0) == errorType:
+			d.handle = handle.Func
+		case takesRun && ft.NumOut() == 2 && ft.Out(1) == errorType:
+			d.output = true
+			d.handle = handle.Func
+		default:
+			errs = append(errs, fmt.Errorf("the method %s.Handle has the wrong signature: it takes (run *workflow.Run) and returns an error, or a value and an error", typ))
+		}
+	} else if !hasPointerHandle {
+		errs = append(errs, fmt.Errorf("%s isn't a workflow: give it a method Handle(run *workflow.Run) error", typ))
 	}
-	ft := handle.Func.Type()
-	takesRun := ft.NumIn() == 2 && ft.In(1) == runType
-	switch {
-	case takesRun && ft.NumOut() == 1 && ft.Out(0) == errorType:
-	case takesRun && ft.NumOut() == 2 && ft.Out(1) == errorType:
-		d.output = true
-	default:
-		return nil, fmt.Errorf("the method %s.Handle has the wrong signature: it takes (run *workflow.Run) and returns an error, or a value and an error", typ)
-	}
-	d.handle = handle.Func
 
 	if failed, ok := typ.MethodByName("Failed"); ok {
 		ft := failed.Func.Type()
 		if ft.NumIn() != 3 || ft.In(1) != contextType || ft.In(2) != errorType || ft.NumOut() != 1 || ft.Out(0) != errorType {
-			return nil, fmt.Errorf("the method %s.Failed has the wrong signature: it takes (ctx context.Context, err error) and returns an error", typ)
+			errs = append(errs, fmt.Errorf("the method %s.Failed has the wrong signature: it takes (ctx context.Context, err error) and returns an error", typ))
+		} else {
+			d.failed = failed.Func
 		}
-		d.failed = failed.Func
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 
 	return d, nil
@@ -276,7 +310,6 @@ func defaultName(typ reflect.Type) string {
 	return typ.PkgPath() + "." + typ.Name()
 }
 
-// definitionOf returns the definition of a workflow value's type.
 func (w *Workflows) definitionOf(workflow any) (*definition, error) {
 	d, ok := w.byType[reflect.TypeOf(workflow)]
 	if !ok {

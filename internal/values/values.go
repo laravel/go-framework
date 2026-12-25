@@ -29,6 +29,9 @@ type set struct {
 	// hidden are the values added with log.WithHidden. A value restored from
 	// a job's payload is an [encoded] until it's read.
 	hidden []hiddenValue
+	// locale is the language chosen with lang.WithLocale, or "" for the
+	// application's.
+	locale string
 }
 
 type hiddenValue struct {
@@ -105,12 +108,13 @@ func WithoutLogged(ctx context.Context, keys ...string) context.Context {
 // a job's does, so an int added in a request reads as an int64 there too.
 func Hidden[T any](ctx context.Context, key string) (T, bool) {
 	var zero T
-	at := slices.IndexFunc(from(ctx).hidden, func(h hiddenValue) bool { return h.key == key })
+	hidden := from(ctx).hidden
+	at := slices.IndexFunc(hidden, func(h hiddenValue) bool { return h.key == key })
 	if at < 0 {
 		return zero, false
 	}
 
-	value := from(ctx).hidden[at].value
+	value := hidden[at].value
 	raw, isEncoded := value.(encoded)
 	if !isEncoded {
 		if value, ok := value.(T); ok {
@@ -144,6 +148,21 @@ func WithHidden(ctx context.Context, key string, value any) context.Context {
 func WithoutHidden(ctx context.Context, keys ...string) context.Context {
 	s := from(ctx)
 	s.hidden = slices.DeleteFunc(slices.Clone(s.hidden), func(h hiddenValue) bool { return slices.Contains(keys, h.key) })
+
+	return context.WithValue(ctx, contextKey{}, s)
+}
+
+// Locale returns the language that ctx's work is in, or "" when nothing chose
+// one.
+func Locale(ctx context.Context) string {
+	return from(ctx).locale
+}
+
+// WithLocale returns a copy of ctx whose work is in locale, or in the
+// application's language for "".
+func WithLocale(ctx context.Context, locale string) context.Context {
+	s := from(ctx)
+	s.locale = locale
 
 	return context.WithValue(ctx, contextKey{}, s)
 }
@@ -183,10 +202,10 @@ func Encode(ctx context.Context) (logged, hidden jsontext.Value, err error) {
 }
 
 // Restore returns a copy of ctx that carries the logged and hidden values
-// that [Encode] returned, in place of any it had.
-func Restore(ctx context.Context, logged, hidden jsontext.Value) (context.Context, error) {
+// that [Encode] returned and the language locale, in place of any it had.
+func Restore(ctx context.Context, logged, hidden jsontext.Value, locale string) (context.Context, error) {
 	s := from(ctx)
-	s.logged, s.hidden = nil, nil
+	s.logged, s.hidden, s.locale = nil, nil, locale
 
 	if len(logged) > 0 {
 		attrs, err := decodeObject(jsontext.NewDecoder(bytes.NewReader(logged)))

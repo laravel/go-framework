@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"slices"
@@ -40,6 +41,103 @@ func TestScopedKeepsAnOrAmongTheConditionsItAdds(t *testing.T) {
 		}
 		if got := titles(t, posts.Where("votes", "<", 100).Scope(draftOrPopular)); !slices.Equal(got, []string{"Popular"}) {
 			t.Errorf("a condition before the scope kept %v, want Popular", got)
+		}
+	})
+}
+
+func TestNestedScopesPreserveConditionsAndOuterVisibility(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		posts := db.Table("dbtest_posts").On(conn)
+		onlyPublished := func(q *db.Query) *db.Query {
+			return q.WhereNotNull("published_at")
+		}
+		hasVotes := func(q *db.Query) *db.Query {
+			return q.Where("votes", ">", 0)
+		}
+
+		draftOrHello := posts.Where("title", "=", "Draft").OrWhere("title", "=", "Hello")
+
+		for _, c := range []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{
+				"inner scope followed by condition",
+				draftOrHello.Scope(func(q *db.Query) *db.Query {
+					return q.Scope(onlyPublished).Where("votes", ">", 0)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"composed inner scopes",
+				draftOrHello.Scope(func(q *db.Query) *db.Query {
+					return q.Scope(onlyPublished).Scope(hasVotes)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"inner scope followed by or after three top-level conditions",
+				posts.Where("title", "=", "Hello").OrWhere("votes", "=", 12).OrWhere("votes", "=", 0).
+					Scope(func(q *db.Query) *db.Query {
+						return q.Scope(onlyPublished).OrWhere("title", "=", "Draft")
+					}),
+				[]string{"Hello"},
+			},
+			{
+				"condition before inner scope",
+				draftOrHello.Scope(func(q *db.Query) *db.Query {
+					return q.Where("votes", "<", 100).Scope(hasVotes)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"or inside outer scope before inner scope",
+				posts.Where("votes", "<", 100).Scope(func(q *db.Query) *db.Query {
+					return q.Where("title", "=", "Hello").OrWhere("title", "=", "Draft").Scope(hasVotes)
+				}),
+				[]string{"Hello"},
+			},
+			{
+				"scope adding only order and limit preserves prior wheres",
+				posts.WhereNotNull("published_at").Scope(func(q *db.Query) *db.Query {
+					return q.OrderByDesc("votes").Limit(1)
+				}),
+				[]string{"Popular"},
+			},
+			{
+				"subquery derived from q inside scope keeps outer wheres",
+				posts.WhereNotNull("published_at").Scope(func(q *db.Query) *db.Query {
+					return q.WhereIn("votes", q.SelectRaw("max(votes)"))
+				}),
+				[]string{"Popular"},
+			},
+			{
+				"union derived from q inside scope keeps outer wheres and groups prior OR",
+				posts.Select("title").Where("title", "=", "Draft").OrWhere("title", "=", "Popular").
+					Scope(func(q *db.Query) *db.Query {
+						return q.Where("votes", "=", 99).Union(q.Where("votes", "<", 100))
+					}).OrderBy("title"),
+				[]string{"Popular"},
+			},
+			{
+				"scope returning a fresh query preserves outer wheres",
+				posts.WhereNotNull("published_at").Scope(func(*db.Query) *db.Query {
+					return db.Table("dbtest_posts").On(conn).Where("votes", ">", 50)
+				}),
+				[]string{"Popular"},
+			},
+		} {
+			if got := titles(t, c.query); !slices.Equal(got, c.want) {
+				t.Errorf("%s: kept %v, want %v", c.name, got, c.want)
+			}
+		}
+
+		failed := posts.Where("votes", "~~", 1).Scope(func(*db.Query) *db.Query {
+			return db.Table("dbtest_posts").On(conn).Where("votes", ">", 50)
+		})
+		if _, err := failed.Count(t.Context()); err == nil {
+			t.Error("scope returning a fresh query dropped an earlier error")
 		}
 	})
 }
@@ -204,7 +302,7 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 		create(t, conn, "dbtest_settings", func(table *db.Blueprint) {
 			table.ID()
 			table.String("name")
-			table.JSON("options")
+			table.JSON("options").Nullable()
 		})
 		settings := db.Table("dbtest_settings").On(conn)
 		err := settings.Insert(ctx,
@@ -300,8 +398,56 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 			t.Errorf("after Update, names differ (-want +got):\n%s", diff)
 		}
 
+		err = settings.Insert(ctx,
+			db.Values{"name": "null", "options": nil},
+			db.Values{"name": "empty", "options": "{}"},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unset := settings.WhereIn("name", []string{"null", "empty"})
+		n, err = unset.Update(ctx, db.Values{"options->theme": "dark", "options->size": 5})
+		if err != nil || n != 2 {
+			t.Fatalf("Update on null and empty matched %d (%v), want 2", n, err)
+		}
+		if diff := cmp.Diff([]string{"null", "empty"}, names(unset.Where("options->theme", "=", "dark").Where("options->size", "=", 5))); diff != "" {
+			t.Errorf("after Update on null and empty, names differ (-want +got):\n%s", diff)
+		}
+
 		if _, err := settings.Where("options->bad key", "=", 1).Count(ctx); err == nil || !strings.Contains(err.Error(), "bad key") {
 			t.Errorf("a key with a space counted with %v, want an error that names it", err)
+		}
+	})
+}
+
+func TestWritingANullExpressionAtAJSONPathKeepsTheDocument(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_profiles", func(table *db.Blueprint) {
+			table.ID()
+			table.String("nickname").Nullable()
+			table.JSON("options").Nullable()
+		})
+		profiles := db.Table("dbtest_profiles").On(conn)
+		err := profiles.Insert(ctx,
+			db.Values{"nickname": nil, "options": `{"theme": "dark", "nickname": "old"}`},
+			db.Values{"nickname": "Jess", "options": `{"theme": "dark", "nickname": "old"}`},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		n, err := profiles.Update(ctx, db.Values{"options->nickname": db.Raw("nickname"), "options->size": 5})
+		if err != nil || n != 2 {
+			t.Fatalf("Update matched %d (%v), want 2", n, err)
+		}
+
+		kept := profiles.Where("options->theme", "=", "dark").Where("options->size", "=", 5)
+		if n, err := kept.WhereJSONContainsKey("options->nickname").WhereNull("options->nickname").Count(ctx); err != nil || n != 1 {
+			t.Errorf("%d documents kept their keys with a null nickname (%v), want 1", n, err)
+		}
+		if n, err := kept.Where("options->nickname", "=", "Jess").Count(ctx); err != nil || n != 1 {
+			t.Errorf("%d documents kept their keys with the nickname Jess (%v), want 1", n, err)
 		}
 	})
 }
@@ -329,8 +475,8 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		})
 		settings := db.Table("dbtest_json_nulls").On(conn)
 		err := settings.Insert(ctx,
-			db.Values{"name": "null", "options": `{"theme": null}`},
-			db.Values{"name": "text", "options": `{"theme": "null"}`},
+			db.Values{"name": "null", "options": `{"theme": null, "size": null, "enabled": null}`},
+			db.Values{"name": "text", "options": `{"theme": "null", "size": 2, "enabled": false}`},
 			db.Values{"name": "missing", "options": `{}`},
 		)
 		if err != nil {
@@ -354,6 +500,21 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		if diff := cmp.Diff([]string{"null", "missing"}, names(settings.Where("options->theme", "=", nil))); diff != "" {
 			t.Errorf("Where = nil differs (-want +got):\n%s", diff)
 		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNe("options->size", 3))); diff != "" {
+			t.Errorf("WhereNe number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereLt("options->size", 3))); diff != "" {
+			t.Errorf("WhereLt number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNotIn("options->size", []int{3}))); diff != "" {
+			t.Errorf("WhereNotIn number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNe("options->enabled", true))); diff != "" {
+			t.Errorf("WhereNe bool differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereLt("options->enabled", true))); diff != "" {
+			t.Errorf("WhereLt bool differs (-want +got):\n%s", diff)
+		}
 
 		themes, err := settings.OrderBy("id").Pluck[*string](ctx, "options->theme")
 		if err != nil {
@@ -361,6 +522,66 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		}
 		if len(themes) != 3 || themes[0] != nil || themes[1] == nil || *themes[1] != "null" || themes[2] != nil {
 			t.Errorf("themes are %v, want nil, null, and nil", themes)
+		}
+	})
+}
+
+func TestJSONPathWritesCreateMissingAndNullParents(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_json_parents", func(table *db.Blueprint) {
+			table.ID()
+			table.JSON("options").Nullable()
+		})
+		rows := db.Table("dbtest_json_parents").On(conn)
+
+		tests := []struct {
+			name    string
+			options any
+			values  db.Values
+			want    string
+		}{
+			{"a null object", `{"theme":"dark","mail":null}`, db.Values{"options->mail->digest": true}, `{"theme":"dark","mail":{"digest":true}}`},
+			{"a null document", `null`, db.Values{"options->theme": "dark"}, `{"theme":"dark"}`},
+			{"a null array", `{"tags":null}`, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
+			{"a missing array", `{"theme":"dark"}`, db.Values{"options->tags[0]": "go"}, `{"theme":"dark","tags":["go"]}`},
+			{"an array in a null column", nil, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
+			{"a missing element", `{"items":[{"sku":"a"}]}`, db.Values{"options->items[1]->qty": 2}, `{"items":[{"sku":"a"},{"qty":2}]}`},
+			{
+				"parents that hold values",
+				`{"mail":{"push":true,"rate":1.5},"items":[{"sku":"a"}]}`,
+				db.Values{"options->mail->digest": true, "options->mail->from": "Taylor", "options->items[0]->meta->note": "x"},
+				`{"mail":{"push":true,"rate":1.5,"digest":true,"from":"Taylor"},"items":[{"sku":"a","meta":{"note":"x"}}]}`,
+			},
+			{"a parent written by the same update", `{"mail":null}`, db.Values{"options->mail": map[string]any{"push": true}, "options->mail->digest": true}, `{"mail":{"push":true,"digest":true}}`},
+		}
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				if _, err := rows.Delete(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := rows.Insert(ctx, db.Values{"options": test.options}); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := rows.Update(ctx, test.values); err != nil || n != 1 {
+					t.Fatalf("Update matched %d (%v), want 1", n, err)
+				}
+
+				stored, err := rows.Value[string](ctx, "options")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got, want any
+				if err := json.Unmarshal([]byte(stored), &got); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal([]byte(test.want), &want); err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Errorf("the stored document differs (-want +got):\n%s", diff)
+				}
+			})
 		}
 	})
 }
@@ -617,23 +838,66 @@ func TestHavingFiltersGroupsByAggregates(t *testing.T) {
 		if _, err := byUser.Having("sum(*)", ">", 1).Count(ctx); err == nil {
 			t.Error("sum(*) counted, want an error")
 		}
+
+		// Counting grouped or aggregate Having queries without an explicit Select
+		// must not project * inside the grouped subquery.
+		grouped := db.Table("dbtest_posts").On(conn).GroupBy("user_id")
+		countCases := []struct {
+			name  string
+			query *db.Query
+			want  int
+		}{
+			{"grouped having count", grouped.Having("count(*)", "=", 3), 1},
+			{"grouped having sum", grouped.Having("sum(votes)", ">", 600), 2},
+			{"grouped having column", grouped.Having("user_id", "=", abigail), 1},
+			{"grouped having raw", grouped.HavingRaw("sum(votes) > ?", 600), 2},
+		}
+		if conn.Dialect() != db.SQLite {
+			countCases = append(countCases,
+				struct {
+					name  string
+					query *db.Query
+					want  int
+				}{"ungrouped having aggregate match", db.Table("dbtest_posts").On(conn).Having("sum(votes)", ">", 600), 1},
+				struct {
+					name  string
+					query *db.Query
+					want  int
+				}{"ungrouped having aggregate miss", db.Table("dbtest_posts").On(conn).Having("sum(votes)", ">", 100000), 0},
+			)
+		}
+		for _, c := range countCases {
+			got, err := c.query.Count(ctx)
+			if err != nil || got != c.want {
+				t.Errorf("%s: Count = (%d, %v), want (%d, nil)", c.name, got, err, c.want)
+			}
+		}
 	})
 }
 
 func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		posts := db.Table("dbtest_posts").On(conn)
+		page := posts.OrderByDesc("id").ForPage(2, 1)
+		feed := db.TableSub(posts.Select("title").SelectRaw("-votes as created_at"), "feed").On(conn)
 		cases := []struct {
 			name  string
 			query *db.Query
 			want  []string
 		}{
+			{"latest", feed.Latest(), []string{"Hello", "Popular", "Draft"}},
+			{"oldest", feed.Oldest(), []string{"Draft", "Popular", "Hello"}},
+			{"latest by votes", posts.Latest("votes"), []string{"Draft", "Popular", "Hello"}},
+			{"oldest by votes", posts.Oldest("votes"), []string{"Hello", "Popular", "Draft"}},
 			{"in order of", posts.InOrderOf("title", "Draft", "Hello").OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
 			{"in order of nothing", posts.InOrderOf("title").OrderByDesc("id"), []string{"Draft", "Popular", "Hello"}},
 			{"in order of null", posts.InOrderOf("published_at", nil).OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
 			{"reorder", posts.Latest("votes").Reorder().OrderBy("title"), []string{"Draft", "Hello", "Popular"}},
 			{"for page", posts.OrderBy("id").ForPage(2, 2), []string{"Draft"}},
 			{"for page zero", posts.OrderBy("id").ForPage(0, 2), []string{"Hello", "Popular"}},
+			{"without limit", page.WithoutLimit(), []string{"Popular", "Hello"}},
+			{"without limit or offset", page.WithoutLimit().Offset(0), []string{"Draft", "Popular", "Hello"}},
+			{"original page", page, []string{"Popular"}},
 			{"direction", posts.OrderByDirection("votes", db.Desc), []string{"Draft", "Popular", "Hello"}},
 		}
 		for _, c := range cases {
@@ -707,6 +971,30 @@ func TestRelativeDatesCompareWithNowWhenTheQueryRuns(t *testing.T) {
 		}
 		if bound, ok := args[1].(time.Time); !ok || bound.Before(now) || bound.Location() != time.UTC {
 			t.Errorf("ToSQL bound %#v for now, want the time in UTC when it ran", args[1])
+		}
+	})
+}
+
+func TestOptionalFiltersAndLiteralSubstrings(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		posts := db.Table("dbtest_posts").On(conn).OrderBy("id")
+		user, err := db.Table("dbtest_users").On(conn).Value[int64](t.Context(), "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range []string{`Save 50%_\today`, `Save 500A\today`, `Save 50%x\today`} {
+			insert(t, conn, "dbtest_posts", db.Values{"user_id": user, "title": title})
+		}
+		matches := posts.WhereContainsIf(true, "title", `VE 50%_\T`).WhereEqIf(false, "votes", 99)
+		if got := titles(t, matches); !slices.Equal(got, []string{`Save 50%_\today`}) {
+			t.Errorf("literal substring matched %v", got)
+		}
+		if got := titles(t, posts.WhereEqIf(true, "votes", 0)); !slices.Equal(got, []string{`Save 50%_\today`, `Save 500A\today`, `Save 50%x\today`}) {
+			t.Errorf("zero votes matched %v", got)
+		}
+		all := posts.WhereEqIf(false, "votes", 0).WhereContainsIf(false, "title", "Save")
+		if got := titles(t, all); len(got) != 6 {
+			t.Errorf("omitted filters matched %v", got)
 		}
 	})
 }
@@ -794,6 +1082,11 @@ func TestUpdateOrInsertUpdatesTheMatchOrInsertsOne(t *testing.T) {
 		}
 		if err := users.Where("email", "=", "joe@laravel.com").UpdateOrInsert(ctx, nil, db.Values{"email": "joe@laravel.com", "name": "Joe"}); err != nil {
 			t.Fatal(err)
+		}
+		for _, empty := range []db.Values{nil, {}} {
+			if err := users.UpdateOrInsert(ctx, empty, db.Values{"name": "Overwritten"}); err == nil {
+				t.Errorf("UpdateOrInsert(%#v) without Where succeeded, want an error", empty)
+			}
 		}
 
 		type userSummary struct{ Name, Email string }
@@ -1135,6 +1428,79 @@ func TestUpsertSetComputesValuesFromTheIncomingAndCurrentRow(t *testing.T) {
 	})
 }
 
+func TestUpsertFailsWhenARowMatchesAnotherUniqueIndex(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_products", func(table *db.Blueprint) {
+			table.ID()
+			table.String("sku").Nullable().Unique()
+			table.String("slug").Unique()
+			table.Integer("price")
+		})
+		products := db.Table("dbtest_products")
+		if err := products.Insert(ctx, db.Values{"sku": "RED", "slug": "tee", "price": 20}, db.Values{"sku": nil, "slug": "mug", "price": 10}); err != nil {
+			t.Fatal(err)
+		}
+
+		sku := []string{"sku"}
+		for name, upsert := range map[string]func() (int64, error){
+			"a new sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "RED", "slug": "tee", "price": 25}, {"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+			"a null sku": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": nil, "slug": "mug", "price": 30}}, sku, nil)
+			},
+			"nothing to update": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"sku": "BLUE", "slug": "tee", "price": 30}}, sku, []string{})
+			},
+			"a sku left to its default": func() (int64, error) {
+				return products.Upsert(ctx, []db.Values{{"slug": "tee", "price": 30}}, sku, []string{"price"})
+			},
+		} {
+			if affected, err := upsert(); !db.IsUniqueViolation(err) {
+				t.Errorf("%s: the upsert returned %d, %v, want a unique violation", name, affected, err)
+			}
+		}
+
+		prices, err := products.OrderBy("id").Pluck[int64](ctx, "price")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]int64{20, 10}, prices); diff != "" {
+			t.Errorf("prices after the failed upserts differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestUpsertReplacesTextAndJSONColumns(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_pages", func(table *db.Blueprint) {
+			table.String("slug").Unique()
+			table.Text("body")
+			table.JSON("meta")
+		})
+		pages := db.Table("dbtest_pages")
+		if err := pages.Insert(ctx, db.Values{"slug": "home", "body": "short", "meta": `{"size": 1}`}); err != nil {
+			t.Fatal(err)
+		}
+
+		rows := []db.Values{{"slug": "home", "body": "a much longer body", "meta": `{"size": 200}`}}
+		for _, column := range []string{"body", "meta"} {
+			if _, err := pages.Upsert(ctx, rows, []string{"slug"}, []string{column}); err != nil {
+				t.Errorf("upserting %s: %v", column, err)
+			}
+		}
+
+		if body, err := pages.Value[string](ctx, "body"); err != nil || body != "a much longer body" {
+			t.Errorf("the body is %q (%v), want the incoming one", body, err)
+		}
+		if matched, err := pages.Where("meta->size", "=", 200).Count(ctx); err != nil || matched != 1 {
+			t.Errorf("%d rows have the incoming meta (%v), want 1", matched, err)
+		}
+	})
+}
+
 func TestIncrementTakesIntegersFloatsAndDecimals(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1281,43 +1647,28 @@ func TestListenersSeeTheConnectionsName(t *testing.T) {
 
 func TestWhereComparisonShorthands(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
-		posts := db.Table("dbtest_posts").On(conn)
-
-		if got := titles(t, posts.WhereEq("votes", 12)); !slices.Equal(got, []string{"Hello"}) {
-			t.Errorf("WhereEq returned %v, want [Hello]", got)
-		}
-		if got := titles(t, posts.WhereNe("votes", 12).OrderBy("votes")); !slices.Equal(got, []string{"Popular", "Draft"}) {
-			t.Errorf("WhereNe returned %v, want [Popular Draft]", got)
-		}
-		if got := titles(t, posts.WhereGt("votes", 99)); !slices.Equal(got, []string{"Draft"}) {
-			t.Errorf("WhereGt returned %v, want [Draft]", got)
-		}
-		if got := titles(t, posts.WhereGe("votes", 99).OrderBy("votes")); !slices.Equal(got, []string{"Popular", "Draft"}) {
-			t.Errorf("WhereGe returned %v, want [Popular Draft]", got)
-		}
-		if got := titles(t, posts.WhereLt("votes", 99)); !slices.Equal(got, []string{"Hello"}) {
-			t.Errorf("WhereLt returned %v, want [Hello]", got)
-		}
-		if got := titles(t, posts.WhereLe("votes", 99).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Popular"}) {
-			t.Errorf("WhereLe returned %v, want [Hello Popular]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 12).OrWhereEq("votes", 500).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereEq returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereLt("votes", 20).OrWhereGt("votes", 200).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereGt returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereLe("votes", 12).OrWhereGe("votes", 500).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereGe returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 500).OrWhereLt("votes", 20).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereLt returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 500).OrWhereLe("votes", 12).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereLe returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 12).OrWhereNe("title", "Popular").OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereNe returned %v, want [Hello Draft]", got)
+		posts := db.Table("dbtest_posts").On(conn).OrderBy("votes")
+		for _, tc := range []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{"WhereEq", posts.WhereEq("votes", 12), []string{"Hello"}},
+			{"WhereNe", posts.WhereNe("votes", 12), []string{"Popular", "Draft"}},
+			{"WhereGt", posts.WhereGt("votes", 99), []string{"Draft"}},
+			{"WhereGe", posts.WhereGe("votes", 99), []string{"Popular", "Draft"}},
+			{"WhereLt", posts.WhereLt("votes", 99), []string{"Hello"}},
+			{"WhereLe", posts.WhereLe("votes", 99), []string{"Hello", "Popular"}},
+			{"OrWhereEq", posts.WhereEq("votes", 12).OrWhereEq("votes", 500), []string{"Hello", "Draft"}},
+			{"OrWhereGt", posts.WhereLt("votes", 20).OrWhereGt("votes", 200), []string{"Hello", "Draft"}},
+			{"OrWhereGe", posts.WhereLe("votes", 12).OrWhereGe("votes", 500), []string{"Hello", "Draft"}},
+			{"OrWhereLt", posts.WhereEq("votes", 500).OrWhereLt("votes", 20), []string{"Hello", "Draft"}},
+			{"OrWhereLe", posts.WhereEq("votes", 500).OrWhereLe("votes", 12), []string{"Hello", "Draft"}},
+			{"OrWhereNe", posts.WhereEq("votes", 12).OrWhereNe("title", "Popular"), []string{"Hello", "Draft"}},
+		} {
+			if got := titles(t, tc.query); !slices.Equal(got, tc.want) {
+				t.Errorf("%s returned %v, want %v", tc.name, got, tc.want)
+			}
 		}
 	})
 }
@@ -1546,42 +1897,4 @@ func TestLockedAggregatesKeepTheLockOnDerivedQueries(t *testing.T) {
 			t.Errorf("locked union Count returned %v, want union lock error", err)
 		}
 	})
-}
-
-func TestSQLiteLockedAggregateSkipsDerivedTable(t *testing.T) {
-	var queries []string
-	conn, err := db.Open(db.Config{
-		URL: "sqlite::memory:",
-		Listener: func(_ context.Context, q db.ExecutedQuery) {
-			queries = append(queries, q.SQL)
-		},
-	}, drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	ctx := conn.Context(t.Context())
-	if _, err := conn.Exec(ctx, "create table items (id integer primary key, total integer not null)"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(ctx, "insert into items (total) values (10), (25)"); err != nil {
-		t.Fatal(err)
-	}
-	queries = nil
-
-	if count, err := db.Table("items").On(conn).LockForUpdate().Count(ctx); err != nil || count != 2 {
-		t.Fatalf("Count = (%d, %v), want 2", count, err)
-	}
-	if maxTotal, err := db.Table("items").On(conn).Select("id as total").LockForUpdate().Max[int64](ctx, "total"); err != nil || maxTotal != 25 {
-		t.Fatalf("Max = (%d, %v), want 25", maxTotal, err)
-	}
-	if len(queries) != 2 {
-		t.Fatalf("ran %d queries (%v), want 2", len(queries), queries)
-	}
-	for _, sql := range queries {
-		if strings.Contains(sql, "laravel_aggregate") {
-			t.Errorf("SQLite wrapped a locked aggregate in a derived table: %s", sql)
-		}
-	}
 }

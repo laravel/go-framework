@@ -20,14 +20,14 @@
 
 When a customer pays an invoice, you might email them, send a text message, and post the payment to their team's Slack channel. A notification describes that event once and builds a message for each channel, and Laravel delivers those messages to every user or team you specify.
 
-Laravel delivers notifications over email, SMS, Slack, and [package channels](#package-channels) such as Discord. Email uses [mail](mail.md) and text messages use [SMS](sms.md). Both channels use the configuration and queues from those guides, so configure each channel you plan to use first.
+Laravel delivers notifications over email, SMS, Slack, and [package channels](#package-channels) like Discord. Email uses [mail](mail.md) and text messages use [SMS](sms.md). Both channels use the configuration and queues from those guides, so configure each channel you plan to use first.
 
-Keep notifications short and informational. To send one email with its own layout and attachments, such as an order receipt, send a [mailable](mail.md) directly.
+Keep notifications short and informational. To send one email with its own layout and attachments (like an order receipt), send a [mailable](mail.md) directly.
 
 <a name="writing-notifications"></a>
 ## Writing notifications
 
-A notification is a type that holds the data its messages need. Its `Messages` method returns a `notification.Messages`, which holds the email in its `Mail` field and the messages for every other channel, such as a text message, in its `Channels` field. You may keep your notifications in a package such as `app/notifications`, one file for each.
+A notification is a type that holds the data its messages need. Its `Messages` method returns a `notification.Messages`, which holds the email in its `Mail` field and the messages for every other channel (a text message, for example) in its `Channels` field. You may keep your notifications in a package like `app/notifications`, one file for each.
 
 For example, suppose your application has an `Invoice` [model](models.md) and an `InvoicePaidEmail` [mailable](#mail-messages). This notification alerts a user when their invoice is paid:
 
@@ -36,6 +36,7 @@ For example, suppose your application has an `Invoice` [model](models.md) and an
 package notifications
 
 import (
+	"context"
 	"fmt"
 
 	"go.laravel.com/notification"
@@ -49,7 +50,7 @@ type InvoicePaid struct {
 	Invoice models.Invoice
 }
 
-func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) {
+func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error) {
 	return notification.Messages{
 		Mail: mails.InvoicePaidEmail{Name: user.Name, InvoiceID: n.Invoice.ID},
 		Channels: []any{
@@ -59,9 +60,9 @@ func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) 
 }
 ```
 
-The method's argument is the notifiable that receives the messages, here a `*models.User`, and its type decides who the notification can go to. To send the same news to teams too, write a second notification type whose `Messages` method takes a `*models.Team`, as the [Slack example](#slack-messages) does.
+The method's second argument is the notifiable that receives the messages, here a `*models.User`, and its type decides who the notification can go to. To send the same news to teams too, write a second notification type whose `Messages` method takes a `*models.Team`, as the [Slack example](#slack-messages) does.
 
-Laravel calls `Messages` once for each notifiable, in the handler or job that sends the notification, before it sends anything. `Messages` receives no `ctx`, so it can't query the database or build route URLs. Load the related models you need and build any URLs before you send the notification, and give the notification a field for each one. If `Messages` returns an error, the send stops before any message goes out.
+Laravel calls `Messages` once for each notifiable, in the handler or job that sends the notification, before it sends anything. Use its `ctx` to build URLs or read your configuration. Load the models you need before you send the notification, and give the notification a field for each one, because a query in `Messages` runs again for every notifiable. If `Messages` returns an error, the send stops before any message goes out.
 
 <a name="mail-messages"></a>
 ### Mail messages
@@ -73,6 +74,7 @@ Laravel calls `Messages` once for each notifiable, in the handler or job that se
 package mails
 
 import (
+	"context"
 	"fmt"
 
 	"go.laravel.com/mail"
@@ -83,7 +85,7 @@ type InvoicePaidEmail struct {
 	InvoiceID int64
 }
 
-func (m InvoicePaidEmail) Build() mail.Message {
+func (m InvoicePaidEmail) Build(ctx context.Context) mail.Message {
 	return mail.Message{
 		Subject: fmt.Sprintf("Invoice #%d is paid", m.InvoiceID),
 		View:    "mails.invoice-paid",
@@ -106,25 +108,31 @@ sms.Text{Body: fmt.Sprintf("Invoice #%d is paid.", n.Invoice.ID), From: "+155555
 <a name="slack-messages"></a>
 ### Slack messages
 
-A Slack message is a [`slack.Message`](slack.md#writing-messages) in the notification's `Channels`, with blocks such as sections and buttons. Slack messages usually go to a team's channel rather than to one user, so they live in a notification whose `Messages` method takes a team. For example, suppose your application has a `Team` model with a `slack_channel_id` column. Because `Messages` can't build route URLs, the handler builds the invoice's URL with `urls.Route(r, "invoices.show", "invoice", invoice.ID)` and passes it in:
+A Slack message is a [`slack.Message`](slack.md#writing-messages) in the notification's `Channels`, with blocks like sections and buttons. Slack messages usually go to a team's channel rather than to one user, so they live in a notification whose `Messages` method takes a team. For example, suppose your application has a `Team` model with a `slack_channel_id` column. This notification posts the invoice's amount with a button that links to its page:
 
 ```go
 // notifications/team_invoice_paid.go
 package notifications
 
 import (
+	"context"
+
 	"go.laravel.com/notification"
 	"go.laravel.com/slack"
+	"go.laravel.com/urls"
 
 	"app/models"
 )
 
 type TeamInvoicePaid struct {
 	Invoice models.Invoice
-	URL     string
 }
 
-func (n TeamInvoicePaid) Messages(team *models.Team) (notification.Messages, error) {
+func (n TeamInvoicePaid) Messages(ctx context.Context, team *models.Team) (notification.Messages, error) {
+	link, err := urls.Route(ctx, "invoices.show", n.Invoice.ID)
+	if err != nil {
+		return notification.Messages{}, err
+	}
 	amount := slack.Markdownf("$%.2f", float64(n.Invoice.Total)/100)
 
 	return notification.Messages{
@@ -136,7 +144,7 @@ func (n TeamInvoicePaid) Messages(team *models.Team) (notification.Messages, err
 					Fields: []slack.Field{{Label: "Amount", Value: amount}},
 				},
 				slack.Actions{Elements: []slack.Element{
-					slack.Button{Label: "View invoice", URL: n.URL},
+					slack.Button{Label: "View invoice", URL: link},
 				}},
 			},
 		}},
@@ -167,7 +175,7 @@ func (t Team) SlackRoute() slack.Route {
 }
 ```
 
-When one of these methods returns its zero value, such as an empty phone number, the send skips that channel for that notifiable without an error. A user who signed up without a phone number still gets the email.
+When one of these methods returns its zero value (like an empty phone number), the send skips that channel for that notifiable without an error. A user who signed up without a phone number still gets the email.
 
 A notifiable needs a method for every channel its notifications build. If `User` had no `SMSNumber` method, sending `InvoicePaid`, which builds a text message, would panic and name the interface to implement, here `sms.Notifiable`.
 
@@ -190,7 +198,7 @@ import (
 )
 
 func Pay(r *web.Request) *web.Response {
-	invoice, err := model.FromRoute[models.Invoice](r, "invoice")
+	invoice, err := model.FromRoute[models.Invoice](r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -209,7 +217,7 @@ func Pay(r *web.Request) *web.Response {
 }
 ```
 
-`Send` delivers the messages immediately and waits for each provider to accept them. A [command](console.md), a job, or a listener passes the `ctx` it received in place of `r`. Both functions take any number of notifiables, and when you have a slice of models from a query, such as `[]models.Team`, pass it directly to `notification.QueueAll` or `notification.SendAll`:
+`Send` delivers the messages immediately and waits for each provider to accept them. A [command](console.md), a job, or a listener passes the `ctx` it received in place of `r`. Both functions take any number of notifiables, and when you have a slice of models from a query (like `[]models.Team`), pass it directly to `notification.QueueAll` or `notification.SendAll`:
 
 ```go
 err := notification.SendAll(ctx, notifications.WeeklySummary{Report: report}, teams)
@@ -228,7 +236,7 @@ err := notification.OnQueue("notifications").
 
 `Queue` builds and renders every message right away, so a template error queues nothing. Then it dispatches one job for each notifiable and channel, as [queued mail](mail.md#queueing-mail) and [queued SMS](sms.md#queueing-messages) do. Three users and two channels make six jobs, and a failed text message retries only that text message, never the email.
 
-Without `OnConnection` and `OnQueue`, email jobs use `MAIL_QUEUE_CONNECTION` and `MAIL_QUEUE`, text message jobs use `SMS_QUEUE_CONNECTION` and `SMS_QUEUE`, and Slack and package channel jobs use the default connection and queue.
+Without `OnConnection` and `OnQueue`, email jobs use `MAIL_QUEUE_CONNECTION` and `MAIL_QUEUE`, text message jobs use `SMS_QUEUE_CONNECTION` and `SMS_QUEUE`, and Slack and package channel jobs use the default connection and queue. Email jobs also follow [`MAIL_TRIES` and `MAIL_BACKOFF`](mail.md#queueing-mail).
 
 If you queue a notification inside a [database transaction](database.md#transactions), passing the transaction's `ctx`, Laravel waits to dispatch the jobs until the transaction commits. If the transaction rolls back, the queued notifications are discarded so users are never notified about changes that were not saved. `Send` doesn't wait for the commit, so queue the notifications you send inside a transaction.
 
@@ -249,7 +257,7 @@ err := notification.Send(ctx, notifications.ImportFinished{Rows: count}, ops)
 Use a `mail.Address` for `"mail"`, a phone number string for `"sms"`, and a `slack.Route` for `"slack"`. Laravel skips each channel that the routes don't name. A notification that you send on demand takes `notification.Routes` as its `Messages` argument:
 
 ```go
-func (n ImportFinished) Messages(ops notification.Routes) (notification.Messages, error) {
+func (n ImportFinished) Messages(ctx context.Context, ops notification.Routes) (notification.Messages, error) {
 	return notification.Messages{
 		Mail:     mail.Message{Subject: fmt.Sprintf("Imported %d rows", n.Rows)},
 		Channels: []any{slack.Message{Text: slack.Markdownf("Imported %d rows", n.Rows)}},
@@ -263,7 +271,7 @@ func (n ImportFinished) Messages(ops notification.Routes) (notification.Messages
 By default, a notifiable receives a message on every channel that `Messages` fills in for it. However, you may want to let individual users opt in or out of specific channels, or decide which channels to use based on the notification's data. Because `Messages` receives the notifiable, it can leave a channel's message out for that recipient. For example, suppose your users table has an `sms_alerts` column configured on a settings page:
 
 ```go
-func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) {
+func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error) {
 	messages := notification.Messages{
 		Mail: mails.InvoicePaidEmail{Name: user.Name, InvoiceID: n.Invoice.ID},
 	}
@@ -282,7 +290,7 @@ In this example, every user gets the email, and only users who turned on text al
 <a name="package-channels"></a>
 ## Package channels
 
-Your users may want notifications where Laravel has no channel, such as Discord. A package can add that channel, and your notifications build its messages next to their email and text messages.
+Your users may want notifications where Laravel has no channel, like Discord. A package can add that channel, and your notifications build its messages next to their email and text messages.
 
 <a name="sending-through-a-package-channel"></a>
 ### Sending through a package channel
@@ -290,7 +298,7 @@ Your users may want notifications where Laravel has no channel, such as Discord.
 To send through a package channel, add the channel's message to your notification's `Channels`. Laravel finds the channel by the message's type. For example, suppose a `github.com/example/discord` package provides a channel that sends a `discord.Message` to a webhook URL:
 
 ```go
-func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) {
+func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error) {
 	return notification.Messages{
 		Mail: mails.InvoicePaidEmail{Name: user.Name, InvoiceID: n.Invoice.ID},
 		Channels: []any{
@@ -355,15 +363,15 @@ func (m Message) Validate() error {
 var Channel = notification.NewChannel("discord", Notifiable.DiscordWebhookURL, send)
 
 func send(ctx context.Context, webhookURL string, message Message) error {
-	_, err := httpclient.JSON(message).EnsureSuccessful().Post(ctx, webhookURL)
+	_, err := httpclient.RedactURL().JSON(message).EnsureSuccessful().Post(ctx, webhookURL)
 
 	return err
 }
 ```
 
-The send function's argument types become the channel's route and message types. A queued job stores both as JSON, so they must encode to JSON and decode back, as a string and a struct with `json` tags do. The send function receives the worker's or the sender's `ctx`, so it may read configuration and the application's services, such as an API token.
+The send function's argument types become the channel's route and message types. A queued job stores both as JSON, so they must encode to JSON and decode back, as a string and a struct with `json` tags do. The send function receives the worker's or the sender's `ctx`, so it may read configuration and the application's services (for example, an API token).
 
-When the message type has a `Validate() error` method, as `Message` does, Laravel calls it on each message as the notification builds it. A message the provider would refuse then fails in the code that sends it, and in your tests, rather than on the queue worker. Use it for limits the provider documents, such as Discord's 2,000 characters.
+When the message type has a `Validate() error` method, as `Message` does, Laravel calls it on each message as the notification builds it. A message the provider would refuse then fails in the code that sends it, and in your tests, rather than on the queue worker. Use it for limits the provider documents, like Discord's 2,000 characters.
 
 When the send function fails, the queued job tries again, unless the error has a `Permanent() bool` method that returns true. The error that `EnsureSuccessful` returns for a deleted webhook's `404` already has that method, so the Discord channel above stops retrying with no code of its own.
 
@@ -379,7 +387,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 }
 ```
 
-If you write a channel inside your own application instead, list it in your application's options in `bootstrap/app.go`, as in `NotificationChannels: []notification.Channel{discord.Channel}`. The application fails to start when two channels share a name or a message type.
+If you write a channel inside your own application instead, list it in your application's options in `bootstrap/app.go` (`NotificationChannels: []notification.Channel{discord.Channel}`). The application fails to start when two channels share a name or a message type.
 
 <a name="testing"></a>
 ## Testing
@@ -464,7 +472,7 @@ sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.Invoi
 })
 ```
 
-The fake's assertions take the notification's type. `AssertSent` and `AssertSentTo` also take optional functions that receive each `notificationtest.Sent`, and when you pass one, Go infers the type from it, as the examples above do. Without one, name the type, as in `sent.AssertSentTo[notifications.InvoicePaid](&customer)`. The fake has these assertions:
+The fake's assertions take the notification's type. `AssertSent` and `AssertSentTo` also take optional functions that receive each `notificationtest.Sent`, and when you pass one, Go infers the type from it, as the examples above do. Without one, name the type: `sent.AssertSentTo[notifications.InvoicePaid](&customer)`. The fake has these assertions:
 
 | Method | Asserts or returns |
 | --- | --- |

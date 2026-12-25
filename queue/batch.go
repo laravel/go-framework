@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 )
 
@@ -274,8 +275,8 @@ func (s *batchSpec) memberIDs() []string {
 
 // dispatchBatch stores the batch and dispatches each of its chains.
 func (q *Queue) dispatchBatch(ctx context.Context, spec *batchSpec, delay time.Duration) error {
-	if fake, ok := q.shared.fake.Get(); ok {
-		fake.RecordBatch(q.batched(spec))
+	if active, ok := q.shared.fake.Get(); ok {
+		active.recorder.RecordBatch(q.batched(spec))
 		return nil
 	}
 	store := q.shared.cfg.Batches
@@ -299,7 +300,7 @@ func (q *Queue) dispatchBatch(ctx context.Context, spec *batchSpec, delay time.D
 		member.Connection = cmp.Or(member.Connection, spec.Connection)
 		member.Queue = cmp.Or(member.Queue, spec.Queue)
 		member.Group = cmp.Or(member.Group, spec.Group)
-		if err := q.dispatchChain(ctx, member, spec.ID, delay); err != nil {
+		if _, err := q.dispatchChain(ctx, member, spec.ID, delay); err != nil {
 			return err
 		}
 	}
@@ -315,7 +316,8 @@ func (q *Queue) continueAfter(ctx context.Context, options batchOptions) error {
 		return nil
 	}
 
-	return q.dispatchChain(ctx, *options.Next, "", 0)
+	_, err := q.dispatchChain(ctx, *options.Next, "", 0)
+	return err
 }
 
 // callBatch calls each callback's method. A callback isn't queued, so it
@@ -341,6 +343,8 @@ func (q *Queue) callback(ctx context.Context, callback encoded, method string, b
 	if err != nil {
 		return err
 	}
+	ctx, finish := scope.WithFinish(ctx)
+	defer finish.Close(ctx)
 	switch method {
 	case "Then":
 		return d.then.call(value, ctx, batch)
