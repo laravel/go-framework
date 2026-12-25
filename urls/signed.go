@@ -85,16 +85,14 @@ func (g *Generator) TemporarySignedURLUntil(path string, expires time.Time, quer
 	if err != nil {
 		return "", fmt.Errorf("urls: %w", err)
 	}
-	existing, err := url.ParseQuery(parsed.RawQuery)
+	values, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil {
 		return "", fmt.Errorf("urls: %w", err)
 	}
-	if err := reserved(existing); err != nil {
+	if err := reserved(values); err != nil {
 		return "", fmt.Errorf("urls: %w", err)
 	}
 
-	values := url.Values{}
-	maps.Copy(values, existing)
 	maps.Copy(values, query)
 	values.Set("expires", strconv.FormatInt(expires.Unix(), 10))
 

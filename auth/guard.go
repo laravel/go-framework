@@ -388,9 +388,8 @@ func (g *guard[U]) currentUser() *U {
 	if g.user == nil {
 		return nil
 	}
-	copied := *g.user
 
-	return &copied
+	return new(*g.user)
 }
 
 // load finds the user whose ID the session holds, or else the one the
@@ -497,17 +496,20 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
 	}
+
 	var key string
 	if throttle != nil {
 		key = "login:" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + throttle.network
-		if _, err := rate.Attempt(ctx, key, throttle.limit); err != nil {
-			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-				hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})
+		_, err := rate.Attempt(ctx, key, throttle.limit)
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+			hooks.DispatchReported(ctx, LoginThrottled{Login: login, IP: throttle.ip, RetryAfter: tooMany.RetryAfter})
+			seconds := max(int(math.Ceil(tooMany.RetryAfter.Seconds())), 1)
 
-				seconds := max(int(math.Ceil(tooMany.RetryAfter.Seconds())), 1)
-
-				return tooMany.On(g.username, lang.Choice(ctx, seconds, "Too many login attempts. Please try again in :seconds second.", "Too many login attempts. Please try again in :seconds seconds.", "seconds", seconds))
-			}
+			return tooMany.On(g.username, lang.Choice(ctx, seconds,
+				"Too many login attempts. Please try again in :seconds second.",
+				"Too many login attempts. Please try again in :seconds seconds.", "seconds", seconds))
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -525,6 +527,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 
 		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{lang.Get(ctx, failed)}}}}
 	}
+
 	if err := g.login(ctx, user, remember); err != nil {
 		return err
 	}
@@ -646,7 +649,7 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	}
 
 	if g.session != nil {
-		// The new fingerprint keeps this session logged in and ends the others...
+		// The new fingerprint keeps this session logged in and ends the others.
 		g.startSession(fresh)
 		g.session.DestroyOtherSessions((*fresh).AuthIdentifier())
 		if token := g.rememberToken(ctx, fresh); token != "" {

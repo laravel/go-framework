@@ -33,7 +33,7 @@ func browserAPI(tokens bool) laravel.Options {
 		m.Replace(middleware.HandleCORS{Paths: []string{"v1/*"}, AllowedOrigins: []string{"https://app.example.com"}, AllowCredentials: true})
 	}
 	o.Routes.Web = func(route *routing.Router, cfg *config.Config) {
-		routes()(route, cfg)
+		webRoutes(route, cfg)
 		route.Get("/previous", func(r *web.Request) *web.Response { return web.Back() })
 	}
 	return o

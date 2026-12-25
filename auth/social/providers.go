@@ -271,14 +271,8 @@ func microsoft(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 
 	// Work and school accounts verify their address only with the xms_edov
 	// optional claim.
-	verified := tenant == microsoftConsumers
-	switch edov := claims["xms_edov"].(type) {
-	case bool:
-		verified = verified || edov
-	case string:
-		verified = verified || edov == "1" || edov == "true"
-	}
-
+	edov := claims["xms_edov"]
+	verified := tenant == microsoftConsumers || edov == true || edov == "1" || edov == "true"
 	email := text(claims, "email")
 
 	return &Profile{

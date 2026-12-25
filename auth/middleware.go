@@ -62,10 +62,11 @@ type RequireVerifiedEmail struct{}
 // Handle verifies that the current user is signed in and has a verified email
 // address before calling next.
 func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response {
-	verified, loggedIn := currentOf(r.Context()).emailVerified()
+	g := currentOf(r.Context())
+	verified, loggedIn := g.emailVerified()
 	switch {
 	case !loggedIn:
-		return web.Fail(currentOf(r).unauthenticated())
+		return web.Fail(g.unauthenticated())
 	case verified:
 		return next(r)
 	case r.ExpectsJSON() || !urls.Has(r, "verification.notice"):

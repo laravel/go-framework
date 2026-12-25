@@ -38,7 +38,7 @@ type apiGuard[U Authenticatable] struct {
 
 func (RequestGuard[U]) customGuard() {}
 
-// A route using Via owns its credential, even if it ultimately chooses a guest...
+// Via decides which credentials to accept, even when it lets guests through.
 func (m apiGuard[U]) ForRoute(stack web.Stack) web.Middleware {
 	if slices.ContainsFunc(stack, func(mw web.Middleware) bool {
 		_, custom := mw.(interface{ customGuard() })
@@ -58,7 +58,7 @@ func (m apiGuard[U]) Handle(r *web.Request, next web.Next) *web.Response {
 
 	g := &guard[U]{accounts: accounts[U]{users: usersOf[U](r, m.username), hasher: hash.From(r)}}
 	if len(m.cookies) > 0 {
-		// OrSession may fall back to a guest, but never open a session here...
+		// OrSession may fall back to a guest without opening a session.
 		ctx = context.WithValue(ctx, sessionKey{}, g)
 	}
 	if _, acting := actingAs[U](ctx); acting {
@@ -100,7 +100,7 @@ func (g *guard[U]) authenticateToken(r *web.Request) error {
 		return nil
 	}
 
-	// A replica may still have a revoked token or a deleted account...
+	// A replica may still have a revoked token or a deleted account.
 	ctx := db.Writer(r.Context())
 	row, err := db.Table(tokensTable).Find[storedToken](ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {

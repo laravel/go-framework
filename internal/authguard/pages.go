@@ -28,8 +28,10 @@ func CheckPages(lookup func(name string) (urls.NamedRoute, bool)) error {
 		if !ok {
 			continue
 		}
+
+		params := route.Params()
 		for _, param := range page.params {
-			if !slices.Contains(route.Params(), param) {
+			if !slices.Contains(params, param) {
 				problems = append(problems, fmt.Errorf("auth: the route named %s is %s, so %s can't fill its {%s} parameter: give it a path such as %s", page.name, route.URI, page.links, param, page.example))
 			}
 		}

@@ -161,190 +161,180 @@ func resetLinks(fake *mailtest.Fake) []string {
 	return links
 }
 
-func routes() func(route *routing.Router, cfg *config.Config) {
-	return func(route *routing.Router, cfg *config.Config) {
-		route.Get("/login", func(*web.Request) *web.Response { return web.Text("Log in") }).Name("login")
-		route.Post("/login", func(r *web.Request) *web.Response {
-			form, err := r.Validate[login]()
-			if err != nil {
-				return web.Fail(err)
-			}
-			if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
-				return web.Fail(err)
-			}
+func webRoutes(route *routing.Router, _ *config.Config) {
+	route.Get("/login", func(*web.Request) *web.Response { return web.Text("Log in") }).Name("login")
+	route.Post("/login", func(r *web.Request) *web.Response {
+		form, err := r.Validate[login]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
+			return web.Fail(err)
+		}
 
-			return auth.RedirectIntended("/dashboard")
-		})
-		route.Post("/login-or-register", func(r *web.Request) *web.Response {
-			form, err := r.ValidateIn[login]("login")
-			if err != nil {
-				return web.Fail(err)
-			}
-			if err := auth.AttemptThrottled(r, form.Email, form.Password, form.Remember, rate.PerMinute(1)); err != nil {
-				return web.Fail(err)
-			}
+		return auth.RedirectIntended("/dashboard")
+	})
+	route.Post("/login-or-register", func(r *web.Request) *web.Response {
+		form, err := r.ValidateIn[login]("login")
+		if err != nil {
+			return web.Fail(err)
+		}
+		if err := auth.AttemptThrottled(r, form.Email, form.Password, form.Remember, rate.PerMinute(1)); err != nil {
+			return web.Fail(err)
+		}
 
-			return web.Redirect("/dashboard")
-		})
-		route.Post("/logout", func(r *web.Request) *web.Response {
-			if err := auth.Logout(r); err != nil {
-				return web.Fail(err)
-			}
+		return web.Redirect("/dashboard")
+	})
+	route.Post("/logout", func(r *web.Request) *web.Response {
+		if err := auth.Logout(r); err != nil {
+			return web.Fail(err)
+		}
 
-			return web.Redirect("/")
-		})
-		route.Post("/logout-current-device", func(r *web.Request) *web.Response {
-			if err := auth.LogoutCurrentDevice(r); err != nil {
-				return web.Fail(err)
-			}
+		return web.Redirect("/")
+	})
+	route.Post("/logout-current-device", func(r *web.Request) *web.Response {
+		if err := auth.LogoutCurrentDevice(r); err != nil {
+			return web.Fail(err)
+		}
 
-			return web.Redirect("/")
-		})
-		route.Middleware(auth.RedirectIfAuthenticated{}).Get("/guests", func(*web.Request) *web.Response { return web.Text("Hello, guest") })
-		route.Get("/whoami", func(r *web.Request) *web.Response {
+		return web.Redirect("/")
+	})
+	route.Middleware(auth.RedirectIfAuthenticated{}).Get("/guests", func(*web.Request) *web.Response { return web.Text("Hello, guest") })
+	route.Get("/whoami", func(r *web.Request) *web.Response {
+		user := r.User[User]()
+		if user == nil {
+			return web.Text("guest")
+		}
+
+		return web.Text(user.Name)
+	})
+	route.Post("/password", func(r *web.Request) *web.Response {
+		form, err := r.Validate[changePassword]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		if err := auth.UpdatePassword(r, form.Password); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("updated")
+	})
+	route.Post("/posts", func(r *web.Request) *web.Response {
+		if _, err := r.Validate[editPost](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("saved")
+	})
+	route.Get("/posts/{owner}", func(r *web.Request) *web.Response {
+		owner, _ := r.PathInt("owner")
+		post := &Post{UserID: owner, Draft: r.URL.Query().Has("draft")}
+		if err := auth.Authorize(r, ViewPost(post)); err != nil {
+			return web.Fail(err)
+		}
+		canEdit, err := auth.Can(r, UpdatePost(post))
+		if err != nil {
+			return web.Fail(err)
+		}
+		if canEdit {
+			return web.Text("view, edit")
+		}
+
+		return web.Text("view")
+	})
+	route.Post("/posts/{owner}/publish", func(r *web.Request) *web.Response {
+		owner, _ := r.PathInt("owner")
+		post := &Post{UserID: owner}
+		if err := auth.Authorize(auth.WithUser(r, &User{ID: post.UserID}), UpdatePost(post)); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("published")
+	})
+	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(2)}).Get("/limited", func(*web.Request) *web.Response { return web.Text("ok") })
+
+	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
+		route.Get("/dashboard", func(r *web.Request) *web.Response {
 			user := r.User[User]()
-			if user == nil {
-				return web.Text("guest")
-			}
 
-			return web.Text(user.Name)
-		})
-		route.Post("/password", func(r *web.Request) *web.Response {
-			form, err := r.Validate[changePassword]()
-			if err != nil {
-				return web.Fail(err)
-			}
-			if err := auth.UpdatePassword(r, form.Password); err != nil {
-				return web.Fail(err)
-			}
-
-			return web.Text("updated")
-		})
-		route.Post("/posts", func(r *web.Request) *web.Response {
-			if _, err := r.Validate[editPost](); err != nil {
+			return web.Text("Hello, " + user.Name)
+		}).Name("dashboard")
+		route.Middleware(auth.RequireVerifiedEmail{}).Get("/billing", func(*web.Request) *web.Response { return web.Text("billing") })
+		route.Get("/email/verify", func(*web.Request) *web.Response { return web.Text("verify your email") }).Name("verification.notice")
+		route.Get("/email/verify/{id}/{hash}", func(r *web.Request) *web.Response {
+			switch _, err := auth.VerifyEmail[User](r); {
+			case errors.Is(err, auth.ErrInvalidVerificationLink):
+				return web.Text("This link isn't yours. Ask for a new one.").WithStatus(http.StatusForbidden)
+			case err != nil:
 				return web.Fail(err)
 			}
 
-			return web.Text("saved")
-		})
-		route.Get("/posts/{owner}", func(r *web.Request) *web.Response {
-			owner, _ := r.PathInt("owner")
-			post := &Post{UserID: owner, Draft: r.URL.Query().Has("draft")}
-			if err := auth.Authorize(r, ViewPost(post)); err != nil {
-				return web.Fail(err)
-			}
-			canEdit, err := auth.Can(r, UpdatePost(post))
-			if err != nil {
-				return web.Fail(err)
-			}
-			if canEdit {
-				return web.Text("view, edit")
-			}
-
-			return web.Text("view")
-		})
-		route.Post("/posts/{owner}/publish", func(r *web.Request) *web.Response {
-			owner, _ := r.PathInt("owner")
-			post := &Post{UserID: owner}
-			if err := auth.Authorize(auth.WithUser(r, &User{ID: post.UserID}), UpdatePost(post)); err != nil {
-				return web.Fail(err)
-			}
-
-			return web.Text("published")
-		})
-		route.Middleware(middleware.Throttle{Limit: rate.PerMinute(2)}).Get("/limited", func(*web.Request) *web.Response { return web.Text("ok") })
-
-		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
-			route.Get("/dashboard", func(r *web.Request) *web.Response {
-				user := r.User[User]()
-
-				return web.Text("Hello, " + user.Name)
-			}).Name("dashboard")
-			route.Middleware(auth.RequireVerifiedEmail{}).Get("/billing", func(*web.Request) *web.Response { return web.Text("billing") })
-			route.Get("/email/verify", func(*web.Request) *web.Response { return web.Text("verify your email") }).Name("verification.notice")
-			route.Get("/email/verify/{id}/{hash}", func(r *web.Request) *web.Response {
-				switch _, err := auth.VerifyEmail[User](r); {
-				case errors.Is(err, auth.ErrInvalidVerificationLink):
-					return web.Text("This link isn't yours. Ask for a new one.").WithStatus(http.StatusForbidden)
-				case err != nil:
-					return web.Fail(err)
-				}
-
-				return web.Redirect("/billing")
-			}).Name("verification.verify")
-			route.Post("/email/verification-notification", func(r *web.Request) *web.Response {
-				user := r.User[User]()
-				if err := auth.SendVerificationLink(r, user); err != nil {
-					return web.Fail(err)
-				}
-
-				return web.Back()
-			})
-		})
-
-		route.Post("/forgot-password", func(r *web.Request) *web.Response {
-			var body struct {
-				Email string `json:"email"`
-			}
-			if err := r.BindInto(&body); err != nil {
-				return web.Fail(err)
-			}
-			if err := auth.SendResetLink[User](r, body.Email); err != nil {
+			return web.Redirect("/billing")
+		}).Name("verification.verify")
+		route.Post("/email/verification-notification", func(r *web.Request) *web.Response {
+			user := r.User[User]()
+			if err := auth.SendVerificationLink(r, user); err != nil {
 				return web.Fail(err)
 			}
 
 			return web.Back()
 		})
-		route.Post("/forgot-password/flaky", func(r *web.Request) *web.Response {
-			var body struct {
-				Email string `json:"email"`
-			}
-			if err := r.BindInto(&body); err != nil {
-				return web.Fail(err)
-			}
-			err := auth.SendResetLinkWith(r, body.Email, func(ctx context.Context, user *User, link string) error {
-				if user.Name == "Broken" {
-					return errors.New("the mail provider is down")
-				}
+	})
 
-				return mail.To(user).Queue(ctx, auth.ResetPasswordEmail{URL: link})
-			})
-			if err != nil {
-				return web.Fail(err)
+	route.Post("/forgot-password", func(r *web.Request) *web.Response {
+		var body struct {
+			Email string `json:"email"`
+		}
+		if err := r.BindInto(&body); err != nil {
+			return web.Fail(err)
+		}
+		if err := auth.SendResetLink[User](r, body.Email); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Back()
+	})
+	route.Post("/forgot-password/flaky", func(r *web.Request) *web.Response {
+		var body struct {
+			Email string `json:"email"`
+		}
+		if err := r.BindInto(&body); err != nil {
+			return web.Fail(err)
+		}
+		err := auth.SendResetLinkWith(r, body.Email, func(ctx context.Context, user *User, link string) error {
+			if user.Name == "Broken" {
+				return errors.New("the mail provider is down")
 			}
 
-			return web.Back()
+			return mail.To(user).Queue(ctx, auth.ResetPasswordEmail{URL: link})
 		})
-		route.Get("/reset-password/{token}", func(*web.Request) *web.Response { return web.Text("reset") }).Name("password.reset")
-		route.Post("/reset-password", func(r *web.Request) *web.Response {
-			var body struct {
-				Email    string `json:"email"`
-				Token    string `json:"token"`
-				Password string `json:"password"`
-			}
-			if err := r.BindInto(&body); err != nil {
-				return web.Fail(err)
-			}
-			user, err := auth.ResetPassword[User](r, body.Email, body.Token, body.Password)
-			if err != nil {
-				return web.Fail(err)
-			}
+		if err != nil {
+			return web.Fail(err)
+		}
 
-			return web.Text("reset " + user.Name)
-		})
-	}
+		return web.Back()
+	})
+	route.Get("/reset-password/{token}", func(*web.Request) *web.Response { return web.Text("reset") }).Name("password.reset")
+	route.Post("/reset-password", func(r *web.Request) *web.Response {
+		var body struct {
+			Email    string `json:"email"`
+			Token    string `json:"token"`
+			Password string `json:"password"`
+		}
+		if err := r.BindInto(&body); err != nil {
+			return web.Fail(err)
+		}
+		user, err := auth.ResetPassword[User](r, body.Email, body.Token, body.Password)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("reset " + user.Name)
+	})
 }
 
-func apiRoutes(route *routing.Router, cfg *config.Config) {
-	tokens := auth.Via(func(r *web.Request) (*User, error) {
-		token := r.BearerToken()
-		if token == "" {
-			return nil, nil
-		}
-		user, err := model.Query[User]().Where("api_token", "=", token).First(r.Context())
-
-		return auth.Found(&user, err)
-	})
+func apiRoutes(route *routing.Router, _ *config.Config) {
+	tokens := auth.Via(bearerTokenGuard)
 	route.Middleware(tokens, middleware.Throttle{Limit: rate.PerMinute(1)}).Get("/me", func(r *web.Request) *web.Response {
 		user := r.User[User]()
 
@@ -436,7 +426,7 @@ func options() laravel.Options {
 		Config:     cfg,
 		Drivers:    []db.Driver{sqlite.Driver},
 		Migrations: []db.Migration{{Name: "0001_create_users_table", Run: createUsers}},
-		Routes:     laravel.Routes{Web: routes(), API: apiRoutes},
+		Routes:     laravel.Routes{Web: webRoutes, API: apiRoutes},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 			m.Web.Append(auth.Session[User]{})
 		},
@@ -634,7 +624,7 @@ func TestViaRememberReportsHowTheCurrentUserSignedIn(t *testing.T) {
 		}))
 	}
 	app.Routes.Web = func(route *routing.Router, cfg *config.Config) {
-		routes()(route, cfg)
+		webRoutes(route, cfg)
 		route.Middleware(auth.Via(bearerTokenGuard).OrSession()).Get("/hybrid", func(r *web.Request) *web.Response {
 			return web.Text(strconv.FormatBool(auth.ViaRemember(r)))
 		})
@@ -1532,10 +1522,9 @@ func TestRequestGuardOrSessionAcceptsTokensOrSessionsAndRejectsGuests(t *testing
 		m.Replace(middleware.StartSession{Store: store})
 		m.Web.Append(auth.Session[User]{})
 	}
-	baseWeb := routes()
 	app.Routes = laravel.Routes{
 		Web: func(route *routing.Router, cfg *config.Config) {
-			baseWeb(route, cfg)
+			webRoutes(route, cfg)
 			route.Middleware(hybrid).Get("/hybrid", requiredUserHandler)
 		},
 		API: func(route *routing.Router, _ *config.Config) {
@@ -1554,25 +1543,21 @@ func TestRequestGuardOrSessionAcceptsTokensOrSessionsAndRejectsGuests(t *testing
 	giveToken(t, client, taylor, "taylor-token")
 	giveToken(t, client, abigail, "abigail-token")
 
-	// Guest is rejected (redirect on web, 401 on JSON / stateful API).
 	client.Get("/hybrid").AssertRedirect("/login")
 	client.GetJSON("/hybrid").AssertUnauthorized()
 	client.GetJSON("/api/hybrid-stateful").AssertUnauthorized()
+	client.GetJSON("/api/hybrid-stateless").AssertInternalServerError()
 
-	// OrSession on a route without auth.Session fails loudly.
-	client.GetJSON("/api/hybrid-stateless").AssertStatus(http.StatusInternalServerError)
-
-	// Bearer token authenticates without a session.
 	client.WithToken("taylor-token").Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
 	client.WithToken("taylor-token").GetJSON("/api/hybrid-stateful").AssertOK().AssertSee("Hello, taylor@laravel.com")
 
-	// Browser session authenticates when no bearer token is sent.
 	sessionClient := client.NewBrowser()
 	sessionClient.PostJSON("/login", map[string]any{"email": "taylor@laravel.com", "password": "secret"}).AssertRedirect("/dashboard")
 	sessionClient.Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
 	sessionClient.GetJSON("/api/hybrid-stateful").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	sessionClient.WithToken("abigail-token").Get("/hybrid").AssertOK().AssertSee("Hello, abigail@laravel.com")
+	sessionClient.WithToken("unknown-token").Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
 
-	// Remember-me cookie authenticates via session fallback too.
 	remembered := client.NewBrowser()
 	remembered.Post("/login", url.Values{
 		"email":    {"taylor@laravel.com"},
@@ -1582,13 +1567,6 @@ func TestRequestGuardOrSessionAcceptsTokensOrSessionsAndRejectsGuests(t *testing
 	remembered.SetCookie(laraveltest.Config().Session.Cookie, "")
 	remembered.Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
 
-	// Bearer token takes precedence over the session when both are present.
-	sessionClient.WithToken("abigail-token").Get("/hybrid").AssertOK().AssertSee("Hello, abigail@laravel.com")
-
-	// An unknown bearer token falls back to the active browser session.
-	sessionClient.WithToken("unknown-token").Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
-
-	// ActingAs bypasses both guards cleanly.
 	client.ActingAs(&taylor).Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
 }
 
@@ -1601,10 +1579,9 @@ func TestRequestGuardOrSessionFailsWhenSessionGuardLogsInDifferentUserType(t *te
 		return nil, nil
 	}
 	app := options()
-	baseWeb := routes()
 	app.Routes = laravel.Routes{
 		Web: func(route *routing.Router, cfg *config.Config) {
-			baseWeb(route, cfg)
+			webRoutes(route, cfg)
 			route.Middleware(auth.Via(memberGuard).OrSession()).Get("/member-only", func(*web.Request) *web.Response {
 				return web.Text("secret")
 			})
@@ -1638,13 +1615,11 @@ func TestRequestGuardChainsFallbacksWithOrAndNestedGuards(t *testing.T) {
 		return nil, nil
 	}
 
-	// Branching off one base RequestGuard must not alias or mutate sibling chains.
 	base := auth.Via(bearerTokenGuard)
 	withHeader := base.Or(headerGuard)
 	withSession := base.OrSession()
 
 	app := options()
-	baseWeb := routes()
 	app.Routes = laravel.Routes{
 		API: func(route *routing.Router, _ *config.Config) {
 			route.Middleware(withHeader).Get("/or", requiredUserHandler)
@@ -1654,7 +1629,7 @@ func TestRequestGuardChainsFallbacksWithOrAndNestedGuards(t *testing.T) {
 			route.Middleware(base, auth.Via(headerGuard).Optional()).Get("/nested-optional", maybeUserHandler)
 		},
 		Web: func(route *routing.Router, cfg *config.Config) {
-			baseWeb(route, cfg)
+			webRoutes(route, cfg)
 			route.Middleware(withSession).Get("/base-or-session", requiredUserHandler)
 			route.Middleware(withHeader.OrSession()).Get("/web-or-session", requiredUserHandler)
 			route.Middleware(base.Optional(), auth.Via(headerGuard).OrSession()).Get("/web-nested-or-session", requiredUserHandler)
@@ -1667,13 +1642,11 @@ func TestRequestGuardChainsFallbacksWithOrAndNestedGuards(t *testing.T) {
 	giveToken(t, client, abigail, "abigail-token")
 
 	// Branching from base did not attach headerGuard to withSession.
-	headerCalls.Store(0)
 	client.WithHeader("X-Api-Email", "abigail@laravel.com").Get("/base-or-session").AssertRedirect("/login")
 	if got := headerCalls.Load(); got != 0 {
 		t.Fatalf("headerGuard ran %d times on sibling guard, want 0", got)
 	}
 
-	// Or tries guards in order and skips later guards once an earlier guard succeeds.
 	client.GetJSON("/api/or").AssertUnauthorized()
 	headerCalls.Store(0)
 	client.WithToken("taylor-token").WithHeader("X-Api-Email", "abigail@laravel.com").
@@ -1688,27 +1661,22 @@ func TestRequestGuardChainsFallbacksWithOrAndNestedGuards(t *testing.T) {
 		t.Fatalf("second guard ran %d times, want 1", got)
 	}
 
-	// ActingAs skips the entire guard chain.
 	headerCalls.Store(0)
 	client.ActingAs(&taylor).GetJSON("/api/or").AssertOK().AssertSee("Hello, taylor@laravel.com")
 	if got := headerCalls.Load(); got != 0 {
 		t.Fatalf("second guard ran %d times under ActingAs, want 0", got)
 	}
 
-	// An error from an earlier guard propagates instead of falling through.
-	headerCalls.Store(0)
 	client.WithHeader("X-Fail-Guard", "1").WithHeader("X-Api-Email", "abigail@laravel.com").
 		GetJSON("/api/or-error").AssertStatus(http.StatusServiceUnavailable)
 	if got := headerCalls.Load(); got != 0 {
 		t.Fatalf("second guard ran %d times after earlier error, want 0", got)
 	}
 
-	// Or + Optional allows guests when no guard matches.
 	client.GetJSON("/api/or-optional").AssertOK().AssertSee("guest")
 	client.WithHeader("X-Api-Email", "abigail@laravel.com").
 		GetJSON("/api/or-optional").AssertOK().AssertSee("user:abigail@laravel.com")
 
-	// Or + OrSession accepts either request guard or the browser session.
 	sessionClient := client.NewBrowser()
 	sessionClient.PostJSON("/login", map[string]any{"email": "taylor@laravel.com", "password": "secret"}).AssertRedirect("/dashboard")
 	client.Get("/web-or-session").AssertRedirect("/login")
@@ -1734,10 +1702,9 @@ func TestRequestGuardChainsFallbacksWithOrAndNestedGuards(t *testing.T) {
 
 func TestOptionalRequestGuardIsolatesSessionUnlessOrSessionIsChained(t *testing.T) {
 	app := options()
-	baseWeb := routes()
 	app.Routes = laravel.Routes{
 		Web: func(route *routing.Router, cfg *config.Config) {
-			baseWeb(route, cfg)
+			webRoutes(route, cfg)
 
 			route.Middleware(auth.Via(bearerTokenGuard).Optional()).Group(func(route *routing.Router) {
 				route.Get("/token-only", maybeUserHandler)
@@ -1747,8 +1714,7 @@ func TestOptionalRequestGuardIsolatesSessionUnlessOrSessionIsChained(t *testing.
 				route.Get("/token-only-required", requiredUserHandler)
 			})
 
-			route.Middleware(auth.Via(bearerTokenGuard).OrSession().Optional()).Get("/hybrid-optional-a", maybeUserHandler)
-			route.Middleware(auth.Via(bearerTokenGuard).Optional().OrSession()).Get("/hybrid-optional-b", maybeUserHandler)
+			route.Middleware(auth.Via(bearerTokenGuard).Optional().OrSession()).Get("/hybrid-optional", maybeUserHandler)
 
 			route.Middleware(auth.Via(bearerTokenGuard).OrSession().Optional()).Group(func(route *routing.Router) {
 				route.Get("/group-public", maybeUserHandler)
@@ -1764,20 +1730,18 @@ func TestOptionalRequestGuardIsolatesSessionUnlessOrSessionIsChained(t *testing.
 	sessionClient := client.NewBrowser()
 	sessionClient.PostJSON("/login", map[string]any{"email": "taylor@laravel.com", "password": "secret"}).AssertRedirect("/dashboard")
 
-	// Without OrSession, Optional ignores the browser session cookie even on web routes.
 	sessionClient.Get("/token-only").AssertOK().AssertSee("guest")
 	sessionClient.Get("/token-only-check").AssertOK().AssertSee("false")
 	sessionClient.Get("/token-only-required").AssertRedirect("/login")
 	sessionClient.WithToken("abigail-token").Get("/token-only").AssertOK().AssertSee("user:abigail@laravel.com")
 
-	// OrSession().Optional() and Optional().OrSession() are equivalent: token -> session -> guest.
-	for _, path := range []string{"/hybrid-optional-a", "/hybrid-optional-b", "/group-public"} {
+	// Chaining Optional and OrSession in either order gives the token priority.
+	for _, path := range []string{"/hybrid-optional", "/group-public"} {
 		client.Get(path).AssertOK().AssertSee("guest")
 		sessionClient.Get(path).AssertOK().AssertSee("user:taylor@laravel.com")
 		sessionClient.WithToken("abigail-token").Get(path).AssertOK().AssertSee("user:abigail@laravel.com")
 	}
 
-	// Adding Authenticate inside an OrSession().Optional() group rejects guests while allowing tokens and sessions.
 	client.Get("/group-private").AssertRedirect("/login")
 	sessionClient.Get("/group-private").AssertOK().AssertSee("Hello, taylor@laravel.com")
 	client.WithToken("abigail-token").Get("/group-private").AssertOK().AssertSee("Hello, abigail@laravel.com")
@@ -1824,7 +1788,6 @@ func TestOptionalRequestGuardWorksOnStatelessRoutesWithValidationAndThrottling(t
 	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
 	giveToken(t, client, taylor, "taylor-token")
 
-	// r.User, auth.Authenticated, and auth.Check all work without auth.Session.
 	client.GetJSON("/api/optional").AssertOK().AssertSee("guest")
 	client.WithToken("taylor-token").GetJSON("/api/optional").AssertOK().AssertSee("user:taylor@laravel.com")
 	client.GetJSON("/api/required").AssertUnauthorized()
@@ -1832,21 +1795,16 @@ func TestOptionalRequestGuardWorksOnStatelessRoutesWithValidationAndThrottling(t
 	client.GetJSON("/api/check").AssertOK().AssertSee("false")
 	client.WithToken("taylor-token").GetJSON("/api/check").AssertOK().AssertSee("true")
 
-	// CurrentPassword rejects stateless optional guests with 422 instead of panicking.
 	client.PostJSON("/api/password", map[string]string{"current_password": "secret"}).
-		AssertStatus(http.StatusUnprocessableEntity).
+		AssertUnprocessable().
 		AssertJSONPath("errors.current_password.0", "The password is incorrect.")
-	client.WithToken("taylor-token").PostJSON("/api/password", map[string]string{"current_password": "secret"}).
-		AssertStatus(http.StatusNoContent)
+	client.WithToken("taylor-token").PostJSON("/api/password", map[string]string{"current_password": "secret"}).AssertNoContent()
+	client.PostJSON("/api/logout", nil).AssertInternalServerError()
 
-	// Session-only methods return an error cleanly for optional guests as well.
-	client.PostJSON("/api/logout", nil).AssertStatus(http.StatusInternalServerError)
-
-	// Throttling keys guests by IP and authenticated callers by user ID.
 	client.GetJSON("/api/limited").AssertOK().AssertSee("guest")
-	client.GetJSON("/api/limited").AssertStatus(http.StatusTooManyRequests)
+	client.GetJSON("/api/limited").AssertTooManyRequests()
 	client.WithToken("taylor-token").GetJSON("/api/limited").AssertOK().AssertSee("user:taylor@laravel.com")
-	client.WithToken("taylor-token").GetJSON("/api/limited").AssertStatus(http.StatusTooManyRequests)
+	client.WithToken("taylor-token").GetJSON("/api/limited").AssertTooManyRequests()
 }
 
 func TestRequestGuardPanicsOnNilGuardFunctions(t *testing.T) {
