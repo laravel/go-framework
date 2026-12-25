@@ -418,7 +418,6 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 	return result
 }
 
-// perform runs the task's work, and returns its exit status.
 func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 	switch t.kind {
 	case runFunc:
@@ -427,20 +426,12 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 		return 0, config.Dispatch(ctx, t.job, t.connection, t.queue)
 	}
 
-	output, err := t.openOutput(config)
+	w, err := t.openOutput(config)
 	if err != nil {
 		return -1, err
 	}
-	var w io.Writer
-	switch {
-	case output != nil:
-		defer output.Close()
-		w = output
-	case config.Output != nil:
-		if fallback := config.Output(); fallback != nil {
-			defer fallback.Close()
-			w = fallback
-		}
+	if w != nil {
+		defer w.Close()
 	}
 
 	if t.kind == runCommand {
@@ -476,10 +467,14 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 	return 0, err
 }
 
-func (t *Task) openOutput(config Config) (*os.File, error) {
+func (t *Task) openOutput(config Config) (io.WriteCloser, error) {
 	if t.output == "" {
+		if config.Output != nil {
+			return config.Output(), nil
+		}
 		return nil, nil
 	}
+
 	mode := os.O_TRUNC
 	if t.appendOutput {
 		mode = os.O_APPEND
@@ -535,7 +530,6 @@ func (e *PanicError) Error() string {
 	return fmt.Sprintf("panic: %v", e.Value)
 }
 
-// recovered calls fn, and returns a panic in it as a [PanicError].
 func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (value T, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -546,7 +540,6 @@ func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, erro
 	return fn(ctx)
 }
 
-// safely calls fn, and returns a panic in it as a [PanicError].
 func safely(ctx context.Context, fn func(ctx context.Context) error) error {
 	_, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) })
 

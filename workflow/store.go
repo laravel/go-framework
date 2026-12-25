@@ -235,6 +235,14 @@ func NewRecord(run NewRun) RunRecord {
 	}
 }
 
+func copyAttributes(attributes map[string]string) map[string]string {
+	if attributes == nil {
+		return map[string]string{}
+	}
+
+	return maps.Clone(attributes)
+}
+
 // End applies outcome at time now for [Store.Release]. If r.Purge is true and
 // outcome ends the run, End clears the run's payload data.
 func (r *RunRecord) End(outcome Outcome, now time.Time) {

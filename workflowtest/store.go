@@ -70,6 +70,13 @@ func (c contract) must[T any](value T, err error) T {
 	return value
 }
 
+func (c contract) must2[T any](value T, ok bool, err error) (T, bool) {
+	c.t.Helper()
+	c.check(err)
+
+	return value, ok
+}
+
 func (c contract) ids(runs []workflow.RunRecord) []workflow.RunID {
 	ids := make([]workflow.RunID, len(runs))
 	for i, run := range runs {
@@ -97,10 +104,8 @@ func (c contract) claimed(id workflow.RunID) workflow.Claim {
 
 func (c contract) wait(id workflow.RunID, lease workflow.Lease, token string, number int) (string, bool) {
 	c.t.Helper()
-	value, ok, err := c.store.Wait(c.ctx, id, lease, token, number)
-	c.check(err)
 
-	return value, ok
+	return c.must2(c.store.Wait(c.ctx, id, lease, token, number))
 }
 
 func (c contract) expectLeaseLost(err error, what string) {
@@ -110,10 +115,8 @@ func (c contract) expectLeaseLost(err error, what string) {
 
 func (c contract) resume(token, value string) (workflow.RunID, bool) {
 	c.t.Helper()
-	owner, due, err := c.store.Resume(c.ctx, token, value)
-	c.check(err)
 
-	return owner, due
+	return c.must2(c.store.Resume(c.ctx, token, value))
 }
 
 func (c contract) owned(err error, token string, owner workflow.RunID, what string) {
@@ -154,8 +157,6 @@ func (c contract) leasesAndJournal() {
 	entries := c.must(store.Entries(ctx, id))
 	c.expect(len(entries) == 1 && entries[0].Status == workflow.Completed && entries[0].Tries == 2 && entries[0].Output == `"re_1"` && entries[0].Error == "", "an entry replaces its namesake, but the entries are %+v", entries)
 
-	// A resume for a token that no run owns keeps nothing, and a wait claims
-	// the token.
 	owner, _ := c.resume("late", "1")
 	c.expect(owner == "", "a resume for a token no run owns finds no run, but it found %q", owner)
 	_, ok := c.wait(id, lease, "late", 1)
@@ -190,7 +191,6 @@ func (c contract) leasesAndJournal() {
 	overdue := c.ids(c.must(store.Overdue(ctx, c.now)))
 	c.expect(slices.Equal(overdue, []workflow.RunID{id}), "a value the run waits for and hasn't read is due, but the overdue runs are %v", overdue)
 
-	// Reading the value ends the wait, so the run is no longer due.
 	lease = c.claimed(id).Lease
 	value, ok = c.wait(id, lease, "late", 3)
 	c.expect(ok && value == "4", "the wait gets the fourth value")
@@ -235,16 +235,18 @@ func (c contract) leasesAndJournal() {
 func (c contract) tokenOwnership() {
 	c.t.Helper()
 	ctx, store := c.ctx, c.store
-	const token = "expenses.5.decision"
-	owner, rival, later := workflow.RunID("0190a000-0000-7000-8000-000000000006"), workflow.RunID("0190a000-0000-7000-8000-000000000007"), workflow.RunID("0190a000-0000-7000-8000-000000000008")
+	const (
+		token                = "expenses.5.decision"
+		owner workflow.RunID = "0190a000-0000-7000-8000-000000000006"
+		rival workflow.RunID = "0190a000-0000-7000-8000-000000000007"
+		later workflow.RunID = "0190a000-0000-7000-8000-000000000008"
+	)
 	claiming := func(id workflow.RunID) workflow.NewRun {
 		run := c.newRun(id)
 		run.Tokens = []string{token}
 		return run
 	}
 
-	// One unfinished run owns a token at a time, from its start when it
-	// claims the token there.
 	_ = c.must(store.Create(ctx, claiming(owner)))
 	got, due := c.resume(token, `"early"`)
 	c.expect(got == owner && !due, "a run that claims a token at its start keeps the values sent before it waits")
@@ -261,8 +263,6 @@ func (c contract) tokenOwnership() {
 	c.expect(ok && value == `"early"`, "the owner reads the value sent before it waited")
 	c.check(store.Release(ctx, owner, ownerLease, workflow.Outcome{Status: workflow.Completed, Output: "null"}, c.now))
 
-	// A finished run gives the token up, so a stale value reaches no later
-	// run.
 	got, _ = c.resume(token, `"stale"`)
 	c.expect(got == "", "a resume after the owner finished finds no run, but it found %q", got)
 	_, ok = c.wait(later, laterLease, token, 1)
@@ -272,17 +272,14 @@ func (c contract) tokenOwnership() {
 	c.expect(c.must(store.Cancel(ctx, later, "", c.now)), "the later run is cancelled")
 }
 
-func (c contract) must2[T any](value T, ok bool, err error) (T, bool) {
-	c.t.Helper()
-	c.check(err)
-
-	return value, ok
-}
-
 func (c contract) uniqueKeys() {
 	c.t.Helper()
 	ctx, store := c.ctx, c.store
-	first, second, third := workflow.RunID("0190a000-0000-7000-8000-000000000002"), workflow.RunID("0190a000-0000-7000-8000-000000000003"), workflow.RunID("0190a000-0000-7000-8000-000000000004")
+	const (
+		first  workflow.RunID = "0190a000-0000-7000-8000-000000000002"
+		second workflow.RunID = "0190a000-0000-7000-8000-000000000003"
+		third  workflow.RunID = "0190a000-0000-7000-8000-000000000004"
+	)
 	unique := func(id workflow.RunID) workflow.NewRun {
 		run := c.newRun(id)
 		run.Unique = "orders.42"

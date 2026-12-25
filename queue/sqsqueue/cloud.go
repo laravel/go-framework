@@ -95,7 +95,7 @@ func (d *CloudDriver) Reserve(ctx context.Context, queues []string) (queue.Reser
 		if handed == nil || err != nil {
 			return nil, err
 		}
-		j.agent, j.queue = handed, handed.queue
+		j.agent, j.queue = handed, queues[0]
 	} else {
 		received, err := d.sqs.Reserve(ctx, queues)
 		if received == nil || err != nil {
@@ -125,7 +125,7 @@ func (d *CloudDriver) next(ctx context.Context, name string) (*agentJob, error) 
 			return nil, err
 		}
 		if o.early == nil {
-			return &agentJob{message: *m, queue: name, payload: o.payload, attempts: o.attempts, received: time.Now()}, nil
+			return &agentJob{message: *m, payload: o.payload, attempts: o.attempts, received: time.Now()}, nil
 		}
 		url := m.url
 		if url == "" {
@@ -282,7 +282,6 @@ func timestamp() string {
 // An agentJob is a job that Laravel Cloud's agent handed out.
 type agentJob struct {
 	message  agentMessage
-	queue    string
 	payload  []byte
 	attempts int
 	received time.Time

@@ -221,26 +221,29 @@ func (w *Workflows) renewing(ctx context.Context, id RunID, lease Lease, onLost 
 			case <-renewCtx.Done():
 				return
 			case <-ticker.C:
-				err := w.store.Renew(renewCtx, id, lease, leaseDuration)
-				if err == nil {
-					continue
-				}
-				if errors.Is(err, ErrLeaseLost) {
-					record, found, findErr := w.store.Find(renewCtx, id)
-					if findErr != nil {
-						if renewCtx.Err() != nil {
-							return
-						}
-						report(ctx, fmt.Errorf("workflow: the status of the run %s couldn't be read after losing its lease: %w", id, findErr))
-					}
-					onLost(findErr == nil && found && record.Status == Cancelled)
-					return
-				}
+			}
+
+			err := w.store.Renew(renewCtx, id, lease, leaseDuration)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, ErrLeaseLost) {
 				if renewCtx.Err() != nil {
 					return
 				}
 				report(ctx, fmt.Errorf("workflow: the lease of the run %s couldn't be renewed: %w", id, err))
+				continue
 			}
+
+			record, found, err := w.store.Find(renewCtx, id)
+			if err != nil {
+				if renewCtx.Err() != nil {
+					return
+				}
+				report(ctx, fmt.Errorf("workflow: the status of the run %s couldn't be read after losing its lease: %w", id, err))
+			}
+			onLost(err == nil && found && record.Status == Cancelled)
+			return
 		}
 	}()
 
@@ -268,7 +271,6 @@ func (w *Workflows) fail(ctx context.Context, record RunRecord, lease Lease, d *
 	return advanced{failure: err}, nil
 }
 
-// decode returns the workflow value that input holds.
 func (d *definition) decode(input string) (reflect.Value, error) {
 	value := reflect.New(d.typ)
 	if err := json.Unmarshal([]byte(input), value.Interface()); err != nil {
@@ -424,7 +426,6 @@ func emit(ctx context.Context, e any) {
 	}
 }
 
-// report reports err to the application that ctx carries.
 func report(ctx context.Context, err error) {
 	if app, ok := scope.Find[interface{ Report(context.Context, error) }](ctx); ok {
 		app.Report(ctx, err)
