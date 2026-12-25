@@ -118,16 +118,14 @@ func (o *output) close() {
 	}
 }
 
-func (o *output) result(command string, exitCode int) *Result {
+func (o *output) result(command string, exitCode int) (*Result, error) {
 	o.writeMu.Lock()
 	defer o.writeMu.Unlock()
 
-	return &Result{Command: command, ExitCode: exitCode, Output: o.buffers[stdout].String(), ErrorOutput: o.buffers[stderr].String()}
-}
-
-func (o *output) err() error {
-	o.writeMu.Lock()
-	defer o.writeMu.Unlock()
-
-	return o.writeErr
+	return &Result{
+		Command:     command,
+		ExitCode:    exitCode,
+		Output:      o.buffers[stdout].String(),
+		ErrorOutput: o.buffers[stderr].String(),
+	}, o.writeErr
 }

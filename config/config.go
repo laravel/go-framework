@@ -300,6 +300,7 @@ func Default() *Config {
 // to see any variables that failed to parse.
 func FromEnv(env *Env) *Config {
 	name := env.String("APP_NAME", "Laravel")
+	prefix := slug(name)
 	cloud := env.Bool("LARAVEL_CLOUD", false)
 
 	return &Config{
@@ -326,7 +327,7 @@ func FromEnv(env *Env) *Config {
 			Lifetime:      time.Duration(env.Value("SESSION_LIFETIME", 120, parseCount)) * time.Minute,
 			ExpireOnClose: env.Bool("SESSION_EXPIRE_ON_CLOSE", false),
 			Encrypt:       env.Bool("SESSION_ENCRYPT", false),
-			Cookie:        env.String("SESSION_COOKIE", slug(name)+"_session"),
+			Cookie:        env.String("SESSION_COOKIE", prefix+"_session"),
 			Path:          env.String("SESSION_PATH", "/"),
 			Domain:        env.String("SESSION_DOMAIN", ""),
 			Secure:        env.Value("SESSION_SECURE_COOKIE", SecureAuto, parseSecure),
@@ -337,7 +338,7 @@ func FromEnv(env *Env) *Config {
 		Cache: Cache{
 			Store:          strings.ToLower(env.String("CACHE_STORE", "memory")),
 			Connection:     env.String("DB_CACHE_CONNECTION", ""),
-			Prefix:         env.String("CACHE_PREFIX", slug(name)+"_cache_"),
+			Prefix:         env.String("CACHE_PREFIX", prefix+"_cache_"),
 			Table:          env.String("DB_CACHE_TABLE", "cache"),
 			LockConnection: env.String("DB_CACHE_LOCK_CONNECTION", ""),
 			LockTable:      env.String("DB_CACHE_LOCK_TABLE", "cache_locks"),

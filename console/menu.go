@@ -14,26 +14,39 @@ import (
 // sends no signal.
 var interrupted = &ExitError{Code: 130}
 
-// maxMenuRows is how many choices a menu shows at once.
 const maxMenuRows = 10
 
-// An item is a menu's line for one choice: its label, and a dimmed hint
-// beside it.
 type item struct{ label, hint string }
 
-// A picker is the state of a menu that's answered on a terminal in raw
-// mode.
+func labels(items []item, indexes []int) string {
+	names := make([]string, len(indexes))
+	for i, index := range indexes {
+		names[i] = items[index].label
+	}
+
+	return strings.Join(names, ", ")
+}
+
+func pickedIndexes(picked []bool) []int {
+	var indexes []int
+	for i, selected := range picked {
+		if selected {
+			indexes = append(indexes, i)
+		}
+	}
+
+	return indexes
+}
+
+// A picker tracks the menu while the terminal is in raw mode.
 type picker struct {
-	items             []item
-	multi, searchable bool
+	items      []item
+	searchable bool
 	// query, when non-nil, reloads items from the search text on each edit
 	// instead of filtering a fixed slice.
-	query func(string) ([]item, error)
-	// accept returns the message to show when the choices picked aren't
-	// accepted.
+	query  func(string) ([]item, error)
 	accept func(indexes []int) error
-	// picked says which choices a multiple-choice menu has picked.
-	picked []bool
+	picked []bool // nil for single selection
 	// search is what's typed to filter a searchable menu, and visible the
 	// indexes of the choices that match it.
 	search  []rune
@@ -46,33 +59,12 @@ type picker struct {
 	rows int
 }
 
-// menu shows the items under the question, with the item at highlighted,
-// and returns the indexes of the items picked with the arrow keys, the space
-// bar for a multiple-choice menu, and Enter, once accept takes them.
-func (c *Console) menu(ctx context.Context, file *os.File, p *prompt, items []item, multi bool, at int, picked []bool, accept func(indexes []int) error) ([]int, error) {
-	m := &picker{items: items, multi: multi, searchable: p.searchable, picked: picked, accept: accept}
-	m.filter()
+func (c *Console) menu(ctx context.Context, file *os.File, p *prompt, m *picker, at int) ([]int, error) {
+	if err := m.update(); err != nil {
+		return nil, err
+	}
 	m.at = max(at, 0)
 
-	return c.runMenu(ctx, file, p, m)
-}
-
-// searchMenu shows a searchable menu whose items come from query as the user
-// types, starting from initial, and returns the index of the picked item in
-// the most recent query's results.
-func (c *Console) searchMenu(ctx context.Context, file *os.File, p *prompt, initial []item, query func(string) ([]item, error), accept func(indexes []int) error) (int, error) {
-	m := &picker{searchable: true, query: query, accept: accept}
-	m.setResults(initial)
-
-	indexes, err := c.runMenu(ctx, file, p, m)
-	if err != nil {
-		return 0, err
-	}
-
-	return indexes[0], nil
-}
-
-func (c *Console) runMenu(ctx context.Context, file *os.File, p *prompt, m *picker) ([]int, error) {
 	var indexes []int
 	err := c.raw(ctx, file, func() { c.drawMenu(m, p) }, func(answer string, cancelled bool) { c.finish(m.rows, p.question, answer, cancelled) },
 		func(key string) (string, bool, error) {
@@ -81,12 +73,7 @@ func (c *Console) runMenu(ctx context.Context, file *os.File, p *prompt, m *pick
 			if indexes, done, err = m.press(key); err != nil || !done {
 				return "", false, err
 			}
-			names := make([]string, len(indexes))
-			for i, index := range indexes {
-				names[i] = m.items[index].label
-			}
-
-			return strings.Join(names, ", "), true, nil
+			return labels(m.items, indexes), true, nil
 		})
 
 	return indexes, err
@@ -101,21 +88,18 @@ func (m *picker) press(key string) ([]int, bool, error) {
 	case "\x1b[B", "\x1bOB", "\t":
 		m.move(1)
 	case " ":
-		if !m.multi {
+		if m.picked == nil {
 			return nil, false, m.typed(key)
-		} else if len(m.visible) > 0 {
+		}
+		if len(m.visible) > 0 {
 			m.picked[m.visible[m.at]] = !m.picked[m.visible[m.at]]
 			m.invalid = ""
 		}
 	case "\r", "\n":
 		var indexes []int
 		switch {
-		case m.multi:
-			for i, picked := range m.picked {
-				if picked {
-					indexes = append(indexes, i)
-				}
-			}
+		case m.picked != nil:
+			indexes = pickedIndexes(m.picked)
 		case len(m.visible) == 0:
 			if m.query != nil {
 				m.invalid = "No results."
@@ -180,27 +164,24 @@ func (m *picker) typed(key string) error {
 // update refreshes the visible choices after m.search changes.
 func (m *picker) update() error {
 	m.invalid = ""
+	search := string(m.search)
 	if m.query != nil {
-		items, err := m.query(string(m.search))
+		items, err := m.query(search)
 		if err != nil {
 			return err
 		}
-		m.setResults(items)
-
-		return nil
+		m.items = items
 	}
-	m.filter()
+
+	search = strings.ToLower(search)
+	m.visible, m.at = m.visible[:0], 0
+	for i, choice := range m.items {
+		if m.query != nil || search == "" || strings.Contains(strings.ToLower(choice.label), search) {
+			m.visible = append(m.visible, i)
+		}
+	}
 
 	return nil
-}
-
-// setResults replaces m.items with the results of a dynamic search query.
-func (m *picker) setResults(items []item) {
-	m.items = items
-	m.visible, m.at = m.visible[:0], 0
-	for i := range items {
-		m.visible = append(m.visible, i)
-	}
 }
 
 // move highlights the choice by places after the highlighted one, wrapping
@@ -208,17 +189,6 @@ func (m *picker) setResults(items []item) {
 func (m *picker) move(by int) {
 	if len(m.visible) > 0 {
 		m.at = (m.at + by + len(m.visible)) % len(m.visible)
-	}
-}
-
-// filter finds the items whose labels contain what's typed, ignoring case.
-func (m *picker) filter() {
-	search := strings.ToLower(string(m.search))
-	m.visible, m.at = m.visible[:0], 0
-	for i, choice := range m.items {
-		if strings.Contains(strings.ToLower(choice.label), search) {
-			m.visible = append(m.visible, i)
-		}
 	}
 }
 
@@ -259,7 +229,7 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 	for i, index := range m.visible[first:min(len(m.visible), first+maxMenuRows)] {
 		selected := i+first == m.at
 		marker := "○"
-		if m.multi {
+		if m.picked != nil {
 			marker = "◻"
 			if m.picked[index] {
 				marker = "◼"
@@ -278,7 +248,7 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 		}
 		lines = append(lines, line)
 	}
-	if m.multi {
+	if m.picked != nil {
 		lines = append(lines, muted("  Press Space to pick, then Enter to submit."))
 	}
 

@@ -126,26 +126,26 @@ func TestMultiSelectReturnsTheValuesPickedInTheItemsOrder(t *testing.T) {
 	}
 }
 
-func TestSearchQueriesAndPicksFromPipedInput(t *testing.T) {
+func searchUsers(_ context.Context, query string) ([]console.Item[int], error) {
 	directory := []console.Item[int]{
 		{Value: 1, Label: "Taylor Otwell", Hint: "taylor@laravel.com"},
 		{Value: 2, Label: "Jess Archer", Hint: "jess@laravel.com"},
 		{Value: 3, Label: "Taylor Swift", Hint: "swift@example.com"},
 	}
-	lookup := func(_ context.Context, query string) ([]console.Item[int], error) {
-		var matches []console.Item[int]
-		for _, item := range directory {
-			if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
-				matches = append(matches, item)
-			}
+	var matches []console.Item[int]
+	for _, item := range directory {
+		if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
+			matches = append(matches, item)
 		}
-
-		return matches, nil
 	}
 
+	return matches, nil
+}
+
+func TestSearchQueriesAndPicksFromPipedInput(t *testing.T) {
 	// Empty results re-prompt; picking an invalid/rejected choice retries; empty pick searches again.
 	c, _, stderr := answering("zzz\ntay\n9\n1\n\njess\nJess Archer\n")
-	id, err := c.Search(t.Context(), "Which user?", lookup,
+	id, err := c.Search(t.Context(), "Which user?", searchUsers,
 		console.Hint("Search by name."),
 		console.Validate(func(id int) error {
 			if id == 1 {
@@ -233,16 +233,13 @@ func TestAPromptStopsWhenItsContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	c := console.New(blocking{}, &bytes.Buffer{}, &bytes.Buffer{})
+	waiting, _ := io.Pipe()
+	defer waiting.Close()
+	c := console.New(waiting, &bytes.Buffer{}, &bytes.Buffer{})
 	if _, err := c.Ask(ctx, "Name?"); !errors.Is(err, context.Canceled) {
 		t.Errorf("Ask returned %v, want the context's error", err)
 	}
 }
-
-// blocking is input that nobody ever types.
-type blocking struct{}
-
-func (blocking) Read([]byte) (int, error) { select {} }
 
 func TestQuietShowsOnlyErrors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -340,6 +337,7 @@ func TestQuietProgressShowsOnlyAFailure(t *testing.T) {
 
 func TestCtrlCStopsAPromptOfACommandThatTrapsIt(t *testing.T) {
 	waiting, _ := io.Pipe()
+	defer waiting.Close()
 	c := console.New(waiting, &bytes.Buffer{}, &bytes.Buffer{})
 	signals := make(chan os.Signal, 2)
 	c.Signals = signals

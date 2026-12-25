@@ -207,39 +207,37 @@ func wrap(text string, width int) []string {
 			continue
 		}
 		line := ""
-		// full ends the line once no more than minFree columns are left.
-		full := func() {
-			if Width(line) > width-minFree {
-				lines, line = append(lines, line), ""
-			}
-		}
 		words := strings.Split(paragraph, " ")
 		for len(words) > 0 {
 			word := words[0]
-			words = words[1:]
+			size := Width(word)
 			room := width - Width(line)
 			if line != "" {
 				room--
 			}
 			switch {
-			case Width(word) <= room:
+			case size <= room:
 				if line != "" {
 					line += " "
 				}
 				line += word
-				full()
 			case line != "" && room <= minFree:
-				lines, line, words = append(lines, line), "", append([]string{word}, words...)
-			case Width(word) > width:
+				lines, line = append(lines, line), ""
+				continue
+			case size > width:
 				if line != "" {
 					line += " "
 				}
 				runes := []rune(word)
 				lines, line = append(lines, line+string(runes[:room])), ""
-				words = append([]string{string(runes[room:])}, words...)
+				words[0] = string(runes[room:])
+				continue
 			default:
 				lines, line = append(lines, line), word
-				full()
+			}
+			words = words[1:]
+			if Width(line) > width-minFree {
+				lines, line = append(lines, line), ""
 			}
 		}
 		if line != "" {

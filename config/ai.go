@@ -272,6 +272,11 @@ type AIOpenAICompatible struct {
 }
 
 func aiFromEnv(env *Env) AI {
+	baseURL := func(prefix, fallback string) string {
+		url := cmp.Or(env.String(prefix+"_URL"), env.String(prefix+"_BASE_URL"), fallback)
+
+		return strings.TrimRight(url, "/")
+	}
 	ollamaModel := env.String("OLLAMA_MODEL", "llama3.2")
 
 	return AI{
@@ -287,7 +292,7 @@ func aiFromEnv(env *Env) AI {
 		EmbeddingsCacheTTL:          30 * 24 * time.Hour,
 		Anthropic: AIAnthropic{
 			APIKey:        env.String("ANTHROPIC_API_KEY", ""),
-			BaseURL:       strings.TrimRight(cmp.Or(env.String("ANTHROPIC_URL", ""), env.String("ANTHROPIC_BASE_URL", ""), "https://api.anthropic.com"), "/"),
+			BaseURL:       baseURL("ANTHROPIC", "https://api.anthropic.com"),
 			Version:       env.String("ANTHROPIC_VERSION", "2023-06-01"),
 			DefaultModel:  env.String("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
 			CheapestModel: env.String("ANTHROPIC_CHEAPEST_MODEL", "claude-haiku-5-5"),
@@ -295,7 +300,7 @@ func aiFromEnv(env *Env) AI {
 		},
 		OpenAI: AIOpenAI{
 			APIKey:              env.String("OPENAI_API_KEY", ""),
-			BaseURL:             strings.TrimRight(cmp.Or(env.String("OPENAI_URL", ""), env.String("OPENAI_BASE_URL", ""), "https://api.openai.com/v1"), "/"),
+			BaseURL:             baseURL("OPENAI", "https://api.openai.com/v1"),
 			Organization:        env.String("OPENAI_ORGANIZATION", ""),
 			Project:             env.String("OPENAI_PROJECT", ""),
 			DefaultModel:        env.String("OPENAI_MODEL", "gpt-6.2-sol"),
@@ -309,7 +314,7 @@ func aiFromEnv(env *Env) AI {
 		},
 		Gemini: AIGemini{
 			APIKey:              env.String("GEMINI_API_KEY", ""),
-			BaseURL:             strings.TrimRight(cmp.Or(env.String("GEMINI_URL", ""), env.String("GEMINI_BASE_URL", ""), "https://generativelanguage.googleapis.com"), "/"),
+			BaseURL:             baseURL("GEMINI", "https://generativelanguage.googleapis.com"),
 			DefaultModel:        env.String("GEMINI_MODEL", "gemini-4-hydrogen"),
 			CheapestModel:       env.String("GEMINI_CHEAPEST_MODEL", "gemini-3.5-flash-lite"),
 			SmartestModel:       env.String("GEMINI_SMARTEST_MODEL", "gemini-4-carbon"),
@@ -322,17 +327,17 @@ func aiFromEnv(env *Env) AI {
 		},
 		LaravelCloud: AILaravelCloud{
 			APIKey:              env.String("LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY", ""),
-			BaseURL:             strings.TrimRight(cmp.Or(env.String("LARAVEL_CLOUD_MODEL_GATEWAY_URL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_BASE_URL", ""), "https://gateway.laravel.cloud"), "/"),
-			DefaultModel:        cmp.Or(env.String("LARAVEL_CLOUD_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_MODEL", ""), "anthropic/claude-sonnet-5-5"),
-			CheapestModel:       cmp.Or(env.String("LARAVEL_CLOUD_CHEAPEST_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_CHEAPEST_MODEL", ""), "anthropic/claude-haiku-5-5"),
-			SmartestModel:       cmp.Or(env.String("LARAVEL_CLOUD_SMARTEST_MODEL", ""), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_SMARTEST_MODEL", ""), "anthropic/claude-fable-5-2"),
-			EmbeddingModel:      cmp.Or(env.String("LARAVEL_CLOUD_EMBEDDING_MODEL", ""), "amazon/nova-2-multimodal-embeddings"),
+			BaseURL:             baseURL("LARAVEL_CLOUD_MODEL_GATEWAY", "https://gateway.laravel.cloud"),
+			DefaultModel:        cmp.Or(env.String("LARAVEL_CLOUD_MODEL"), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_MODEL"), "anthropic/claude-sonnet-5-5"),
+			CheapestModel:       cmp.Or(env.String("LARAVEL_CLOUD_CHEAPEST_MODEL"), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_CHEAPEST_MODEL"), "anthropic/claude-haiku-5-5"),
+			SmartestModel:       cmp.Or(env.String("LARAVEL_CLOUD_SMARTEST_MODEL"), env.String("LARAVEL_CLOUD_MODEL_GATEWAY_SMARTEST_MODEL"), "anthropic/claude-fable-5-2"),
+			EmbeddingModel:      env.String("LARAVEL_CLOUD_EMBEDDING_MODEL", "amazon/nova-2-multimodal-embeddings"),
 			EmbeddingDimensions: env.Int("LARAVEL_CLOUD_EMBEDDING_DIMENSIONS", 0),
-			ClassificationModel: cmp.Or(env.String("LARAVEL_CLOUD_CLASSIFICATION_MODEL", ""), "cloudflare/clef-2"),
+			ClassificationModel: env.String("LARAVEL_CLOUD_CLASSIFICATION_MODEL", "cloudflare/clef-2"),
 		},
 		XAI: AIXAI{
 			APIKey:        env.String("XAI_API_KEY", ""),
-			BaseURL:       strings.TrimRight(cmp.Or(env.String("XAI_URL", ""), env.String("XAI_BASE_URL", ""), "https://api.x.ai/v1"), "/"),
+			BaseURL:       baseURL("XAI", "https://api.x.ai/v1"),
 			DefaultModel:  env.String("XAI_MODEL", "grok-4.7"),
 			CheapestModel: env.String("XAI_CHEAPEST_MODEL", "grok-4.20-non-reasoning"),
 			SmartestModel: env.String("XAI_SMARTEST_MODEL", "grok-4.7"),
@@ -340,18 +345,18 @@ func aiFromEnv(env *Env) AI {
 		},
 		ElevenLabs: AIElevenLabs{
 			APIKey:             env.String("ELEVENLABS_API_KEY", ""),
-			BaseURL:            strings.TrimRight(cmp.Or(env.String("ELEVENLABS_URL", ""), env.String("ELEVENLABS_BASE_URL", ""), "https://api.elevenlabs.io/v1"), "/"),
+			BaseURL:            baseURL("ELEVENLABS", "https://api.elevenlabs.io/v1"),
 			AudioModel:         env.String("ELEVENLABS_AUDIO_MODEL", "eleven_multilingual_v2"),
 			TranscriptionModel: env.String("ELEVENLABS_TRANSCRIPTION_MODEL", "scribe_v2"),
 		},
 		TypeSafe: AITypeSafe{
 			APIKey:              env.String("TYPESAFE_API_KEY", ""),
-			BaseURL:             strings.TrimRight(cmp.Or(env.String("TYPESAFE_URL", ""), env.String("TYPESAFE_BASE_URL", ""), "https://api.typesafe.ai/v1"), "/"),
+			BaseURL:             baseURL("TYPESAFE", "https://api.typesafe.ai/v1"),
 			ClassificationModel: env.String("TYPESAFE_CLASSIFICATION_MODEL", "jev-1.14.0"),
 		},
 		Ollama: AIOpenAICompatible{
 			APIKey:         env.String("OLLAMA_API_KEY", ""),
-			BaseURL:        strings.TrimRight(cmp.Or(env.String("OLLAMA_URL", ""), env.String("OLLAMA_BASE_URL", ""), "http://localhost:11434/v1"), "/"),
+			BaseURL:        baseURL("OLLAMA", "http://localhost:11434/v1"),
 			DefaultModel:   ollamaModel,
 			CheapestModel:  env.String("OLLAMA_CHEAPEST_MODEL", ollamaModel),
 			SmartestModel:  env.String("OLLAMA_SMARTEST_MODEL", ollamaModel),
