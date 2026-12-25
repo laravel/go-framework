@@ -106,20 +106,11 @@ func (d Dialect) writeQuotedPart(sb *strings.Builder, part string) {
 }
 
 func (d Dialect) quotePart(part string) string {
-	if part == "*" {
-		return part
-	}
-	if d == MySQL || d == MariaDB {
-		if strings.IndexByte(part, '`') < 0 {
-			return "`" + part + "`"
-		}
-		return "`" + strings.ReplaceAll(part, "`", "``") + "`"
-	}
-	if strings.IndexByte(part, '"') < 0 {
-		return `"` + part + `"`
-	}
+	var sb strings.Builder
+	sb.Grow(len(part) + 2)
+	d.writeQuotedPart(&sb, part)
 
-	return `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
+	return sb.String()
 }
 
 // cutAlias splits "users as u" into users and u, in any case.

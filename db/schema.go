@@ -162,9 +162,13 @@ func (s *SchemaBuilder) HasColumns(ctx context.Context, table string, columns ..
 		return false, err
 	}
 
-	return !slices.ContainsFunc(columns, func(column string) bool {
-		return !slices.ContainsFunc(existing, func(c ColumnInfo) bool { return strings.EqualFold(c.Name, column) })
-	}), nil
+	for _, column := range columns {
+		if !slices.ContainsFunc(existing, func(c ColumnInfo) bool { return strings.EqualFold(c.Name, column) }) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // HasView reports whether the database has a view with the given name, matching

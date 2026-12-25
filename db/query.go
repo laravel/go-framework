@@ -101,22 +101,13 @@ func unnamed(sql fragment) selected {
 	return selected{sql: sql}
 }
 
-// fragments returns the SQL of each item of columns.
-func fragments(columns []selected) []fragment {
-	out := make([]fragment, len(columns))
-	for i, column := range columns {
-		if column.sql != nil {
-			out[i] = column.sql
-		} else {
-			col := column.name
-			out[i] = func(conn *DB) (Expr, error) {
-				sql, err := conn.dialect.selected(col)
-				return Expr{SQL: sql}, err
-			}
-		}
+func (s selected) expression(conn *DB) (Expr, error) {
+	if s.sql != nil {
+		return s.sql(conn)
 	}
+	sql, err := conn.dialect.selected(s.name)
 
-	return out
+	return Expr{SQL: sql}, err
 }
 
 // fixed returns a fragment that's the same SQL on every dialect.
@@ -1245,14 +1236,6 @@ func (q *Query) OrderByDesc(column string) *Query {
 
 func (q *Query) orderBy(column string, desc bool) *Query {
 	return q.order(order{column: column, desc: desc})
-}
-
-// sortedBy returns the order by item that sorts by column.
-func sortedBy(column string, desc bool) fragment {
-	return func(conn *DB) (Expr, error) {
-		sql, err := conn.dialect.ordered(column)
-		return Expr{SQL: sql + directionSQL(desc)}, err
-	}
 }
 
 // directionSQL returns the SQL of a sort's direction.

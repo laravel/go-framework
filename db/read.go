@@ -29,12 +29,11 @@ func (q *Query) ToSQL(ctx context.Context) (string, []any, error) {
 
 // compileSelect writes the select statement with ? placeholders.
 func (q *Query) compileSelect(conn *DB) (string, []any, error) {
-	d := conn.dialect
 	if q.err != nil {
 		return "", nil, q.err
 	}
-	if len(q.unions) > 0 {
-		return q.compileUnion(conn)
+	if len(q.unions) > 0 && (q.lock != "" || q.limitPer != "") {
+		return "", nil, errors.New("db: a query with a union can't lock its rows or use LimitPer")
 	}
 	if q.limitPer != "" && (q.hasLimit || q.offset > 0) {
 		return q.compileLimitPer(conn)
@@ -42,39 +41,44 @@ func (q *Query) compileSelect(conn *DB) (string, []any, error) {
 
 	var sb strings.Builder
 	sb.Grow(128)
-	args, err := q.writeBody(&sb, nil, conn)
+	var args []any
+	var err error
+	if len(q.unions) > 0 {
+		args, err = q.writeUnion(&sb, conn)
+	} else {
+		args, err = q.writeBody(&sb, conn)
+	}
 	if err != nil {
 		return "", nil, err
 	}
-	args, err = writeOrders(&sb, args, conn, q.orders, q.groups)
-	if err != nil {
-		return "", nil, err
+
+	if len(q.orders) > 0 {
+		sb.WriteString(" order by ")
+		args, err = q.writeOrderList(&sb, args, conn)
+		if err != nil {
+			return "", nil, err
+		}
 	}
-	args = q.writeLimit(&sb, args, d)
-	q.writeLock(&sb, d)
+	args = q.writeLimit(&sb, args, conn.dialect)
+	q.writeLock(&sb, conn.dialect)
 
 	return sb.String(), args, nil
 }
 
-// compileUnion writes the query and the queries it adds with Union, each
-// in parentheses, then the query's order and limit, which apply to every
-// row. SQLite refuses a union of parenthesized queries, so it selects from
-// each as a subquery.
-func (q *Query) compileUnion(conn *DB) (string, []any, error) {
-	d := conn.dialect
-	if q.lock != "" || q.limitPer != "" {
-		return "", nil, errors.New("db: a query with a union can't lock its rows or use LimitPer")
-	}
+// SQLite refuses a union of parenthesized queries, so it selects from each as a subquery.
+func (q *Query) writeUnion(sb *strings.Builder, conn *DB) ([]any, error) {
 	open := "("
-	if d == SQLite {
+	if conn.dialect == SQLite {
 		open = "select * from ("
 	}
 
-	first, args, err := q.compileBody(conn)
+	sb.WriteString(open)
+	args, err := q.writeBody(sb, conn)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	sql := open + first + ")"
+	sb.WriteByte(')')
+
 	for _, u := range q.unions {
 		// Each query of the union reads the page's keys, so every row holds them.
 		query := u.query
@@ -84,142 +88,25 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 		}
 		member, memberArgs, err := query.compileSelect(conn)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
 		if u.all {
-			sql += " union all "
+			sb.WriteString(" union all ")
 		} else {
-			sql += " union "
+			sb.WriteString(" union ")
 		}
-		sql += open + member + ")"
+		sb.WriteString(open)
+		sb.WriteString(member)
+		sb.WriteByte(')')
 		args = append(args, memberArgs...)
-	}
-	order, args, err := orderSQL(conn, unionOrders(q.orders), nil, args)
-	if err != nil {
-		return "", nil, err
-	}
-	var limit strings.Builder
-	args = q.writeLimit(&limit, args, d)
-
-	return sql + order + limit.String(), args, nil
-}
-
-// unionOrders returns orders with each column named without its table,
-// since a union's rows have no table to sort by.
-func unionOrders(orders []order) []order {
-	orders = slices.Clone(orders)
-	for i, o := range orders {
-		if column := withoutTable(o.column); column != o.column {
-			orders[i].sql = sortedBy(column, o.desc)
-		}
-	}
-
-	return orders
-}
-
-// orderSQL returns the order by clause, and args with its values added.
-func orderSQL(conn *DB, orders []order, groups []string, args []any) (string, []any, error) {
-	exprs, err := compiledOrders(conn, orders, groups)
-	if err != nil || len(exprs) == 0 {
-		return "", args, err
-	}
-	sql, orderArgs := joined(exprs)
-
-	return " order by " + sql, append(args, orderArgs...), nil
-}
-
-// compiledOrders writes each order.
-func compiledOrders(conn *DB, orders []order, groups []string) ([]Expr, error) {
-	exprs := make([]Expr, len(orders))
-	for i, o := range orders {
-		var err error
-		if exprs[i], err = orderExpr(conn, o, groups); err != nil {
-			return nil, err
-		}
-	}
-
-	return exprs, nil
-}
-
-// orderExpr writes an order. A JSON path that the query groups by sorts by
-// the grouped expression, the path's text, since PostgreSQL and MySQL refuse
-// to sort a group by its JSON value.
-func orderExpr(conn *DB, o order, groups []string) (Expr, error) {
-	if strings.Contains(o.column, "->") && slices.Contains(groups, o.column) {
-		sql, err := conn.dialect.column(o.column)
-		return Expr{SQL: sql + directionSQL(o.desc)}, err
-	}
-	if o.sql != nil {
-		return o.sql(conn)
-	}
-	sql, err := conn.dialect.ordered(o.column)
-
-	return Expr{SQL: sql + directionSQL(o.desc)}, err
-}
-
-func writeOrders(sb *strings.Builder, args []any, conn *DB, orders []order, groups []string) ([]any, error) {
-	if len(orders) == 0 {
-		return args, nil
-	}
-	sb.WriteString(" order by ")
-	for i, o := range orders {
-		if i > 0 {
-			sb.WriteString(", ")
-		}
-		if o.sql == nil && !strings.Contains(o.column, "->") {
-			conn.dialect.writeQuoted(sb, o.column)
-			sb.WriteString(directionSQL(o.desc))
-			continue
-		}
-		expr, err := orderExpr(conn, o, groups)
-		if err != nil {
-			return nil, err
-		}
-		sb.WriteString(expr.SQL)
-		args = append(args, expr.Args...)
 	}
 
 	return args, nil
 }
 
-// compile writes each fragment for the dialect.
-func compile(conn *DB, fragments []fragment) ([]Expr, error) {
-	exprs := make([]Expr, len(fragments))
-	for i, f := range fragments {
-		var err error
-		if exprs[i], err = f(conn); err != nil {
-			return nil, err
-		}
-	}
-
-	return exprs, nil
-}
-
-// joined returns the SQL of exprs separated by commas, and their args.
-func joined(exprs []Expr) (string, []any) {
-	sqls := make([]string, len(exprs))
+// writeBody writes the select statement up to its having clause.
+func (q *Query) writeBody(sb *strings.Builder, conn *DB) ([]any, error) {
 	var args []any
-	for i, expr := range exprs {
-		sqls[i] = expr.SQL
-		args = append(args, expr.Args...)
-	}
-
-	return strings.Join(sqls, ", "), args
-}
-
-// compileBody writes the select statement up to its having clause.
-func (q *Query) compileBody(conn *DB) (string, []any, error) {
-	var sb strings.Builder
-	sb.Grow(128)
-	args, err := q.writeBody(&sb, nil, conn)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return sb.String(), args, nil
-}
-
-func (q *Query) writeBody(sb *strings.Builder, args []any, conn *DB) ([]any, error) {
 	d := conn.dialect
 	sb.WriteString("select ")
 	if q.distinct {
@@ -227,30 +114,21 @@ func (q *Query) writeBody(sb *strings.Builder, args []any, conn *DB) ([]any, err
 	}
 	if len(q.columns) == 0 {
 		sb.WriteByte('*')
-	} else {
-		for i, col := range q.columns {
-			if i > 0 {
-				sb.WriteString(", ")
-			}
-			if col.sql == nil {
-				if !strings.Contains(col.name, "->") && !strings.Contains(col.name, "(") {
-					d.writeQuoted(sb, col.name)
-				} else {
-					sql, err := d.selected(col.name)
-					if err != nil {
-						return nil, err
-					}
-					sb.WriteString(sql)
-				}
-			} else {
-				expr, err := col.sql(conn)
-				if err != nil {
-					return nil, err
-				}
-				sb.WriteString(expr.SQL)
-				args = append(args, expr.Args...)
-			}
+	}
+	for i, col := range q.columns {
+		if i > 0 {
+			sb.WriteString(", ")
 		}
+		if col.sql == nil && !strings.Contains(col.name, "->") && !strings.Contains(col.name, "(") {
+			d.writeQuoted(sb, col.name)
+			continue
+		}
+		expr, err := col.expression(conn)
+		if err != nil {
+			return nil, err
+		}
+		sb.WriteString(expr.SQL)
+		args = append(args, expr.Args...)
 	}
 	if q.keys != nil {
 		keys, err := q.keys.keySQL(d)
@@ -314,6 +192,43 @@ func (q *Query) writeBody(sb *strings.Builder, args []any, conn *DB) ([]any, err
 	return args, nil
 }
 
+func (q *Query) writeOrderList(sb *strings.Builder, args []any, conn *DB) ([]any, error) {
+	d := conn.dialect
+	for i, o := range q.orders {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		if o.sql != nil {
+			expr, err := o.sql(conn)
+			if err != nil {
+				return nil, err
+			}
+			sb.WriteString(expr.SQL)
+			args = append(args, expr.Args...)
+			continue
+		}
+
+		// A union's rows have no table or group to sort by.
+		column := o.column
+		if len(q.unions) > 0 {
+			column = withoutTable(column)
+		}
+		if !strings.Contains(column, "->") {
+			d.writeQuoted(sb, column)
+		} else {
+			grouped := len(q.unions) == 0 && slices.Contains(q.groups, column)
+			sql, err := d.orderedJSON(column, grouped)
+			if err != nil {
+				return nil, err
+			}
+			sb.WriteString(sql)
+		}
+		sb.WriteString(directionSQL(o.desc))
+	}
+
+	return args, nil
+}
+
 // compileLimitPer numbers each group's rows in the query's order, and keeps
 // the rows whose numbers fall in the limit and offset. A distinct query's
 // repeated rows count once, at the first one's place.
@@ -323,20 +238,23 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	orders, err := compiledOrders(conn, q.orders, q.groups)
-	if err != nil {
-		return "", nil, err
-	}
-	columns, err := compile(conn, fragments(q.columns))
+
+	var order strings.Builder
+	orderArgs, err := q.writeOrderList(&order, nil, conn)
 	if err != nil {
 		return "", nil, err
 	}
 	over := "partition by " + partition
-	order, orderArgs := joined(orders)
-	if order != "" {
-		over += " order by " + order
+	if order.Len() > 0 {
+		over += " order by " + order.String()
 	}
 
+	columns := make([]Expr, len(q.columns))
+	for i, col := range q.columns {
+		if columns[i], err = col.expression(conn); err != nil {
+			return "", nil, err
+		}
+	}
 	outer := outerNames(columns)
 	distinct := q.distinct && len(outer) > 0
 	if len(outer) == 0 {
