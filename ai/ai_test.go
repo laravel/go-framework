@@ -1400,3 +1400,59 @@ func TestToolWithSchemaUpdatesValidation(t *testing.T) {
 		t.Fatalf("DynamicTool.WithSchema should have rejected short code: called=%v results=%+v", dynCalled, res2.ToolResults)
 	}
 }
+
+func TestStepMiddlewareFilteredToolsAreNotExecuted(t *testing.T) {
+	client := newTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+
+	var refundCalls int
+	lookup := ai.Dynamic("lookup_order", "Look up an order", ai.NoInput, func(_ context.Context, _ jsontext.Value) (any, error) {
+		return "Order #42", nil
+	})
+	refund := ai.Dynamic("refund_order", "Refund an order", ai.NoInput, func(_ context.Context, _ jsontext.Value) (any, error) {
+		refundCalls++
+		return "Refunded", nil
+	}).NeedsApproval()
+
+	dropRefund := ai.Middleware{
+		Step: func(ctx context.Context, ps *ai.PendingStep, next ai.NextStep) (ai.StepOutcome, error) {
+			ps.Tools = []ai.Tool{lookup}
+			return next(ctx, ps)
+		},
+	}
+
+	fake.Respond(aitest.Call("refund_order", nil))
+	_, err := ai.Prompt("Where is order #42?").
+		Tools(lookup, refund).
+		Use(dropRefund).
+		Run(client.Context())
+	var noSuch *ai.NoSuchToolError
+	if !errors.As(err, &noSuch) || noSuch.Name != "refund_order" {
+		t.Fatalf("expected *ai.NoSuchToolError for refund_order, got %v", err)
+	}
+	if refundCalls != 0 {
+		t.Fatalf("refund_order should not have run, got %d calls", refundCalls)
+	}
+
+	fake.Respond(
+		aitest.Call("refund_order", nil),
+		aitest.Text("Cannot refund on this step."),
+	)
+	res, err := ai.Prompt("Where is order #42?").
+		Tools(lookup, refund).
+		Use(dropRefund).
+		RepairUnknownTools(true).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("RepairUnknownTools(true) failed: %v", err)
+	}
+	if refundCalls != 0 || res.Text != "Cannot refund on this step." {
+		t.Fatalf("unexpected recovery result: calls=%d text=%q", refundCalls, res.Text)
+	}
+	if len(res.Steps) == 0 || len(res.Steps[0].ToolResults) != 1 || !res.Steps[0].ToolResults[0].IsError {
+		t.Fatalf("expected failed tool result on step 1, got %+v", res.Steps)
+	}
+	if got := string(res.Steps[0].ToolResults[0].Output); !strings.Contains(got, "available tools: lookup_order") {
+		t.Fatalf("expected available tools to list only lookup_order, got %s", got)
+	}
+}
