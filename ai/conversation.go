@@ -424,7 +424,8 @@ func appendConversationMessages(
 	}
 
 	for i, msg := range messages {
-		partsRaw := mustMarshalRaw(msg.Parts)
+		parts := persistedParts(ctx, msg.Parts)
+		partsRaw := mustMarshalRaw(parts)
 		var callsRaw, resultsRaw, attRaw, rowUsage any
 		if i == lastAssistantIdx && usage.TotalTokens() > 0 {
 			rowUsage = string(usageRaw)
@@ -436,7 +437,7 @@ func appendConversationMessages(
 			resultsRaw = string(mustMarshalRaw(results))
 		}
 		var atts []Attachment
-		for _, p := range msg.Parts {
+		for _, p := range parts {
 			if p.Kind == PartAttachment && p.Attachment != nil {
 				a := *p.Attachment
 				// Avoid duplicating huge inline base64 blobs into the attachments summary column.
@@ -482,6 +483,26 @@ func appendConversationMessages(
 	return err
 }
 
+// persistedParts returns parts with each file read from a path or a storage
+// disk replaced by a reference to it, so stored messages don't hold its bytes.
+func persistedParts(ctx context.Context, parts []ContentPart) []ContentPart {
+	var out []ContentPart
+	for i, p := range parts {
+		if p.Kind == PartAttachment && p.Attachment != nil &&
+			(p.Attachment.sourceKind == AttachmentPath || p.Attachment.sourceKind == AttachmentStorage) {
+			if out == nil {
+				out = append([]ContentPart(nil), parts...)
+			}
+			a := p.Attachment.forPersistence(ctx)
+			out[i].Attachment = &a
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return parts
+}
+
 func markLatestAssistantStatus(ctx context.Context, id ConversationID, status MessageStatus) error {
 	row, err := db.Table(conversationMessagesTable).
 		WhereEq("conversation_id", string(id)).
@@ -508,7 +529,12 @@ func saveConversationPendingState(ctx context.Context, id ConversationID, state 
 	now := scope.Now(ctx)
 	var encoded any
 	if state != nil {
-		raw, err := json.Marshal(state)
+		stored := *state
+		stored.Messages = cloneMessages(state.Messages)
+		for i := range stored.Messages {
+			stored.Messages[i].Parts = persistedParts(ctx, stored.Messages[i].Parts)
+		}
+		raw, err := json.Marshal(stored)
 		if err != nil {
 			return err
 		}

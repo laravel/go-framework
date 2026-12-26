@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"net/http"
 	"os"
@@ -867,6 +868,201 @@ func TestAttachmentsAndEvents(t *testing.T) {
 	}
 	if promptingCount.Load() != 1 || promptedCount.Load() != 1 {
 		t.Fatalf("events prompting=%d prompted=%d, want 1/1", promptingCount.Load(), promptedCount.Load())
+	}
+}
+
+func TestConversationPersistenceKeepsStorageAndPathAttachmentReferences(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APP_BASE_PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "doc.txt"), []byte("hello attachment"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	client := newDBTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(
+		aitest.Text("Read attachments."),
+		aitest.Text("Summarized."),
+	)
+
+	if err := storage.From(client.Context()).Put(client.Context(), "invoices/2026-04.pdf", []byte("%PDF-1.4")); err != nil {
+		t.Fatalf("storage Put: %v", err)
+	}
+
+	alice := ai.OwnerFor("user-alice")
+	turn1, err := ai.Prompt("Inspect these").
+		ForUser(alice).
+		Attach(
+			ai.FromStorage("invoices/2026-04.pdf"),
+			ai.FromPath("doc.txt"),
+			ai.FromBytes([]byte("inline"), "text/plain").Name("note.txt"),
+		).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	assertResolved := func(label string, msg ai.Message) {
+		t.Helper()
+		var count int
+		for _, part := range msg.Parts {
+			if part.Kind == ai.PartAttachment && part.Attachment != nil {
+				if part.Attachment.Kind != ai.AttachmentBase64 || part.Attachment.Data == "" {
+					t.Fatalf("%s: expected resolved base64 attachment, got %+v", label, part.Attachment)
+				}
+				count++
+			}
+		}
+		if count != 3 {
+			t.Fatalf("%s: resolved attachments = %d, want 3", label, count)
+		}
+	}
+
+	assertResolved("turn 1", fake.Requests()[0].Request.Messages[0])
+
+	stored, err := ai.Conversations().Messages(client.Context(), turn1.ConversationID, alice)
+	if err != nil {
+		t.Fatalf("stored messages: %v", err)
+	}
+	var atts []*ai.Attachment
+	for _, part := range stored[0].Parts {
+		if part.Kind == ai.PartAttachment && part.Attachment != nil {
+			atts = append(atts, part.Attachment)
+		}
+	}
+	if len(atts) != 3 {
+		t.Fatalf("stored attachments = %d, want 3", len(atts))
+	}
+	if atts[0].Kind != ai.AttachmentStorage || atts[0].Disk != "local" || atts[0].Path != "invoices/2026-04.pdf" || atts[0].Data != "" {
+		t.Fatalf("stored storage attachment = %+v, want kind=storage on the local disk with empty data", atts[0])
+	}
+	if atts[1].Kind != ai.AttachmentPath || atts[1].Path != "doc.txt" || atts[1].Data != "" {
+		t.Fatalf("stored path attachment = %+v, want kind=path with empty data", atts[1])
+	}
+	if atts[2].Kind != ai.AttachmentBase64 || atts[2].Data == "" {
+		t.Fatalf("stored inline attachment = %+v, want kind=base64 with data", atts[2])
+	}
+
+	if _, err := ai.Prompt("Summarize them").
+		Continue(turn1.ConversationID, alice).
+		Run(client.Context()); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+
+	assertResolved("turn 2", fake.Requests()[1].Request.Messages[0])
+}
+
+func TestResumedConversationReplacesMissingFilesWithANote(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APP_BASE_PATH", dir)
+	terms := filepath.Join(dir, "terms.txt")
+	if err := os.WriteFile(terms, []byte("terms"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(aitest.Text("One."), aitest.Text("Two."), aitest.Text("Three."))
+	for _, path := range []string{"invoice.pdf", "kept.pdf"} {
+		if err := storage.Put(ctx, path, []byte("contents")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	alice := ai.OwnerFor("alice")
+	first, err := ai.Prompt("Inspect these.").
+		ForUser(alice).
+		Attach(ai.FromStorage("invoice.pdf"), ai.FromPath("terms.txt"), ai.FromStorage("kept.pdf")).
+		Run(ctx)
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	if err := storage.Delete(ctx, "invoice.pdf"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(terms); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ai.Prompt("Follow up").Continue(first.ConversationID, alice).Run(ctx); err != nil {
+		t.Fatalf("turn 2 with missing files: %v", err)
+	}
+
+	attachments := func(msg ai.Message) []string {
+		var names []string
+		for _, part := range msg.Parts {
+			if part.Kind == ai.PartAttachment {
+				names = append(names, part.Attachment.Filename)
+			}
+		}
+		return names
+	}
+	history := fake.Requests()[1].Request.Messages[0]
+	want := "Inspect these.[The attachment `invoice.pdf` is no longer available.][The attachment `terms.txt` is no longer available.]"
+	if got := history.Text(); got != want {
+		t.Fatalf("history text = %q, want %q", got, want)
+	}
+	if got := attachments(history); !slices.Equal(got, []string{"kept.pdf"}) {
+		t.Fatalf("history attachments = %q, want only kept.pdf", got)
+	}
+
+	// The stored reference is unchanged, so a restored file is sent again.
+	if err := storage.Put(ctx, "invoice.pdf", []byte("contents")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ai.Prompt("And now?").Continue(first.ConversationID, alice).Run(ctx); err != nil {
+		t.Fatalf("turn 3: %v", err)
+	}
+	if got := attachments(fake.Requests()[2].Request.Messages[0]); !slices.Equal(got, []string{"invoice.pdf", "kept.pdf"}) {
+		t.Fatalf("history attachments after restoring = %q", got)
+	}
+
+	// A missing file on the new prompt still fails.
+	for _, attachment := range []ai.Attachment{ai.FromStorage("missing.pdf"), ai.FromPath("missing.pdf")} {
+		_, err := ai.Prompt("Read this.").Continue(first.ConversationID, alice).Attach(attachment).Run(ctx)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing %s attachment on a new prompt: err = %v, want fs.ErrNotExist", attachment.Kind, err)
+		}
+	}
+}
+
+func TestPausedConversationStoresAttachmentReferences(t *testing.T) {
+	t.Setenv("APP_BASE_PATH", t.TempDir())
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	fake := aitest.New(client).PreventStrayPrompts()
+	if err := storage.Put(ctx, "invoice.pdf", []byte("contents")); err != nil {
+		t.Fatal(err)
+	}
+
+	refund := ai.Function("issue_refund", "Refund", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	agent := ai.Agent("billing").Tools(refund)
+	alice := ai.OwnerFor("alice")
+
+	fake.Respond(aitest.Reply{}.CallWithID("c_1", "issue_refund", nil), aitest.Text("Done."))
+	paused, err := agent.Prompt("Refund this.").ForUser(alice).Attach(ai.FromStorage("invoice.pdf")).Run(ctx)
+	if err != nil || !paused.AwaitingApproval() {
+		t.Fatalf("pause failed: err=%v", err)
+	}
+
+	conversation, err := ai.Conversations().Find(ctx, paused.ConversationID, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := *conversation.PendingState
+	if strings.Contains(state, "Y29udGVudHM=") || !strings.Contains(state, `"disk":"local"`) {
+		t.Fatalf("pending state should reference the file instead of holding its contents: %s", state)
+	}
+
+	if _, err := agent.Resume(paused.ConversationID, ai.Approve("c_1"), alice).Run(ctx); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	resumed := fake.Requests()[1].Request.Messages[0].Parts[1].Attachment
+	if resumed == nil || resumed.Data != "Y29udGVudHM=" {
+		t.Fatalf("resumed attachment = %+v, want its contents", resumed)
 	}
 }
 
