@@ -16,6 +16,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/storage"
 	"go.laravel.com/web"
 )
@@ -593,7 +594,7 @@ func resolveStoredAttachments(ctx context.Context, messages []Message, basePath 
 			err := att.resolve(ctx, basePath)
 			if errors.Is(err, fs.ErrNotExist) {
 				name := cmp.Or(att.Filename, "file")
-				scope.Logger(ctx).WarnContext(ctx, "a stored conversation's attachment no longer exists", "attachment", name, "error", err)
+				scope.Logger(ctx).WarnContext(telemetry.LoggingError(ctx, err), "a stored conversation's attachment no longer exists", "attachment", name, "error", err)
 				messages[i].Parts[j] = ContentPart{
 					Kind: PartText,
 					Text: fmt.Sprintf("[The attachment `%s` is no longer available.]", name),
