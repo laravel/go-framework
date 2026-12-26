@@ -341,24 +341,31 @@ func (ConversationStore) Delete(ctx context.Context, id ConversationID, owner ..
 // conversations.
 func PruneConversations(ctx context.Context, olderThan time.Duration) (int64, error) {
 	cutoff := scope.Now(ctx).Add(-olderThan)
+	writer := db.Writer(ctx)
 	var deleted int64
 	for {
 		ids, err := db.Table(conversationsTable).
 			Where("updated_at", "<", cutoff).
 			OrderBy("updated_at").
 			Limit(pruneChunk).
-			Pluck[string](ctx, "id")
+			Pluck[string](writer, "id")
 		if err != nil || len(ids) == 0 {
 			return deleted, err
 		}
-		if _, err := db.Table(conversationMessagesTable).WhereIn("conversation_id", ids).Delete(ctx); err != nil {
-			return deleted, err
-		}
-		n, err := db.Table(conversationsTable).WhereIn("id", ids).Delete(ctx)
-		deleted += n
+		var pageDeleted int64
+		err = db.Transaction(writer, func(ctx context.Context) error {
+			if _, err := db.Table(conversationMessagesTable).WhereIn("conversation_id", ids).Delete(ctx); err != nil {
+				return err
+			}
+			n, err := db.Table(conversationsTable).WhereIn("id", ids).Delete(ctx)
+			pageDeleted = n
+
+			return err
+		})
 		if err != nil {
 			return deleted, err
 		}
+		deleted += pageDeleted
 	}
 }
 
