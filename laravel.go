@@ -1057,8 +1057,9 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
-	// Tokens enables personal access tokens on API routes for the user type
-	// registered with [go.laravel.com/auth.Session] on web routes.
+	// Tokens enables personal access tokens on API routes and on bare routes
+	// without a session, for the user type registered with
+	// [go.laravel.com/auth.Session] on web routes.
 	Tokens bool
 	// TokenPrefix identifies new tokens to secret scanners. It may contain
 	// ASCII letters, digits, and -._~+/. Changing it leaves existing tokens
@@ -1067,6 +1068,8 @@ type Middleware struct {
 	// StatefulAPI lets API routes use the web session and CSRF protection
 	// when a browser sends its cookies without an Authorization header.
 	StatefulAPI bool
+	// bareAuth authenticates bearer tokens on bare routes when Tokens is true.
+	bareAuth web.Middleware
 	// Reverb runs on every request to reverb:start, including WebSocket
 	// upgrades, the publishing API, and /up. It starts empty.
 	Reverb web.Stack

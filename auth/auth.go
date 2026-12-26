@@ -6,8 +6,8 @@
 //
 //	m.Web.Append(auth.Session[models.User]{})
 //
-// To accept personal access tokens on API routes, set m.Tokens to true
-// and migrate the table with [CreateTokensTable].
+// To accept personal access tokens on API routes and bare routes without a
+// session, set m.Tokens to true and migrate the table with [CreateTokensTable].
 // Set m.StatefulAPI to true to accept the browser's session on API routes.
 // Both use the same [Authenticate] middleware as web routes.
 //
@@ -50,7 +50,8 @@ type current interface {
 	userType() string
 	userID() string
 	credential() (*PersonalAccessToken, []string)
-	unauthenticated() error
+	acceptsTokens() bool
+	unauthenticated(scopes ...string) error
 	viaRemember() bool
 	attempt(ctx context.Context, login, password string, remember bool, throttle *loginThrottle) error
 	logout(ctx context.Context) error
@@ -179,7 +180,7 @@ func guardOf[U Authenticatable](ctx context.Context) *guard[U] {
 func currentFor[U any](ctx context.Context) current {
 	c, ok := find(ctx)
 	if !ok {
-		panic(fmt.Sprintf("auth: ctx has no authentication for %s: on a route, append auth.Session[%[1]s]{} to the web middleware group, after StartSession, or protect the route with auth.Via; %s", typeName[U](), noUserOutsideRequests))
+		panic(fmt.Sprintf("auth: ctx has no authentication for %s: on a route, append auth.Session[%[1]s]{} to the web middleware group, after StartSession, enable personal access tokens with m.Tokens = true, or protect the route with auth.Via; %s", typeName[U](), noUserOutsideRequests))
 	}
 
 	return c
@@ -188,7 +189,7 @@ func currentFor[U any](ctx context.Context) current {
 func currentOf(ctx context.Context) current {
 	c, ok := find(ctx)
 	if !ok {
-		panic("auth: ctx has no authentication: on a route, append auth.Session to the web middleware group, after StartSession, or protect the route with auth.Via; " + noUserOutsideRequests)
+		panic("auth: ctx has no authentication: on a route, append auth.Session to the web middleware group, after StartSession, enable personal access tokens with m.Tokens = true, or protect the route with auth.Via; " + noUserOutsideRequests)
 	}
 
 	return c
