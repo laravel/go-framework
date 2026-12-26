@@ -183,6 +183,12 @@ type Config struct {
 	// Its scheme must be one of the driver's that URL selects. When empty,
 	// URL is the writer.
 	WriteURL string
+	// MigrateURL is the connection string that [Migrator], [DB.DumpSchema],
+	// and [DB.ForMigrations] use instead of WriteURL and URL, such as a
+	// database's direct URL when URL points at a pooler like PgBouncer. Its
+	// scheme must be one of the driver's that URL selects. When empty, they
+	// use the writer.
+	MigrateURL string
 	// ReadHosts lists read replicas. Select queries outside a transaction run
 	// on a randomly chosen replica, while writes and transactions use the
 	// writer. An entry is either a full URL, such as
@@ -312,13 +318,17 @@ type DB struct {
 type database struct {
 	pool *sql.DB
 	// readers are the read replicas' pools, or none.
-	readers  []*sql.DB
-	sticky   bool
-	dialect  Dialect
-	driver   Driver
-	logger   *slog.Logger
-	listener Listener
-	name     string
+	readers []*sql.DB
+	// migratePool is the pool for MigrateURL, or nil when migrations use pool.
+	migratePool      *sql.DB
+	migratePreparing *sql.DB
+	migrateURL       string
+	sticky           bool
+	dialect          Dialect
+	driver           Driver
+	logger           *slog.Logger
+	listener         Listener
+	name             string
 	// url is the writer's URL, and basePath resolves its relative SQLite
 	// path, for the command-line clients that dump and load a schema.
 	url, basePath string
@@ -387,10 +397,18 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 		_ = pool.Close()
 		return nil, err
 	}
+	migratePool, err := openMigrator(cfg, driver)
+	if err != nil {
+		closeAll(readers)
+		_ = pool.Close()
+		return nil, err
+	}
 
 	d := &DB{database: &database{
 		pool:                pool,
 		readers:             readers,
+		migratePool:         migratePool,
+		migrateURL:          cfg.MigrateURL,
 		sticky:              len(readers) > 0 && cfg.Sticky == config.StickyAfterWrites,
 		dialect:             dialect,
 		driver:              driver,
@@ -406,6 +424,14 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 		statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
 	}}
 	d.preparing = sql.OpenDB(preparer{d})
+	if migratePool != nil {
+		d.migratePreparing = sql.OpenDB(preparer{d.with(func(c *database) {
+			c.pool = migratePool
+			c.readers = nil
+			c.sticky = false
+			c.url = cfg.MigrateURL
+		})})
+	}
 
 	return d, nil
 }
@@ -442,6 +468,9 @@ func (d *DB) Close() error {
 	errs := []error{d.preparing.Close(), d.pool.Close()}
 	for _, reader := range d.readers {
 		errs = append(errs, reader.Close())
+	}
+	if d.migratePool != nil {
+		errs = append(errs, d.migratePreparing.Close(), d.migratePool.Close())
 	}
 
 	return errors.Join(errs...)

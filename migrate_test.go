@@ -2,6 +2,7 @@ package laravel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"go/parser"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -170,6 +172,72 @@ func TestMigrateRunsOnTheConnectionThatDatabaseNames(t *testing.T) {
 	_, _, err = runCommand(t, app, "migrate", "--database", "reports")
 	if err == nil || err.Error() != "database connection `reports` isn't defined; the connections are `reporting`" {
 		t.Errorf("migrate --database reports failed with %v", err)
+	}
+}
+
+func TestMigrateRunsOnTheMigrateURL(t *testing.T) {
+	dir := t.TempDir()
+	sqliteURL := func(name string) string { return "sqlite:" + filepath.Join(dir, name+".sqlite") }
+	cfg := config.Default()
+	cfg.App.Env = config.Local
+	cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)
+	cfg.App.BasePath = dir
+	cfg.Database.URL, cfg.Database.MigrateURL = sqliteURL("pooled"), sqliteURL("direct")
+	cfg.Database.Connections = map[string]config.Connection{"reporting": {URL: sqliteURL("reporting-pooled"), MigrateURL: sqliteURL("reporting-direct")}}
+	seeders := []Seeder{{
+		Name: "users",
+		Run: func(ctx context.Context) error {
+			return db.Table("users").Insert(ctx, db.Values{"id": 1})
+		},
+	}}
+	app, err := New(Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}, Migrations: commandMigrations, Seeders: seeders})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	for _, database := range []string{"", "reporting"} {
+		args := []string{"migrate"}
+		if database != "" {
+			args = append(args, "--database", database)
+		}
+		if _, stderr, err := runCommand(t, app, args...); err != nil || !strings.HasSuffix(stderr, "2 migrations ran.\n") {
+			t.Errorf("%v printed %q with error %v", args, stderr, err)
+		}
+		args[0] = "migrate:status"
+		if stdout, _, err := runCommand(t, app, args...); err != nil || !strings.Contains(stdout, "2026_11_10_130000_create_posts_table  1      ran") {
+			t.Errorf("%v printed:\n%s\nwith error %v", args, stdout, err)
+		}
+		args[0] = "db:seed"
+		if _, stderr, err := runCommand(t, app, args...); err != nil || !strings.HasSuffix(stderr, "Database seeded.\n") {
+			t.Errorf("%v printed %q with error %v", args, stderr, err)
+		}
+		args[0] = "schema:dump"
+		dumpArgs := append(slices.Clone(args), "--without-migration-data")
+		if _, stderr, err := runCommand(t, app, dumpArgs...); err != nil || !strings.Contains(stderr, "Database schema dumped") {
+			t.Errorf("%v printed %q with error %v", dumpArgs, stderr, err)
+		}
+		dumpName := cmp.Or(database, "default")
+		dumped, err := os.ReadFile(filepath.Join(dir, "database", "schema", dumpName+"-schema.sql"))
+		if err != nil || !strings.Contains(string(dumped), "users") {
+			t.Errorf("%s schema dump = %q (%v), want users DDL from MigrateURL", dumpName, dumped, err)
+		}
+	}
+
+	for name, want := range map[string]bool{"direct": true, "pooled": false, "reporting-direct": true, "reporting-pooled": false} {
+		conn, err := db.Open(db.Config{URL: sqliteURL(name)}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		has, err := conn.Schema().HasTable(t.Context(), "users")
+		var count int
+		if has {
+			count, err = db.Table("users").On(conn).Count(t.Context())
+		}
+		_ = conn.Close()
+		if err != nil || has != want || (want && count != 1) {
+			t.Errorf("%s has users=%t count=%d (%v), want has=%t", name, has, count, err, want)
+		}
 	}
 }
 

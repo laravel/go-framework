@@ -34,10 +34,10 @@ type SchemaDump struct {
 // runs the database's command-line client, which must be installed: pg_dump
 // for PostgreSQL, mysqldump for MySQL and MariaDB, and sqlite3 for SQLite.
 // The client gets the password through PGPASSWORD or a temporary MySQL
-// option file, never its arguments. It reads the schema from the writer,
-// never a read replica.
+// option file, never its arguments. It reads the schema from
+// [Config.MigrateURL] when set, or the writer, never a read replica.
 func (d *DB) DumpSchema(ctx context.Context, path string, withoutMigrationData bool) error {
-	d = d.Writer()
+	d = d.ForMigrations()
 	switch {
 	case d.err != nil:
 		return d.err

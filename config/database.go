@@ -22,8 +22,8 @@ type PasswordRequest struct {
 
 // Database holds the application's database connection settings. Its
 // embedded [Connection] is the default database, read from DATABASE_URL,
-// DB_MAX_CONNECTIONS, DB_WRITE_URL, DB_READ_HOSTS, DB_STICKY, and
-// DB_TIME_PRECISION.
+// DB_MAX_CONNECTIONS, DB_WRITE_URL, DB_MIGRATE_URL, DB_READ_HOSTS,
+// DB_STICKY, and DB_TIME_PRECISION.
 type Database struct {
 	Connection
 	// Default names the entry in [Database.Connections] to use as the default
@@ -57,6 +57,12 @@ type Connection struct {
 	// use WriteURL, and URL remains the base that host-only ReadHosts entries
 	// reuse. When empty, URL is the writer.
 	WriteURL string
+	// MigrateURL is the connection string that migrate, migrate:fresh,
+	// migrate:status, schema:dump, and db:seed use instead of WriteURL and
+	// URL, such as a database's direct URL when URL points at a pooler like
+	// PgBouncer. Its scheme must match URL's driver. When empty, they use the
+	// writer.
+	MigrateURL string
 	// ReadHosts lists read replicas, such as
 	// replica-1:5432,postgres://reader:secret@replica-2/app. Laravel routes
 	// SELECT statements outside a transaction to a replica and sends all other
@@ -116,9 +122,9 @@ func parseSticky(value string) (Sticky, error) {
 }
 
 func databaseFromEnv(env *Env, cloud bool) Database {
-	url := env.String("DATABASE_URL", "")
+	url, migrateURL := env.String("DATABASE_URL", ""), env.String("DB_MIGRATE_URL", "")
 	if cloud {
-		url = cloudDatabaseURL(url)
+		url, migrateURL = cloudDatabaseURL(url), cloudDatabaseURL(migrateURL)
 	}
 
 	return Database{
@@ -127,6 +133,7 @@ func databaseFromEnv(env *Env, cloud bool) Database {
 			URL:            url,
 			MaxConnections: env.Value("DB_MAX_CONNECTIONS", 10, parseCount),
 			WriteURL:       env.String("DB_WRITE_URL", ""),
+			MigrateURL:     migrateURL,
 			ReadHosts:      env.List("DB_READ_HOSTS"),
 			Sticky:         env.Value("DB_STICKY", StickyAfterWrites, parseSticky),
 			TimePrecision:  env.Value("DB_TIME_PRECISION", time.Microsecond, parseTimePrecision),

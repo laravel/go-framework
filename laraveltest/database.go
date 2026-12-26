@@ -378,17 +378,18 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 // URL too, after Configure defines it.
 func useDatabase(options *laravel.Options, databaseURL string) {
 	cfg := *options.Config
-	cfg.Database.URL = databaseURL
+	cfg.Database.URL, cfg.Database.WriteURL, cfg.Database.MigrateURL, cfg.Database.ReadHosts = databaseURL, "", "", nil
 	options.Config = &cfg
 
 	configureLast(options, func(cfg *config.Config) {
+		cfg.Database.URL, cfg.Database.WriteURL, cfg.Database.MigrateURL, cfg.Database.ReadHosts = databaseURL, "", "", nil
 		name := cfg.Database.Default
 		if name == "" {
 			return
 		}
 		cfg.Database.Connections = maps.Clone(cfg.Database.Connections)
 		connection := cfg.Database.Connections[name]
-		connection.URL, connection.WriteURL, connection.ReadHosts = databaseURL, "", nil
+		connection.URL, connection.WriteURL, connection.MigrateURL, connection.ReadHosts = databaseURL, "", "", nil
 		cfg.Database.Connections[name] = connection
 	})
 }

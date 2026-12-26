@@ -866,3 +866,24 @@ func TestRefreshDatabaseReusesTheNamedDefaultConnection(t *testing.T) {
 	}
 	client.OnConnection("primary").AssertDatabaseMissing("laraveltest_flights", db.Values{"name": "LAX"})
 }
+
+func TestRefreshDatabaseIgnoresMigrateURL(t *testing.T) {
+	dir := t.TempDir()
+	realDirect := "sqlite:" + filepath.Join(dir, "real-direct.sqlite")
+	options := flights("sqlite::memory:")
+	options.Config.Database.MigrateURL = realDirect
+	options.Seeders = []laravel.Seeder{{
+		Name: "airports",
+		Run: func(ctx context.Context) error {
+			return db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": "ORD", "status": "seeded"})
+		},
+	}}
+
+	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	client.Command("db:seed --force").AssertSuccessful()
+	client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "ORD"})
+
+	if _, err := os.Stat(filepath.Join(dir, "real-direct.sqlite")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("RefreshDatabase touched MigrateURL file: stat err = %v, want not exist", err)
+	}
+}
