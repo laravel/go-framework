@@ -228,10 +228,11 @@ func unique(list any) (any, error) {
 	seen := map[any]bool{}
 	var kept []reflect.Value
 	for _, item := range items {
-		if !item.Comparable() {
+		key := keyOf(item)
+		if key != nil && !reflect.ValueOf(key).Comparable() {
 			return nil, fmt.Errorf("%s values can't be compared, so unique can't find duplicates", item.Type())
 		}
-		if key := keyOf(item); !seen[key] {
+		if !seen[key] {
 			seen[key] = true
 			kept = append(kept, item)
 		}
@@ -272,10 +273,10 @@ func groupBy(path string, list any) ([]group, error) {
 			return nil, err
 		}
 		v = indirect(v)
-		if v.IsValid() && !v.Comparable() {
+		key := keyOf(v)
+		if key != nil && !reflect.ValueOf(key).Comparable() {
 			return nil, fmt.Errorf("%s values can't be compared, so groupBy can't group by %s", v.Type(), path)
 		}
-		key := keyOf(v)
 		i, ok := index[key]
 		if !ok {
 			i = len(groups)
