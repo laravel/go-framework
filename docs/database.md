@@ -716,7 +716,7 @@ If the database commits a write before the connection drops, the retry can apply
 <a name="transactions"></a>
 ## Transactions
 
-When transferring funds between two accounts, both updates must succeed or fail together. Use `db.Transaction` to run a function inside a database transaction. Laravel commits when the function returns `nil`, and rolls back when it returns an error or panics. The function receives a context that's in the transaction, and every query you run with it joins the transaction:
+When transferring funds between two accounts, both updates must succeed or fail together. Use `db.Transaction` to run a function inside a database transaction. Laravel tries to commit when the function returns `nil` and rolls back when it returns an error or panics. The function receives a context that's in the transaction, and every query you run with it joins the transaction:
 
 ```go
 // accounts/accounts.go
@@ -754,7 +754,7 @@ To run a transaction on a named connection, pass `Transaction` or `TransactionVa
 
 Inside the function, everything that runs with its context joins the transaction: raw queries, the [query builder](queries.md), [model](models.md) writes and their hooks, [factories](factories.md), the [`Unique` and `Exists`](validation.md#database-records) validation rules, and any function of yours that you pass the context to. Writes to the [database cache store](cache.md#the-database-store) join it too, when the cache lives on the same database.
 
-Calling `db.Transaction` with a context that's already in a transaction creates a savepoint. When the inner function fails, only its writes roll back, and the outer transaction carries on. So a function like `accounts.Transfer` may wrap its own writes in `db.Transaction`, and it works the same whether or not its caller is in a transaction.
+Calling `db.Transaction` with a context that's already in a transaction creates a savepoint. When the inner function returns an error, Laravel rolls back only its writes. However, MySQL and MariaDB roll back the whole transaction on a [deadlock](#handling-deadlocks). In that case, later queries and `db.Transaction` return the deadlock error even if your function returns `nil`.
 
 To check whether a context is inside an active transaction, call `db.InTransaction(ctx)`. To check a named connection, pass `db.InTransaction` the context that `db.Connection` returns.
 

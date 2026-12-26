@@ -192,16 +192,16 @@ func (driver) Code(err error) string {
 
 func (driver) CommitRejected(err error) bool {
 	mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err)
-	if !ok {
-		return false
-	}
+	return ok && (mysqlErr.Number == 1205 || invalidatesTransaction(mysqlErr.Number))
+}
 
-	switch mysqlErr.Number {
-	case 1020, 1205, 1206, 1213:
-		return true
-	default:
-		return false
-	}
+func (driver) InvalidatesTransaction(err error) bool {
+	mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err)
+	return ok && invalidatesTransaction(mysqlErr.Number)
+}
+
+func invalidatesTransaction(code uint16) bool {
+	return code == 1020 || code == 1206 || code == 1213
 }
 
 func (driver) Failure(err error) db.Failure {
@@ -222,7 +222,7 @@ func (driver) Failure(err error) db.Failure {
 		return db.UniqueViolation
 	case 1451, 1452:
 		return db.ForeignKeyViolation
-	case 1213:
+	case 1020, 1213:
 		return db.Deadlock
 	case 1205, 3572: // a lock wait that timed out, or a NOWAIT read of a locked row
 		return db.LockTimeout
