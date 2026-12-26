@@ -26,6 +26,10 @@ import (
 // Model queries select all columns of T's table by default; use
 // [Builder.Select] to project columns for a subquery, or start with [db.Table]
 // for grouped aggregates.
+//
+// Call pagination and iteration methods marked [_ onDemand] without brackets.
+// Go infers the type argument. Like other generic methods, they cannot satisfy
+// interfaces and are not visible through reflection.
 type Builder[T any] struct {
 	schema *schema
 	// conn is the connection from On, or nil for the connection of the
@@ -44,6 +48,10 @@ type Builder[T any] struct {
 	// run on the write connection.
 	locked bool
 }
+
+// Go instantiates methods with their own type parameters only when used.
+// A constraint with one possible type lets Go infer it on every call.
+type onDemand interface{ struct{} }
 
 // Query starts a new [Builder] for model type T:
 //
@@ -766,7 +774,7 @@ func (b *Builder[T]) Pluck[V any](ctx context.Context, column string) ([]V, erro
 // Because Chunk uses OFFSET, modifying or deleting matching rows during
 // iteration can skip records; use [Builder.ChunkByID] when mutating rows in
 // the loop.
-func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] {
+func (b *Builder[T]) Chunk[_ onDemand](ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 	ordered := b.OrderBy(b.schema.key.Column)
 
@@ -778,7 +786,7 @@ func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] 
 // relationships requested via [Builder.With] for each batch. Unlike
 // [Builder.Chunk], ChunkByID is safe when the loop updates or deletes the
 // matched rows.
-func (b *Builder[T]) ChunkByID(ctx context.Context, size int) iter.Seq2[[]T, error] {
+func (b *Builder[T]) ChunkByID[_ onDemand](ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 
 	return b.loaded(ctx, b.query.ChunkByIDFunc(ctx, size, b.schema.key.Column, b.get))
@@ -786,13 +794,13 @@ func (b *Builder[T]) ChunkByID(ctx context.Context, size int) iter.Seq2[[]T, err
 
 // LazyByID iterates over matching models one by one, fetching batches of size
 // ordered by ascending primary key like [Builder.ChunkByID].
-func (b *Builder[T]) LazyByID(ctx context.Context, size int) iter.Seq2[T, error] {
+func (b *Builder[T]) LazyByID[_ onDemand](ctx context.Context, size int) iter.Seq2[T, error] {
 	return oneByOne(b.ChunkByID(ctx, size))
 }
 
 // loaded yields each page of pages with the relationships that With names
 // loaded into it.
-func (b *Builder[T]) loaded(ctx context.Context, pages iter.Seq2[[]T, error]) iter.Seq2[[]T, error] {
+func (b *Builder[T]) loaded[_ onDemand](ctx context.Context, pages iter.Seq2[[]T, error]) iter.Seq2[[]T, error] {
 	return func(yield func([]T, error) bool) {
 		for models, err := range pages {
 			if err == nil {

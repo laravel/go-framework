@@ -1,6 +1,9 @@
 package model_test
 
 import (
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -9,6 +12,25 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 )
+
+func TestExistsDoesNotCompilePaginatorsOrIterators(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "posts.a")
+	if out, err := exec.Command("go", "build", "-o", archive, "./testdata/posts.go").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	out, err := exec.Command("go", "tool", "nm", archive).CombinedOutput()
+	if err != nil {
+		t.Fatalf("go tool nm: %v\n%s", err, out)
+	}
+
+	symbols := string(out)
+	for _, prefix := range []string{"Paginate", "SimplePaginate", "Cursor", "Chunk", "LazyByID"} {
+		if strings.Contains(symbols, ")."+prefix) {
+			t.Errorf("Exists compiled an unused %s method", prefix)
+		}
+	}
+}
 
 func TestModelQueriesPaginate(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {

@@ -12,14 +12,14 @@ import (
 // [Builder.With]:
 //
 //	posts, err := model.Query[Post]().Latest("id").Paginate(r, r.Page(15))
-func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagination.Paginator[T], error) {
+func (b *Builder[T]) Paginate[_ onDemand](ctx context.Context, page pagination.Page) (*pagination.Paginator[T], error) {
 	return b.query.PaginateFunc(b.context(ctx), page, b.page)
 }
 
 // SimplePaginate loads the requested page into a
 // [*pagination.SimplePaginator], fetching one extra row instead of running a
 // count query to determine whether another page follows.
-func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (*pagination.SimplePaginator[T], error) {
+func (b *Builder[T]) SimplePaginate[_ onDemand](ctx context.Context, page pagination.Page) (*pagination.SimplePaginator[T], error) {
 	return b.query.SimplePaginateFunc(b.context(ctx), page, b.page)
 }
 
@@ -28,10 +28,10 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 // orders by primary key:
 //
 //	posts, err := model.Query[Post]().Latest().Latest("id").CursorPaginate(r, r.Page(15))
-func (b *Builder[T]) CursorPaginate(ctx context.Context, page pagination.Page) (*pagination.CursorPaginator[T], error) {
+func (b *Builder[T]) CursorPaginate[_ onDemand](ctx context.Context, page pagination.Page) (*pagination.CursorPaginator[T], error) {
 	return b.query.CursorPaginateFunc(b.context(ctx), page, b.page)
 }
 
-func (b *Builder[T]) page(ctx context.Context, q *db.Query) ([]T, error) {
+func (b *Builder[T]) page[_ onDemand](ctx context.Context, q *db.Query) ([]T, error) {
 	return b.with(q).Get(ctx)
 }

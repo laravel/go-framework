@@ -207,7 +207,7 @@ func (b *Builder[T]) ForPage(page, perPage int) *Builder[T] {
 // ChunkByIDDesc iterates over matching models in batches of size ordered by
 // descending primary key, loading any relationships requested via
 // [Builder.With] for each batch.
-func (b *Builder[T]) ChunkByIDDesc(ctx context.Context, size int) iter.Seq2[[]T, error] {
+func (b *Builder[T]) ChunkByIDDesc[_ onDemand](ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 
 	return b.loaded(ctx, b.query.ChunkByIDDescFunc(ctx, size, b.schema.key.Column, b.get))
@@ -215,14 +215,14 @@ func (b *Builder[T]) ChunkByIDDesc(ctx context.Context, size int) iter.Seq2[[]T,
 
 // LazyByIDDesc iterates over matching models one by one, fetching batches of
 // size ordered by descending primary key like [Builder.ChunkByIDDesc].
-func (b *Builder[T]) LazyByIDDesc(ctx context.Context, size int) iter.Seq2[T, error] {
+func (b *Builder[T]) LazyByIDDesc[_ onDemand](ctx context.Context, size int) iter.Seq2[T, error] {
 	return oneByOne(b.ChunkByIDDesc(ctx, size))
 }
 
 // Cursor executes a single streaming query and yields matching models one by
 // one without eager loading relationships. Cursor returns an error for
 // join-row wrapper types; use [Builder.LazyByID] for those.
-func (b *Builder[T]) Cursor(ctx context.Context) iter.Seq2[T, error] {
+func (b *Builder[T]) Cursor[_ onDemand](ctx context.Context) iter.Seq2[T, error] {
 	if b.schema.join != nil {
 		return func(yield func(T, error) bool) {
 			var zero T
