@@ -599,6 +599,12 @@ func TestJSONPathWritesCreateMissingAndNullParents(t *testing.T) {
 			{"an array in a null column", nil, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
 			{"a missing element", `{"items":[{"sku":"a"}]}`, db.Values{"options->items[1]->qty": 2}, `{"items":[{"sku":"a"},{"qty":2}]}`},
 			{
+				"two consecutive elements at indexes 9 and 10",
+				`{"days":[0,1,2,3,4,5,6,7,8]}`,
+				db.Values{"options->days[9]": 9, "options->days[10]": 10},
+				`{"days":[0,1,2,3,4,5,6,7,8,9,10]}`,
+			},
+			{
 				"parents that hold values",
 				`{"mail":{"push":true,"rate":1.5},"items":[{"sku":"a"}]}`,
 				db.Values{"options->mail->digest": true, "options->mail->from": "Taylor", "options->items[0]->meta->note": "x"},
