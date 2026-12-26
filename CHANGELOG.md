@@ -1,10 +1,96 @@
 # Laravel Go Changelog
 
-## [Unreleased](https://github.com/laravel/go-framework/compare/v0.5.0...0.x)
+## [Unreleased](https://github.com/laravel/go-framework/compare/v0.6.0...0.x)
+
+## [v0.6.0](https://github.com/laravel/go-framework/compare/v0.5.0...v0.6.0) - 2026-12-26
+
+Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-6-0). Some default table names have changed, and login attempts are now throttled by default.
+
+### API authentication
+
+Your users can now [create personal access tokens](docs/api-authentication.md) for mobile apps, scripts, and integrations. You may limit each token to scopes such as `orders:read`, give it an expiration date, and revoke it at any time. Your own frontend may instead [call API routes with its session cookie](docs/api-authentication.md#single-page-apps) and CSRF protection. Both work with your existing user provider and `auth.Authenticate` middleware, and you enable each one separately with `m.Tokens` and `m.StatefulAPI`. [#867](https://github.com/laravel/go-framework/pull/867), [#947](https://github.com/laravel/go-framework/pull/947)
+
+### Two-factor authentication
+
+Users can now [protect their accounts with an authenticator app](docs/two-factor-authentication.md). Laravel generates the QR code and recovery codes, and your existing login handler sends users who have enabled it to your challenge page. [#929](https://github.com/laravel/go-framework/pull/929)
+
+The same release adds more ways to protect accounts:
+
+* [`auth.RequirePassword`](docs/authentication.md#password-confirmation) asks users to confirm their password before they reach a sensitive page.
+* `auth.Attempt` and `auth.Validate` allow [five attempts per minute](docs/authentication.md#throttling-login-attempts) by default.
+* [`auth.LogoutOtherDevices`](docs/authentication.md#logging-out-other-devices) signs a user out everywhere else.
+
+### Database queries
+
+* Sort models by a relationship's [sum, average, minimum, or maximum](docs/model-relationships.md#sums-extremes-averages-and-existence) with methods such as `OrderBySumDesc("posts", "votes")`. [#814](https://github.com/laravel/go-framework/pull/814)
+* Update a table with values from another table or query using [`UpdateFrom`](docs/queries.md#updating-from-another-source). [#866](https://github.com/laravel/go-framework/pull/866)
+* Lock only some of the joined tables with [`LockOnly`](docs/queries.md#locking-specific-tables), or let other transactions insert related rows with [`LockForNoKeyUpdate`](docs/queries.md#non-key-updates). [#866](https://github.com/laravel/go-framework/pull/866)
+
+### File storage and mail
+
+* Delete many files with one call to [`storage.DeleteMany`](docs/filesystem.md#deleting-files). [#813](https://github.com/laravel/go-framework/pull/813)
+* Choose the [encryption and storage class](docs/filesystem.md#s3-encryption-and-storage-class) of an S3 disk's files. [#852](https://github.com/laravel/go-framework/pull/852)
+* Set how often Laravel retries [queued mail](docs/mail.md#queueing-mail) with `MAIL_TRIES` and `MAIL_BACKOFF`, or with `Tries` and `Backoff` on one email. [#865](https://github.com/laravel/go-framework/pull/865)
+
+### AI SDK
+
+* Record failed streams with `OnError`. [#810](https://github.com/laravel/go-framework/pull/810)
+* Report your AG-UI client's own IDs with `ThreadID` and `RunID`. [#812](https://github.com/laravel/go-framework/pull/812)
+* Read the provider's own usage details, such as Anthropic's web search count, from each step's `RawUsage`. [#920](https://github.com/laravel/go-framework/pull/920)
+* Check whether a provider supports images, audio, or another kind of AI with `Registry.Service`. [#798](https://github.com/laravel/go-framework/pull/798)
+
+### Added
+
+* `m.TrustedHeaders` chooses [which forwarded headers](docs/middleware.md#trusting-proxies) Laravel accepts from your proxies. [#818](https://github.com/laravel/go-framework/pull/818)
+
+### Changed
+
+* Default table names, resource route parameters, and the `str.Plural` and `str.Singular` helpers follow new English inflection rules. For example, the `Feedback` model now uses the `feedback` table.
+* `Middleware.Proxies` is now `Middleware.TrustedProxies`. [#818](https://github.com/laravel/go-framework/pull/818)
+* Commands, jobs, workflows, and broadcast events with an optional method that Laravel can't call now return an error instead of ignoring the method.
+* `laravel.BuildServices` stores a returned pointer or interface directly.
+* Dispatching a unique job that is already waiting or running returns an empty `queue.JobID`. [#743](https://github.com/laravel/go-framework/pull/743)
+* PostgreSQL queries bind `WhereIn` lists as one array, and every database binds limits and offsets, so PostgreSQL can reuse prepared statements. [#226](https://github.com/laravel/go-framework/pull/226), [#227](https://github.com/laravel/go-framework/pull/227)
+* Visitors who read Traditional Chinese, such as `zh_TW`, no longer see Simplified Chinese translations. [#803](https://github.com/laravel/go-framework/pull/803)
 
 ### Fixed
 
-* `model.Update` now keeps an explicit `updated_at` value even when it equals the value the model already holds, instead of replacing it with the current time.
+Database:
+
+* MySQL and MariaDB upserts fail with a unique violation, instead of updating a different row, when a row conflicts on another unique index. [#826](https://github.com/laravel/go-framework/pull/826)
+* `model.Update` keeps an explicit `updated_at` value even when it equals the value the model already holds. [#742](https://github.com/laravel/go-framework/pull/742)
+* `model.Update` writes maps, slices, and pointers that you changed in place. [#820](https://github.com/laravel/go-framework/pull/820)
+* A rolled back transaction restores the model's fields, so repeating the update writes them again. [#823](https://github.com/laravel/go-framework/pull/823)
+* Limits in relationship filters, counts, and aggregates apply to each parent. [#822](https://github.com/laravel/go-framework/pull/822)
+* Relationships that use `Distinct` with a join no longer repeat models in limited eager loads and aggregates. [#815](https://github.com/laravel/go-framework/pull/815)
+* Updating a nested JSON path creates missing and null parents, and setting a path to a null expression on PostgreSQL no longer erases the column. [#827](https://github.com/laravel/go-framework/pull/827), [#817](https://github.com/laravel/go-framework/pull/817)
+* Comparisons with a whole JSON column match arrays and objects on MySQL and MariaDB. [#851](https://github.com/laravel/go-framework/pull/851), [#869](https://github.com/laravel/go-framework/pull/869)
+* Waiting for a database cache lock continues when MySQL reports a deadlock. [#854](https://github.com/laravel/go-framework/pull/854)
+* `PreventStaleDatabaseReads` runs before `auth.Session`, so a user who just registered is found on the next request.
+* SQLite schema dumps leave out shadow tables with newer versions of `sqlite3`. [#796](https://github.com/laravel/go-framework/pull/796)
+
+Requests and scheduling:
+
+* JSON responses list map keys in the same order every time, so identical responses have the same `ETag`. [#821](https://github.com/laravel/go-framework/pull/821)
+* Route constraints apply while Laravel chooses a route, so a refused value can still match another route or a fallback. [#819](https://github.com/laravel/go-framework/pull/819)
+* `r.Is` keeps an encoded slash inside its path segment. [#690](https://github.com/laravel/go-framework/pull/690)
+* Multipart bodies follow `Limits.Body` unless Laravel reads them as a form. [#688](https://github.com/laravel/go-framework/pull/688)
+* Large number input has a limit on digits and exponents. [#689](https://github.com/laravel/go-framework/pull/689)
+* Storage mounts match the decoded request path. [#691](https://github.com/laravel/go-framework/pull/691)
+* Workflow URLs with a zero or negative duration expire. [#648](https://github.com/laravel/go-framework/pull/648)
+* Date comparison rules read each field in its own `DateFormat`. [#924](https://github.com/laravel/go-framework/pull/924)
+* Tasks that use both `OnOneRunner` and `WithoutOverlapping` no longer skip a repeat on every server. [#825](https://github.com/laravel/go-framework/pull/825)
+* The development reload script no longer holds connections open for pages in the back/forward cache. [#799](https://github.com/laravel/go-framework/pull/799)
+
+AI SDK:
+
+* A stream that ends early fails instead of looking like a complete answer. [#801](https://github.com/laravel/go-framework/pull/801)
+* Prompts and agents follow the timeout you set. [#933](https://github.com/laravel/go-framework/pull/933)
+* Tool calls cut off by the token limit no longer run. [#922](https://github.com/laravel/go-framework/pull/922)
+* Conversations keep working after a new message is sent while a tool call waits for approval. [#800](https://github.com/laravel/go-framework/pull/800)
+* Anthropic web searches and fallback replies stay in the conversation between steps. [#921](https://github.com/laravel/go-framework/pull/921), [#923](https://github.com/laravel/go-framework/pull/923)
+* Errors no longer include API keys that a provider quotes. [#811](https://github.com/laravel/go-framework/pull/811)
+* OpenAI-compatible endpoints may send numeric content and tool calls without an index. [#795](https://github.com/laravel/go-framework/pull/795), [#809](https://github.com/laravel/go-framework/pull/809)
 
 ## [v0.5.0](https://github.com/laravel/go-framework/compare/v0.4.0...v0.5.0) - 2026-12-22
 
