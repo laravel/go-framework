@@ -296,13 +296,17 @@ func (q *Query) jsonContains(column string, value any, negated bool) *Query {
 		switch d {
 		case Postgres:
 			// A missing path makes the containment null, which not keeps null.
-			return Expr{SQL: not + "coalesce(" + d.jsonb(path) + " @> ?, false)", Args: []any{string(encoded)}}, nil
+			// Checking is not null alongside the containment turns null into
+			// false without wrapping the operator in coalesce, so PostgreSQL
+			// can still use a GIN index.
+			target := d.jsonb(path)
+			return Expr{SQL: not + "(" + target + " @> ? and " + target + " is not null)", Args: []any{string(encoded)}}, nil
 		case MySQL, MariaDB:
 			document := d.Quote(path.column)
 			if len(path.steps) > 0 {
 				document = "json_extract(" + d.document(path) + ")"
 			}
-			return Expr{SQL: not + "coalesce(json_contains(" + document + ", ?), 0)", Args: []any{string(encoded)}}, nil
+			return Expr{SQL: not + "(json_contains(" + document + ", ?) and " + document + " is not null)", Args: []any{string(encoded)}}, nil
 		}
 
 		// SQLite has no containment, so an array needs each of its elements.
