@@ -1473,6 +1473,39 @@ func TestPluckAndValueReadOneColumnOfAUnion(t *testing.T) {
 	})
 }
 
+func TestUpdateExpressionsReadThePreviousValue(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_teams", func(table *db.Blueprint) {
+			table.ID()
+			table.String("plan")
+			table.String("previous_plan").Nullable()
+		})
+		teams := db.Table("dbtest_teams")
+		if err := teams.Insert(ctx, db.Values{"id": 1, "plan": "free"}); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := teams.Update(ctx, db.Values{"plan": "pro", "previous_plan": db.Raw("plan")}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := teams.Value[string](ctx, "previous_plan"); err != nil || got != "free" {
+			t.Errorf("Update copied %q (%v), want free", got, err)
+		}
+
+		_, err := teams.UpsertSet(ctx, []db.Values{{"id": 1, "plan": "business"}}, []string{"id"}, db.Values{
+			"plan":          "business",
+			"previous_plan": db.Raw("dbtest_teams.plan"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := teams.Value[string](ctx, "previous_plan"); err != nil || got != "pro" {
+			t.Errorf("UpsertSet copied %q (%v), want pro", got, err)
+		}
+	})
+}
+
 func TestUpsertSetComputesValuesFromTheIncomingAndCurrentRow(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

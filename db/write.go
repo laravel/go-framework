@@ -115,7 +115,7 @@ func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, s
 	rows = resolveRows(rows)
 	set, _ = resolveValues(set)
 	sets := make([]upsertSet, 0, len(set))
-	for _, column := range slices.Sorted(maps.Keys(set)) {
+	for _, column := range updateColumns(set) {
 		sets = append(sets, upsertSet{column, set[column]})
 	}
 
@@ -439,6 +439,27 @@ func updateSource(conn *DB, from any) (Expr, error) {
 	return Expr{}, fmt.Errorf("db: UpdateFrom reads a table's name, a *db.Query, or a db.Raw expression, but it was given %T", from)
 }
 
+// MySQL and MariaDB evaluate assignments from left to right, so expressions
+// must read the old values before plain assignments overwrite them.
+func updateColumns(values Values) []string {
+	columns := make([]string, len(values))
+	first, last := 0, len(columns)
+	for column, value := range values {
+		switch value.(type) {
+		case Expr, *Query:
+			columns[first] = column
+			first++
+		default:
+			last--
+			columns[last] = column
+		}
+	}
+	slices.Sort(columns[:first])
+	slices.Sort(columns[first:])
+
+	return columns
+}
+
 // updateSQL returns the update statement that sets values on the matching
 // rows. An update that reads from too joins it to the table on MySQL and
 // MariaDB, and lists it after the values on PostgreSQL and SQLite.
@@ -446,9 +467,8 @@ func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []
 	// Writes to the keys of one JSON column set the column once.
 	var writes map[string][]jsonWrite
 	var paths map[string]jsonPath
-	columns := make([]string, 0, len(values))
-	for column, value := range values {
-		columns = append(columns, column)
+	columns := updateColumns(values)
+	for _, column := range columns {
 		if !strings.Contains(column, "->") {
 			continue
 		}
@@ -462,14 +482,13 @@ func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []
 			paths = map[string]jsonPath{}
 		}
 		paths[column] = path
-		writes[path.column] = append(writes[path.column], jsonWrite{path.steps, value})
+		writes[path.column] = append(writes[path.column], jsonWrite{path.steps, values[column]})
 	}
 	for _, w := range writes {
 		slices.SortFunc(w, func(a, b jsonWrite) int {
 			return slices.CompareFunc(a.steps, b.steps, compareJSONSteps)
 		})
 	}
-	slices.Sort(columns)
 
 	d := conn.dialect
 	var sb strings.Builder
