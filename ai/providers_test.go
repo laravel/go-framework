@@ -546,6 +546,58 @@ func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
 	}
 }
 
+func TestWebSearchDomainFilters(t *testing.T) {
+	client := newTestClient(t)
+	allowed := ai.AllowedDomains("go.dev", "pkg.go.dev")
+	blocked := ai.BlockedDomains("example.com")
+
+	for _, test := range []struct {
+		name     string
+		provider ai.ProviderTarget
+		option   ai.WebSearchOption
+		want     string
+	}{
+		{"OpenAI allowed", ai.OpenAI("key"), allowed, `[{"filters":{"allowed_domains":["go.dev","pkg.go.dev"]},"type":"web_search"}]`},
+		{"OpenAI blocked", ai.OpenAI("key"), blocked, `[{"filters":{"blocked_domains":["example.com"]},"type":"web_search"}]`},
+		{"xAI allowed", ai.XAI("key"), allowed, `[{"filters":{"allowed_domains":["go.dev","pkg.go.dev"]},"type":"web_search"}]`},
+		{"xAI blocked", ai.XAI("key"), blocked, `[{"filters":{"excluded_domains":["example.com"]},"type":"web_search"}]`},
+		{"Gemini unrestricted", ai.Gemini("key"), nil, `[{"type":"google_search"}]`},
+		{"Gemini allowed", ai.Gemini("key"), allowed, ""},
+		{"Gemini blocked", ai.Gemini("key"), blocked, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.want == "" {
+					t.Error("sent a restricted search to Gemini")
+				}
+				var body struct {
+					Tools jsontext.Value `json:"tools"`
+				}
+				if err := json.UnmarshalRead(r.Body, &body); err != nil {
+					t.Error(err)
+				}
+				if err := body.Tools.Canonicalize(); err != nil || string(body.Tools) != test.want {
+					t.Errorf("sent tools %s, want %s", body.Tools, test.want)
+				}
+				fmt.Fprint(w, `{"status":"completed","output":[]}`)
+			}))
+			defer srv.Close()
+
+			_, err := ai.Prompt("What changed in Go?").
+				Provider(test.provider.BaseURL(srv.URL)).
+				Tools(ai.WebSearch(test.option)).
+				Run(client.Context())
+			if test.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "domain") {
+					t.Fatalf("expected a domain filter error, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	var seenGoogKey string
 
