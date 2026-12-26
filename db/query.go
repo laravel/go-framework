@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.laravel.com/internal/queryarg"
+	"go.laravel.com/numeric"
 )
 
 // Query builds and executes SQL queries against a table or subquery, started
@@ -114,7 +115,7 @@ func (s selected) expression(conn *DB) (Expr, error) {
 func fixed(sql string, args ...any) fragment {
 	expr := expanded(sql, args)
 
-	return func(*DB) (Expr, error) { return expr, expr.err }
+	return func(conn *DB) (Expr, error) { return conn.raw(expr) }
 }
 
 // quoted returns a fragment that's an identifier, quoted for the dialect.
@@ -135,6 +136,7 @@ type condition struct {
 	kind    condKind
 	sql     fragment
 	column  string
+	derived bool
 	op      string
 	value   any
 	values  []any
@@ -516,6 +518,7 @@ func (q *Query) where(boolean, column, operator string, value any) *Query {
 		boolean: boolean,
 		kind:    condCompare,
 		column:  column,
+		derived: q.from != nil,
 		op:      op,
 		value:   value,
 	})
@@ -528,7 +531,7 @@ func (q *Query) where(boolean, column, operator string, value any) *Query {
 func (d *DB) operand(value any) (Expr, error) {
 	switch v := value.(type) {
 	case Expr:
-		return v, v.err
+		return d.raw(v)
 	case *Query:
 		sql, args, err := v.compileSelect(d)
 		return Expr{SQL: "(" + sql + ")", Args: args}, err
@@ -537,6 +540,45 @@ func (d *DB) operand(value any) (Expr, error) {
 	}
 
 	return Expr{SQL: "?", Args: []any{value}}, nil
+}
+
+func (d *DB) raw(expr Expr) (Expr, error) {
+	if expr.err != nil || len(expr.Args) == 0 || d.dialect == MySQL || strings.TrimSpace(expr.SQL) == "?" {
+		return expr, expr.err
+	}
+
+	cloned := false
+	for i, arg := range expr.Args {
+		value := d.decimalOperand(arg, true)
+		if !isDecimalOperand(value) {
+			continue
+		}
+		if !cloned {
+			expr.Args = slices.Clone(expr.Args)
+			cloned = true
+		}
+		expr.Args[i] = value
+	}
+
+	return expr, nil
+}
+
+// SQLite applies a column's affinity to a bound decimal, but a calculation
+// has no affinity. Leave plain columns alone so text keeps its exact digits.
+func (d *DB) decimalOperand(value any, computed bool) any {
+	if d.dialect != Postgres && (!computed || d.dialect == MySQL) {
+		return value
+	}
+	switch v := value.(type) {
+	case numeric.Decimal:
+		return queryarg.Decimal{Decimal: v}
+	case *numeric.Decimal:
+		if v != nil {
+			return queryarg.Decimal{Decimal: *v}
+		}
+	}
+
+	return value
 }
 
 func (q *Query) add(boolean string, sql fragment) *Query {
@@ -563,7 +605,7 @@ func (q *Query) OrWhereGroup(group func(q *Query) *Query) *Query {
 }
 
 func (q *Query) group(boolean string, group func(q *Query) *Query) *Query {
-	inner := group(&Query{table: q.table})
+	inner := group(&Query{table: q.table, from: q.from})
 	if inner.err != nil {
 		return q.fail(inner.err)
 	}
@@ -579,7 +621,7 @@ func (q *Query) group(boolean string, group func(q *Query) *Query) *Query {
 // [DB.Morphs].
 func (q *Query) WhereGroupOn(group func(conn *DB, q *Query) *Query) *Query {
 	return q.add("and", func(conn *DB) (Expr, error) {
-		inner := group(conn, &Query{table: q.table})
+		inner := group(conn, &Query{table: q.table, from: q.from})
 		if inner.err != nil {
 			return Expr{}, inner.err
 		}
@@ -696,6 +738,7 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 		boolean: "and",
 		kind:    condIn,
 		column:  column,
+		derived: q.from != nil,
 		op:      operator,
 		values:  args,
 	})
@@ -730,11 +773,12 @@ func (q *Query) WhereBetween(column string, low, high any) *Query {
 		if err != nil {
 			return Expr{}, err
 		}
-		from, err := conn.operand(bind(low))
+		cast := q.from != nil || d == MariaDB
+		from, err := conn.operand(conn.decimalOperand(bind(low), cast))
 		if err != nil {
 			return Expr{}, err
 		}
-		to, err := conn.operand(bind(high))
+		to, err := conn.operand(conn.decimalOperand(bind(high), cast))
 
 		return Expr{SQL: left + " between " + from.SQL + " and " + to.SQL, Args: append(slices.Clone(from.Args), to.Args...)}, err
 	})
@@ -801,13 +845,13 @@ func (q *Query) WhereSub(sub *Query, operator string, value any) *Query {
 			return Expr{}, err
 		}
 
-		return comparison(conn, left, op, value)
+		return comparison(conn, left, op, value, true)
 	})
 }
 
 // comparison returns the condition that left compares with value, where
 // nil, or a nil pointer such as (*int)(nil), is NULL.
-func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
+func comparison(conn *DB, left Expr, op string, value any, computed bool) (Expr, error) {
 	if isNilValue(value) {
 		switch op {
 		case "=":
@@ -817,7 +861,7 @@ func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
 		}
 	}
 	sql, bind := conn.dialect.comparedWhole(left.SQL, value)
-	operand, err := conn.operand(bind(value))
+	operand, err := conn.operand(conn.decimalOperand(bind(value), computed))
 
 	return Expr{SQL: sql + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
 }
@@ -844,7 +888,7 @@ func (q *Query) distinctFrom(column string, value any, negated bool) *Query {
 		if err != nil {
 			return Expr{}, err
 		}
-		operand, err := conn.operand(bind(value))
+		operand, err := conn.operand(conn.decimalOperand(bind(value), q.from != nil))
 		if err != nil {
 			return Expr{}, err
 		}
@@ -1177,7 +1221,7 @@ func (q *Query) having(boolean, column, operator string, value any) *Query {
 			return Expr{}, err
 		}
 
-		return comparison(conn, Expr{SQL: left}, op, value)
+		return comparison(conn, Expr{SQL: left}, op, value, q.from != nil || strings.Contains(column, "("))
 	}})
 
 	return c
@@ -1336,7 +1380,7 @@ func (q *Query) InOrderOf(column string, values ...any) *Query {
 				fmt.Fprintf(&sb, " when %s is null then %d", left, i)
 				continue
 			}
-			operand, err := conn.operand(bind(value))
+			operand, err := conn.operand(conn.decimalOperand(bind(value), q.from != nil))
 			if err != nil {
 				return Expr{}, err
 			}

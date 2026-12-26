@@ -1,17 +1,20 @@
 package db
 
 import (
+	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/internal/queryarg"
 )
 
 // rebind rewrites ? placeholders for the dialect: PostgreSQL numbers them
 // $1, $2, and so on. On every dialect, ?? is a literal question mark, such
 // as PostgreSQL's jsonb ? operator. Question marks inside quotes are left
 // alone.
-func (d *DB) rebind(query string) string {
+func (d *DB) rebind(query string, args ...any) string {
 	if d.dialect != Postgres {
-		if !strings.Contains(query, "??") {
+		if !strings.Contains(query, "??") && !slices.ContainsFunc(args, isDecimalOperand) {
 			return query
 		}
 	} else if !strings.Contains(query, "?") {
@@ -36,16 +39,43 @@ func (d *DB) rebind(query string) string {
 			out.WriteByte('?')
 			i++
 			continue
-		case c == '?' && d.dialect == Postgres:
+		case c == '?':
+			var amount queryarg.Decimal
+			var decimal bool
+			if n < len(args) {
+				amount, decimal = args[n].(queryarg.Decimal)
+			}
 			n++
-			out.WriteByte('$')
-			out.Write(strconv.AppendInt(numBuf[:0], int64(n), 10))
-			continue
+			switch {
+			case d.dialect == Postgres:
+				out.WriteByte('$')
+				out.Write(strconv.AppendInt(numBuf[:0], int64(n), 10))
+				if decimal {
+					amount.End = out.Len()
+					args[n-1] = amount
+				}
+				continue
+			case decimal && d.dialect == MariaDB:
+				// MariaDB calculates with text as a double. Keep the amount's
+				// scale up to the 38 places a DECIMAL can hold.
+				out.WriteString("cast(? as decimal(65, " + strconv.Itoa(min(amount.Scale(), 38)) + "))")
+				args[n-1] = amount.Decimal
+				continue
+			case decimal && d.dialect == SQLite:
+				out.WriteString("cast(? as numeric)")
+				args[n-1] = amount.Decimal
+				continue
+			}
 		}
 		out.WriteByte(c)
 	}
 
 	return out.String()
+}
+
+func isDecimalOperand(arg any) bool {
+	_, ok := arg.(queryarg.Decimal)
+	return ok
 }
 
 // Quote quotes a SQL identifier for the dialect, turning "posts.user_id" into
