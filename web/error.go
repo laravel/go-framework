@@ -190,6 +190,10 @@ type InputError struct {
 	// bag that the request's [Request.ValidateIn] chose, or else the form's
 	// _form input, or else the default bag.
 	Bag string
+	// DontFlash lists field names (supporting dot patterns) excluded from
+	// flashed old input when redirecting back, in addition to passwords and
+	// [Errors.DontFlash].
+	DontFlash []string
 }
 
 // Error returns the first validation message followed by the count of
@@ -479,7 +483,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 	}
 
 	status := StatusOf(err)
-	if invalid, ok := errors.AsType[*InputError](err); ok && status == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
+	if invalid, ok := errors.AsType[*InputError](err); ok && (status == http.StatusUnprocessableEntity || status == http.StatusTooManyRequests) && r.HasSession() && !r.ExpectsJSON() {
 		return redirectInvalid(r, invalid)
 	}
 
@@ -514,7 +518,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 // input flashed, so the form shows both.
 func redirectInvalid(r *Request, invalid *InputError) *Response {
 	r.Session().FlashErrors(cmp.Or(invalid.Bag, r.errorBag()), invalid.Fields)
-	r.flashInput(r.data())
+	r.flashInput(r.data(), invalid.DontFlash...)
 
 	// The previous URL comes from a header or the session, which can't
 	// hold a line break, so finishing the redirect can't fail.
@@ -531,9 +535,12 @@ const (
 
 // flashInput flashes input to the session as old input, bounded in size and
 // without the fields the application never flashes.
-func (r *Request) flashInput(input map[string]any) {
+func (r *Request) flashInput(input map[string]any, omit ...string) {
 	input = dot.CloneBounded(input, maxFlashedInputBytes, maxFlashedInputUnits)
 	for _, field := range r.state.kernel.Errors.DontFlash {
+		dot.ForgetPattern(input, field)
+	}
+	for _, field := range omit {
 		dot.ForgetPattern(input, field)
 	}
 	r.Session().FlashInput(input)
