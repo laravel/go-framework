@@ -29,8 +29,9 @@ import (
 	"go.laravel.com/web"
 )
 
-// Run builds an [App] from options and executes the command named on the
-// command line, as [App.Run] does. It is the standard entry point for main:
+// Run exports .env variables into the process environment, builds an [App]
+// from options, and executes the command named on the command line.
+// It is the standard entry point for main:
 //
 //	func main() {
 //		laravel.Run(bootstrap.Options())
@@ -42,15 +43,21 @@ import (
 // CLI usage). A command that returns a [*console.ExitError] exits with its
 // status code, and a command interrupted by a signal exits with status 130.
 func Run(options Options) {
-	app, err := New(options)
-	if err == nil {
-		err = app.Run(context.Background())
-		_ = app.Close()
-	}
-	if err == nil {
-		return
+	if err := config.ReadEnv(config.Root()).Export(); err != nil {
+		exitWithError(err)
 	}
 
+	app, err := New(options)
+	if err == nil {
+		err = app.runCommandLine(context.Background())
+		_ = app.Close()
+	}
+	if err != nil {
+		exitWithError(err)
+	}
+}
+
+func exitWithError(err error) {
 	code := 1
 	if exit, ok := errors.AsType[*console.ExitError](err); ok {
 		code, err = exit.Code, exit.Err
@@ -76,12 +83,16 @@ func Run(options Options) {
 // exports .env variables into the process environment, so call it from main
 // before starting other goroutines.
 func (a *App) Run(ctx context.Context) error {
-	slog.SetDefault(a.kernel.Logger)
-	ctx = db.TrackWrites(ctx)
-
 	if err := config.ReadEnv(a.root).Export(); err != nil {
 		return err
 	}
+
+	return a.runCommandLine(ctx)
+}
+
+func (a *App) runCommandLine(ctx context.Context) error {
+	slog.SetDefault(a.kernel.Logger)
+	ctx = db.TrackWrites(ctx)
 
 	return a.run(ctx, filepath.Base(os.Args[0]), os.Args[1:], console.New(os.Stdin, os.Stdout, os.Stderr))
 }

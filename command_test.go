@@ -584,6 +584,22 @@ func TestRunSetsTheDotEnvInTheProcessEnvironment(t *testing.T) {
 			t.Errorf("with the configuration %s, BILLING_REGION is %q, want eu", name, got)
 		}
 	}
+
+	os.Unsetenv("BILLING_REGION")
+	os.Args = []string{"app", "route:list", "--quiet"}
+	var middleware, services string
+	Run(Options{
+		Middleware: func(*Middleware, *config.Config) {
+			middleware = os.Getenv("BILLING_REGION")
+		},
+		Services: func(*config.Env, *App) any {
+			services = os.Getenv("BILLING_REGION")
+			return struct{}{}
+		},
+	})
+	if middleware != "eu" || services != "eu" {
+		t.Errorf("Middleware saw %q and Services saw %q, want eu in both", middleware, services)
+	}
 }
 
 func TestServeAnswersRequestsUntilStopped(t *testing.T) {
