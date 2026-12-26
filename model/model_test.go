@@ -1212,6 +1212,35 @@ func TestUpsertWithNothingToUpdateKeepsTheRow(t *testing.T) {
 	})
 }
 
+func TestBulkWritesOmitZeroIDsAndDefaultFieldsPerModel(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if err := model.InsertMany(ctx, []Post{
+			{ID: 10, Title: "Fixed", Slug: "fixed", Status: "published"},
+			{Title: "Generated", Slug: "generated"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if post := find(t, conn, "generated"); post.ID == 0 || post.Status != "draft" {
+			t.Errorf("the inserted post is %+v, want a generated ID and draft status", post)
+		}
+
+		_, err := model.Upsert(ctx, []Post{
+			{Title: "New", Slug: "new", Status: "published"},
+			{ID: 10, Title: "Revised", Slug: "fixed"},
+		}, []string{"slug"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if post := find(t, conn, "new"); post.ID == 0 || post.Status != "published" {
+			t.Errorf("the new post is %+v, want a generated ID and published status", post)
+		}
+		if post := find(t, conn, "fixed"); post.Title != "Revised" || post.Status != "published" {
+			t.Errorf("the updated post is %+v, want the new title and the original status", post)
+		}
+	})
+}
+
 func TestUpsertInsertsAndUpdatesByUniqueColumns(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -49,7 +50,9 @@ func FindMany[T any](ctx context.Context, keys any) ([]T, error) {
 func Create[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Create")
 	create := func(ctx context.Context) error {
-		if err := s.create(ctx, reflect.ValueOf(m).Elem()); err != nil {
+		v := reflect.ValueOf(m).Elem()
+		values := s.insertValues(v, stampTime(ctx))
+		if err := s.insert(ctx, v, values); err != nil {
 			return err
 		}
 
@@ -251,8 +254,7 @@ func writeSchema[T any](operation string) *schema {
 	return s
 }
 
-func (s *schema) create(ctx context.Context, v reflect.Value) error {
-	at := stampTime(ctx)
+func (s *schema) insertValues(v reflect.Value, at time.Time) db.Values {
 	stamp(v, s.createdAt, at, true)
 	stamp(v, s.updatedAt, at, true)
 
@@ -265,7 +267,7 @@ func (s *schema) create(ctx context.Context, v reflect.Value) error {
 		values[f.Column] = value.Interface()
 	}
 
-	return s.insert(ctx, v, values)
+	return values
 }
 
 // Save updates every non-key, non-created_at column of an existing model,
@@ -731,9 +733,9 @@ func UpdateOrCreate[T any](ctx context.Context, attributes, values db.Values) (m
 // rows reported by the database.
 //
 // Pass update to choose which columns are overwritten on conflict; when update
-// is empty, Upsert updates every column except ID, created_at, and unique
-// columns. Zero IDs and zero db:",default" fields are omitted when zero across
-// all models, and timestamps are populated automatically.
+// is empty, Upsert updates every supplied column except ID, created_at, and
+// unique columns. Upsert omits each model's zero ID and zero db:",default"
+// fields from both inserts and updates and populates timestamps automatically.
 func Upsert[T any](ctx context.Context, models []T, unique []string, update ...string) (int64, error) {
 	s := writeSchema[T]("Upsert")
 	for _, column := range slices.Concat(unique, update) {
@@ -743,10 +745,9 @@ func Upsert[T any](ctx context.Context, models []T, unique []string, update ...s
 		return 0, nil
 	}
 
-	columns, rows := rowsOf(ctx, s, models)
 	if len(update) == 0 {
-		update = []string{}
-		for _, f := range columns {
+		update = make([]string, 0, len(s.fields))
+		for _, f := range s.fields {
 			if f.Column != s.key.Column && (s.createdAt == nil || f.Column != s.createdAt.Column) && !slices.Contains(unique, f.Column) {
 				update = append(update, f.Column)
 			}
@@ -756,7 +757,36 @@ func Upsert[T any](ctx context.Context, models []T, unique []string, update ...s
 		update = append(slices.Clip(update), s.updatedAt.Column)
 	}
 
-	return db.Table(s.table).Upsert(ctx, rows, unique, update)
+	runs := rowsOf(ctx, s, models)
+	upsert := func(ctx context.Context, rows []db.Values) (int64, error) {
+		if len(rows[0]) == 0 && len(unique) > 0 {
+			return s.insertDefaultRow(ctx)
+		}
+		columns := make([]string, 0, len(update))
+		for _, column := range update {
+			if _, ok := rows[0][column]; ok {
+				columns = append(columns, column)
+			}
+		}
+
+		return db.Table(s.table).Upsert(ctx, rows, unique, columns)
+	}
+	if len(runs) == 1 {
+		return upsert(ctx, runs[0])
+	}
+
+	return db.TransactionValue(ctx, func(ctx context.Context) (int64, error) {
+		var affected int64
+		for _, rows := range runs {
+			n, err := upsert(ctx, rows)
+			if err != nil {
+				return 0, err
+			}
+			affected += n
+		}
+
+		return affected, nil
+	})
 }
 
 // InsertMany bulk-inserts models using multi-row INSERT statements inside a
@@ -765,22 +795,29 @@ func Upsert[T any](ctx context.Context, models []T, unique []string, update ...s
 //	err := model.InsertMany(ctx, comments)
 //
 // InsertMany skips hooks and events and leaves models unmodified (their IDs
-// remain zero). Unset timestamps are set to the current time, zero IDs and
-// zero db:",default" fields are omitted when zero across all models, and
-// batches stay under 30,000 bound parameters per statement.
+// remain zero). It fills unset timestamps with the current time, omits each
+// model's zero ID and zero db:",default" fields, and binds at most 30,000
+// parameters per statement.
 func InsertMany[T any](ctx context.Context, models []T) error {
 	s := writeSchema[T]("InsertMany")
 	if len(models) == 0 {
 		return nil
 	}
 
-	columns, rows := rowsOf(ctx, s, models)
-	size := max(1, maxBindings/max(1, len(columns)))
-
+	runs := rowsOf(ctx, s, models)
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		for chunk := range slices.Chunk(rows, size) {
-			if err := db.Table(s.table).Insert(ctx, chunk...); err != nil {
-				return err
+		for _, rows := range runs {
+			if len(rows[0]) == 0 {
+				if _, err := s.insertDefaultRow(ctx); err != nil {
+					return err
+				}
+				continue
+			}
+			size := max(1, maxBindings/len(rows[0]))
+			for chunk := range slices.Chunk(rows, size) {
+				if err := db.Table(s.table).Insert(ctx, chunk...); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -792,42 +829,34 @@ func InsertMany[T any](ctx context.Context, models []T) error {
 // SQLite allows 32,766, and PostgreSQL and MySQL 65,535.
 const maxBindings = 30_000
 
-// rowsOf returns the rows that insert the models, with their timestamps
-// set unless they're set, and the columns that every row has. The ID and
-// the db:",default" fields are left out when they're zero in every model.
-func rowsOf[T any](ctx context.Context, s *schema, models []T) ([]field, []db.Values) {
+// rowsOf groups consecutive rows with the same columns so each statement
+// can omit defaulted fields without changing the order of the writes.
+func rowsOf[T any](ctx context.Context, s *schema, models []T) [][]db.Values {
 	at := stampTime(ctx)
-	stamped := make([]reflect.Value, len(models))
-	for i := range models {
-		v := reflect.New(reflect.TypeFor[T]()).Elem()
-		v.Set(reflect.ValueOf(models[i]))
-		if s.key.Value(v).IsZero() {
-			if generated, ok := s.generateKey(); ok {
-				s.key.Value(v).Set(reflect.ValueOf(generated))
-			}
+	var runs [][]db.Values
+	rows := make([]db.Values, len(models))
+	start := 0
+	for i, m := range models {
+		row := s.insertValues(reflect.ValueOf(&m).Elem(), at)
+		s.setGeneratedKey(row)
+
+		// DEFAULT VALUES inserts one row at a time.
+		if i > 0 && (len(row) == 0 || !sameColumns(rows[start], row)) {
+			runs = append(runs, rows[start:i])
+			start = i
 		}
-		stamp(v, s.createdAt, at, true)
-		stamp(v, s.updatedAt, at, true)
-		stamped[i] = v
+		rows[i] = row
 	}
 
-	var columns []field
-	for _, f := range s.fields {
-		optional := f.fallback || f.Column == s.key.Column
-		if !optional || slices.ContainsFunc(stamped, func(v reflect.Value) bool { return !f.Value(v).IsZero() }) {
-			columns = append(columns, f)
+	return append(runs, rows[start:])
+}
+
+func (s *schema) setGeneratedKey(values db.Values) {
+	if _, set := values[s.key.Column]; !set {
+		if generated, ok := s.generateKey(); ok {
+			values[s.key.Column] = generated
 		}
 	}
-
-	rows := make([]db.Values, len(stamped))
-	for i, v := range stamped {
-		rows[i] = db.Values{}
-		for _, f := range columns {
-			rows[i][f.Column] = f.Value(v).Interface()
-		}
-	}
-
-	return columns, rows
 }
 
 // requireID returns an error for a model without an ID, which has no row
@@ -844,11 +873,7 @@ func (s *schema) requireID(v reflect.Value, operation string) error {
 // and SQLite return it from the insert. MySQL and MariaDB read it back by
 // its ID.
 func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) error {
-	if _, set := values[s.key.Column]; !set {
-		if generated, ok := s.generateKey(); ok {
-			values[s.key.Column] = generated
-		}
-	}
+	s.setGeneratedKey(values)
 	conn := db.From(ctx)
 	values, err := s.wrapping(values)
 	if err != nil {
@@ -873,13 +898,31 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 	return s.readBack(ctx, conn, v, key)
 }
 
+func (s *schema) defaultInsertSQL(conn *db.DB) string {
+	if returns(conn) {
+		return "insert into " + quote(conn, s.table) + " default values"
+	}
+
+	return "insert into " + quote(conn, s.table) + " () values ()"
+}
+
+func (s *schema) insertDefaultRow(ctx context.Context) (int64, error) {
+	conn := db.From(ctx)
+	result, err := conn.Exec(ctx, s.defaultInsertSQL(conn))
+	if err != nil {
+		return 0, err
+	}
+
+	return result.RowsAffected()
+}
+
 // insertDefaults inserts a row whose columns all take their database defaults
 // and scans it into v.
 func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Value) error {
 	if returns(conn) {
-		return conn.SelectOneInto(ctx, v.Addr().Interface(), "insert into "+quote(conn, s.table)+" default values returning "+s.quotedColumns(conn))
+		return conn.SelectOneInto(ctx, v.Addr().Interface(), s.defaultInsertSQL(conn)+" returning "+s.quotedColumns(conn))
 	}
-	result, err := conn.Exec(ctx, "insert into "+quote(conn, s.table)+" () values ()")
+	result, err := conn.Exec(ctx, s.defaultInsertSQL(conn))
 	if err != nil {
 		return err
 	}

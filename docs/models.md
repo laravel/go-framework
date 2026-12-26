@@ -933,7 +933,7 @@ Add a unique index on the lookup columns (`slug` or `email`) so concurrent reque
 <a name="upserts"></a>
 ### Upserts
 
-To insert new rows and update existing ones in a single SQL statement (for example, syncing a product feed), call `model.Upsert` with the models, the unique identifying columns, and the columns to update on conflict:
+To insert new rows and update existing ones in one atomic operation (for example, syncing a product feed), call `model.Upsert` with the models, the unique identifying columns, and the columns to update on conflict:
 
 ```go
 func ImportProducts(ctx context.Context) error {
@@ -948,7 +948,7 @@ func ImportProducts(ctx context.Context) error {
 }
 ```
 
-The identifying columns must have a unique index. On conflict, `Upsert` updates the listed columns alongside `updated_at` (or every non-identifying column except `id` and `created_at` when no update columns are passed). Like `InsertMany`, `Upsert` does not populate generated IDs or run hooks and events.
+The identifying columns must have a unique index. On conflict, `Upsert` updates the listed columns alongside `updated_at` (or every non-identifying column except `id` and `created_at` when no update columns are passed). It skips any columns the model omits from the insert. Like `InsertMany`, `Upsert` does not populate generated IDs or run hooks and events.
 
 <a name="replicating-models"></a>
 ### Replicating models
