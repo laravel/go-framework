@@ -741,6 +741,20 @@ func TestMeilisearchEmbeddersComeFromOneKindOfVariable(t *testing.T) {
 	}
 }
 
+func TestSQSRegionOverridesOnlyTheQueueRegion(t *testing.T) {
+	cfg := config.FromEnv(config.NewEnv(map[string]string{
+		"AWS_DEFAULT_REGION": "us-east-1",
+		"SQS_REGION":         "ap-southeast-1",
+	}))
+
+	if got := cfg.Queue.Connections["sqs"].SQS.Region; got != "ap-southeast-1" {
+		t.Errorf("SQS region = %q, want ap-southeast-1", got)
+	}
+	if got := cfg.Mail.SES.Region; got != "us-east-1" {
+		t.Errorf("SES region = %q, want us-east-1", got)
+	}
+}
+
 func TestTelnyxKeyWinsOverTelnyxAPIKey(t *testing.T) {
 	cfg := config.FromEnv(config.NewEnv(map[string]string{"TELNYX_KEY": "KEY_LARAVEL", "TELNYX_API_KEY": "KEY_SDK"}))
 
