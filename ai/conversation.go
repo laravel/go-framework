@@ -537,44 +537,41 @@ func markLatestAssistantStatus(ctx context.Context, id ConversationID, status Me
 	return err
 }
 
-func saveConversationPendingState(ctx context.Context, id ConversationID, state *pausedApprovalState) error {
-	now := scope.Now(ctx)
-	var encoded any
-	if state != nil {
-		stored := *state
-		stored.Messages = cloneMessages(state.Messages)
-		for i := range stored.Messages {
-			stored.Messages[i].Parts = persistedParts(ctx, stored.Messages[i].Parts)
-		}
-		raw, err := json.Marshal(stored)
-		if err != nil {
-			return err
-		}
-		encoded = string(raw)
+func saveConversationPendingState(ctx context.Context, id ConversationID, state pausedApprovalState) error {
+	state.Messages = cloneMessages(state.Messages)
+	for i := range state.Messages {
+		state.Messages[i].Parts = persistedParts(ctx, state.Messages[i].Parts)
 	}
-	_, err := db.Table(conversationsTable).
-		WhereEq("id", string(id)).
-		Update(ctx, db.Values{
-			"pending_state": encoded,
-			"updated_at":    now,
-		})
-	return err
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return replaceConversationPendingState(ctx, id, nil, new(string(raw)))
 }
 
-func loadConversationPendingState(ctx context.Context, id ConversationID, owner *Owner) (pausedApprovalState, error) {
-	var owners []Owner
-	if owner != nil && owner.UserID != "" {
-		owners = []Owner{*owner}
+func replaceConversationPendingState(ctx context.Context, id ConversationID, previous, next *string) error {
+	q := db.Table(conversationsTable).WhereEq("id", string(id))
+	if previous == nil {
+		q = q.WhereNull("pending_state")
+	} else {
+		q = q.WhereEq("pending_state", *previous)
 	}
-	conv, err := (ConversationStore{}).Find(ctx, id, owners...)
+	n, err := q.Update(ctx, db.Values{"pending_state": next, "updated_at": scope.Now(ctx)})
 	if err != nil {
-		return pausedApprovalState{}, err
+		return err
 	}
-	if conv.PendingState == nil || strings.TrimSpace(*conv.PendingState) == "" {
+	if n == 0 {
+		return &ApprovalMismatchError{Message: "the pending tool approvals have changed"}
+	}
+	return nil
+}
+
+func decodeConversationPendingState(raw *string) (pausedApprovalState, error) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
 		return pausedApprovalState{}, &ApprovalMismatchError{Message: "conversation has no pending tool approvals"}
 	}
 	var state pausedApprovalState
-	if err := json.Unmarshal([]byte(*conv.PendingState), &state); err != nil {
+	if err := json.Unmarshal([]byte(*raw), &state); err != nil {
 		return pausedApprovalState{}, fmt.Errorf("ai: decoding pending conversation state: %w", err)
 	}
 	if len(state.Pending) == 0 {
