@@ -121,6 +121,24 @@ func TestSuggestionsCompleteTheAnswerOnATerminal(t *testing.T) {
 	}
 }
 
+func TestPastedTextAcrossTerminalPrompts(t *testing.T) {
+	s := openScreen(t)
+	c := console.New(s.tty, s.tty, s.tty)
+	const district = "東京都渋谷区"
+	go s.typeKeys(district[:8], district[8:]+"\r大阪\r")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	answer, err := c.Ask(ctx, "Which district?")
+	if err != nil || answer != district {
+		t.Errorf("Ask returned %q, %v; want %q", answer, err, district)
+	}
+	city, err := c.Choice(ctx, "Which city?", []string{"東京", "大阪"}, console.Searchable())
+	if err != nil || city != "大阪" {
+		t.Errorf("Choice returned %q, %v; want 大阪", city, err)
+	}
+}
+
 func TestMultilineAnswersOnATerminal(t *testing.T) {
 	s := openScreen(t)
 	c := console.New(s.tty, s.tty, s.tty)
