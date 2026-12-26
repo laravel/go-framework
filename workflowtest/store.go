@@ -188,14 +188,14 @@ func (c contract) leasesAndJournal() {
 
 	c.check(store.Release(ctx, id, lease, workflow.Outcome{Status: workflow.Waiting}, c.now))
 	c.expectLeaseLost(store.Release(ctx, id, lease, workflow.Outcome{Status: workflow.Waiting}, c.now), "releasing an already released run")
-	overdue := c.ids(c.must(store.Overdue(ctx, c.now)))
+	overdue := c.ids(c.must(store.Overdue(ctx, c.now, c.now)))
 	c.expect(slices.Equal(overdue, []workflow.RunID{id}), "a value the run waits for and hasn't read is due, but the overdue runs are %v", overdue)
 
 	lease = c.claimed(id).Lease
 	value, ok = c.wait(id, lease, "late", 3)
 	c.expect(ok && value == "4", "the wait gets the fourth value")
 	c.check(store.Release(ctx, id, lease, workflow.Outcome{Status: workflow.Waiting}, c.now))
-	c.expect(len(c.must(store.Overdue(ctx, c.now))) == 0, "taken values aren't due")
+	c.expect(len(c.must(store.Overdue(ctx, c.now, c.now))) == 0, "taken values aren't due")
 	lease = c.claimed(id).Lease
 	c.check(store.SetAttributes(ctx, id, lease, map[string]string{"tenant": "acme", "phase": "billing"}))
 	c.check(store.Release(ctx, id, lease, workflow.Outcome{Status: workflow.Failed, Error: "the step `charge card` failed"}, c.now))
@@ -213,7 +213,7 @@ func (c contract) leasesAndJournal() {
 	c.expect(c.must(store.Retry(ctx, id, c.now)), "a failed run is retried")
 	found := c.find(id)
 	c.expect(found.Status == workflow.Pending && found.Error == "", "a retried run is pending without its error")
-	c.expect(len(c.must(store.Overdue(ctx, c.now))) == 1, "a retried run is due")
+	c.expect(len(c.must(store.Overdue(ctx, c.now, c.now))) == 1, "a retried run is due")
 	lease = c.claimed(id).Lease
 	value, ok = c.wait(id, lease, "late", 1)
 	c.expect(ok && value == "2", "a retried run claims its token again and reads its values again")

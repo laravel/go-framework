@@ -414,6 +414,7 @@ func (s *DatabaseStore) Claim(ctx context.Context, id RunID, lease time.Duration
 		}).
 		Update(ctx, db.Values{
 			"status":       string(Running),
+			"queued_at":    nil,
 			"leased_until": now.Add(lease),
 			"lease_token":  string(token),
 		})
@@ -665,7 +666,7 @@ func (s *DatabaseStore) Cancel(ctx context.Context, id RunID, reason string, now
 // Retry implements [Store.Retry].
 func (s *DatabaseStore) Retry(ctx context.Context, id RunID, now time.Time) (bool, error) {
 	retried, err := s.run(id).Where("status", "=", string(Failed)).Where("purge_data", "=", false).Update(ctx, db.Values{
-		"status": string(Pending), "error": nil, "wake_at": now, "finished_at": nil,
+		"status": string(Pending), "error": nil, "wake_at": now, "queued_at": nil, "finished_at": nil,
 	})
 	if err != nil || retried == 0 {
 		return false, err
@@ -675,22 +676,36 @@ func (s *DatabaseStore) Retry(ctx context.Context, id RunID, now time.Time) (boo
 	return err == nil, err
 }
 
+// MarkQueued implements [Store.MarkQueued].
+func (s *DatabaseStore) MarkQueued(ctx context.Context, id RunID, at time.Time) error {
+	_, err := s.run(id).WhereIn("status", unfinished).Update(ctx, db.Values{"queued_at": at})
+
+	return err
+}
+
 // Overdue implements [Store.Overdue].
-func (s *DatabaseStore) Overdue(ctx context.Context, now time.Time) ([]RunRecord, error) {
+func (s *DatabaseStore) Overdue(ctx context.Context, now, cutoff time.Time) ([]RunRecord, error) {
 	resumed := db.Table(s.prefix + waitsTable).WhereNotNull("number").WhereNotNull("resumed_at").Select("run_id")
 	system := time.Now()
-	q := s.table(runsTable).
-		WhereGroup(func(q *db.Query) *db.Query {
-			return q.WhereIn("status", []string{string(Pending), string(Waiting)}).Where("wake_at", "<=", now)
-		}).
-		OrWhereGroup(func(q *db.Query) *db.Query {
-			return q.Where("status", "=", string(Running)).WhereGroup(func(q *db.Query) *db.Query {
-				return q.WhereNull("leased_until").OrWhere("leased_until", "<=", system)
+	due := func(q *db.Query) *db.Query {
+		return q.WhereIn("status", []string{string(Pending), string(Waiting)}).Where("wake_at", "<=", now).
+			WhereGroup(func(q *db.Query) *db.Query {
+				return q.WhereNull("queued_at").OrWhere("wake_at", "<=", cutoff)
 			})
-		}).
-		OrWhereGroup(func(q *db.Query) *db.Query {
-			return q.Where("status", "=", string(Waiting)).WhereIn("id", resumed)
+	}
+	abandoned := func(q *db.Query) *db.Query {
+		return q.Where("status", "=", string(Running)).WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereNull("leased_until").OrWhere("leased_until", "<=", system)
 		})
+	}
+	answered := func(q *db.Query) *db.Query {
+		return q.Where("status", "=", string(Waiting)).WhereIn("id", resumed)
+	}
+	q := s.table(runsTable).WhereGroup(func(q *db.Query) *db.Query {
+		return q.WhereNull("queued_at").OrWhere("queued_at", "<=", cutoff)
+	}).WhereGroup(func(q *db.Query) *db.Query {
+		return q.WhereGroup(due).OrWhereGroup(abandoned).OrWhereGroup(answered)
+	})
 
 	return s.selectRuns(ctx, q.OrderBy("id"))
 }

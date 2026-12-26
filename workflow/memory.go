@@ -31,6 +31,7 @@ type MemoryStore struct {
 type kept struct {
 	run          RunRecord
 	entries      []Entry
+	queuedAt     time.Time
 	leasedUntil  time.Time
 	lease        Lease
 	nextLease    uint64
@@ -153,6 +154,7 @@ func (s *MemoryStore) Claim(_ context.Context, id RunID, lease time.Duration) (C
 		return Claim{State: Held}, nil
 	}
 	k.run.Status = Running
+	k.queuedAt = time.Time{}
 	k.leasedUntil = time.Now().Add(lease)
 	k.nextLease++
 	k.lease = Lease(strconv.FormatUint(k.nextLease, 10))
@@ -359,13 +361,26 @@ func (s *MemoryStore) Retry(_ context.Context, id RunID, now time.Time) (bool, e
 		return false, nil
 	}
 	k.run.Status, k.run.Error, k.run.WakeAt, k.run.FinishedAt = Pending, "", now, time.Time{}
+	k.queuedAt = time.Time{}
 	k.entries = slices.DeleteFunc(k.entries, func(e Entry) bool { return e.Status == Failed })
 
 	return true, nil
 }
 
+// MarkQueued implements [Store.MarkQueued].
+func (s *MemoryStore) MarkQueued(_ context.Context, id RunID, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if k := s.runs[id]; k != nil && !k.run.Status.Ended() {
+		k.queuedAt = at
+	}
+
+	return nil
+}
+
 // Overdue implements [Store.Overdue].
-func (s *MemoryStore) Overdue(_ context.Context, now time.Time) ([]RunRecord, error) {
+func (s *MemoryStore) Overdue(_ context.Context, now, cutoff time.Time) ([]RunRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -379,7 +394,14 @@ func (s *MemoryStore) Overdue(_ context.Context, now time.Time) ([]RunRecord, er
 	var overdue []RunRecord
 	for _, id := range s.order {
 		k := s.runs[id]
-		due := !k.run.WakeAt.IsZero() && !k.run.WakeAt.After(now)
+		deadline := now
+		if !k.queuedAt.IsZero() {
+			if k.queuedAt.After(cutoff) {
+				continue
+			}
+			deadline = cutoff
+		}
+		due := !k.run.WakeAt.IsZero() && !k.run.WakeAt.After(deadline)
 		switch k.run.Status {
 		case Pending:
 		case Waiting:

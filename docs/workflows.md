@@ -1038,7 +1038,7 @@ if user.OnboardingRunID != nil {
 | `workflow:show ID` | Shows a run's input, status, attributes, and output or error, and each step's tries, time, and error. |
 | `workflow:retry ID` | Continues a failed run from the step that failed. The steps before it keep their results, and the failed step gets its tries back. |
 | `workflow:cancel ID` | Cancels unfinished runs. Pass `--reason` to say why. |
-| `workflow:recover` | Queues runs whose sleep, timeout, retry, or resume is due but have no wake-up queued. |
+| `workflow:recover` | Requeues overdue runs, allowing 15 minutes for a queued wake-up to run once it's due. |
 | `workflow:prune` | Deletes runs that finished more than 24 hours ago, with their steps and resume values. Change the age with `--hours 72`. |
 
 Pass `--json` to `workflow:list` or `workflow:show` to print one line of JSON, for scripts and dashboards.
@@ -1120,7 +1120,7 @@ func (s *Store) Claim(
 	id workflow.RunID,
 	lease time.Duration,
 ) (workflow.Claim, error) {
-	// Acquire the lease with a fresh workflow.Lease and return the run...
+	// Acquire a fresh lease, clear the queued wake-up, and return the run...
 	return workflow.Claim{State: workflow.Ended}, nil
 }
 
@@ -1241,15 +1241,24 @@ func (s *Store) Retry(
 	id workflow.RunID,
 	now time.Time,
 ) (bool, error) {
-	// Mark a failed run pending again without its failed entries...
+	// Mark the run pending again and clear failed entries and the queued wake-up...
 	return false, nil
+}
+
+func (s *Store) MarkQueued(
+	ctx context.Context,
+	id workflow.RunID,
+	at time.Time,
+) error {
+	// Record when the wake-up was queued without changing WakeAt...
+	return nil
 }
 
 func (s *Store) Overdue(
 	ctx context.Context,
-	now time.Time,
+	now, cutoff time.Time,
 ) ([]workflow.RunRecord, error) {
-	// Return runs with an overdue wake-up, lease, or resume...
+	// Return due runs, skipping wake-ups queued or first due after cutoff...
 	return nil, nil
 }
 
