@@ -113,7 +113,7 @@ func (g *guard[U]) authenticateToken(r *web.Request) error {
 	if subtle.ConstantTimeCompare([]byte(digest), []byte(row.Token)) != 1 || row.ExpiresAt != nil && !now.Before(*row.ExpiresAt) {
 		return nil
 	}
-	user, err := g.users.Find(ctx, row.UserID)
+	user, err := Found(g.users.Find(ctx, row.UserID))
 	if err != nil || user == nil {
 		return err
 	}

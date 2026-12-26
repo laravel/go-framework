@@ -211,7 +211,7 @@ func (g *guard[U]) challenged(ctx context.Context) (*U, bool, error) {
 		return nil, false, nil
 	}
 	if scope.Now(ctx).Unix() < challenge.Expires {
-		user, err := g.users.Find(ctx, challenge.ID)
+		user, err := Found(g.users.Find(ctx, challenge.ID))
 		if err != nil {
 			return nil, false, err
 		}

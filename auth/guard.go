@@ -370,7 +370,7 @@ func newAccounts[U Authenticatable](r *web.Request, username string) (accounts[U
 // validate keeps the matching account for LoginFailed even when the password
 // is wrong. Only a valid result may be used to log in.
 func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, bool, error) {
-	user, err := a.users.FindForLogin(ctx, login)
+	user, err := Found(a.users.FindForLogin(ctx, login))
 	if err != nil {
 		return nil, false, err
 	}
@@ -391,7 +391,7 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 			return nil, false, err
 		}
 
-		user, err = a.users.Find(ctx, (*user).AuthIdentifier())
+		user, err = Found(a.users.Find(ctx, (*user).AuthIdentifier()))
 		if err != nil || user == nil {
 			return nil, false, err
 		}
@@ -455,7 +455,7 @@ func (g *guard[U]) currentUser() *U {
 func (g *guard[U]) load(ctx context.Context) error {
 	if id, ok := g.session.Value[string](session.UserIDKey); ok {
 		fingerprint, _ := g.session.Value[string](fingerprintKey)
-		user, err := g.users.Find(ctx, id)
+		user, err := Found(g.users.Find(ctx, id))
 		if err != nil {
 			return err
 		}
@@ -485,7 +485,7 @@ func (g *guard[U]) load(ctx context.Context) error {
 
 		return nil
 	}
-	user, err := g.users.Find(ctx, g.sent.ID)
+	user, err := Found(g.users.Find(ctx, g.sent.ID))
 	if err != nil {
 		return err
 	}
@@ -769,7 +769,7 @@ func (g *guard[U]) replacePassword(ctx context.Context, password string) (*U, er
 		return nil, err
 	}
 
-	fresh, err := g.users.Find(db.Writer(ctx), (*user).AuthIdentifier())
+	fresh, err := Found(g.users.Find(db.Writer(ctx), (*user).AuthIdentifier()))
 	if err != nil {
 		return nil, err
 	}
