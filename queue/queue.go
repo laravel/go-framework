@@ -669,10 +669,13 @@ func (q *Queue) encode(job any) (encoded, Options, error) {
 }
 
 // encodeCallback encodes a batch's or chain's callback.
-func (q *Queue) encodeCallback(callback any) (encoded, error) {
+func (q *Queue) encodeCallback(callback any, owner, method string) (encoded, error) {
 	d, err := q.definitionOf(callback)
 	if err != nil {
 		return encoded{}, err
+	}
+	if _, ok := d.typ.MethodByName(method); !ok {
+		return encoded{}, fmt.Errorf("queue: the %s's %s callback %T has no %s method", owner, method, callback, method)
 	}
 	data, err := d.marshal(callback)
 	if err != nil {

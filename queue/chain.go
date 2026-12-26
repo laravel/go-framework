@@ -119,7 +119,7 @@ func (c *Chain) build(q *Queue) (chain, error) {
 	}
 	built := chain{Jobs: links, Connection: q.connection, Queue: q.queue, Group: q.group}
 	for _, callback := range c.catch {
-		e, err := q.encodeCallback(callback)
+		e, err := q.encodeCallback(callback, "chain", "Catch")
 		if err != nil {
 			return chain{}, err
 		}
