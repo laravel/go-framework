@@ -1357,6 +1357,46 @@ func TestCountReadsNoColumnsItDoesntNeed(t *testing.T) {
 	})
 }
 
+func TestAggregatesIgnoreAnOrderThatDoesntChangeTheirRows(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn).OrderByDesc("votes")
+		grouped := posts.Select("user_id").GroupBy("user_id")
+		union := posts.Select("user_id").Distinct().Union(db.Table("dbtest_posts").On(conn).Select("user_id"))
+
+		for name, query := range map[string]*db.Query{
+			"grouped":                  posts.GroupBy("user_id"),
+			"grouped with a select":    grouped,
+			"having":                   grouped.Having("count(*)", ">", 1),
+			"distinct":                 posts.Select("user_id").Distinct(),
+			"ordered by a bound value": grouped.Reorder().OrderByRaw("votes + ?", 1),
+			"union":                    union,
+		} {
+			if count, err := query.Count(ctx); err != nil || count != 1 {
+				t.Errorf("%s: Count = %d (%v), want 1", name, count, err)
+			}
+		}
+		for name, fn := range map[string]func(*db.Query, context.Context, string) (int64, error){
+			"Sum": (*db.Query).Sum[int64],
+			"Min": (*db.Query).Min[int64],
+			"Max": (*db.Query).Max[int64],
+		} {
+			if got, err := fn(grouped, ctx, "user_id"); err != nil || got != 1 {
+				t.Errorf("%s of the groups = %d (%v), want 1", name, got, err)
+			}
+		}
+
+		// The order still decides which rows a limit or an offset keeps.
+		votes := posts.Select("votes").Distinct()
+		if sum, err := votes.Limit(1).Sum[int64](ctx, "votes"); err != nil || sum != 500 {
+			t.Errorf("Sum of the most votes = %d (%v), want 500", sum, err)
+		}
+		if sum, err := votes.Offset(1).Sum[int64](ctx, "votes"); err != nil || sum != 111 {
+			t.Errorf("Sum after the most votes = %d (%v), want 111", sum, err)
+		}
+	})
+}
+
 func TestAggregatesOfASubqueryNameColumnsWithATable(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
