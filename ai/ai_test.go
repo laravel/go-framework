@@ -607,6 +607,40 @@ func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	}
 }
 
+func TestPruningStepMessagesPreservesConversationHistory(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(aitest.Text("Shipped"), aitest.Text("Tomorrow"))
+
+	first, err := ai.Prompt("Where is my order?").ForUser(owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := ai.Prompt("When will it arrive?").
+		Continue(first.ConversationID, owner).
+		PrepareStep(func(_ context.Context, step *ai.PendingStep) error {
+			step.Messages = ai.PruneMessages(step.Messages, ai.PruneOptions{KeepLastMessages: 1})
+			return nil
+		}).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent := fake.Requests()[1].Request.Messages; len(sent) != 1 || sent[0].Text() != "When will it arrive?" {
+		t.Fatalf("provider received %v, want only the second question", sent)
+	}
+
+	saved, err := ai.Conversations().Messages(ctx, first.ConversationID, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 4 || saved[3].Role != ai.RoleAssistant || saved[3].Text() != second.Text {
+		t.Fatalf("stored %v, want both turns ending with %q", saved, second.Text)
+	}
+}
+
 func TestConversationTitlesAreLimitedByCharacter(t *testing.T) {
 	client := newDBTestClient(t)
 	ctx := client.Context()

@@ -455,9 +455,6 @@ func executeRun[T any](
 			}
 		}
 
-		// Re-sync messages if PrepareStep or OnStepStart modified them.
-		messages = cloneMessages(pending.Messages)
-
 		var sentTools []Tool
 		hasSentTools := false
 		next := func(sCtx context.Context, ps *PendingStep) (StepOutcome, error) {
