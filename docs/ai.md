@@ -9,6 +9,7 @@
     - [ElevenLabs](#elevenlabs)
     - [xAI](#xai)
     - [TypeSafe](#typesafe)
+    - [Cohere, Voyage AI, and Jina](#cohere-voyage-ai-and-jina)
     - [Ollama](#ollama)
     - [Default models](#default-models)
     - [Providers and failover](#providers-and-failover)
@@ -73,6 +74,7 @@
     - [Similarity search tool](#similarity-search-tool)
     - [Caching embeddings](#caching-embeddings)
     - [Batching and streaming](#batching-and-streaming)
+- [Reranking](#reranking)
 - [Classification](#classification)
     - [Yes / no decisions](#yes-no-decisions)
     - [Choosing an option](#choosing-an-option)
@@ -90,12 +92,13 @@
     - [Testing audio](#testing-audio)
     - [Testing transcriptions](#testing-transcriptions)
     - [Testing embeddings](#testing-embeddings)
+    - [Testing reranking](#testing-reranking)
     - [Testing classification](#testing-classification)
 
 <a name="introduction"></a>
 ## Introduction
 
-The `go.laravel.com/ai` package provides a unified, expressive API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, TypeSafe, Ollama, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to browsers, generate and edit images, synthesize and transcribe audio, create vector embeddings, and classify content through one consistent interface.
+The `go.laravel.com/ai` package provides a unified, expressive API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, TypeSafe, Ollama, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to browsers, generate and edit images, synthesize and transcribe audio, create vector embeddings, rerank search results, and classify content through one consistent interface.
 
 For a quick one-off request, call `ai.Prompt` with a prompt string and run it against a `context.Context` (such as a `*web.Request`, job context, or command context):
 
@@ -230,6 +233,18 @@ TYPESAFE_CLASSIFICATION_MODEL=jev-1.14.0
 
 You may set `TYPESAFE_URL` to target a custom base URL. TypeSafe is a classification provider and does not support text generation or embeddings.
 
+<a name="cohere-voyage-ai-and-jina"></a>
+### Cohere, Voyage AI, and Jina
+
+[Reranking](#reranking) uses Cohere by default, so you only need to set `COHERE_API_KEY`. To use Voyage AI or Jina instead, set `AI_RERANKING_PROVIDER` to `voyageai` or `jina`, along with that provider's key:
+
+```env
+AI_RERANKING_PROVIDER=voyageai
+VOYAGEAI_API_KEY=your-api-key
+```
+
+Jina reads its key from `JINA_API_KEY`. You may override the default models with `COHERE_RERANKING_MODEL`, `VOYAGEAI_RERANKING_MODEL`, and `JINA_RERANKING_MODEL`, or set `COHERE_URL`, `VOYAGEAI_URL`, or `JINA_URL` to target a custom base URL. Laravel supports these providers for reranking only.
+
 <a name="ollama"></a>
 ### Ollama
 
@@ -285,6 +300,18 @@ Providers that support [embeddings](#embeddings) define a default embedding mode
 | OpenAI | `text-embedding-3-small` |
 | Gemini | `gemini-embedding-2` |
 | Ollama | `nomic-embed-text` |
+
+</div>
+
+Providers that support [reranking](#reranking) define a default reranking model:
+
+<div style="overflow-x: auto; white-space: nowrap;">
+
+| Provider | Model |
+| --- | --- |
+| Cohere | `rerank-v5.0-pro` |
+| Voyage AI | `rerank-3` |
+| Jina | `jina-reranker-v3.5` |
 
 </div>
 
@@ -350,6 +377,9 @@ ai.LaravelCloud(apiKey)
 ai.XAI(apiKey)
 ai.ElevenLabs(apiKey)
 ai.TypeSafe(apiKey)
+ai.Cohere(apiKey)
+ai.VoyageAI(apiKey)
+ai.Jina(apiKey)
 ai.Ollama("http://gpu.internal:11434/v1")
 ai.OpenAICompatible("https://api.groq.com/openai/v1", groqKey)
 ```
@@ -2270,6 +2300,43 @@ for chunk, err := range ai.Embeddings(contents...).Batch(256).Concurrency(4).Str
 
 Because `ai.Embedding`, `ai.EmbeddingResponse`, and `ai.EmbeddingsResponse` serialize cleanly to JSON, you can also return embeddings directly from durable [workflow](workflows.md) steps so retries never re-bill completed embedding work.
 
+<a name="reranking"></a>
+## Reranking
+
+Search is good at finding documents that might answer a question, but the best answer isn't always the first result. A reranking model reads each document alongside the question and scores how well it answers it. For example, a help center can fetch a few dozen matching articles with a fast [search](search.md), then rerank them to show the five that best answer the customer's question.
+
+Pass the documents and the query to `ai.Rerank`, and chain `.Limit(...)` to receive only the most relevant results. Each result has the document's `Index` in the slice you passed, so you can find the model it came from:
+
+```go
+func bestAnswers(ctx context.Context, articles []models.Article, question string) ([]models.Article, error) {
+	bodies := make([]string, len(articles))
+	for i, article := range articles {
+		bodies[i] = article.Body
+	}
+
+	ranked, err := ai.Rerank(bodies, question).Limit(5).Run(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	best := make([]models.Article, len(ranked.Results))
+	for i, result := range ranked.Results {
+		best[i] = articles[result.Index]
+	}
+	return best, nil
+}
+```
+
+The `Results` are ordered from most to least relevant. Each one also has the `Document` text and its relevance `Score`, where higher is more relevant. Each model scores documents differently, so if you hide results below a certain score, choose that score by testing real queries against the model you use.
+
+Override the provider or model with `.Provider(...)` and `.Model(...)`, or call `.Failover(...)` to fall back automatically when a provider is rate-limited or unavailable:
+
+```go
+ranked, err := ai.Rerank(documents, "How do I reset my password?").
+	Failover(ai.Provider("cohere"), ai.Provider("voyageai")).
+	Run(r)
+```
+
 <a name="classification"></a>
 ## Classification
 
@@ -2499,9 +2566,10 @@ Laravel dispatches typed [events](events.md) across every AI call so you can log
 - `ai.GeneratingAudio`, `ai.AudioGenerated`, and `ai.AudioFailed` fire around audio generation, carrying `Provider`, `Model`, `MimeType`, `ByteLen`, and `Usage`.
 - `ai.GeneratingTranscription`, `ai.TranscriptionGenerated`, and `ai.TranscriptionFailed` fire around transcription, carrying `Provider`, `Model`, `SegmentCount`, and `Usage` (`TranscriptionUsage`).
 - `ai.GeneratingEmbeddings`, `ai.EmbeddingsGenerated`, and `ai.EmbeddingsFailed` fire around embedding generation, carrying `InputCount`, `Dimensions`, `Usage`, `CacheHits`, and `CacheMisses`.
+- `ai.Reranking`, `ai.Reranked`, and `ai.RerankingFailed` fire around reranking, carrying `Provider`, `Model`, `DocumentCount`, `ResultCount`, and `Usage`.
 - `ai.Classifying`, `ai.Classified`, and `ai.ClassificationFailed` fire around classification, carrying `Provider`, `Model`, `QuestionCount`, and `Usage`.
 
-When OpenTelemetry [tracing](tracing.md) is enabled, Laravel creates `ai.agent.run`, `ai.step`, `ai.tool.execute`, `laravel.ai.image`, `laravel.ai.audio`, `laravel.ai.transcribe`, `ai.embed`, and `laravel.ai.classify` spans tagged with `gen_ai.*` attributes while keeping prompt contents and raw error bodies out of span attributes.
+When OpenTelemetry [tracing](tracing.md) is enabled, Laravel creates `ai.agent.run`, `ai.step`, `ai.tool.execute`, `laravel.ai.image`, `laravel.ai.audio`, `laravel.ai.transcribe`, `ai.embed`, `laravel.ai.rerank`, and `laravel.ai.classify` spans tagged with `gen_ai.*` attributes while keeping prompt contents and raw error bodies out of span attributes.
 
 <a name="testing"></a>
 ## Testing
@@ -2724,6 +2792,30 @@ func TestPublishingArticleGeneratesEmbedding(t *testing.T) {
 ```
 
 The callback passed to `AssertGenerated` receives an `aitest.RecordedEmbedding`, exposing `Inputs`, `Dimensions`, `Purpose`, `Provider`, and `Model`, along with `Contains(...)` and `Texts()`. You can also generate deterministic unit vectors for seeding database rows with `aitest.FakeEmbedding(1536)` or `aitest.FakeEmbeddingFor("doc-1", 1536)`, and assert that no embeddings were generated with `fake.AssertNothingGenerated()`.
+
+<a name="testing-reranking"></a>
+### Testing reranking
+
+Call `aitest.FakeReranking(client)` to intercept `ai.Rerank` calls in your tests. By default, documents keep their original order. To test what your application does with a different order, pass each result's index and score to `.Respond(...)`, most relevant first:
+
+```go
+func TestHelpSearchShowsTheBestAnswerFirst(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options())
+	fake := aitest.FakeReranking(client).Respond(
+		ai.RankedDocument{Index: 2, Score: 0.97},
+		ai.RankedDocument{Index: 0, Score: 0.31},
+	)
+
+	client.Get("/help?question=How+do+I+reset+my+password").AssertOK()
+
+	fake.AssertReranked(func(req aitest.RecordedReranking) bool {
+		return strings.Contains(req.Query, "reset my password") && req.Limit == 5
+	})
+	fake.AssertRerankedTimes(1)
+}
+```
+
+The callback passed to `AssertReranked` receives an `aitest.RecordedReranking`, exposing `Documents`, `Query`, `Limit`, `Provider`, and `Model`. You may also compute results from each call with `.RespondFunc(...)`, reject unexpected calls with `.PreventStray()`, or assert that nothing was reranked with `fake.AssertNothingReranked()`.
 
 <a name="testing-classification"></a>
 ### Testing classification
