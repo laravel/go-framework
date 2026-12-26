@@ -30,6 +30,7 @@
     - [Broadcasting streams](#broadcasting-streams)
 - [Storing conversations](#storing-conversations)
     - [Managing conversations](#managing-conversations)
+    - [Attachments in stored conversations](#attachments-in-stored-conversations)
     - [Limiting loaded messages](#limiting-loaded-messages)
     - [Pruning old conversations](#pruning-old-conversations)
     - [Attaching metadata](#attaching-metadata)
@@ -880,6 +881,11 @@ err = ai.Conversations().Delete(r, convID, owner)
 ```
 
 The `owner` argument on `Find`, `Messages`, `RecentMessages`, and `Delete` is optional. Passing an `ai.Owner` enforces ownership and returns `*ai.ConversationNotFoundError` (`404 Not Found`) if another user owns the conversation; omitting it lets admin tools or background jobs look up or delete a conversation by ID alone.
+
+<a name="attachments-in-stored-conversations"></a>
+### Attachments in stored conversations
+
+When a message has [attachments](#attachments) from a storage disk or a local path, Laravel stores a reference to each file and reads it again on later turns, so keep the files for as long as the conversation may continue. If a file has been deleted, Laravel tells the model that the attachment is no longer available and continues the conversation. Uploaded files are saved in the database with the message, so for large uploads, [store the file](filesystem.md) first and attach it with `ai.FromStorage`.
 
 <a name="limiting-loaded-messages"></a>
 ### Limiting loaded messages

@@ -141,7 +141,10 @@ func executeRun[T any](
 		}
 	}
 
-	if err := resolveMessageAttachments(ctx, messages, reg.basePath); err != nil {
+	if err := resolveStoredAttachments(ctx, messages[:persistedCount], reg.basePath); err != nil {
+		return nil, err
+	}
+	if err := resolveMessageAttachments(ctx, messages[persistedCount:], reg.basePath); err != nil {
 		return nil, err
 	}
 

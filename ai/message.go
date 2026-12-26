@@ -1,16 +1,21 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io/fs"
 	"mime"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/storage"
 	"go.laravel.com/web"
 )
@@ -350,7 +355,13 @@ func (a *Attachment) resolve(ctx context.Context, basePath string) error {
 	}
 }
 
-func (a Attachment) forPersistence() Attachment {
+// forPersistence returns the reference that a resolved file was read from. A
+// file on the default disk records that disk's name, so changing the default
+// later doesn't change which file a stored message refers to.
+func (a Attachment) forPersistence(ctx context.Context) Attachment {
+	if a.sourceKind == AttachmentStorage && a.Disk == "" {
+		a.Disk = config.From(ctx).Filesystems.Default
+	}
 	if a.sourceKind == AttachmentPath || a.sourceKind == AttachmentStorage {
 		a.Kind = a.sourceKind
 		a.Data = ""
@@ -562,6 +573,37 @@ func resolveMessageAttachments(ctx context.Context, messages []Message, basePath
 				}
 				messages[i].Parts[j].Attachment = &att
 			}
+		}
+	}
+
+	return nil
+}
+
+// resolveStoredAttachments resolves the attachments of messages loaded from a
+// stored conversation. It replaces each file that no longer exists with a note,
+// so one deleted file doesn't fail every later turn.
+func resolveStoredAttachments(ctx context.Context, messages []Message, basePath string) error {
+	for i := range messages {
+		for j, part := range messages[i].Parts {
+			if part.Kind != PartAttachment || part.Attachment == nil {
+				continue
+			}
+
+			att := *part.Attachment
+			err := att.resolve(ctx, basePath)
+			if errors.Is(err, fs.ErrNotExist) {
+				name := cmp.Or(att.Filename, "file")
+				scope.Logger(ctx).WarnContext(ctx, "a stored conversation's attachment no longer exists", "attachment", name, "error", err)
+				messages[i].Parts[j] = ContentPart{
+					Kind: PartText,
+					Text: fmt.Sprintf("[The attachment `%s` is no longer available.]", name),
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			messages[i].Parts[j].Attachment = &att
 		}
 	}
 

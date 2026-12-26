@@ -424,7 +424,7 @@ func appendConversationMessages(
 	}
 
 	for i, msg := range messages {
-		parts := persistedParts(msg.Parts)
+		parts := persistedParts(ctx, msg.Parts)
 		partsRaw := mustMarshalRaw(parts)
 		var callsRaw, resultsRaw, attRaw, rowUsage any
 		if i == lastAssistantIdx && usage.TotalTokens() > 0 {
@@ -483,7 +483,9 @@ func appendConversationMessages(
 	return err
 }
 
-func persistedParts(parts []ContentPart) []ContentPart {
+// persistedParts returns parts with each file read from a path or a storage
+// disk replaced by a reference to it, so stored messages don't hold its bytes.
+func persistedParts(ctx context.Context, parts []ContentPart) []ContentPart {
 	var out []ContentPart
 	for i, p := range parts {
 		if p.Kind == PartAttachment && p.Attachment != nil &&
@@ -491,7 +493,7 @@ func persistedParts(parts []ContentPart) []ContentPart {
 			if out == nil {
 				out = append([]ContentPart(nil), parts...)
 			}
-			a := p.Attachment.forPersistence()
+			a := p.Attachment.forPersistence(ctx)
 			out[i].Attachment = &a
 		}
 	}
@@ -527,7 +529,12 @@ func saveConversationPendingState(ctx context.Context, id ConversationID, state 
 	now := scope.Now(ctx)
 	var encoded any
 	if state != nil {
-		raw, err := json.Marshal(state)
+		stored := *state
+		stored.Messages = cloneMessages(state.Messages)
+		for i := range stored.Messages {
+			stored.Messages[i].Parts = persistedParts(ctx, stored.Messages[i].Parts)
+		}
+		raw, err := json.Marshal(stored)
 		if err != nil {
 			return err
 		}
