@@ -145,6 +145,48 @@ func TestStructuredOutputValidationAndRepair(t *testing.T) {
 	}
 }
 
+func TestRememberedStructuredOutputRepair(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	lookup := ai.Function("lookup", "Look up the invoice", func(context.Context, struct{}) (string, error) {
+		return "Acme, $42.50", nil
+	})
+	call := aitest.Call("lookup", struct{}{})
+	rejected := aitest.Text(`{"vendor":"Acme","total":-5,"currency":"USD"}`)
+	accepted := aitest.Structured(invoiceExtract{Vendor: "Acme", Total: 42.5, Currency: "USD"}).
+		WithReasoning("The total is positive.")
+	aitest.New(client).PreventStrayPrompts().Respond(call, rejected, accepted)
+
+	res, err := ai.Structured[invoiceExtract]("Extract invoice").Tools(lookup).Remember().Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Steps) != 3 || res.Steps[1].Text != rejected.Text || res.Steps[2].Text != accepted.Text {
+		t.Fatalf("expected the tool call and both attempts, got %+v", res.Steps)
+	}
+	if len(res.Messages) != 4 || res.Messages[3].Text() != accepted.Text || res.Messages[3].Reasoning() != accepted.Reasoning {
+		t.Errorf("expected only the accepted answer after the tool result, got %+v", res.Messages)
+	}
+
+	rows, err := db.Table("agent_conversation_messages").
+		WhereEq("role", "assistant").OrderBy("created_at").Get[ai.ConversationMessage](ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[1].Content != accepted.Text || rows[1].Usage == nil {
+		t.Fatalf("expected the tool call and the accepted answer with usage, got %+v", rows)
+	}
+
+	var usage ai.Usage
+	if err := json.Unmarshal([]byte(*rows[1].Usage), &usage); err != nil {
+		t.Fatal(err)
+	}
+	answerUsage := rejected.Usage.Add(accepted.Usage)
+	if usage != answerUsage || res.Usage != call.Usage.Add(answerUsage) {
+		t.Fatalf("stored answer usage = %+v, run usage = %+v", usage, res.Usage)
+	}
+}
+
 func TestOutputMethodPreservesToolsOnAgentAndPending(t *testing.T) {
 	client := newTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()

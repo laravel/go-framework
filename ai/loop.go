@@ -321,6 +321,17 @@ func executeRun[T any](
 		outputVal    T
 	)
 
+	recordStep := func(step Step) {
+		lastProvider = step.Provider
+		lastModel = step.Model
+		lastResponseID = step.ResponseID
+		totalUsage = totalUsage.Add(step.Usage)
+		finishReason = step.FinishReason
+		finalText = step.Text
+		finalReason = step.Reasoning
+		allCitations = append(allCitations, step.Citations...)
+	}
+
 	finishStep := func(step Step) error {
 		for _, hook := range cfg.onStepFinish {
 			if err := hook(ctx, step); err != nil {
@@ -430,49 +441,40 @@ func executeRun[T any](
 
 		step := outcome.Step
 		rawStep := outcome.raw
-		lastProvider = step.Provider
-		lastModel = step.Model
-		lastResponseID = step.ResponseID
-		totalUsage = totalUsage.Add(step.Usage)
-		finishReason = step.FinishReason
-		finalText = step.Text
-		finalReason = step.Reasoning
-		if len(step.Citations) > 0 {
-			allCitations = append(allCitations, step.Citations...)
-		}
+		recordStep(step)
 
 		if len(step.ToolCalls) == 0 && step.FinishReason != FinishContinue {
-			messages = append(messages, buildAssistantMessage(rawStep, rawStep.ToolCalls))
 			steps = append(steps, step)
 			if err := finishStep(step); err != nil {
 				return nil, err
 			}
 
+			answerUsage := step.Usage
 			if schema != nil {
-				decoded, repairedStep, err := decodeOrRepairOutput[T](
+				decoded, repair, err := decodeOrRepairOutput[T](
 					ctx, reg, invocationID, pending, schema, step.Text, hasRunTools, emit,
 				)
 				if err != nil {
 					return nil, err
 				}
-				if repairedStep != nil {
-					totalUsage = totalUsage.Add(repairedStep.Usage)
-					steps = append(steps, *repairedStep)
-					finalText = repairedStep.Text
-					lastResponseID = repairedStep.ResponseID
-					messages = append(messages, AssistantMessage(repairedStep.Text))
+				if repair != nil {
+					recordStep(repair.Step)
+					steps = append(steps, repair.Step)
+					answerUsage = answerUsage.Add(repair.Step.Usage)
+					rawStep = repair.raw
 				}
 				outputVal = decoded
 			} else {
 				outputVal = assignStringOutput[T](finalText)
 			}
 
+			messages = append(messages, buildAssistantMessage(rawStep, rawStep.ToolCalls))
 			if outcome.Action.stop {
 				stoppedBy = StoppedMiddleware
 			} else {
 				stoppedBy = StoppedNatural
 			}
-			if err := flushConversation(ctx, step.Usage, MessageStatusCompleted); err != nil {
+			if err := flushConversation(ctx, answerUsage, MessageStatusCompleted); err != nil {
 				return nil, err
 			}
 			break
@@ -1090,7 +1092,7 @@ func decodeOrRepairOutput[T any](
 	rawText string,
 	hasRunTools bool,
 	emit streamEmitter[T],
-) (T, *Step, error) {
+) (T, *StepOutcome, error) {
 	out, err := decodeStructuredOutput[T](rawText, *schema)
 	if err == nil {
 		return out, nil, nil
@@ -1110,11 +1112,8 @@ func decodeOrRepairOutput[T any](
 	if retryErr != nil {
 		return out, nil, err
 	}
-	out2, err2 := decodeStructuredOutput[T](outcome.Step.Text, *schema)
-	if err2 != nil {
-		return out2, &outcome.Step, err2
-	}
-	return out2, &outcome.Step, nil
+	out, err = decodeStructuredOutput[T](outcome.Step.Text, *schema)
+	return out, &outcome, err
 }
 
 func stripJSONFences(s string) string {
