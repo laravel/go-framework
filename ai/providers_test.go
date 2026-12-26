@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -480,6 +481,73 @@ func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	}
 	if oRes.Text != "Local hello" || oRes.Usage.InputTokens != 8 {
 		t.Fatalf("unexpected Ollama response: %+v", oRes)
+	}
+}
+
+func TestOpenAIRefusalsKeepTheirTextAndSkipStructuredOutputRepair(t *testing.T) {
+	const response = `{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"I can't help."}]}]}`
+	for name, test := range map[string]struct {
+		target ai.ProviderTarget
+		reply  string
+		events []string
+	}{
+		"responses": {
+			target: ai.OpenAI("key"),
+			reply:  response,
+			events: []string{
+				`{"type":"response.refusal.delta","delta":"I can't"}`,
+				`{"type":"response.refusal.delta","delta":" help."}`,
+				`{"type":"response.completed","response":` + response + `}`,
+			},
+		},
+		"chat completions": {
+			target: ai.OpenAICompatible("", "key").WithModel(ai.ModelID("llama-3.3")),
+			reply:  `{"choices":[{"message":{"content":null,"refusal":"I can't help."},"finish_reason":"stop"}]}`,
+			events: []string{
+				`{"choices":[{"delta":{"refusal":"I can't"}}]}`,
+				`{"choices":[{"delta":{"refusal":" help."}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				var body map[string]any
+				_ = json.UnmarshalRead(r.Body, &body)
+				if body["stream"] == true {
+					w.Header().Set("Content-Type", "text/event-stream")
+					for _, event := range test.events {
+						fmt.Fprintf(w, "data: %s\n\n", event)
+					}
+					return
+				}
+				_, _ = io.WriteString(w, test.reply)
+			}))
+			defer srv.Close()
+
+			ctx := newTestClient(t).Context()
+			prompt := ai.Prompt("Extract invoice").Provider(test.target.BaseURL(srv.URL))
+			check := func(res *ai.Response[string], err error) {
+				t.Helper()
+				if err != nil || res.Text != "I can't help." || res.FinishReason != ai.FinishContentFilter {
+					t.Errorf("expected a refusal, got %+v, %v", res, err)
+				}
+			}
+			check(prompt.Run(ctx))
+			check(prompt.Stream(ctx).Finish())
+
+			_, err := prompt.Output[invoiceExtract]().Run(ctx)
+			invalid, ok := errors.AsType[*ai.InvalidOutputError](err)
+			if !ok || !strings.Contains(invalid.Message, "refused") || !strings.Contains(invalid.Message, "I can't help.") {
+				t.Errorf("expected a refusal error, got %v", err)
+			}
+			if n := requests.Load(); n != 3 {
+				t.Errorf("got %d requests, want 3 without a repair", n)
+			}
+		})
 	}
 }
 
