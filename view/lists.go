@@ -478,11 +478,17 @@ func exact(v reflect.Value) (numeric.Decimal, bool) {
 // numeric.Decimal is equal by its number, whatever its scale, so 8.25 and
 // 8.250 are one value.
 func keyOf(v reflect.Value) any {
-	if d := indirect(v); d.IsValid() && d.Type() == decimalType {
-		return decimalKey(trimZeros(d.Interface().(numeric.Decimal).String()))
+	value := indirect(v)
+	switch {
+	case !value.IsValid():
+		return nil
+	case value.Type() == decimalType:
+		return decimalKey(trimZeros(value.Interface().(numeric.Decimal).String()))
+	case value.Comparable():
+		return value.Interface()
 	}
 
-	return interfaceOf(v)
+	return v.Interface()
 }
 
 type decimalKey string

@@ -125,6 +125,7 @@ func TestCompactForHumansRendersTimestampsAndCalendarDates(t *testing.T) {
 func TestListFunctions(t *testing.T) {
 	ada, grace := &author{"Ada"}, &author{"Grace"}
 	paidAt := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	customers := []struct{ City *string }{{new("Jakarta")}, {new("Paris")}, {new("Jakarta")}, {}, {}}
 	orders := []order{
 		{Number: 1, Status: "paid", Total: 10.5, Author: grace, PaidAt: &paidAt},
 		{Number: 2, Status: "open", Total: 4, Author: ada},
@@ -143,6 +144,7 @@ func TestListFunctions(t *testing.T) {
 		{"sort keeps the list's type", `{{printf "%T" (sort "Total" .)}}`, orders, "[]view_test.order"},
 		{"reverse", `{{reverse . | join ""}}`, []string{"a", "b", "c"}, "cba"},
 		{"unique", `{{unique . | join ""}}`, []string{"a", "b", "a", "c", "b"}, "abc"},
+		{"unique compares nullable values", `{{range pluck "City" . | unique}}[{{default "none" .}}]{{end}}`, customers, "[Jakarta][Paris][none]"},
 		{"pluck through a nil pointer", `{{pluck "Author.Name" . | join ","}}`, orders, "Grace,Ada,"},
 		{"pluck a promoted field", `{{pluck "Name" . | join ","}}`, []struct{ *author }{{ada}, {}, {grace}}, "Ada,,Grace"},
 		{"pluck from maps", `{{pluck "name" . | join ","}}`, []map[string]any{{"name": "a"}, {"name": "b"}}, "a,b"},
