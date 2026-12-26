@@ -48,11 +48,15 @@ func old(ctx context.Context, field string, fallback ...any) string {
 }
 
 // chosen reports whether value is the field's old input, or else current.
-func chosen(ctx context.Context, field string, value, current any) bool {
+func chosen(ctx context.Context, field string, value, current any, checkbox bool) bool {
 	choice, ok := oldInput(ctx, field)
 	if !ok {
-		if checked, isBool := current.(bool); isBool {
-			return checked
+		if state := indirect(reflect.ValueOf(current)); state.Kind() == reflect.Bool {
+			if option, ok := scalar.ParseBool(display(value)); ok {
+				return option == state.Bool()
+			}
+
+			return checkbox && state.Bool()
 		}
 		choice = current
 	}
