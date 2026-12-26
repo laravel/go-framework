@@ -61,6 +61,37 @@ func TestNestedLayoutsOverrideTheirParentBlocks(t *testing.T) {
 	}
 }
 
+func TestFormChoicesMatchBooleanValues(t *testing.T) {
+	type enabled bool
+	const form = `{{if checked "weekly" 1 .}}checked {{end}}` +
+		`{{if selected "weekly" "" .}}unset{{end}}` +
+		`{{if selected "weekly" true .}}yes{{end}}` +
+		`{{if selected "weekly" false .}}no{{end}}`
+
+	for _, test := range []struct {
+		current any
+		want    string
+	}{
+		{new(true), "checked yes"},
+		{new(false), "no"},
+		{(*bool)(nil), "unset"},
+		{enabled(true), "checked yes"},
+		{true, "checked yes"},
+		{false, "no"},
+	} {
+		client := laraveltest.New(t, laravel.Options{
+			Views: fstest.MapFS{"form.html": {Data: []byte(form)}},
+			Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/form", func(*web.Request) *web.Response { return web.View("form", test.current) })
+			}},
+		})
+
+		if got := client.Get("/form").AssertOK().Body; got != test.want {
+			t.Errorf("%T rendered %q, want %q", test.current, got, test.want)
+		}
+	}
+}
+
 type viewUser struct {
 	ID    int64
 	Staff bool
