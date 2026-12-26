@@ -361,51 +361,65 @@ func makeNullable(node map[string]any) map[string]any {
 	return out
 }
 
-// normalizeStrictSchema ensures every object node sets additionalProperties: false
-// and lists all property keys in required (wrapping optional fields as nullable),
-// matching OpenAI Responses strict JSON Schema rules.
-func normalizeStrictSchema(node map[string]any) map[string]any {
+// normalizeStrictSchema keeps the original schema if strict mode would lose information.
+func normalizeStrictSchema(node map[string]any) (map[string]any, bool) {
 	out := cloneMap(node)
-	if props, ok := out["properties"].(map[string]any); ok {
-		reqSet := map[string]bool{}
-		if req, ok := out["required"].([]string); ok {
-			for _, k := range req {
-				reqSet[k] = true
-			}
-		} else if reqAny, ok := out["required"].([]any); ok {
-			for _, v := range reqAny {
-				if s, ok := v.(string); ok {
-					reqSet[s] = true
-				}
-			}
-		}
-		newProps := make(map[string]any, len(props))
-		allKeys := make([]string, 0, len(props))
-		for k := range props {
-			allKeys = append(allKeys, k)
-		}
-		slices.Sort(allKeys)
-		for _, k := range allKeys {
-			propMap, ok := props[k].(map[string]any)
-			if !ok {
-				newProps[k] = props[k]
-				continue
-			}
-			norm := normalizeStrictSchema(propMap)
-			if !reqSet[k] {
-				norm = makeNullable(norm)
-			}
-			newProps[k] = norm
-		}
-		out["properties"] = newProps
-		out["required"] = allKeys
-		out["additionalProperties"] = false
-	}
-	if items, ok := out["items"].(map[string]any); ok {
-		out["items"] = normalizeStrictSchema(items)
+	if !normalizeStrictNode(out) {
+		return node, false
 	}
 
-	return out
+	return out, true
+}
+
+func normalizeStrictNode(node map[string]any) bool {
+	branches, _ := node["anyOf"].([]any)
+	strict := node["type"] != nil || node["$ref"] != nil || len(branches) > 0
+	if additional, ok := node["additionalProperties"]; ok && additional != false {
+		strict = false
+	}
+
+	if props, ok := node["properties"].(map[string]any); ok {
+		reqSet := map[string]bool{}
+		for _, k := range requiredKeys(node) {
+			reqSet[k] = true
+		}
+		allKeys := make([]string, 0, len(props))
+		for k, value := range props {
+			allKeys = append(allKeys, k)
+			prop, ok := value.(map[string]any)
+			if !ok {
+				strict = false
+				continue
+			}
+			if !normalizeStrictNode(prop) {
+				strict = false
+			}
+			if !reqSet[k] {
+				props[k] = makeNullable(prop)
+			}
+		}
+		slices.Sort(allKeys)
+		node["required"] = allKeys
+		node["additionalProperties"] = false
+	} else if node["type"] != nil && allowsType(node, "object") && node["additionalProperties"] != false {
+		strict = false
+	}
+	if items, ok := node["items"].(map[string]any); ok && !normalizeStrictNode(items) {
+		strict = false
+	}
+	for _, branch := range branches {
+		if sub, ok := branch.(map[string]any); !ok || !normalizeStrictNode(sub) {
+			strict = false
+		}
+	}
+	defs, _ := node["$defs"].(map[string]any)
+	for _, def := range defs {
+		if sub, ok := def.(map[string]any); !ok || !normalizeStrictNode(sub) {
+			strict = false
+		}
+	}
+
+	return strict
 }
 
 // validateJSONAgainstSchema validates a raw JSON payload against schema
