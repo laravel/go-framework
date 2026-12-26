@@ -961,6 +961,78 @@ func TestEveryRouteFindsUsersWithTheApplicationsUsers(t *testing.T) {
 	}
 }
 
+// queryUsers returns the errors of its queries, and refuses users named
+// Suspended.
+type queryUsers struct {
+	auth.ModelUsers[User]
+}
+
+func (queryUsers) Find(ctx context.Context, id string) (*User, error) {
+	user, err := model.Query[User]().Where("name", "!=", "Suspended").Find(ctx, id)
+
+	return &user, err
+}
+
+func (queryUsers) FindForLogin(ctx context.Context, login string) (*User, error) {
+	user, err := model.Query[User]().Where("email", "=", login).First(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if user.Name == "Suspended" {
+		return nil, fmt.Errorf("%s is suspended: %w", login, auth.ErrUserNotFound)
+	}
+
+	return &user, nil
+}
+
+func (u queryUsers) FindByEmail(ctx context.Context, email string) (*User, error) {
+	return u.FindForLogin(ctx, email)
+}
+
+func TestUsersAndGuardsMayReportAMissingUserWithAnError(t *testing.T) {
+	app := options()
+	app.Users = []laravel.UserProvider{laravel.Users[User](queryUsers{})}
+	app.Routes.API = func(route *routing.Router, _ *config.Config) {
+		byToken := func(r *web.Request) (*User, error) {
+			if r.BearerToken() == "" {
+				return nil, auth.ErrUserNotFound
+			}
+			user, err := model.Query[User]().Where("api_token", "=", r.BearerToken()).First(r)
+
+			return &user, err
+		}
+		taylor := func(r *web.Request) (*User, error) {
+			return queryUsers{}.FindForLogin(r, "taylor@laravel.com")
+		}
+		route.Middleware(auth.Via(byToken)).Get("/token", requiredUserHandler)
+		route.Middleware(auth.Via(byToken).Or(taylor)).Get("/fallback", requiredUserHandler)
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	fake := mailtest.New(client)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	createUser(t, client, "Suspended", "suspended@laravel.com", "secret")
+
+	for _, email := range []string{"unknown@laravel.com", "suspended@laravel.com"} {
+		client.Post("/login", url.Values{"email": {email}, "password": {"secret"}}).
+			AssertInvalidMessage("email", "These credentials do not match our records.")
+		client.Post("/forgot-password", url.Values{"email": {email}}).AssertRedirect("/")
+	}
+	if links := resetLinks(fake); len(links) != 0 {
+		t.Errorf("sent %d reset links to users that queryUsers doesn't find, want none", len(links))
+	}
+
+	client.GetJSON("/api/token").AssertUnauthorized()
+	client.WithToken("unknown").GetJSON("/api/token").AssertUnauthorized()
+	client.WithToken("unknown").GetJSON("/api/fallback").AssertOK().AssertSee("taylor@laravel.com")
+
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+	client.Get("/whoami").AssertSee("Taylor")
+	if err := model.Update(client.Context(), &taylor, db.Values{"name": "Suspended"}); err != nil {
+		t.Fatal(err)
+	}
+	client.Get("/whoami").AssertOK().AssertSee("guest")
+}
+
 type Admin struct {
 	ID    int64
 	Email string

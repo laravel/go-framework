@@ -161,13 +161,13 @@ type Users struct {
 func (Users) Find(ctx context.Context, id string) (*User, error) {
 	user, err := model.Query[User]().WhereNull("suspended_at").Find(ctx, id)
 
-	return auth.Found(&user, err)
+	return &user, err
 }
 
 func (Users) FindForLogin(ctx context.Context, email string) (*User, error) {
 	user, err := model.Query[User]().WhereNull("suspended_at").WhereEq("email", email).First(ctx)
 
-	return auth.Found(&user, err)
+	return &user, err
 }
 
 func (u Users) FindByEmail(ctx context.Context, email string) (*User, error) {
@@ -182,6 +182,22 @@ Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 ```
 
 Laravel then uses your type everywhere it finds users: logins through `auth.Session`, routes authenticated by a [request guard](#stateless-authentication), [password resets](passwords.md), and [email verification](verification.md). A suspended user who was already logged in is logged out on their next request.
+
+When a query matches no row, return its error as it is, and Laravel treats the user as missing. To turn away a user your query did find, return `auth.ErrUserNotFound`. For example, this version of `Find` checks a `Suspended` method on the model instead of a column:
+
+```go
+func (Users) Find(ctx context.Context, id string) (*User, error) {
+	user, err := model.Find[User](ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if user.Suspended() {
+		return nil, auth.ErrUserNotFound
+	}
+
+	return &user, nil
+}
+```
 
 <a name="naming-pages"></a>
 ### Naming pages
@@ -796,7 +812,7 @@ Changing a password logs the user out of every other session and "remember me" c
 <a name="stateless-authentication"></a>
 ## Stateless authentication
 
-For most mobile apps and integrations, [personal access tokens](api-authentication.md) are all you need. If your application already issues its own credentials, you may write a request guard. A request guard is a function that inspects the incoming `*web.Request` and returns the matching user, or `nil` if the request cannot be authenticated.
+For most mobile apps and integrations, [personal access tokens](api-authentication.md) are all you need. If your application already issues its own credentials, you may write a request guard. A request guard is a function that inspects the incoming `*web.Request` and returns the matching user, or `auth.ErrUserNotFound` if the request cannot be authenticated.
 
 Store a hash of each API token rather than the API token itself, so a leaked database doesn't leak working tokens. A SHA-256 hash is enough for a long random token, and unlike a bcrypt hash, the database can look a row up by it. For example, say your `users` table has an `api_token` column that holds the SHA-256 hash. This guard, in `handlers/apitokens/apitokens.go`, reads the API token from the `Authorization: Bearer` header:
 
@@ -817,13 +833,13 @@ import (
 func User(r *web.Request) (*models.User, error) {
 	token := r.BearerToken()
 	if token == "" {
-		return nil, nil
+		return nil, auth.ErrUserNotFound
 	}
 	sum := sha256.Sum256([]byte(token))
 
 	user, err := model.Query[models.User]().WhereEq("api_token", hex.EncodeToString(sum[:])).First(r)
 
-	return auth.Found(&user, err)
+	return &user, err
 }
 ```
 
@@ -835,7 +851,7 @@ func API(route *routing.Router, cfg *config.Config) {
 }
 ```
 
-If the guard returns nil, the request gets what `Authenticate` gives a guest: a `401` on an API route. Otherwise, `r.User`, `auth.Can`, and the other functions return the guard's user in your handlers:
+If the guard finds no user, the request gets what `Authenticate` gives a guest: a `401` on an API route. Otherwise, `r.User`, `auth.Can`, and the other functions return the guard's user in your handlers:
 
 ```go
 func Me(r *web.Request) *web.Response {

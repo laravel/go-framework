@@ -158,8 +158,9 @@ func sameOriginReferer(r *web.Request) string {
 
 // Via returns a [RequestGuard] middleware that authenticates each request by
 // calling user instead of reading a session, such as for bearer-token API
-// routes. Return nil, nil from user to reject the request with
-// [ErrUnauthenticated]:
+// routes. When user finds no one, the request fails with [ErrUnauthenticated].
+// Report that with an error that matches [ErrUserNotFound] or [sql.ErrNoRows],
+// such as the error of a model query, or with nil, nil:
 //
 //	route.Middleware(auth.Via(apiTokens)).Get("/me", users.Me)
 //
@@ -188,10 +189,10 @@ type RequestGuard[U Authenticatable] struct {
 	optional bool
 }
 
-// Or returns a copy of m that tries user when earlier request guards return
-// nil, nil. Guards run in the order they are chained, and the first non-nil
-// user wins. An error from an earlier guard stops the chain and fails the
-// request. Or panics if user is nil.
+// Or returns a copy of m that tries user when earlier request guards find no
+// user, as [Via] describes. Guards run in the order they are chained, and the
+// first user found wins. Any other error from an earlier guard stops the chain
+// and fails the request. Or panics if user is nil.
 func (m RequestGuard[U]) Or(user func(r *web.Request) (*U, error)) RequestGuard[U] {
 	if user == nil {
 		panic("auth: RequestGuard.Or requires a non-nil guard function")
@@ -275,7 +276,7 @@ func (m RequestGuard[U]) Handle(r *web.Request, next web.Next) *web.Response {
 
 func (m RequestGuard[U]) authenticate(r *web.Request) (*U, error) {
 	for _, guard := range m.guards {
-		user, err := guard(r)
+		user, err := Found(guard(r))
 		if err != nil || user != nil {
 			return user, err
 		}

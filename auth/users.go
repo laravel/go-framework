@@ -15,25 +15,31 @@ import (
 	"go.laravel.com/model"
 )
 
+// ErrUserNotFound reports that no user matches. Return it from a [Users]
+// provider or a request guard given to [Via] or [RequestGuard.Or], such as to
+// refuse an account that exists.
+var ErrUserNotFound = errors.New("auth: no user matches")
+
 // Users loads and updates accounts for authentication. By default, [ModelUsers]
 // queries the table for model type U. Implement Users and register it in
 // laravel.Options.Users to customize which accounts can sign in, such as
 // excluding suspended users.
 //
-// Find, FindForLogin, and FindByEmail must return nil, nil when no user
-// matches. Every method receives the request context so queries run against the
-// application's database.
+// Find, FindForLogin, and FindByEmail report that no user matches with an error
+// that matches [ErrUserNotFound] or [sql.ErrNoRows], such as the error of a
+// model query, or with nil, nil. Any other error fails the request. Every
+// method receives the request context so queries run against the application's
+// database.
 type Users[U Authenticatable] interface {
-	// Find returns the user with the given string ID, or nil, nil if none
-	// matches. [Session] calls Find on every request using the ID stored in
-	// the session or remember cookie, so omitting a user signs them out.
+	// Find returns the user with the given string ID. [Session] calls Find on
+	// every request using the ID stored in the session or remember cookie, so
+	// omitting a user signs them out.
 	Find(ctx context.Context, id string) (*U, error)
 	// FindForLogin returns the user matching the login identifier (such as an
-	// email address or username), or nil, nil if none matches. Omitting a user
-	// prevents them from signing in.
+	// email address or username). Omitting a user prevents them from signing in.
 	FindForLogin(ctx context.Context, login string) (*U, error)
 	// FindByEmail returns the user with the given email address for password
-	// resets, or nil, nil if none matches.
+	// resets.
 	FindByEmail(ctx context.Context, email string) (*U, error)
 	// UpdatePassword persists the bcrypt hash for user and updates the field
 	// on user.
@@ -107,7 +113,7 @@ type TwoFactorUpdater[U any] interface {
 //
 //	func (Users) Find(ctx context.Context, id string) (*models.User, error) {
 //		user, err := model.Query[models.User]().WhereNull("suspended_at").Find(ctx, id)
-//		return auth.Found(&user, err)
+//		return &user, err
 //	}
 type ModelUsers[U Authenticatable] struct {
 	// Username is the column queried by [ModelUsers.FindForLogin]. An empty
@@ -239,12 +245,13 @@ func (m ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U) error {
 	return model.Update(ctx, user, db.Values{"email_verified_at": scope.Now(ctx)})
 }
 
-// Found adapts a model query result to the [Users] contract, returning nil, nil
-// when err matches [sql.ErrNoRows], nil, err for any other error, or user, nil
-// on success.
+// Found reduces the result of a [Users] provider or a request guard to one form:
+// nil, nil when err matches [ErrUserNotFound] or [sql.ErrNoRows], nil, err for
+// any other error, or user, nil on success. Authentication applies it to every
+// lookup, so call it only when you call a provider or a guard yourself.
 func Found[U any](user *U, err error) (*U, error) {
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, ErrUserNotFound), errors.Is(err, sql.ErrNoRows):
 		return nil, nil
 	case err != nil:
 		return nil, err

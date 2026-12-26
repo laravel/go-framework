@@ -72,7 +72,7 @@ func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send fun
 	if err != nil {
 		return err
 	}
-	user, err := a.users.FindByEmail(ctx, email)
+	user, err := Found(a.users.FindByEmail(ctx, email))
 	if err != nil || user == nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 	if err := a.users.UpdatePassword(ctx, user, hashed); err != nil {
 		return nil, err
 	}
-	fresh, err := a.users.Find(ctx, (*user).AuthIdentifier())
+	fresh, err := Found(a.users.Find(ctx, (*user).AuthIdentifier()))
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +188,7 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 }
 
 func (a accounts[U]) validReset(ctx context.Context, email, token string) (*U, resetEntry, error) {
-	user, err := a.users.FindByEmail(ctx, email)
+	user, err := Found(a.users.FindByEmail(ctx, email))
 	if err != nil || user == nil {
 		return nil, resetEntry{}, err
 	}
