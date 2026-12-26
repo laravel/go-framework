@@ -357,6 +357,9 @@ func makeNullable(node map[string]any) map[string]any {
 			out["type"] = append(slices.Clone(typ), "null")
 		}
 	}
+	if values, ok := out["enum"].([]any); ok && !slices.Contains(values, nil) {
+		out["enum"] = append(values, nil)
+	}
 
 	return out
 }
@@ -505,7 +508,8 @@ func validateNode(val any, node map[string]any, path string) error {
 		if !allowsType(node, "object") {
 			return fmt.Errorf("%s: unexpected object", path)
 		}
-		for _, reqKey := range requiredKeys(node) {
+		required := requiredKeys(node)
+		for _, reqKey := range required {
 			if _, present := v[reqKey]; !present {
 				return fmt.Errorf("%s.%s: missing required field", path, reqKey)
 			}
@@ -513,6 +517,9 @@ func validateNode(val any, node map[string]any, path string) error {
 		props, _ := node["properties"].(map[string]any)
 		for k, fieldVal := range v {
 			if propNode, ok := props[k].(map[string]any); ok {
+				if fieldVal == nil && !slices.Contains(required, k) {
+					continue
+				}
 				if err := validateNode(fieldVal, propNode, path+"."+k); err != nil {
 					return err
 				}

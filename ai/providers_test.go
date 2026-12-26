@@ -483,6 +483,43 @@ func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	}
 }
 
+func TestOpenAIOptionalFieldsAcceptNull(t *testing.T) {
+	type contact struct {
+		Name  string  `json:"name"`
+		Phone *string `json:"phone"`
+		Plan  string  `json:"plan,omitempty" ai:"enum=free|pro"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, key := range []string{"text", "format", "schema", "properties", "plan"} {
+			body, _ = body[key].(map[string]any)
+		}
+		if !reflect.DeepEqual(body["enum"], []any{"free", "pro", nil}) {
+			t.Errorf("unexpected plan enum: %v", body["enum"])
+		}
+
+		fmt.Fprint(w, `{"status":"completed","output":[{"type":"message","content":[
+			{"type":"output_text","text":"{\"name\":\"Ana\",\"phone\":null,\"plan\":null}"}
+		]}]}`)
+	}))
+	defer srv.Close()
+
+	res, err := ai.Structured[contact]("Ana wrote to us.").
+		Provider(ai.OpenAI("key").BaseURL(srv.URL)).
+		Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != (contact{Name: "Ana"}) {
+		t.Fatalf("unexpected contact: %+v", res.Output)
+	}
+}
+
 func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
 	paris := []string{`call_a weather {"city":"Paris"}`}
 	both := append(paris, `call_b weather {"city":"Rome"}`)
