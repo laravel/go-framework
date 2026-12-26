@@ -452,7 +452,7 @@ func executeRun[T any](
 			answerUsage := step.Usage
 			if schema != nil {
 				decoded, repair, err := decodeOrRepairOutput[T](
-					ctx, reg, invocationID, pending, schema, step.Text, hasRunTools, emit,
+					ctx, reg, invocationID, pending, schema, &step, hasRunTools, emit,
 				)
 				if err != nil {
 					return nil, err
@@ -1069,8 +1069,17 @@ func runStreamingCandidate[T any](
 	return step, nil
 }
 
-func decodeStructuredOutput[T any](rawText string, schema Schema) (T, error) {
+func decodeStructuredOutput[T any](step *Step, schema Schema) (T, error) {
 	var zero T
+	rawText := step.Text
+	if step.FinishReason == FinishContentFilter {
+		message := "the model refused the request"
+		if rawText != "" {
+			message += ": " + rawText
+		}
+		return zero, &InvalidOutputError{Raw: rawText, Message: message}
+	}
+
 	trimmed := stripJSONFences(rawText)
 	raw := jsontext.Value(trimmed)
 	if err := validateJSONAgainstSchema(raw, schema); err != nil {
@@ -1089,13 +1098,13 @@ func decodeOrRepairOutput[T any](
 	invocationID string,
 	ps *PendingStep,
 	schema *Schema,
-	rawText string,
+	step *Step,
 	hasRunTools bool,
 	emit streamEmitter[T],
 ) (T, *StepOutcome, error) {
-	out, err := decodeStructuredOutput[T](rawText, *schema)
-	if err == nil {
-		return out, nil, nil
+	out, err := decodeStructuredOutput[T](step, *schema)
+	if err == nil || step.FinishReason == FinishContentFilter {
+		return out, nil, err
 	}
 
 	// Single repair retry: ask the model to fix its invalid JSON output.
@@ -1104,7 +1113,7 @@ func decodeOrRepairOutput[T any](
 	repairStep.Tools = nil
 	repairStep.ToolChoice = ToolChoiceNone
 	repairStep.Messages = append(cloneMessages(ps.Messages),
-		AssistantMessage(rawText),
+		AssistantMessage(step.Text),
 		UserMessage(fmt.Sprintf("Your previous JSON response failed schema validation: %s. Return ONLY valid JSON matching the required schema.", err.Error())),
 	)
 
@@ -1112,7 +1121,7 @@ func decodeOrRepairOutput[T any](
 	if retryErr != nil {
 		return out, nil, err
 	}
-	out, err = decodeStructuredOutput[T](outcome.Step.Text, *schema)
+	out, err = decodeStructuredOutput[T](&outcome.Step, *schema)
 	return out, &outcome, err
 }
 
