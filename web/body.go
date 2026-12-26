@@ -186,10 +186,7 @@ func checkJSONLimits(raw []byte, maxFields int, maxKeyBytes int64) error {
 	fields := 0
 	var keyBytes int64
 	var nextPrefix int64
-	var prefixes []int64
-	if maxKeyBytes >= 0 {
-		prefixes = make([]int64, 0, maxInputNesting+1)
-	}
+	var prefixes [maxInputNesting + 1]int64
 
 	for {
 		depth := dec.StackDepth()
@@ -209,54 +206,45 @@ func checkJSONLimits(raw []byte, maxFields int, maxKeyBytes int64) error {
 		}
 
 		kind := tok.Kind()
-		if depth > 0 {
-			isMember := parentKind == '{' && parentLen%2 == 0 && kind != '}'
-			isElement := parentKind == '[' && kind != ']'
-			if isMember || isElement {
-				if maxFields >= 0 {
-					if fields++; fields > maxFields {
-						return tooManyFields(maxFields)
-					}
-				}
-				if maxKeyBytes >= 0 {
-					var keyLen int64
-					if isMember && kind == '"' {
-						keyLen = int64(len(tok.String()))
-					} else if isElement {
-						keyLen = decimalDigits(parentLen)
-					}
-					parentPrefix := prefixes[len(prefixes)-1]
-					keyBytes += parentPrefix + keyLen
-					if keyBytes > maxKeyBytes {
-						return postTooLarge(fmt.Sprintf("the JSON body's keys add up to more than their %s limit (Limits.Body)", size(maxKeyBytes)))
-					}
-					nextPrefix = parentPrefix + keyLen + 1
-				}
+		member := parentKind == '{' && parentLen%2 == 0 && kind == '"'
+		element := parentKind == '[' && kind != ']'
+		if member || element {
+			fields++
+			if maxFields >= 0 && fields > maxFields {
+				return tooManyFields(maxFields)
 			}
+		}
+		if maxKeyBytes < 0 {
+			continue
 		}
 
-		if maxKeyBytes >= 0 {
-			switch kind {
-			case '{':
-				keyBytes += jsonObjectOverhead
-				if keyBytes > maxKeyBytes {
-					return postTooLarge(fmt.Sprintf("the JSON body's containers exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
-				}
-				prefixes = append(prefixes, nextPrefix)
-				nextPrefix = 0
-			case '[':
-				keyBytes += jsonArrayOverhead
-				if keyBytes > maxKeyBytes {
-					return postTooLarge(fmt.Sprintf("the JSON body's containers exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
-				}
-				prefixes = append(prefixes, nextPrefix)
-				nextPrefix = 0
-			case '}', ']':
-				if len(prefixes) > 0 {
-					prefixes = prefixes[:len(prefixes)-1]
-				}
+		if member || element {
+			var keyLen int64
+			if member {
+				keyLen = int64(len(tok.String()))
+			} else {
+				keyLen = decimalDigits(parentLen)
 			}
+			keyBytes += prefixes[depth] + keyLen
+			if keyBytes > maxKeyBytes {
+				return postTooLarge(fmt.Sprintf("the JSON body's keys add up to more than their %s limit (Limits.Body)", size(maxKeyBytes)))
+			}
+			nextPrefix = prefixes[depth] + keyLen + 1
 		}
+
+		switch kind {
+		case '{':
+			keyBytes += jsonObjectOverhead
+		case '[':
+			keyBytes += jsonArrayOverhead
+		default:
+			continue
+		}
+		if keyBytes > maxKeyBytes {
+			return postTooLarge(fmt.Sprintf("the JSON body's containers exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
+		}
+		prefixes[dec.StackDepth()] = nextPrefix
+		nextPrefix = 0
 	}
 }
 
@@ -388,7 +376,7 @@ func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, erro
 			keyPath = []byte("0")
 		}
 
-		changed := transformValue(value, keyPath, "", transforms, false, nil)
+		changed := transformValue(value, keyPath, "", transforms, nil)
 		if changed == value {
 			continue
 		}

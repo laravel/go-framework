@@ -37,7 +37,7 @@ func (t traced) Get(ctx context.Context, key string, check func(key string, raw 
 		t.end(span, err)
 		return value, err
 	}
-	t.log(ctx, read(value), key)
+	t.log(ctx, readMessage(value), key)
 	if span != nil {
 		span.SetAttributes(attribute.Bool("cache.hit", value != nil))
 		t.end(span, t.check(check, key, value))
@@ -49,18 +49,21 @@ func (t traced) Get(ctx context.Context, key string, check func(key string, raw 
 func (t traced) GetMany(ctx context.Context, keys []string, check func(key string, raw []byte) error) ([][]byte, error) {
 	ctx, span := t.start(ctx, "cache.get", "")
 	values, err := t.store.(ManyStore).GetMany(ctx, keys)
-	failed := err
-	if err == nil {
-		for i, key := range keys {
-			t.log(ctx, read(values[i]), key)
-			if span != nil && failed == nil {
-				failed = t.check(check, key, values[i])
-			}
+	if err != nil {
+		t.end(span, err)
+		return values, err
+	}
+
+	var decodeErr error
+	for i, key := range keys {
+		t.log(ctx, readMessage(values[i]), key)
+		if span != nil && decodeErr == nil {
+			decodeErr = t.check(check, key, values[i])
 		}
 	}
-	t.end(span, failed)
+	t.end(span, decodeErr)
 
-	return values, err
+	return values, nil
 }
 
 // check runs check on a value that a traced read found, with the key
@@ -141,8 +144,7 @@ func (t traced) Flush(ctx context.Context) error {
 	return err
 }
 
-// read returns the log message of a read that found value.
-func read(value []byte) string {
+func readMessage(value []byte) string {
 	if value == nil {
 		return "cache missed"
 	}
@@ -150,8 +152,6 @@ func read(value []byte) string {
 	return "cache hit"
 }
 
-// log logs message for the key, without its prefix, on the logger of the
-// application that ctx carries.
 func (t traced) log(ctx context.Context, message, key string) {
 	logger := scope.Logger(ctx)
 	if !logger.Enabled(ctx, slog.LevelDebug) {

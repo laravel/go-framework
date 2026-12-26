@@ -9,16 +9,6 @@ import (
 	"go.laravel.com/web"
 )
 
-func (g *guard[U]) credential() (*PersonalAccessToken, []string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.accessToken, g.testScopes
-}
-
-func (g *guard[U]) WithScopes(names []string) authguard.Guard {
-	return &guard[U]{user: g.currentUser(), acting: true, testScopes: names}
-}
-
 // CurrentToken returns a copy of the token that authenticated the request.
 // It returns nil for sessions, custom guards, test identities, and guests.
 func CurrentToken(ctx context.Context) *PersonalAccessToken {
@@ -63,7 +53,23 @@ func grants(g current, name string) bool {
 	if token != nil {
 		return token.Can(name)
 	}
-	return scopes == nil || slices.Contains(scopes, "*") || slices.Contains(scopes, name)
+
+	return scopes == nil || hasScope(scopes, name)
+}
+
+func hasScope(scopes []string, name string) bool {
+	return slices.Contains(scopes, "*") || slices.Contains(scopes, name)
+}
+
+func (g *guard[U]) credential() (*PersonalAccessToken, []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.accessToken, g.testScopes
+}
+
+func (g *guard[U]) WithScopes(names []string) authguard.Guard {
+	return &guard[U]{user: g.currentUser(), acting: true, testScopes: names}
 }
 
 // RequireScopes returns middleware that requires authentication and every listed scope.

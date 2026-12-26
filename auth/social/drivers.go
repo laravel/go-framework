@@ -97,10 +97,9 @@ func (o OAuth2) flow(ctx context.Context, provider Provider, client *config.OAut
 			if found == nil || found.ID == "" {
 				return nil, providerError(provider, "the %s profile has no ID", provider.label())
 			}
-			// User may return a profile it keeps, which the login fills in.
-			profile := *found
 
-			return &profile, nil
+			// User may keep the profile, so fill in the login details on a copy.
+			return new(*found), nil
 		},
 	}, nil
 }
@@ -118,25 +117,20 @@ func UserInfo(url string) func(ctx context.Context, token Token) (*Profile, erro
 		if err := getJSON(ctx, url, header, &claims); err != nil {
 			return nil, err
 		}
-		if text(claims, "sub") == "" {
+		id := text(claims, "sub")
+		if id == "" {
 			return nil, errors.New("the user info has no sub")
 		}
-		verified := false
-		switch claim := claims["email_verified"].(type) {
-		case bool:
-			verified = claim
-		case string:
-			verified = claim == "true"
-		}
 
+		verified := claims["email_verified"]
 		email := text(claims, "email")
 
 		return &Profile{
-			ID:            text(claims, "sub"),
+			ID:            id,
 			Name:          text(claims, "name"),
 			Nickname:      text(claims, "preferred_username"),
 			Email:         email,
-			EmailVerified: verified && email != "",
+			EmailVerified: email != "" && (verified == true || verified == "true"),
 			Avatar:        text(claims, "picture"),
 			Raw:           claims,
 		}, nil
@@ -146,10 +140,9 @@ func UserInfo(url string) func(ctx context.Context, token Token) (*Profile, erro
 func driverOf(ctx context.Context, provider Provider) (driver, bool) {
 	if app, ok := scope.Find[interface{ Services() []any }](ctx); ok {
 		for _, service := range app.Services() {
-			if drivers, ok := service.(socialdrivers.Drivers); ok {
-				if added, ok := drivers[string(provider)]; ok {
-					return added.(OAuth2).flow, true
-				}
+			drivers, _ := service.(socialdrivers.Drivers)
+			if added, ok := drivers[string(provider)]; ok {
+				return added.(OAuth2).flow, true
 			}
 		}
 	}

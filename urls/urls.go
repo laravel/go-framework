@@ -61,19 +61,22 @@ type NamedRoute struct {
 // "/users/{user:slug}", it returns []string{"account", "user"}.
 func (route NamedRoute) Params() []string {
 	var names []string
-	for _, part := range route.parts() {
-		if name, _, kind, _ := routepattern.Parse(part); kind != routepattern.Literal {
-			names = append(names, name)
-		}
+	for name := range route.parameters {
+		names = append(names, name)
 	}
 
 	return names
 }
 
-// parts returns the labels of the route's domain and the segments of its
-// path.
-func (route NamedRoute) parts() []string {
-	return slices.Concat(strings.Split(route.Domain, "."), strings.Split(route.URI, "/"))
+// parameters yields each parameter with its field, such as slug in {post:slug}.
+func (route NamedRoute) parameters(yield func(name, field string) bool) {
+	parts := slices.Concat(strings.Split(route.Domain, "."), strings.Split(route.URI, "/"))
+	for _, part := range parts {
+		name, field, kind, _ := routepattern.Parse(part)
+		if kind != routepattern.Literal && !yield(name, field) {
+			return
+		}
+	}
 }
 
 // Generator builds and signs URLs for an application.
@@ -312,7 +315,7 @@ func (g *Generator) route(name string, given []any, signed Params) (string, erro
 	if !ok {
 		return "", fmt.Errorf("urls: no route is named %q", name)
 	}
-	fields := fieldsOf(route)
+	fields := maps.Collect(route.parameters)
 	params, err := g.paramsOf(fields, given)
 	if err != nil {
 		return "", fmt.Errorf("urls: route %q: %w", name, err)
@@ -380,19 +383,6 @@ func (g *Generator) keys(fields map[string]string, params Params) (Params, error
 	return keyed, nil
 }
 
-// fieldsOf returns the parameters of a route's domain and path by name,
-// each with the field it names after a colon, as slug in {post:slug}, or "".
-func fieldsOf(route NamedRoute) map[string]string {
-	fields := map[string]string{}
-	for _, part := range route.parts() {
-		if name, field, kind, _ := routepattern.Parse(part); kind != routepattern.Literal {
-			fields[name] = field
-		}
-	}
-
-	return fields
-}
-
 // normalizeRoot lowercases the scheme and host and drops the scheme's default
 // port, so a URL is signed and verified in one form.
 func normalizeRoot(root string) string {
@@ -451,11 +441,7 @@ func fill(pattern string, params Params) (string, error) {
 		case leftOut != "":
 			return "", fmt.Errorf("%q is given, but %q before it isn't", name, leftOut)
 		case kind == routepattern.Wildcard:
-			parts := strings.Split(value, "/")
-			for i, part := range parts {
-				parts[i] = url.PathEscape(part)
-			}
-			filled = append(filled, strings.Join(parts, "/"))
+			filled = append(filled, routepattern.EscapeWildcard(value))
 		default:
 			filled = append(filled, url.PathEscape(value))
 		}

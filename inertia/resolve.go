@@ -101,10 +101,18 @@ func newResolver(r *web.Request, component string) *resolver {
 		inertia: r.Header.Get(headerInertia) != "",
 		reset:   list(r.Header.Get(headerReset)),
 		loaded:  list(r.Header.Get(headerExceptOnce)),
-		meta:    metadata{DeferredProps: map[string][]string{}, OnceProps: map[string]onceProp{}, ScrollProps: map[string]scroll{}, LiveProps: map[string]liveProp{}},
+		meta: metadata{
+			DeferredProps: map[string][]string{},
+			OnceProps:     map[string]onceProp{},
+			ScrollProps:   map[string]scroll{},
+			LiveProps:     map[string]liveProp{},
+		},
 	}
 	if r.Header.Get(headerPartialComponent) == component {
-		rs.reload = &reload{only: list(r.Header.Get(headerPartialData)), except: list(r.Header.Get(headerPartialExcept))}
+		rs.reload = &reload{
+			only:   list(r.Header.Get(headerPartialData)),
+			except: list(r.Header.Get(headerPartialExcept)),
+		}
 	}
 
 	return rs
@@ -125,13 +133,13 @@ func list(header string) []string {
 // page's own replace them. The keys merge before their dots are unpacked,
 // so a page's auth.can joins a shared auth.user.
 func (rs *resolver) resolve(ctx context.Context, shared, props Props) (map[string]any, error) {
+	names := make([]string, 0, len(shared))
 	for key := range shared {
 		name, _, _ := strings.Cut(key, ".")
-		if !slices.Contains(rs.meta.SharedProps, name) {
-			rs.meta.SharedProps = append(rs.meta.SharedProps, name)
-		}
+		names = append(names, name)
 	}
-	slices.Sort(rs.meta.SharedProps)
+	slices.Sort(names)
+	rs.meta.SharedProps = slices.Compact(names)
 
 	all := maps.Clone(shared)
 	maps.Copy(all, props)

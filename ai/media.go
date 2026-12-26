@@ -175,11 +175,7 @@ func appendFormOption(fields *[]formField, key string, value any) {
 	case string:
 		*fields = append(*fields, formField{key: key, value: v})
 	case bool:
-		if v {
-			*fields = append(*fields, formField{key: key, value: "true"})
-		} else {
-			*fields = append(*fields, formField{key: key, value: "false"})
-		}
+		*fields = append(*fields, formField{key: key, value: strconv.FormatBool(v)})
 	case float64:
 		*fields = append(*fields, formField{key: key, value: strconv.FormatFloat(v, 'f', -1, 64)})
 	case int:

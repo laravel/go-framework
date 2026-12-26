@@ -901,19 +901,11 @@ func (taggedArticle) SearchDocument(context.Context) (articleDocument, error) {
 // seeded.
 func vectorEngineClient(t *testing.T, configure func(cfg *config.Config), route func(req *httpclienttest.Request) httpclienttest.Answer) (context.Context, *laraveltest.Client, *httpclienttest.Fake) {
 	t.Helper()
-	file := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
-	if file == "" {
+	databaseURL := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if databaseURL == "" {
 		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
 	}
-	conn, err := db.Open(db.Config{URL: file}, drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	createTables(t, conn)
-	createNotes(t, conn)
-	cfg := laraveltest.Config()
-	cfg.Database.URL = file
+	cfg, _ := setupDatabase(t, databaseURL, createTables, createNotes)
 	configure(cfg)
 	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}, post{}}, SearchEmbedder: &keywords{}})
 	fake := httpclienttest.New(client).PreventStrayRequests().Respond("*", httpclienttest.AnswerFunc(route))

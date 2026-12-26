@@ -127,7 +127,7 @@ func (m ModelUsers[U]) Find(ctx context.Context, id string) (*U, error) {
 // ("email" by default) on the writer connection, returning nil, nil when no
 // row exists.
 func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, error) {
-	user, err := model.Query[U]().Where(cmp.Or(m.Username, "email"), "=", login).First(db.Writer(ctx))
+	user, err := model.Query[U]().WhereEq(cmp.Or(m.Username, "email"), login).First(db.Writer(ctx))
 
 	return Found(&user, err)
 }
@@ -135,7 +135,7 @@ func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, erro
 // FindByEmail loads the first user matching email on the email column on the
 // writer connection, returning nil, nil when no row exists.
 func (m ModelUsers[U]) FindByEmail(ctx context.Context, email string) (*U, error) {
-	user, err := model.Query[U]().Where("email", "=", email).First(db.Writer(ctx))
+	user, err := model.Query[U]().WhereEq("email", email).First(db.Writer(ctx))
 
 	return Found(&user, err)
 }
@@ -153,11 +153,11 @@ func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token s
 	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
 		values["updated_at"] = db.Raw("updated_at")
 	}
-	q := model.Query[U]().Where("id", "=", (*user).AuthIdentifier())
+	q := model.Query[U]().WhereEq("id", (*user).AuthIdentifier())
 	if old := (*user).AuthRememberToken(); old == "" {
 		q = q.WhereNull("remember_token")
 	} else {
-		q = q.Where("remember_token", "=", old)
+		q = q.WhereEq("remember_token", old)
 	}
 	_, err := q.Update(db.Writer(ctx), values)
 

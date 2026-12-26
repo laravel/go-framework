@@ -131,7 +131,10 @@ func New(store Store, prefix string) *Cache {
 // memo entries, and [Cache.Flush] clears all memoized entries for c. Reading
 // through a memoized cache panics if ctx does not carry an application scope.
 func (c *Cache) Memo() *Cache {
-	return &Cache{store: c.store, prefix: c.prefix, root: c.root, memo: true, name: c.name}
+	view := *c
+	view.memo = true
+
+	return &view
 }
 
 // Resolve returns c itself if it is already backed by a [Store], or resolves a

@@ -452,9 +452,8 @@ func (g *guard[U]) currentUser() *U {
 	if g.user == nil {
 		return nil
 	}
-	copied := *g.user
 
-	return &copied
+	return new(*g.user)
 }
 
 // load finds the user whose ID the session holds, or else the one the
@@ -586,6 +585,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
 	}
+
 	var key string
 	if throttle != nil {
 		var err error
@@ -608,6 +608,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 
 		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{lang.Get(ctx, failed)}}}}
 	}
+
 	if throttle != nil {
 		if err := rate.Clear(ctx, key); err != nil {
 			return err

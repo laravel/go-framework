@@ -25,23 +25,15 @@ import (
 	"go.laravel.com/webtest"
 )
 
-// failures runs check with a recorder and returns the failures it
-// reported.
-func failures(t *testing.T, check func(t testing.TB)) []string {
-	t.Helper()
-
-	failing := &recorder{TB: t}
-	check(failing)
-
-	return failing.failures
-}
-
 // wantFailures checks that check reported one failure for each of want, in
 // order, each containing its text.
 func wantFailures(t *testing.T, check func(t testing.TB), want ...string) {
 	t.Helper()
 
-	got := failures(t, check)
+	failing := &recorder{TB: t}
+	check(failing)
+
+	got := failing.failures
 	if len(got) != len(want) {
 		t.Fatalf("the failures are %q, want %d", got, len(want))
 	}
@@ -133,6 +125,10 @@ func TestAssertJSONStructureChecksKeysAtEveryLevel(t *testing.T) {
 }
 
 func TestTheJSONPathAssertionsReadTheValueAtThePath(t *testing.T) {
+	webtest.New(t, body(`[{"name": "Taylor", "roles": ["admin"]}, {"name": "Abigail"}]`)).Get("/").
+		AssertJSONPath("1.name", "Abigail").
+		AssertJSONPath("0.roles.0", "admin")
+
 	webtest.New(t, body(users)).Get("/").
 		AssertJSONCount("data", 2).
 		AssertJSONCount("", 2).

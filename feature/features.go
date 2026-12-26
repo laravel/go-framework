@@ -27,7 +27,6 @@ type Features struct {
 	memo   memo
 }
 
-// shared is what every Features of one application shares.
 type shared struct {
 	store Store
 	flags map[string]Definition
@@ -80,7 +79,7 @@ func (f *Features) Store() Store {
 // non-nil *T when flag expects T). It returns an error if scope does not match
 // flag's scope type.
 func (f *Features) ValueOf(ctx context.Context, flag Definition, scope any) (any, error) {
-	own(f, flag)
+	f.requireRegistered(flag)
 	target, err := matchScope(flag, scope)
 	if err != nil {
 		return nil, err
@@ -114,16 +113,8 @@ func matchScope(flag Definition, scope any) (any, error) {
 	return nil, fmt.Errorf("feature: %s is checked for %s, not %s", flag.Name(), want, got)
 }
 
-// application is what package feature reads from the application that a
-// context carries.
-type application interface {
-	Features() *Features
-}
-
-// from returns the features of ctx's unit of work. function names the
-// exported function that needed them, for the panic.
 func from(ctx context.Context, function string) *Features {
-	return scope.Get[application](ctx, function).Features()
+	return scope.Get[interface{ Features() *Features }](ctx, function).Features()
 }
 
 // Defined returns every feature registered on the application in ctx, sorted by
@@ -141,9 +132,14 @@ func Find(ctx context.Context, name string) (Definition, bool) {
 	return flag, ok
 }
 
-// own panics when the application doesn't list the flag, since listing it
-// is part of the program.
-func own(f *Features, flag Definition) {
+func owned(ctx context.Context, function string, flag Definition) *Features {
+	f := from(ctx, function)
+	f.requireRegistered(flag)
+
+	return f
+}
+
+func (f *Features) requireRegistered(flag Definition) {
 	if f.shared.flags[flag.Name()] != flag {
 		panic(fmt.Sprintf("feature: %s isn't one of the application's features: add it to laravel.Options.Features, or to Registrar.Features in the package that defines it", flag.Name()))
 	}
@@ -274,16 +270,6 @@ func Fake[S Scope, V any](ctx context.Context, flag *Flag[S, V], value V) {
 //	})
 func FakeUsing[S Scope, V any](ctx context.Context, flag *Flag[S, V], using func(scope S) V) {
 	owned(ctx, "feature.FakeUsing", flag).shared.setFake(flag.name, &fake[S, V]{using: using})
-}
-
-// owned returns the features of ctx's unit of work, after checking that
-// the application lists the flag. function names the exported function
-// that needed them, for the panic.
-func owned[S Scope, V any](ctx context.Context, function string, flag *Flag[S, V]) *Features {
-	f := from(ctx, function)
-	own(f, flag)
-
-	return f
 }
 
 type fake[S Scope, V any] struct {
@@ -443,8 +429,8 @@ func shown(value any) any {
 // different scope type than S, and panics if ctx does not carry an application
 // scope or if flag is not registered.
 func (s Scoped[S]) ValueOf(ctx context.Context, flag Definition) (any, error) {
-	f := from(ctx, "feature.Scoped.ValueOf")
-	if err := fits[S](f, flag); err != nil {
+	f := owned(ctx, "feature.Scoped.ValueOf", flag)
+	if err := fits[S](flag); err != nil {
 		return nil, err
 	}
 	value, err := flag.valueAny(ctx, f, s.scope)
@@ -459,8 +445,8 @@ func (s Scoped[S]) ValueOf(ctx context.Context, flag Definition) (any, error) {
 // a different scope type than S. It panics if ctx does not carry an application
 // scope or if flag is not registered.
 func (s Scoped[S]) Set(ctx context.Context, flag Definition, value any) error {
-	f := from(ctx, "feature.Scoped.Set")
-	if err := fits[S](f, flag); err != nil {
+	f := owned(ctx, "feature.Scoped.Set", flag)
+	if err := fits[S](flag); err != nil {
 		return err
 	}
 	if value == false {
@@ -470,8 +456,7 @@ func (s Scoped[S]) Set(ctx context.Context, flag Definition, value any) error {
 	return flag.setAny(ctx, f, s.scope, value)
 }
 
-func fits[S Scope](f *Features, flag Definition) error {
-	own(f, flag)
+func fits[S Scope](flag Definition) error {
 	if want := flag.scope(); want != reflect.TypeFor[S]() {
 		return fmt.Errorf("feature: %s is checked for %s, not %s", flag.Name(), want, reflect.TypeFor[S]())
 	}

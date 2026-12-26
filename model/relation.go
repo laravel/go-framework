@@ -51,13 +51,11 @@ type relation struct {
 	through []string
 }
 
-// An aggregateField is a field tagged with an aggregate of a relationship's
-// rows, as in model:"sum=posts.votes" or model:"count": the function, the
-// related model's column, which count and exists have none of, and the
-// field's index.
+// An aggregateField holds a relationship aggregate such as model:"sum=posts.votes".
 type aggregateField struct {
 	fn, column string
 	index      []int
+	valueType  reflect.Type // The field's type without its optional pointer.
 }
 
 // aggregateKinds are the functions of an aggregate field's tag, with the
@@ -205,10 +203,14 @@ func relationsOf(t reflect.Type) []*relation {
 		if relations[i].kind == morphTo {
 			panic(fmt.Sprintf("model: %s.%s aggregates a morph_to relationship, which refers to one model: filter with Has instead", t.Name(), a.field.Name))
 		}
-		if !fitsAggregate(a.fn, a.field.Type) {
+		valueType := a.field.Type
+		if valueType.Kind() == reflect.Pointer {
+			valueType = valueType.Elem()
+		}
+		if !fitsAggregate(a.fn, valueType) {
 			panic(fmt.Sprintf("model: %s.%s is tagged model:%q, so it's %s or a pointer to one, but it's a %s", t.Name(), a.field.Name, a.field.Tag.Get("model"), aggregateKinds[a.fn], a.field.Type))
 		}
-		relations[i].aggregates = append(relations[i].aggregates, aggregateField{a.fn, a.column, a.field.Index})
+		relations[i].aggregates = append(relations[i].aggregates, aggregateField{a.fn, a.column, a.field.Index, valueType})
 	}
 
 	return relations
@@ -234,9 +236,6 @@ func countOf(t reflect.Type, f reflect.StructField, relations []*relation) strin
 // fn: an integer for count, a number for sum, a float for avg, and a bool
 // for exists.
 func fitsAggregate(fn string, t reflect.Type) bool {
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
 	switch fn {
 	case "count":
 		return isInteger(t.Kind())

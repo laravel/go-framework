@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -62,28 +63,8 @@ func doJSONRequest(
 		req.Header.Set(k, v)
 	}
 
-	res, err := client.Do(req)
-	if err != nil {
-		return nil, sendError(ctx, provider, err)
-	}
-	defer res.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
-	if err != nil {
-		return nil, &ProviderError{
-			Provider:  provider,
-			Status:    res.StatusCode,
-			Message:   err.Error(),
-			Retryable: true,
-			Err:       err,
-		}
-	}
-
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, classifyHTTPError(provider, headers, res.StatusCode, res.Header, raw)
-	}
-
-	return raw, nil
+	raw, _, err := sendRequest(client, req, provider, headers, 32<<20)
+	return raw, err
 }
 
 func doRawRequest(
@@ -113,13 +94,17 @@ func doRawRequest(
 		req.Header.Set(k, v)
 	}
 
+	return sendRequest(client, req, provider, headers, 64<<20)
+}
+
+func sendRequest(client *http.Client, req *http.Request, provider string, headers map[string]string, limit int64) ([]byte, http.Header, error) {
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, nil, sendError(ctx, provider, err)
+		return nil, nil, sendError(req.Context(), provider, err)
 	}
 	defer res.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit))
 	if err != nil {
 		return nil, nil, &ProviderError{
 			Provider:  provider,
@@ -137,12 +122,10 @@ func doRawRequest(
 	return raw, res.Header, nil
 }
 
-func mergeHeaders(mapsList ...map[string]string) map[string]string {
+func mergeHeaders(headers ...map[string]string) map[string]string {
 	out := map[string]string{}
-	for _, m := range mapsList {
-		for k, v := range m {
-			out[k] = v
-		}
+	for _, h := range headers {
+		maps.Copy(out, h)
 	}
 	return out
 }
@@ -296,19 +279,16 @@ func parseRetryAfter(val string) time.Duration {
 }
 
 func stringField(m map[string]any, key string) string {
-	if m == nil {
-		return ""
-	}
-	if s, ok := m[key].(string); ok {
-		return s
-	}
-	return ""
+	s, _ := m[key].(string)
+	return s
+}
+
+func floatField(m map[string]any, key string) float64 {
+	v, _ := m[key].(float64)
+	return v
 }
 
 func uint64Field(m map[string]any, key string) uint64 {
-	if m == nil {
-		return 0
-	}
 	switch v := m[key].(type) {
 	case float64:
 		if v > 0 {
@@ -326,11 +306,22 @@ func uint64Field(m map[string]any, key string) uint64 {
 	return 0
 }
 
-func mapField(m map[string]any, key string) map[string]any {
-	if m == nil {
-		return nil
+func firstUint64Field(m map[string]any, keys ...string) uint64 {
+	for _, k := range keys {
+		if v := uint64Field(m, k); v > 0 {
+			return v
+		}
 	}
+	return 0
+}
+
+func mapField(m map[string]any, key string) map[string]any {
 	sub, _ := m[key].(map[string]any)
+	return sub
+}
+
+func sliceField(m map[string]any, key string) []any {
+	sub, _ := m[key].([]any)
 	return sub
 }
 
@@ -339,12 +330,4 @@ func rawUsage(usage map[string]any) jsontext.Value {
 		return nil
 	}
 	return mustMarshalRaw(usage)
-}
-
-func sliceField(m map[string]any, key string) []any {
-	if m == nil {
-		return nil
-	}
-	sub, _ := m[key].([]any)
-	return sub
 }

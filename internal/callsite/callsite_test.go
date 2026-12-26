@@ -8,15 +8,13 @@ import (
 	"testing"
 )
 
-var handleLine int
-
 type valueJob struct{}
 
-func (valueJob) Handle() { handleLine = line() }
+func (valueJob) Handle() int { return line() }
 
 type pointerJob struct{}
 
-func (*pointerJob) Handle() { handleLine = line() }
+func (*pointerJob) Handle() int { return line() }
 
 type embeddingJob struct{ valueJob }
 
@@ -42,10 +40,8 @@ func TestDeclaredIsWhereAFunctionIsDeclared(t *testing.T) {
 }
 
 func TestMethodIsWhereItsOwnTypeDeclaresIt(t *testing.T) {
-	valueJob{}.Handle()
-	valueLine := handleLine
-	(&pointerJob{}).Handle()
-	pointerLine := handleLine
+	valueLine := valueJob{}.Handle()
+	pointerLine := (&pointerJob{}).Handle()
 
 	for typ, want := range map[reflect.Type]int{
 		reflect.TypeFor[valueJob]():            valueLine,

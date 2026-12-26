@@ -204,11 +204,11 @@ func TestToolLoopConcurrencyRepairPanicAndDBTransaction(t *testing.T) {
 		panic("unexpected crash")
 	})
 
-	// Test running tool inside a rolled-back DB transaction (context propagates tx!).
 	fake.Respond(
 		aitest.Call("save_note", map[string]any{"body": "inside tx"}),
 		aitest.Text("Saved."),
 	)
+	rollback := errors.New("rollback intentionally")
 	txErr := db.Transaction(client.Context(), func(txCtx context.Context) error {
 		res, err := ai.Prompt("Save a note").Tools(saveNote).Run(txCtx)
 		if err != nil {
@@ -217,23 +217,20 @@ func TestToolLoopConcurrencyRepairPanicAndDBTransaction(t *testing.T) {
 		if res.Text != "Saved." {
 			return fmt.Errorf("unexpected text %q", res.Text)
 		}
-		// Inside the tx, the row is visible.
 		count, err := db.Table("ai_notes").Count(txCtx)
 		if err != nil || count != 1 {
 			return fmt.Errorf("tx count = %d, err = %v", count, err)
 		}
-		return errors.New("rollback intentionally")
+		return rollback
 	})
-	if txErr == nil {
-		t.Fatal("expected rollback error")
+	if !errors.Is(txErr, rollback) {
+		t.Fatalf("expected intentional rollback, got %v", txErr)
 	}
-	// After rollback, row must NOT exist — proves tool ran inside caller's transaction!
 	count, err := db.Table("ai_notes").Count(client.Context())
 	if err != nil || count != 0 {
 		t.Fatalf("after rollback count = %d (err=%v), want 0", count, err)
 	}
 
-	// Test panic recovery + RepairToolCall fixing unknown tool name.
 	fake.Respond(
 		aitest.Call("sav_note", map[string]any{"body": "repaired"}).Call("boom", nil),
 		aitest.Text("Recovered and saved."),
@@ -400,13 +397,11 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 	agent := ai.Agent("billing").
 		Tools(refund).
 		RepairToolCall(func(_ context.Context, rc ai.ToolRepairContext) (*ai.ToolCall, error) {
-			// Repair bad JSON into a high-value refund ($250) -> MUST recheck approval after repair!
 			fixed := rc.Call
 			fixed.Arguments = jsontext.Value(`{"order_id":"ord_9","amount":250}`)
 			return &fixed, nil
 		})
 
-	// Model emits two tool calls: one invalid JSON repaired to $250 (needs approval), one $150 (needs approval).
 	fake.Respond(
 		aitest.Reply{}.
 			CallWithID("c1", "refund", `{"order_id":"ord_9","amount":"bad"}`).
@@ -424,7 +419,6 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 		t.Fatalf("tool ran before approval! executed=%+v", executed)
 	}
 
-	// Safety tightening #2: supplying only c1 (missing c2) MUST fail preflight with 409 and ZERO tool executions!
 	_, err = agent.ContinueWith(paused.ApprovalToken, ai.Approve("c1")).Run(client.Context())
 	var mismatch *ai.ApprovalMismatchError
 	if !errors.As(err, &mismatch) || mismatch.StatusCode() != 409 {
@@ -434,8 +428,6 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 		t.Fatalf("partial tool executed despite preflight failure! executed=%+v", executed)
 	}
 
-	// Now approve c1 with modified amount ($50) and deny c2, then model makes a second refund call
-	// while AlwaysApprove skips approval on the subsequent step!
 	fake.Respond(
 		aitest.Call("refund", map[string]any{"order_id": "ord_11", "amount": 500}),
 		aitest.Text("All handled."),
@@ -583,7 +575,6 @@ func TestFailoverStopsAfterToolExecution(t *testing.T) {
 	client := newTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
 
-	// Step 1: anthropic rate-limited -> fails over to openai cleanly.
 	fake.ForProvider("anthropic", aitest.RateLimited())
 	fake.ForProvider("openai", aitest.Text("Served by OpenAI"))
 
@@ -597,7 +588,6 @@ func TestFailoverStopsAfterToolExecution(t *testing.T) {
 		t.Fatalf("got provider=%q text=%q", res.Provider, res.Text)
 	}
 
-	// Safety tightening #1: once a local tool executes on step 1, step 2 MUST NOT fail over to openai!
 	stepTool := ai.Function("charge", "Charge card", func(_ context.Context, _ struct{}) (string, error) {
 		return "charged", nil
 	})
@@ -636,11 +626,9 @@ func TestStreamingProtocolsProgressAndBroadcast(t *testing.T) {
 	fake := aitest.New(client).PreventStrayPrompts()
 	bc := broadcasttest.New(client)
 
-	// Lazy stream: creating the stream must NOT call the model yet.
 	lazy := ai.Prompt("Lazy test").Stream(client.Context())
 	fake.AssertNothingPrompted()
 
-	// Tool progress + OnFinish + Text streaming.
 	slow := ai.Function("analyze", "Analyze data", func(ctx context.Context, _ struct{}) (string, error) {
 		if err := ai.Progress(ctx, map[string]any{"percent": 50}); err != nil {
 			return "", err
@@ -1019,13 +1007,12 @@ func TestApprovalTokenSealedAgainstTamperingAndConversationIsolation(t *testing.
 	}).NeedsApproval()
 	agent := ai.Agent("billing").Tools(refund)
 
-	// 1. Stateless pause produces a sealed ApprovalToken; tampering must fail with 409.
 	fake.Respond(aitest.Reply{}.CallWithID("c_1", "issue_refund", map[string]any{"amount": 150}))
 	paused, err := agent.Prompt("Refund 150").Run(client.Context())
 	if err != nil || !paused.AwaitingApproval() {
 		t.Fatalf("pause failed: err=%v", err)
 	}
-	if strings.Contains(paused.ApprovalToken.Data, "150") || strings.Contains(paused.ApprovalToken.Data, "issue_refund") {
+	if strings.Contains(paused.ApprovalToken.Data, `"amount":150`) || strings.Contains(paused.ApprovalToken.Data, "issue_refund") {
 		t.Fatalf("ApprovalToken should be encrypted, not plain JSON: %q", paused.ApprovalToken.Data)
 	}
 
@@ -1036,7 +1023,6 @@ func TestApprovalTokenSealedAgainstTamperingAndConversationIsolation(t *testing.
 		t.Fatalf("tampered token err=%v ran=%v, want 409 ApprovalMismatchError and ran=false", err, ran)
 	}
 
-	// 2. Stored conversation pause rejects ContinueWith so conversation state never diverges.
 	alice := ai.OwnerFor("alice")
 	fake.Respond(aitest.Reply{}.CallWithID("c_2", "issue_refund", map[string]any{"amount": 200}))
 	convPaused, err := agent.Prompt("Refund 200").ForUser(alice).Run(client.Context())
@@ -1205,22 +1191,11 @@ func TestPromptFailedEventAndResolvedPromptingModelAndConversationHelper(t *test
 	}
 }
 
-func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "windowing.sqlite")
-	t.Setenv("DATABASE_URL", "sqlite://"+dbPath)
-	migs := []db.Migration{{Name: "2026_01_01_000000_create_ai_tables", Run: ai.CreateTables}}
-	client := laraveltest.New(t, laravel.Options{
-		Drivers:    []db.Driver{sqlite.Driver},
-		Migrations: migs,
-	})
-	if _, err := (db.Migrator{DB: db.From(client.Context()), Migrations: migs}).Migrate(client.Context()); err != nil {
-		t.Fatal(err)
-	}
+func TestConversationWindowingPerStepPersistenceHooksAndRepair(t *testing.T) {
+	client := newDBTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
 	alice := ai.OwnerFor("alice")
 
-	// 1. Per-step persistence: if step 2 fails, user prompt + step 1 assistant/tool messages
-	// are still persisted in the database, and the latest assistant row is marked failed.
 	type lookupIn struct {
 		ID string `json:"id"`
 	}
@@ -1280,9 +1255,7 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 		t.Fatalf("assistant row status = %q, want %q", rows[1].Status, ai.MessageStatusFailed)
 	}
 
-	// 2. Conversation windowing + orphan leading tool-result trimming:
-	// Requesting MaxConversationMessages(1) lands on the trailing RoleTool row,
-	// which must be trimmed so the provider never receives an orphaned leading tool message.
+	// The one-message window starts with a tool result whose call fell outside the window.
 	fake.Respond(aitest.Text("Fresh turn."))
 	_, err = agent.Prompt("Next question").
 		Continue(convID, alice).
@@ -1291,13 +1264,12 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 	if err != nil {
 		t.Fatalf("windowed resume failed: %v", err)
 	}
-	lastReq := fake.Requests()[len(fake.Requests())-1].Request
+	requests := fake.Requests()
+	lastReq := requests[len(requests)-1].Request
 	if len(lastReq.Messages) != 1 || lastReq.Messages[0].Role != ai.RoleUser {
 		t.Fatalf("expected orphan tool message trimmed leaving only new user prompt, got %+v", lastReq.Messages)
 	}
 
-	// 3. RepairUnknownTools(false) fails immediately with *ai.NoSuchToolError,
-	// while RepairUnknownTools(true) feeds the available tools list back to the model.
 	fake.Respond(aitest.Call("nonexistent_tool", nil))
 	_, err = ai.Prompt("Call bad tool").Tools(lookup).Run(client.Context())
 	var noSuch *ai.NoSuchToolError
@@ -1317,7 +1289,8 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 	if err != nil || repairedRes.Text != "Fixed." {
 		t.Fatalf("RepairUnknownTools(true) failed: res=%+v err=%v", repairedRes, err)
 	}
-	step2Msgs := fake.Requests()[len(fake.Requests())-2].Request.Messages
+	requests = fake.Requests()
+	step2Msgs := requests[len(requests)-2].Request.Messages
 	foundAvailable := false
 	for _, m := range step2Msgs {
 		if m.Role == ai.RoleTool && strings.Contains(string(m.ToolResults()[0].Output), "available tools: lookup") {
@@ -1327,15 +1300,19 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 	if !foundAvailable {
 		t.Fatalf("expected repair tool result listing available tools, got %+v", step2Msgs)
 	}
+}
 
-	// 4. aitest.FakeEmbedding / FakeEmbeddingFor and ClassificationReply shortcuts.
+func TestFakeEmbeddingDimensionsAndSeed(t *testing.T) {
 	v1 := aitest.FakeEmbedding(8)
 	v2 := aitest.FakeEmbeddingFor("doc-1", 8)
 	v3 := aitest.FakeEmbeddingFor("doc-1", 8)
 	if len(v1) != 8 || !slices.Equal(v2, v3) {
 		t.Fatalf("FakeEmbedding helpers inconsistent: len=%d equal=%v", len(v1), slices.Equal(v2, v3))
 	}
+}
 
+func TestClassificationReplyShortcuts(t *testing.T) {
+	client := newTestClient(t)
 	clsFake := aitest.FakeClassification(client).PreventStray()
 	clsFake.Respond(
 		aitest.NewClassificationReply().Decide(0.91),

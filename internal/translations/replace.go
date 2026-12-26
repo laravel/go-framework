@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
 )
 
@@ -102,18 +103,12 @@ func format(value any) string {
 	return fmt.Sprint(value)
 }
 
-// formatCount returns the decimal digits of a number of any type.
 func formatCount(count any) (string, error) {
 	if decimal, ok := count.(numeric.Decimal); ok {
 		return decimal.String(), nil
 	}
-	switch v := reflect.ValueOf(count); {
-	case v.CanInt():
-		return strconv.FormatInt(v.Int(), 10), nil
-	case v.CanUint():
-		return strconv.FormatUint(v.Uint(), 10), nil
-	case v.CanFloat():
-		return strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits()), nil
+	if text := scalar.NumberString(reflect.ValueOf(count)); text != "" {
+		return text, nil
 	}
 
 	return "", fmt.Errorf("the count must be a number, not %T", count)

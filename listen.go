@@ -30,13 +30,12 @@ type Listener interface {
 
 // listedListener is a registered listener's metadata, as event:list shows it.
 type listedListener struct {
-	event      string
-	listener   string
-	atDispatch bool
-	queued     bool
+	Event      string `json:"event"`
+	Listener   string `json:"listener"`
+	AtDispatch bool   `json:"at_dispatch"`
+	Queued     bool   `json:"queued"`
 }
 
-// dispatched is a listener that the dispatch runs.
 type dispatched struct {
 	bound event.Listener
 	entry listedListener
@@ -62,9 +61,9 @@ func Listen[E any](handle func(ctx context.Context, event E) error) Listener {
 	return dispatched{
 		bound: event.Listen(handle),
 		entry: listedListener{
-			event:      fullTypeName(t),
-			listener:   listenerFuncName(handle),
-			atDispatch: eventRunsAtDispatch(t),
+			Event:      fullTypeName(t),
+			Listener:   listenerFuncName(handle),
+			AtDispatch: eventRunsAtDispatch(t),
 		},
 	}
 }
@@ -79,14 +78,12 @@ func Listen[E any](handle func(ctx context.Context, event E) error) Listener {
 //		return model.Create(ctx, &models.Reservation{OrderID: e.OrderID})
 //	}
 func ListenAtDispatch[E any](handle func(ctx context.Context, event E) error) Listener {
-	t := reflect.TypeFor[E]()
-
 	return dispatched{
 		bound: event.ListenAtDispatch(handle),
 		entry: listedListener{
-			event:      fullTypeName(t),
-			listener:   listenerFuncName(handle),
-			atDispatch: true,
+			Event:      fullTypeName(reflect.TypeFor[E]()),
+			Listener:   listenerFuncName(handle),
+			AtDispatch: true,
 		},
 	}
 }
@@ -170,10 +167,10 @@ func (l QueuedListener[E, J]) listed() listedListener {
 	eventType := reflect.TypeFor[E]()
 
 	return listedListener{
-		event:      fullTypeName(eventType),
-		listener:   fullTypeName(reflect.TypeFor[J]()),
-		atDispatch: eventRunsAtDispatch(eventType),
-		queued:     true,
+		Event:      fullTypeName(eventType),
+		Listener:   fullTypeName(reflect.TypeFor[J]()),
+		AtDispatch: eventRunsAtDispatch(eventType),
+		Queued:     true,
 	}
 }
 
@@ -205,7 +202,7 @@ func listListeners(listeners []Listener) []listedListener {
 		listed[i] = l.listed()
 	}
 	slices.SortStableFunc(listed, func(a, b listedListener) int {
-		return cmp.Compare(a.event, b.event)
+		return cmp.Compare(a.Event, b.Event)
 	})
 
 	return listed

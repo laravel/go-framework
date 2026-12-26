@@ -147,25 +147,23 @@ func (q *Queue) Retry(ctx context.Context, job FailedJob) error {
 	}
 	p.DispatchedAt = scope.Now(ctx).Unix()
 	p.DeduplicationID = ""
+
+	var retried bool
 	switch conn.Driver {
 	case DiscardDriver:
+		retried = true
 	case SyncDriver:
-		ran, err := q.runOnce(ctx, routed{p: p, options: q.options(p.Job, p.Data), connection: job.Connection, queue: job.Queue})
-		if err != nil {
-			return err
-		}
-		if !ran {
-			return fmt.Errorf("queue: another dispatch of %s holds its unique lock", p.Job)
-		}
+		retried, err = q.runOnce(ctx, routed{p: p, options: q.options(p.Job, p.Data), connection: job.Connection, queue: job.Queue})
 	default:
-		pushed, err := q.pushPayload(ctx, conn.Driver, job.Queue, p, 0, p.encode)
-		if err != nil {
-			return err
-		}
-		if !pushed {
-			return fmt.Errorf("queue: another dispatch of %s holds its unique lock", p.Job)
-		}
+		retried, err = q.pushPayload(ctx, conn.Driver, job.Queue, p, 0, p.encode)
 	}
+	if err != nil {
+		return err
+	}
+	if !retried {
+		return fmt.Errorf("queue: another dispatch of %s holds its unique lock", p.Job)
+	}
+
 	if failed := q.shared.cfg.Failed; failed != nil {
 		_, err = failed.Forget(ctx, job.ID)
 	}

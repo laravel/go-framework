@@ -487,9 +487,16 @@ func New(options Options) (*App, error) {
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
 	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
 	redisConnections := redis.New(cfg.Redis)
-	cacheStores := merged(packages.cacheStores, options.CacheStores)
-	appCache, cacheErr := cacheStore(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, options.Cache)
-	namedCache := namedCaches(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, appCache)
+	stores := cacheStores{
+		cfg:      cfg,
+		conn:     cacheConn,
+		lockConn: cacheLockConn,
+		redis:    redisConnections,
+		packages: merged(packages.cacheStores, options.CacheStores),
+	}
+	appCache, cacheErr := stores.defaultCache(options.Cache)
+	namedCache := stores.namedCaches(appCache)
+
 	m, sessionsErr := newMiddleware(cfg, conn, connections, redisConnections, merged(packages.sessionStores, options.SessionStores), packages.middleware, options.Middleware)
 	featureConn, featureConnErr := storeConnection(conn, connections, "DB_FEATURE_CONNECTION", cfg.Features.Connection)
 	appFeatures, featuresErr := newFeatures(cfg, featureConn, slices.Concat(packages.features, options.Features), packages.featureStores, options.FeatureStore)

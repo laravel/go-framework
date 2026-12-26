@@ -229,12 +229,7 @@ func TestPasswordProviderRotatesAcrossConnectionsOnPostgres(t *testing.T) {
 		t.Skip("LARAVEL_TEST_POSTGRES_URL is not set")
 	}
 
-	admin, err := db.Open(db.Config{URL: adminURL}, postgres.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
+	admin := open(t, adminURL)
 	role := fmt.Sprintf("pw_rot_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(t.Context(), fmt.Sprintf("create role %s with login password 'first_secret'", role)); err != nil {
 		t.Fatalf("creating test role: %v", err)
@@ -248,96 +243,7 @@ func TestPasswordProviderRotatesAcrossConnectionsOnPostgres(t *testing.T) {
 		_, _ = admin.Exec(context.Background(), fmt.Sprintf("drop role if exists %s", role))
 	})
 
-	u, err := url.Parse(adminURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantHost := u.Hostname()
-	wantPort := 5432
-	if rawPort := u.Port(); rawPort != "" {
-		wantPort, _ = strconv.Atoi(rawPort)
-	}
-	u.User = url.User(role)
-	u.Path = "/" + role
-	userURL := u.String()
-
-	var mu sync.Mutex
-	currentPassword := "first_secret"
-	var calls int
-	var gotReq config.PasswordRequest
-
-	conn, err := db.Open(db.Config{
-		URL:            userURL,
-		MaxConnections: 4,
-		Password: func(_ context.Context, req config.PasswordRequest) (string, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			calls++
-			gotReq = req
-			return currentPassword, nil
-		},
-	}, postgres.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	// Two sequential queries reuse the first idle connection without calling the provider again.
-	for range 2 {
-		n, err := db.SelectOne[int](conn.Context(t.Context()), "select 1")
-		if err != nil || n != 1 {
-			t.Fatalf("select 1 returned (%d, %v), want (1, nil)", n, err)
-		}
-	}
-	mu.Lock()
-	if calls != 1 {
-		t.Errorf("provider ran %d times across sequential queries, want 1", calls)
-	}
-	wantReq := config.PasswordRequest{Host: wantHost, Port: wantPort, Username: role}
-	if gotReq != wantReq {
-		t.Errorf("provider received %+v, want %+v", gotReq, wantReq)
-	}
-	mu.Unlock()
-
-	// Pin connection 1 in a transaction, rotate the password on the server, and
-	// open connection 2 while the first transaction stays open.
-	tx, err := conn.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-
-	if _, err := admin.Exec(t.Context(), fmt.Sprintf("alter role %s with password 'second_secret'", role)); err != nil {
-		t.Fatalf("rotating role password: %v", err)
-	}
-	mu.Lock()
-	currentPassword = "second_secret"
-	mu.Unlock()
-
-	n, err := db.SelectOne[int](conn.Context(t.Context()), "select 2")
-	if err != nil || n != 2 {
-		t.Fatalf("query on second connection after password rotation returned (%d, %v), want (2, nil)", n, err)
-	}
-	mu.Lock()
-	if calls != 2 {
-		t.Errorf("provider ran %d times after opening second connection, want 2", calls)
-	}
-	mu.Unlock()
-
-	// The existing connection pinned in tx keeps working after the password rotated.
-	n, err = db.SelectOne[int](tx.Context(t.Context()), "select 3")
-	if err != nil || n != 3 {
-		t.Fatalf("query on pinned transaction returned (%d, %v), want (3, nil)", n, err)
-	}
-
-	// DumpSchema passes the provider's password to pg_dump.
-	dumpPath := filepath.Join(t.TempDir(), "schema.sql")
-	if err := conn.DumpSchema(t.Context(), dumpPath, true); err != nil {
-		t.Fatalf("DumpSchema with password provider failed: %v", err)
-	}
-	if data, err := os.ReadFile(dumpPath); err != nil || len(data) == 0 {
-		t.Fatalf("DumpSchema wrote empty or unreadable dump (%d bytes, %v)", len(data), err)
-	}
+	testPasswordRotation(t, admin, adminURL, role, fmt.Sprintf("alter role %s with password 'second_secret'", role))
 }
 
 func TestPasswordProviderRotatesAcrossConnectionsOnMySQL(t *testing.T) {
@@ -346,22 +252,7 @@ func TestPasswordProviderRotatesAcrossConnectionsOnMySQL(t *testing.T) {
 		t.Skip("LARAVEL_TEST_MYSQL_URL is not set")
 	}
 
-	admin, err := db.Open(db.Config{URL: adminURL}, mysql.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
-	u, err := url.Parse(adminURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantHost := u.Hostname()
-	wantPort := 3306
-	if rawPort := u.Port(); rawPort != "" {
-		wantPort, _ = strconv.Atoi(rawPort)
-	}
-
+	admin := open(t, adminURL)
 	user := fmt.Sprintf("pw_rot_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(t.Context(), fmt.Sprintf("create database `%s`", user)); err != nil {
 		t.Fatalf("creating test database: %v", err)
@@ -378,9 +269,25 @@ func TestPasswordProviderRotatesAcrossConnectionsOnMySQL(t *testing.T) {
 		t.Fatalf("granting privileges: %v", err)
 	}
 
+	testPasswordRotation(t, admin, adminURL, user, fmt.Sprintf("alter user '%s'@'%%' identified by 'second_secret'", user))
+}
+
+func testPasswordRotation(t *testing.T, admin *db.DB, adminURL, user, rotateSQL string) {
+	t.Helper()
+
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPort := 5432
+	if admin.Dialect() == db.MySQL {
+		wantPort = 3306
+	}
+	if rawPort := u.Port(); rawPort != "" {
+		wantPort, _ = strconv.Atoi(rawPort)
+	}
 	u.User = url.User(user)
 	u.Path = "/" + user
-	userURL := u.String()
 
 	var mu sync.Mutex
 	currentPassword := "first_secret"
@@ -388,7 +295,7 @@ func TestPasswordProviderRotatesAcrossConnectionsOnMySQL(t *testing.T) {
 	var gotReq config.PasswordRequest
 
 	conn, err := db.Open(db.Config{
-		URL:            userURL,
+		URL:            u.String(),
 		MaxConnections: 4,
 		Password: func(_ context.Context, req config.PasswordRequest) (string, error) {
 			mu.Lock()
@@ -397,7 +304,7 @@ func TestPasswordProviderRotatesAcrossConnectionsOnMySQL(t *testing.T) {
 			gotReq = req
 			return currentPassword, nil
 		},
-	}, mysql.Driver)
+	}, drivers...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,19 +320,20 @@ func TestPasswordProviderRotatesAcrossConnectionsOnMySQL(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("provider ran %d times across sequential queries, want 1", calls)
 	}
-	wantReq := config.PasswordRequest{Host: wantHost, Port: wantPort, Username: user}
+	wantReq := config.PasswordRequest{Host: u.Hostname(), Port: wantPort, Username: user}
 	if gotReq != wantReq {
 		t.Errorf("provider received %+v, want %+v", gotReq, wantReq)
 	}
 	mu.Unlock()
 
+	// Pin the first connection so the next query must open a second one.
 	tx, err := conn.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
-	if _, err := admin.Exec(t.Context(), fmt.Sprintf("alter user '%s'@'%%' identified by 'second_secret'", user)); err != nil {
+	if _, err := admin.Exec(t.Context(), rotateSQL); err != nil {
 		t.Fatalf("rotating user password: %v", err)
 	}
 	mu.Lock()
@@ -447,12 +355,13 @@ func TestPasswordProviderRotatesAcrossConnectionsOnMySQL(t *testing.T) {
 		t.Fatalf("query on pinned transaction returned (%d, %v), want (3, nil)", n, err)
 	}
 
-	// Unprepared opens a temporary multiStatements pool and must use the password provider too.
-	if _, err := conn.Unprepared(t.Context(), "select 1; select 2"); err != nil {
-		t.Fatalf("Unprepared with password provider failed: %v", err)
+	// MySQL opens a temporary multiStatements pool that also needs the new password.
+	if conn.Dialect() == db.MySQL {
+		if _, err := conn.Unprepared(t.Context(), "select 1; select 2"); err != nil {
+			t.Fatalf("Unprepared with password provider failed: %v", err)
+		}
 	}
 
-	// DumpSchema passes the provider's password to mysqldump.
 	dumpPath := filepath.Join(t.TempDir(), "schema.sql")
 	if err := conn.DumpSchema(t.Context(), dumpPath, true); err != nil {
 		t.Fatalf("DumpSchema with password provider failed: %v", err)

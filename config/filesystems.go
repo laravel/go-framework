@@ -196,23 +196,27 @@ func filesystemsFromEnv(env *Env) Filesystems {
 	}
 
 	filesystems := Filesystems{Default: env.String("FILESYSTEM_DISK", "local"), Disks: disks}
-	if described := env.String("LARAVEL_CLOUD_DISK_CONFIG", ""); described != "" {
+	described, ok := env.Lookup("LARAVEL_CLOUD_DISK_CONFIG")
+	if !ok {
+		return filesystems
+	}
+	buckets, err := cloudDisksFromJSON(described)
+	if err != nil {
 		// The description holds credentials, so the problem doesn't quote it.
-		buckets, err := cloudDisksFromJSON(described)
-		if err != nil {
-			env.record("LARAVEL_CLOUD_DISK_CONFIG", errors.New("config: LARAVEL_CLOUD_DISK_CONFIG isn't Laravel Cloud's JSON description of the environment's buckets"))
+		env.record("LARAVEL_CLOUD_DISK_CONFIG", errors.New("config: LARAVEL_CLOUD_DISK_CONFIG isn't Laravel Cloud's JSON description of the environment's buckets"))
+		return filesystems
+	}
+
+	for _, bucket := range buckets {
+		if bucket.IsDefault {
+			filesystems.Default = bucket.Disk
 		}
-		for _, bucket := range buckets {
-			if bucket.IsDefault {
-				filesystems.Default = bucket.Disk
-			}
-			disks[bucket.Disk] = CloudDisk{
-				Bucket:      bucket.Bucket,
-				Endpoint:    bucket.Endpoint,
-				Region:      bucket.Region,
-				Credentials: AWSCredentials{AccessKeyID: bucket.AccessKeyID, SecretAccessKey: bucket.AccessKeySecret},
-				URL:         bucket.URL,
-			}
+		disks[bucket.Disk] = CloudDisk{
+			Bucket:      bucket.Bucket,
+			Endpoint:    bucket.Endpoint,
+			Region:      bucket.Region,
+			Credentials: AWSCredentials{AccessKeyID: bucket.AccessKeyID, SecretAccessKey: bucket.AccessKeySecret},
+			URL:         bucket.URL,
 		}
 	}
 

@@ -170,7 +170,7 @@ func (n *Notifier) Fake(r Recorder) bool {
 // is registered for a message type.
 func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N], notifiables ...N) error {
 	n = n.bind(ctx, "notification.Notifier.Send")
-	outgoing, err := prepareAll(ctx, n, notification, notifiables)
+	outgoing, err := n.prepareAll(ctx, notification, notifiables)
 	if err != nil {
 		return err
 	}
@@ -184,8 +184,9 @@ func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N]
 	}
 
 	for _, sent := range outgoing {
+		ctx := translations.WithLocale(ctx, sent.locale)
 		for _, delivery := range sent.deliveries {
-			if err := delivery.channel.send(translations.WithLocale(ctx, delivery.locale), delivery.route, delivery.message); err != nil {
+			if err := delivery.channel.send(ctx, delivery.route, delivery.message); err != nil {
 				return fmt.Errorf("notification: %T on %s: %w", notification, delivery.channel.name, err)
 			}
 		}
@@ -212,16 +213,18 @@ func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N]
 // queued. Queue panics under the same conditions as [Notifier.Send].
 func (n *Notifier) Queue[N any](ctx context.Context, notification Notification[N], notifiables ...N) error {
 	n = n.bind(ctx, "notification.Notifier.Queue")
-	outgoing, err := prepareAll(ctx, n, notification, notifiables)
+	outgoing, err := n.prepareAll(ctx, notification, notifiables)
 	if err != nil {
 		return err
 	}
+
 	// Every message is encoded before any is queued or recorded, so a
 	// message that can't be queued fails with a fake as it does without one.
 	for _, sent := range outgoing {
 		for i := range sent.deliveries {
-			if err := sent.deliveries[i].encode(); err != nil {
-				return fmt.Errorf("notification: %T on %s: %w", notification, sent.deliveries[i].channel.name, err)
+			delivery := &sent.deliveries[i]
+			if err := delivery.encode(); err != nil {
+				return fmt.Errorf("notification: %T on %s: %w", notification, delivery.channel.name, err)
 			}
 		}
 	}
@@ -238,8 +241,9 @@ func (n *Notifier) Queue[N any](ctx context.Context, notification Notification[N
 	}
 
 	for _, sent := range outgoing {
+		ctx := translations.WithLocale(ctx, sent.locale)
 		for _, delivery := range sent.deliveries {
-			if err := n.queueDelivery(translations.WithLocale(ctx, delivery.locale), delivery); err != nil {
+			if err := n.queueDelivery(ctx, delivery); err != nil {
 				return fmt.Errorf("notification: %T on %s: %w", notification, delivery.channel.name, err)
 			}
 		}
@@ -271,7 +275,7 @@ func pointers[N any](items []N) []*N {
 	return ptrs
 }
 
-func prepareAll[N any](ctx context.Context, n *Notifier, notification Notification[N], notifiables []N) ([]Sent, error) {
+func (n *Notifier) prepareAll[N any](ctx context.Context, notification Notification[N], notifiables []N) ([]Sent, error) {
 	var outgoing []Sent
 	for _, notifiable := range notifiables {
 		locale := cmp.Or(n.locale, translations.Preferred(notifiable))
@@ -285,10 +289,8 @@ func prepareAll[N any](ctx context.Context, n *Notifier, notification Notificati
 		if err != nil {
 			return nil, fmt.Errorf("notification: %T for %T: %w", notification, notifiable, err)
 		}
-		for i := range sent.deliveries {
-			sent.deliveries[i].locale = locale
-		}
 		if len(sent.deliveries) > 0 {
+			sent.locale = locale
 			outgoing = append(outgoing, sent)
 		}
 	}
@@ -335,14 +337,10 @@ func (n *app) prepare(ctx context.Context, notification, notifiable any, message
 	return sent, nil
 }
 
-// A delivery is one built message on its way to one notifiable's route on
-// one channel.
 type delivery struct {
 	channel Channel
 	route   any
 	message any
-	// locale is the language to deliver in, or "" for the sender's.
-	locale string
 	// queued is the encoded route and message of a queued package-channel
 	// delivery.
 	queued []byte

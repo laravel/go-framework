@@ -809,13 +809,10 @@ func (r *Request) check(elem reflect.Value, dst any, validate bool, fields []val
 	if !validate {
 		failed = input.Mismatches(r.Context())
 	} else {
-		var err error
 		if r.IsPrecognitive() {
-			input.Filter, err = r.validationFilter()
-			if err != nil {
-				return err
-			}
+			input.Filter = r.validationFilter()
 		}
+		var err error
 		if failed, err = (validation.Validator{}).Validate(r.Context(), input); err != nil {
 			return err
 		}

@@ -127,13 +127,12 @@ type settings struct {
 }
 
 type shared struct {
-	cfg     Config
-	fake    fake.Slot[*activeFake]
-	byName  map[string]*definition
-	byType  map[reflect.Type]*definition
-	cache   *cache.Cache
-	logger  *slog.Logger
-	testing bool
+	cfg    Config
+	fake   fake.Slot[*activeFake]
+	byName map[string]*definition
+	byType map[reflect.Type]*definition
+	cache  *cache.Cache
+	logger *slog.Logger
 }
 
 // New constructs a [Queue] from cfg. It returns a joined error if any job or
@@ -142,12 +141,11 @@ type shared struct {
 // [Config.Connections].
 func New(cfg Config) (*Queue, error) {
 	s := &shared{
-		cfg:     cfg,
-		byName:  map[string]*definition{},
-		byType:  map[reflect.Type]*definition{},
-		cache:   cfg.Cache,
-		logger:  cfg.Logger,
-		testing: cfg.Testing,
+		cfg:    cfg,
+		byName: map[string]*definition{},
+		byType: map[reflect.Type]*definition{},
+		cache:  cfg.Cache,
+		logger: cfg.Logger,
 	}
 	if s.cache == nil {
 		s.cache = cache.New(cache.NewMemoryStore(), "")
@@ -380,21 +378,26 @@ func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
 	}
 	out := q.routed(ctx, e, options)
 
-	var pushed atomic.Bool
-	pushed.Store(true)
-	err = db.AfterCommit(ctx, func(ctx context.Context) error {
-		ok, sendErr := q.send(ctx, out, q.delayAt(ctx))
-		if sendErr != nil {
-			return sendErr
-		}
-		pushed.Store(ok)
-		return nil
+	return dispatchAfterCommit(ctx, e.ID, func(ctx context.Context) (bool, error) {
+		return q.send(ctx, out, q.delayAt(ctx))
 	})
-	if err != nil || !pushed.Load() {
+}
+
+func dispatchAfterCommit(ctx context.Context, id JobID, send func(context.Context) (bool, error)) (JobID, error) {
+	// A deferred dispatch returns its ID before the unique lock is checked.
+	var suppressed atomic.Bool
+	err := db.AfterCommit(ctx, func(ctx context.Context) error {
+		pushed, err := send(ctx)
+		if err == nil && !pushed {
+			suppressed.Store(true)
+		}
+		return err
+	})
+	if err != nil || suppressed.Load() {
 		return "", err
 	}
 
-	return e.ID, nil
+	return id, nil
 }
 
 // DispatchSync runs job immediately in the current process with its middleware
@@ -441,17 +444,14 @@ func (q *Queue) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 		ids[i] = e.ID
 	}
 
-	pushed := make([]atomic.Bool, len(all))
-	for i := range pushed {
-		pushed[i].Store(true)
-	}
+	suppressed := make([]atomic.Bool, len(all))
 	if err := db.AfterCommit(ctx, func(ctx context.Context) error {
-		return q.pushAll(ctx, all, pushed)
+		return q.pushAll(ctx, all, suppressed)
 	}); err != nil {
 		return nil, err
 	}
 	for i := range ids {
-		if !pushed[i].Load() {
+		if suppressed[i].Load() {
 			ids[i] = ""
 		}
 	}
@@ -511,7 +511,6 @@ type routed struct {
 	connection, queue string
 }
 
-// routed returns the job e, with options, routed as q's settings choose.
 func (q *Queue) routed(ctx context.Context, e encoded, options Options) routed {
 	connection, queue := q.routeTo(q.connection, cmp.Or(q.queue, options.Queue))
 
@@ -519,7 +518,7 @@ func (q *Queue) routed(ctx context.Context, e encoded, options Options) routed {
 }
 
 // pushAll pushes Bulk's jobs, grouping those of one connection and queue.
-func (q *Queue) pushAll(ctx context.Context, all []routed, pushed []atomic.Bool) error {
+func (q *Queue) pushAll(ctx context.Context, all []routed, suppressed []atomic.Bool) error {
 	delay := q.delayAt(ctx)
 	type route struct{ connection, queue string }
 	var group [][]byte
@@ -548,7 +547,7 @@ func (q *Queue) pushAll(ctx context.Context, all []routed, pushed []atomic.Bool)
 		case recordRecorded:
 			continue
 		case recordSuppressed:
-			pushed[i].Store(false)
+			suppressed[i].Store(true)
 			continue
 		}
 		if job.p.Unique != nil || job.p.DebounceID != "" || driver == SyncDriver || delay > 0 {
@@ -560,7 +559,7 @@ func (q *Queue) pushAll(ctx context.Context, all []routed, pushed []atomic.Bool)
 				return err
 			}
 			if !ok {
-				pushed[i].Store(false)
+				suppressed[i].Store(true)
 			}
 			continue
 		}
@@ -714,7 +713,7 @@ func (q *Queue) options(name string, data []byte) Options {
 func (q *Queue) routeTo(connection, queue string) (string, string) {
 	connection = cmp.Or(connection, q.shared.cfg.Default)
 	own := q.shared.cfg.Connections[connection].Queue
-	if q.shared.testing {
+	if q.shared.cfg.Testing {
 		connection = q.shared.cfg.Default
 	}
 

@@ -71,12 +71,10 @@ func (d Dialect) column(name string) (string, error) {
 	return d.jsonText(path), err
 }
 
-// ordered returns the SQL that a query sorts a column by. A JSON path sorts
-// by its JSON value where the database has one, so numbers sort as numbers:
-// as jsonb on PostgreSQL, and as JSON on MySQL. MariaDB keeps JSON as text,
-// so it sorts the text.
-func (d Dialect) ordered(column string) (string, error) {
-	if !strings.Contains(column, "->") || d != Postgres && d != MySQL {
+// PostgreSQL and MySQL sort by the JSON value so numbers sort numerically.
+// A grouped path must sort by the same text expression used in GROUP BY.
+func (d Dialect) orderedJSON(column string, grouped bool) (string, error) {
+	if grouped || d != Postgres && d != MySQL {
 		return d.column(column)
 	}
 	path, err := parseColumn(column)

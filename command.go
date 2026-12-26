@@ -555,30 +555,29 @@ var optionalCommandMethods = []commandMethod{
 // or WithTicks without LongRunning.
 func checkCommandMethods(c Command, from string) error {
 	typ := reflect.TypeOf(c)
-	var ptr reflect.Type
-	if typ.Kind() != reflect.Pointer {
-		ptr = reflect.PointerTo(typ)
-	}
-
 	var errs []error
 	for _, want := range optionalCommandMethods {
 		if typ.Implements(want.iface) {
 			continue
 		}
-		if m, ok := typ.MethodByName(want.name); ok {
-			errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), typ, from, m.Type, want.signature))
+
+		receiver := typ
+		method, ok := receiver.MethodByName(want.name)
+		if !ok && typ.Kind() != reflect.Pointer {
+			receiver = reflect.PointerTo(typ)
+			method, ok = receiver.MethodByName(want.name)
+		}
+		if !ok {
 			continue
 		}
-		if ptr != nil {
-			if m, ok := ptr.MethodByName(want.name); ok {
-				if ptr.Implements(want.iface) {
-					errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has a pointer receiver, so Laravel would ignore it: register a *%s instead, or use a value receiver", want.name, c.Name(), typ, from, typ))
-				} else {
-					errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (*%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), typ, from, m.Type, want.signature))
-				}
-			}
+
+		if receiver != typ && receiver.Implements(want.iface) {
+			errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has a pointer receiver, so Laravel would ignore it: register a *%s instead, or use a value receiver", want.name, c.Name(), typ, from, typ))
+			continue
 		}
+		errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), receiver, from, method.Type, want.signature))
 	}
+
 	if _, ok := c.(interface{ WithTicks() bool }); ok {
 		if _, ok := c.(interface{ LongRunning() bool }); !ok {
 			errs = append(errs, fmt.Errorf("laravel: command %s (%s) from %s defines WithTicks without LongRunning, so ticks would never run: declare LongRunning() bool returning true", c.Name(), typ, from))

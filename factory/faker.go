@@ -89,7 +89,6 @@ func (f *Faker) With(clock func() time.Time, hasher hash.Hasher) *Faker {
 	return &Faker{Hasher: hasher, Seed: f.Seed, Clock: clock, source: f.shared()}
 }
 
-// shared returns the faker's source, made from its Seed on first use.
 func (f *Faker) shared() *source {
 	f.once.Do(func() {
 		if f.source != nil {
@@ -105,8 +104,6 @@ func (f *Faker) shared() *source {
 	return f.source
 }
 
-// draw calls value with the faker's random values, while it holds their
-// lock.
 func draw[T any](f *Faker, value func(r *rand.Rand) T) T {
 	s := f.shared()
 	s.mu.Lock()
@@ -251,12 +248,8 @@ func (f *Faker) Number(low, high int) int {
 	if low > high {
 		panic("factory: Number requires low to be less than or equal to high")
 	}
-	span := uint64(high) - uint64(low)
-	if span == math.MaxUint64 {
-		return draw(f, func(r *rand.Rand) int { return int(r.Uint64()) })
-	}
 
-	return draw(f, func(r *rand.Rand) int { return int(uint64(low) + r.Uint64N(span+1)) })
+	return int(f.integer(int64(low), int64(high)))
 }
 
 // Decimal returns a random [numeric.Decimal] in the inclusive range [low, high]
@@ -279,14 +272,19 @@ func (f *Faker) Decimal(low, high int64, scale int) numeric.Decimal {
 	if !lowOK || !highOK {
 		panic("factory: Decimal range overflows when scaled")
 	}
-	span := uint64(highScaled) - uint64(lowScaled)
 
-	return draw(f, func(r *rand.Rand) numeric.Decimal {
+	return numeric.New(f.integer(lowScaled, highScaled), int32(scale))
+}
+
+func (f *Faker) integer(low, high int64) int64 {
+	span := uint64(high) - uint64(low)
+	return draw(f, func(r *rand.Rand) int64 {
+		// For the full int64 range, span + 1 would wrap to zero.
 		if span == math.MaxUint64 {
-			return numeric.New(int64(r.Uint64()), int32(scale))
+			return int64(r.Uint64())
 		}
 
-		return numeric.New(int64(uint64(lowScaled)+r.Uint64N(span+1)), int32(scale))
+		return int64(uint64(low) + r.Uint64N(span+1))
 	})
 }
 

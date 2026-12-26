@@ -51,47 +51,31 @@ func precognitionPassed(err error) bool {
 	return err == errPrecognitionPassed
 }
 
-func (r *Request) validationFilter() (func(string) bool, error) {
+func (r *Request) validationFilter() func(string) bool {
 	values := r.Header.Values("Precognition-Validate-Only")
 	if len(values) == 0 {
-		return nil, nil
+		return nil
 	}
 
-	var exact map[string]struct{}
+	exact := map[string]bool{}
+	seen := map[string]bool{}
 	var wildcards []string
-	var seenWildcard map[string]struct{}
-
 	for _, header := range values {
 		for item := range strings.SplitSeq(header, ",") {
-			if strings.ContainsRune(item, '*') {
-				if seenWildcard == nil {
-					seenWildcard = map[string]struct{}{}
-				}
-				if _, exists := seenWildcard[item]; !exists {
-					seenWildcard[item] = struct{}{}
-					wildcards = append(wildcards, item)
-				}
-				continue
+			if !strings.ContainsRune(item, '*') {
+				exact[item] = true
+			} else if !seen[item] {
+				seen[item] = true
+				wildcards = append(wildcards, item)
 			}
-			if exact == nil {
-				exact = map[string]struct{}{}
-			}
-			exact[item] = struct{}{}
 		}
 	}
 
 	return func(path string) bool {
-		if _, ok := exact[path]; ok {
-			return true
-		}
-		for _, pattern := range wildcards {
-			if matchFieldPattern(pattern, path) {
-				return true
-			}
-		}
-
-		return false
-	}, nil
+		return exact[path] || slices.ContainsFunc(wildcards, func(pattern string) bool {
+			return matchFieldPattern(pattern, path)
+		})
+	}
 }
 
 // matchFieldPattern reports whether path matches a Precognition-Validate-Only
@@ -111,48 +95,29 @@ func matchFieldPattern(pattern, path string) bool {
 }
 
 func matchFieldSegment(pattern, value string) bool {
-	star := strings.IndexByte(pattern, '*')
-	if star < 0 {
+	prefix, rest, wildcard := strings.Cut(pattern, "*")
+	if !wildcard {
 		return pattern == value
 	}
-	if pattern == "*" {
-		return len(value) > 0
-	}
-	prefix := pattern[:star]
-	if !strings.HasPrefix(value, prefix) {
+	value, ok := strings.CutPrefix(value, prefix)
+	if !ok {
 		return false
 	}
-	value = value[len(prefix):]
-	pattern = pattern[star:]
 
-	for len(pattern) > 0 {
-		stars := 0
-		for len(pattern) > 0 && pattern[0] == '*' {
-			stars++
-			pattern = pattern[1:]
+	for value != "" {
+		_, size := utf8.DecodeRuneInString(value)
+		value = value[size:]
+
+		literal, after, more := strings.Cut(rest, "*")
+		if !more {
+			return strings.HasSuffix(value, literal)
 		}
-		for range stars {
-			if len(value) == 0 {
-				return false
-			}
-			_, size := utf8.DecodeRuneInString(value)
-			value = value[size:]
-		}
-		if len(pattern) == 0 {
-			return true
-		}
-		next := strings.IndexByte(pattern, '*')
-		if next < 0 {
-			return strings.HasSuffix(value, pattern)
-		}
-		lit := pattern[:next]
-		idx := strings.Index(value, lit)
-		if idx < 0 {
+		_, value, ok = strings.Cut(value, literal)
+		if !ok {
 			return false
 		}
-		value = value[idx+len(lit):]
-		pattern = pattern[next:]
+		rest = after
 	}
 
-	return len(value) == 0
+	return false
 }

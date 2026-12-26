@@ -97,14 +97,8 @@ func (a *App) runScheduledCommand(ctx context.Context, args []string, output io.
 			output = io.Discard
 		}
 		err := a.Call(ctx, console.New(nil, output, output), args...)
-		if exit, ok := errors.AsType[*console.ExitError](err); ok {
-			return exit.Code, err
-		}
-		if err != nil {
-			return 1, err
-		}
 
-		return 0, nil
+		return exitCode(err), err
 	}
 
 	program, err := os.Executable()

@@ -92,7 +92,7 @@ func (d Date) AddYears(years int) Date {
 // DaysUntil returns the number of calendar days from d to other, returning a
 // negative count when other is earlier than d.
 func (d Date) DaysUntil(other Date) int {
-	return datesBetween(d.In(time.UTC), other.In(time.UTC))
+	return int((other.In(time.UTC).Unix() - d.In(time.UTC).Unix()) / (24 * 60 * 60))
 }
 
 // ForHumans describes how far in the past or future d is relative to [Today],

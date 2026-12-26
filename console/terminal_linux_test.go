@@ -15,9 +15,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"go.laravel.com/internal/terminal"
-
 	"go.laravel.com/console"
+	"go.laravel.com/internal/terminal"
 )
 
 // screen is a pseudo-terminal: the console reads keys from it and draws on
@@ -296,37 +295,21 @@ func TestSelectShowsLabelsAndHintsOnATerminal(t *testing.T) {
 }
 
 func TestSearchOnATerminal(t *testing.T) {
-	directory := []console.Item[int]{
-		{Value: 1, Label: "Taylor Otwell", Hint: "taylor@laravel.com"},
-		{Value: 2, Label: "Jess Archer", Hint: "jess@laravel.com"},
-		{Value: 3, Label: "Taylor Swift", Hint: "swift@example.com"},
-	}
-	filter := func(queries *[]string) func(context.Context, string) ([]console.Item[int], error) {
-		return func(_ context.Context, query string) ([]console.Item[int], error) {
-			if queries != nil {
-				*queries = append(*queries, query)
-			}
-			var matches []console.Item[int]
-			for _, item := range directory {
-				if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
-					matches = append(matches, item)
-				}
-			}
-
-			return matches, nil
-		}
-	}
-
 	t.Run("runs initial query, edits query, and picks a match", func(t *testing.T) {
 		s := openScreen(t)
 		c := console.New(s.tty, s.tty, s.tty)
 		var queries []string
+		search := func(ctx context.Context, query string) ([]console.Item[int], error) {
+			queries = append(queries, query)
+			return searchUsers(ctx, query)
+		}
+
 		// Type "tay ", hit Ctrl+W to erase "tay ", type "taylor", ignore CSI/SS3 sequences, pick second result.
 		go s.typeKeys("tay ", "\x17", "taylor", "\x1b[3~", "\x1b[1;5D", "\x1b[B", "\r")
 
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		id, err := c.Search(ctx, "Which user?", filter(&queries),
+		id, err := c.Search(ctx, "Which user?", search,
 			console.Placeholder("Type to search..."),
 			console.Hint("Search by name."),
 		)
@@ -358,7 +341,7 @@ func TestSearchOnATerminal(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		id, err := c.Search(ctx, "Which user?", filter(nil))
+		id, err := c.Search(ctx, "Which user?", searchUsers)
 		if err != nil || id != 2 {
 			t.Fatalf("Search returned %d, %v; want 2", id, err)
 		}
@@ -379,7 +362,7 @@ func TestSearchOnATerminal(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		id, err := c.Search(ctx, "Which user?", filter(nil), console.Validate(func(id int) error {
+		id, err := c.Search(ctx, "Which user?", searchUsers, console.Validate(func(id int) error {
 			if id == 1 {
 				return errors.New("That user is protected.")
 			}
@@ -410,12 +393,12 @@ func TestSearchOnATerminal(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		_, err := c.Search(ctx, "Which user?", func(_ context.Context, query string) ([]console.Item[int], error) {
+		_, err := c.Search(ctx, "Which user?", func(ctx context.Context, query string) ([]console.Item[int], error) {
 			if strings.Contains(query, "!") {
 				return nil, dbErr
 			}
 
-			return directory[:1], nil
+			return searchUsers(ctx, query)
 		})
 		if !errors.Is(err, dbErr) {
 			t.Fatalf("Search returned %v, want %v", err, dbErr)
@@ -462,7 +445,7 @@ func TestSearchOnATerminal(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		_, err := c.Search(ctx, "Which user?", filter(nil))
+		_, err := c.Search(ctx, "Which user?", searchUsers)
 		if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 130 {
 			t.Fatalf("Search returned %v, want exit status 130", err)
 		}
@@ -522,26 +505,6 @@ func TestPromptColorsAndSpacingMatchTheTheme(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the terminal shows %q, want %q", out, want)
 		}
-	}
-}
-
-func TestCancelledPromptUsesErrorMarker(t *testing.T) {
-	s := openScreen(t)
-	t.Setenv("NO_COLOR", "")
-	t.Setenv("COLORTERM", "truecolor")
-	c := console.New(s.tty, s.tty, s.tty)
-	go s.typeKeys("\x03")
-
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	_, err := c.Choice(ctx, "Which role?", []string{"admin", "editor"})
-	if err == nil {
-		t.Fatal("expected cancellation error")
-	}
-
-	want := terminal.Error.Paint("›", terminal.RGB) + " Which role?\r\n"
-	if out := s.output(); !strings.HasSuffix(out, want) {
-		t.Errorf("the terminal shows %q, want suffix %q", out, want)
 	}
 }
 

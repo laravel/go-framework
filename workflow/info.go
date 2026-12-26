@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"encoding/json/jsontext"
-	"maps"
 	"strings"
 	"time"
 )
@@ -90,12 +89,9 @@ func NewRunInfo(run RunRecord, entries []Entry) RunInfo {
 		Error:      run.Error,
 		CreatedAt:  run.CreatedAt,
 		FinishedAt: run.FinishedAt,
-		Attributes: maps.Clone(run.Attributes),
+		Attributes: copyAttributes(run.Attributes),
 		Purged:     run.Purge && run.Status.Ended(),
 		Steps:      make([]StepInfo, len(entries)),
-	}
-	if info.Attributes == nil {
-		info.Attributes = map[string]string{}
 	}
 	if !run.Status.Ended() {
 		info.WakeAt = run.WakeAt

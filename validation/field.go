@@ -441,10 +441,10 @@ func (f Field) Items() []Field {
 	item := func(key string) Field {
 		return Field{
 			Path:       f.Path + "." + key,
-			segments:   append(baseSegs[:len(baseSegs):len(baseSegs)], key),
+			segments:   append(slices.Clip(baseSegs), key),
 			pointer:    appendPointerToken(basePtr, key),
 			relPattern: f.relPattern + ".*",
-			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
+			stars:      append(slices.Clip(f.stars), key),
 			base:       f.base,
 			typ:        place.typ,
 			run:        f.run,
@@ -511,10 +511,7 @@ func (f Field) arraySlots(node any, keys []string) []string {
 // currently running, such as a field used for comparison. Inside an OrderItem's
 // own Rules method at "items.2.price", Other("cost") resolves to "items.2.cost".
 func (f Field) Other(path string) Field {
-	segments := strings.Split(path, ".")
-	concrete := make([]string, 0, len(f.base)+len(segments))
-	concrete = append(concrete, f.base...)
-	concrete = append(concrete, segments...)
+	concrete := slices.Concat(f.base, strings.Split(path, "."))
 	ptr := pointerOf(concrete)
 
 	other := Field{
@@ -526,36 +523,39 @@ func (f Field) Other(path string) Field {
 		base:       f.base,
 		run:        f.run,
 	}
-	if f.run != nil {
-		place, _ := walkSegments(f.run.root, concrete, false)
-		other.typ = place.typ
-		if !f.run.hasData {
-			other.Value, other.Present, _ = f.run.inspectTarget(concrete)
-			return other
-		}
+	if f.run == nil {
+		return other
+	}
 
-		dataVal, present := lookupSegments(f.run.data, concrete)
-		targetVal := f.run.targetValueAt(concrete)
-		other.Value, other.Present, _ = f.run.leafValue(ptr, dataVal, targetVal, present, false)
-		fromData := other.Present
-		if (!other.Present || other.Value == nil) && f.run.defaultsFromTarget {
-			if defVal, ok := f.run.targetDefaultAt(concrete); ok {
-				other.Value, other.Present = defVal, true
-				fromData = false
-			}
+	place, _ := walkSegments(f.run.root, concrete, false)
+	other.typ = place.typ
+	target := f.run.targetValueAt(concrete)
+	if !f.run.hasData {
+		other.Value, other.Present, _ = f.run.leafValue(ptr, nil, target, target.IsValid(), false)
+		return other
+	}
+
+	data, present := lookupSegments(f.run.data, concrete)
+	other.Value, other.Present, _ = f.run.leafValue(ptr, data, target, present, false)
+	fromData := other.Present
+	if (!other.Present || other.Value == nil) && f.run.defaultsFromTarget {
+		if defVal, ok := f.run.targetDefaultAt(concrete); ok {
+			other.Value, other.Present = defVal, true
+			fromData = false
 		}
-		if oc := f.run.omittedCheck; oc != nil {
-			oc.called = true
-			if fromData || (other.Present && !isBlank(other.Value)) {
-				oc.anyFound = true
-			}
-			if fromData && !slices.Contains(oc.submitted, other.Path) {
-				oc.submitted = append(oc.submitted, other.Path)
-			}
+	}
+
+	if oc := f.run.omittedCheck; oc != nil {
+		oc.called = true
+		if fromData || (other.Present && !isBlank(other.Value)) {
+			oc.anyFound = true
 		}
-		if reads := f.run.ruleOtherReads; reads != nil && !slices.Contains(*reads, other.Path) {
-			*reads = append(*reads, other.Path)
+		if fromData && !slices.Contains(oc.submitted, other.Path) {
+			oc.submitted = append(oc.submitted, other.Path)
 		}
+	}
+	if reads := f.run.ruleOtherReads; reads != nil && !slices.Contains(*reads, other.Path) {
+		*reads = append(*reads, other.Path)
 	}
 
 	return other
@@ -581,23 +581,20 @@ func (f Field) Rules() []Rule {
 // original casing.
 func (f Field) Confirmation() Field {
 	other := f.Other(f.Name() + "_confirmation")
-	if f.transform != "" && other.Present && other.typ == nil {
-		if f.run != nil {
-			key := confirmTransformKey{pointer: other.pointer, transform: f.transform, typ: f.typ}
-			if cached, ok := f.run.transformedConfirmations[key]; ok {
-				other.Value = cached
-				return other
-			}
-			transformed := transformValueForType(other.Value, f.typ, f.transform)
-			if f.run.transformedConfirmations == nil {
-				f.run.transformedConfirmations = map[confirmTransformKey]any{}
-			}
-			f.run.transformedConfirmations[key] = transformed
-			other.Value = transformed
-		} else {
-			other.Value = transformValueForType(other.Value, f.typ, f.transform)
-		}
+	if f.transform == "" || !other.Present || other.typ != nil {
+		return other
 	}
+
+	key := confirmTransformKey{pointer: other.pointer, transform: f.transform, typ: f.typ}
+	if cached, ok := f.run.transformedConfirmations[key]; ok {
+		other.Value = cached
+		return other
+	}
+	other.Value = transformValueForType(other.Value, f.typ, f.transform)
+	if f.run.transformedConfirmations == nil {
+		f.run.transformedConfirmations = map[confirmTransformKey]any{}
+	}
+	f.run.transformedConfirmations[key] = other.Value
 
 	return other
 }

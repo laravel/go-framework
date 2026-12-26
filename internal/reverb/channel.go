@@ -35,7 +35,6 @@ func kindOf(name string) kind {
 	return kindPublic
 }
 
-// A member is who a subscription's channel_data says subscribes.
 type member struct {
 	// id is the user_id as the application encoded it, or nil when there's
 	// none.
@@ -87,16 +86,12 @@ type channel struct {
 }
 
 func newChannel(name string) *channel {
-	c := &channel{name: name, index: map[string]int{}}
-	switch {
-	case strings.HasPrefix(name, "private-cache-"):
-		c.kind, c.caches = kindPrivate, true
-	case strings.HasPrefix(name, "presence-cache-"):
-		c.kind, c.caches = kindPresence, true
-	case strings.HasPrefix(name, "cache"):
-		c.kind, c.caches = kindPublic, true
-	default:
-		c.kind = kindOf(name)
+	c := &channel{
+		name:  name,
+		kind:  kindOf(name),
+		index: map[string]int{},
+		caches: strings.HasPrefix(name, "cache") ||
+			strings.HasPrefix(name, "private-cache-") || strings.HasPrefix(name, "presence-cache-"),
 	}
 	if c.kind == kindPresence {
 		c.members = map[string]*presenceMember{}
@@ -133,13 +128,11 @@ func (c *channel) subscribe(s *subscriber) bool {
 	return len(m.sockets) == 1
 }
 
-// unsubscribe removes socket's subscription and reports whether it had one.
-// When it was a presence member's last connection, so the member left, it
-// returns the member's user ID.
-func (c *channel) unsubscribe(socket string) (left jsontext.Value, ok bool) {
+// unsubscribe returns the member's user ID only when their last connection leaves.
+func (c *channel) unsubscribe(socket string) jsontext.Value {
 	i, ok := c.index[socket]
 	if !ok {
-		return nil, false
+		return nil
 	}
 	s := c.subscribers[i]
 	last := len(c.subscribers) - 1
@@ -150,20 +143,20 @@ func (c *channel) unsubscribe(socket string) (left jsontext.Value, ok bool) {
 	delete(c.index, socket)
 
 	if c.kind != kindPresence {
-		return nil, true
+		return nil
 	}
 	if s.member.id == nil {
 		c.anonymous--
-		return nil, true
+		return nil
 	}
 	m := c.members[s.member.key]
 	m.sockets = slices.DeleteFunc(m.sockets, func(other *subscriber) bool { return other == s })
 	if len(m.sockets) > 0 {
-		return nil, true
+		return nil
 	}
 	delete(c.members, s.member.key)
 
-	return s.member.id, true
+	return s.member.id
 }
 
 // broadcast queues f for each subscriber other than the socket except, and

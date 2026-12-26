@@ -188,16 +188,21 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 	var next atomic.Int64
 	for range min(limit, len(items)) {
 		g.start(func(ctx context.Context) error {
-			for i := int(next.Add(1) - 1); i < len(items); i = int(next.Add(1) - 1) {
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(items) {
+					return nil
+				}
 				if ctx.Err() != nil {
 					return cause.Of(ctx)
 				}
-				var err error
-				if results[i], err = result(ctx, func(ctx context.Context) (R, error) { return fn(ctx, items[i]) }); err != nil {
+
+				value, err := result(ctx, func(ctx context.Context) (R, error) { return fn(ctx, items[i]) })
+				if err != nil {
 					return err
 				}
+				results[i] = value
 			}
-			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {

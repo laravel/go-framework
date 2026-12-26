@@ -41,21 +41,19 @@ func newGeminiProvider(name string, cfg config.AIGemini, client *http.Client) *g
 func (p *geminiProvider) Name() string { return p.name }
 
 func (p *geminiProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
-func (p *geminiProvider) endpoint(stream bool) string {
+func (p *geminiProvider) v1betaBase() string {
 	base := trimTrailingSlash(p.cfg.BaseURL)
 	if !strings.HasSuffix(base, "/v1beta") {
 		base += "/v1beta"
 	}
+	return base
+}
+
+func (p *geminiProvider) endpoint(stream bool) string {
+	base := p.v1betaBase()
 	if stream {
 		return base + "/interactions?alt=sse"
 	}
@@ -579,16 +577,21 @@ func encodeGeminiInput(provider string, messages []Message) []any {
 	return input
 }
 
-func encodeGeminiAttachment(att Attachment) map[string]any {
-	kind := "document"
+func geminiAttachmentType(att Attachment) string {
 	switch {
 	case att.IsImage():
-		kind = "image"
+		return "image"
 	case strings.HasPrefix(att.MediaType, "audio/"):
-		kind = "audio"
+		return "audio"
 	case strings.HasPrefix(att.MediaType, "video/"):
-		kind = "video"
+		return "video"
+	default:
+		return "document"
 	}
+}
+
+func encodeGeminiAttachment(att Attachment) map[string]any {
+	kind := geminiAttachmentType(att)
 	if att.Kind == AttachmentURL {
 		return map[string]any{
 			"type":      kind,

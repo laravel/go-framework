@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -31,11 +32,7 @@ import (
 	"go.laravel.com/web"
 )
 
-// each runs test on a memory store, and on a database store on SQLite, and
-// on PostgreSQL and MySQL when LARAVEL_TEST_POSTGRES_URL and
-// LARAVEL_TEST_MYSQL_URL are set, and on a Redis store when
-// LARAVEL_TEST_REDIS_URL is set. expire makes every value and lock expire,
-// as time passing would.
+// expire simulates time passing for every cached value and lock.
 func each(t *testing.T, test func(t *testing.T, c *cache.Cache, expire func())) {
 	t.Helper()
 
@@ -51,10 +48,7 @@ func each(t *testing.T, test func(t *testing.T, c *cache.Cache, expire func())) 
 		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
 	} {
 		t.Run(u.name, func(t *testing.T) {
-			if u.url == "" {
-				t.Skip("no database URL is set")
-			}
-			conn := open(t, u.url)
+			conn, c := databaseCache(t, u.url)
 			expire := func() {
 				for _, table := range []string{"cachetest_cache", "cachetest_locks"} {
 					if _, err := conn.Exec(t.Context(), "update "+table+" set expiration = ?", time.Now().Add(-time.Second)); err != nil {
@@ -63,7 +57,7 @@ func each(t *testing.T, test func(t *testing.T, c *cache.Cache, expire func())) 
 				}
 			}
 
-			test(t, cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_"), expire)
+			test(t, c, expire)
 		})
 	}
 
@@ -102,8 +96,11 @@ func redisClient(t *testing.T, url string, db int) *goredis.Client {
 	return client
 }
 
-func open(t *testing.T, url string) *db.DB {
+func databaseCache(t *testing.T, url string) (*db.DB, *cache.Cache) {
 	t.Helper()
+	if url == "" {
+		t.Skip("no database URL is set")
+	}
 
 	conn, err := db.Open(db.Config{URL: url}, postgres.Driver, mysql.Driver, sqlite.Driver)
 	if err != nil {
@@ -129,7 +126,7 @@ func open(t *testing.T, url string) *db.DB {
 		}
 	}
 
-	return conn
+	return conn, cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
 }
 
 type profile struct {
@@ -345,7 +342,7 @@ func TestManyReadsAndPutManyWritesSeveralKeys(t *testing.T) {
 
 		got, err := c.Many[profile](ctx, "user:2", "missing", "user:1")
 		want := map[string]profile{"user:1": {"Taylor", 3}, "user:2": {"Abigail", 0}}
-		if err != nil || len(got) != len(want) || got["user:1"] != want["user:1"] || got["user:2"] != want["user:2"] {
+		if err != nil || !maps.Equal(got, want) {
 			t.Errorf("Many returned %v, %v, want %v", got, err, want)
 		}
 		if got, ok, _ := c.Get[profile](ctx, "user:1"); !ok || got.Name != "Taylor" {
@@ -540,11 +537,7 @@ func TestDatabaseCacheWritesJoinTheCallersTransaction(t *testing.T) {
 		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
 	} {
 		t.Run(u.name, func(t *testing.T) {
-			if u.url == "" {
-				t.Skip("no database URL is set")
-			}
-			conn := open(t, u.url)
-			c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
+			conn, c := databaseCache(t, u.url)
 			rolledBack := errors.New("rolled back")
 
 			err := db.Transaction(conn.Context(t.Context()), func(ctx context.Context) error {
@@ -580,11 +573,7 @@ func TestDatabaseLocksStayOutsideTheCallersTransaction(t *testing.T) {
 		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
 	} {
 		t.Run(u.name, func(t *testing.T) {
-			if u.url == "" {
-				t.Skip("no database URL is set")
-			}
-			conn := open(t, u.url)
-			c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
+			conn, c := databaseCache(t, u.url)
 			lock := c.Lock("invoices", time.Minute)
 			rolledBack := errors.New("rolled back")
 
@@ -626,12 +615,7 @@ func TestDatabaseLocksStayOutsideTheCallersTransaction(t *testing.T) {
 }
 
 func TestAContendedDatabaseLockOutlastsMySQLDeadlocks(t *testing.T) {
-	url := os.Getenv("LARAVEL_TEST_MYSQL_URL")
-	if url == "" {
-		t.Skip("LARAVEL_TEST_MYSQL_URL isn't set")
-	}
-	conn := open(t, url)
-	c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
+	_, c := databaseCache(t, os.Getenv("LARAVEL_TEST_MYSQL_URL"))
 
 	var waiters sync.WaitGroup
 	for range 30 {
@@ -940,9 +924,8 @@ func TestCacheStoreAndNamedReachTheApplicationsOwnStores(t *testing.T) {
 }
 
 func TestPruneDeletesExpiredRowsAtOnce(t *testing.T) {
-	conn := open(t, "sqlite::memory:")
+	conn, c := databaseCache(t, "sqlite::memory:")
 	ctx := t.Context()
-	c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
 	if err := c.Put(ctx, "stale", "old", time.Minute); err != nil {
 		t.Fatal(err)
 	}

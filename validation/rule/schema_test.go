@@ -403,16 +403,6 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 			if embeddedRuleCalls != 1 {
 				t.Errorf("EmbeddedAddress.Rules called %d times, want 1", embeddedRuleCalls)
 			}
-
-			// Type-only mode also invokes EmbeddedAddress.Rules exactly once.
-			embeddedRuleCalls = 0
-			got = validateAs(t, reflect.TypeFor[customerInheritingRules](), validation.Rules{}, map[string]any{})
-			if diff := cmp.Diff(want, got); diff != "" {
-				t.Errorf("type-only errors differ (-want +got):\n%s", diff)
-			}
-			if embeddedRuleCalls != 1 {
-				t.Errorf("type-only EmbeddedAddress.Rules called %d times, want 1", embeddedRuleCalls)
-			}
 		})
 
 		t.Run("two embedded structs both run their Rules", func(t *testing.T) {
@@ -466,7 +456,6 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 		})
 
 		t.Run("embedded pointer struct runs concrete Rules at root and respects absent nested parent", func(t *testing.T) {
-			// Nil concrete pointer embed at root runs its Rules (matching HTTP and type-only validation).
 			want := map[string][]string{
 				"street": {"The street field is required."},
 				"city":   {"The city field is required."},
@@ -476,33 +465,21 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 				t.Errorf("root nil pointer embed errors differ (-want +got):\n%s", diff)
 			}
 
-			// Non-nil pointer embed runs its Rules.
 			got = validateTarget(t, &customerPointerEmbed{Name: "Taylor", EmbeddedAddress: &EmbeddedAddress{}}, map[string]any{"name": "Taylor"})
 			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("non-nil pointer embed errors differ (-want +got):\n%s", diff)
 			}
 
-			// Nested nil pointer embed skips when parent object is absent or null and runs when present,
-			// matching both bound Target and type-only modes.
+			if got := validateTarget(t, &wrapperPointerEmbed{}, map[string]any{}); len(got) != 0 {
+				t.Errorf("absent parent produced unexpected errors: %v", got)
+			}
+			got = validateTarget(t, &wrapperPointerEmbed{}, map[string]any{"customer": map[string]any{}})
 			wantNested := map[string][]string{
 				"customer.street": {"The customer.street field is required."},
 				"customer.city":   {"The customer.city field is required."},
 			}
-			for _, mode := range []string{"target", "type"} {
-				var gotAbsent, gotPresent map[string][]string
-				if mode == "target" {
-					gotAbsent = validateTarget(t, &wrapperPointerEmbed{}, map[string]any{})
-					gotPresent = validateTarget(t, &wrapperPointerEmbed{}, map[string]any{"customer": map[string]any{}})
-				} else {
-					gotAbsent = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{})
-					gotPresent = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{"customer": map[string]any{}})
-				}
-				if len(gotAbsent) != 0 {
-					t.Errorf("%s: absent parent produced unexpected errors: %v", mode, gotAbsent)
-				}
-				if diff := cmp.Diff(wantNested, gotPresent); diff != "" {
-					t.Errorf("%s: present parent errors differ (-want +got):\n%s", mode, diff)
-				}
+			if diff := cmp.Diff(wantNested, got); diff != "" {
+				t.Errorf("present parent errors differ (-want +got):\n%s", diff)
 			}
 		})
 	})

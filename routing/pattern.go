@@ -96,7 +96,7 @@ type label struct {
 
 func parseDomain(pattern string) (*domain, error) {
 	parsed := &domain{}
-	for _, text := range strings.Split(pattern, ".") {
+	for text := range strings.SplitSeq(pattern, ".") {
 		if name, ok := strings.CutPrefix(text, "{"); ok && strings.HasSuffix(name, "}") {
 			name = strings.TrimSuffix(name, "}")
 			if !routepattern.IsName(name) {
@@ -165,23 +165,20 @@ func destination(to string, r *web.Request) string {
 		}
 		// A leading slash in a wildcard came from an encoded %2F; keeping it
 		// escaped stops "/{slug...}" from becoming a protocol-relative redirect.
-		leading := len(value) - len(strings.TrimLeft(value, "/"))
-		filled.WriteString(strings.Repeat("%2F", leading))
-		if rest := value[leading:]; rest != "" {
-			segments := strings.Split(rest, "/")
-			for i, segment := range segments {
-				segments[i] = url.PathEscape(segment)
-			}
-			filled.WriteString(strings.Join(segments, "/"))
+		for strings.HasPrefix(value, "/") {
+			filled.WriteString("%2F")
+			value = value[1:]
 		}
+		filled.WriteString(routepattern.EscapeWildcard(value))
 	}
 	filled.WriteString(to[end:])
 
-	if location := filled.String(); location != "" && location[0] != '?' && location[0] != '#' {
-		return location
+	location := filled.String()
+	if location == "" || location[0] == '?' || location[0] == '#' {
+		return "/" + location
 	}
 
-	return "/" + filled.String()
+	return location
 }
 
 // checkDestination reports a redirect destination that uses a parameter its

@@ -240,28 +240,35 @@ type fastFieldLookup struct {
 }
 
 func (fl *fastFieldLookup) lookup(ptr any) fieldInfo {
-	if !fl.tIdx.hasEmbeddedPtr && ptr != nil {
-		rv := reflect.ValueOf(ptr)
-		if rv.Kind() == reflect.Pointer && !rv.IsNil() {
-			addr := rv.Pointer()
-			if addr >= fl.baseStart && addr < fl.baseStart+fl.tIdx.size {
-				key := offsetKey{offset: addr - fl.baseStart, typ: rv.Type().Elem()}
-				if !fl.tIdx.ambiguous[key] {
-					if info, ok := fl.tIdx.byOffset[key]; ok {
-						if info.ambiguousName != "" {
-							panic(fmt.Sprintf("validation: JSON name %q in %s.%s contains validation path syntax; use a JSON name without dots or a literal *", info.ambiguousName, fl.tIdx.root, info.path))
-						}
-						return info
-					}
-				}
-			}
-		}
+	idx := fl.tIdx
+	if ptr == nil {
+		panic(fmt.Sprintf("validation: field reference on %s cannot be nil", idx.root))
 	}
-	if fl.slow == nil {
-		fl.slow = indexFields(fl.elem)
+	rv := reflect.ValueOf(ptr)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		panic(fmt.Sprintf("validation: field reference on %s must be a non-nil pointer to a struct field, not %T", idx.root, ptr))
 	}
 
-	return fl.slow.lookup(ptr)
+	addr, typ := rv.Pointer(), rv.Type().Elem()
+	var info fieldInfo
+	var found bool
+	if !idx.hasEmbeddedPtr && addr >= fl.baseStart && addr < fl.baseStart+idx.size {
+		key := offsetKey{offset: addr - fl.baseStart, typ: typ}
+		if !idx.ambiguous[key] {
+			info, found = idx.byOffset[key]
+		}
+	}
+	if !found {
+		if fl.slow == nil {
+			fl.slow = indexFields(fl.elem)
+		}
+		info = fl.slow.lookup(ptr, fieldKey{addr: addr, typ: typ})
+	}
+	if info.ambiguousName != "" {
+		panic(fmt.Sprintf("validation: JSON name %q in %s.%s contains validation path syntax; use a JSON name without dots or a literal *", info.ambiguousName, idx.root, info.path))
+	}
+
+	return info
 }
 
 func (fl *fastFieldLookup) resolvePath(ptr any) string {
@@ -343,11 +350,6 @@ func (idx *fieldIndex) walk(elem reflect.Value, prefix, ambiguousParent string) 
 			})
 		}
 
-		// Recurse into inline plain value structs so value-nested cross-field
-		// references like &c.Shipping.Country resolve cleanly. Skip Sometimes[T]
-		// and scalar structs (such as time.Time, date.Date, numeric.Decimal, and
-		// encoding.TextUnmarshaler types), which bind as scalar text rather than
-		// nested JSON objects.
 		if isPlainStruct(f.Type) {
 			idx.walk(fv, path, ambiguousName)
 		} else if f.Type.Kind() == reflect.Struct && !dot.Sometimes(f.Type) {
@@ -362,28 +364,15 @@ func (idx *fieldIndex) walk(elem reflect.Value, prefix, ambiguousParent string) 
 	}
 }
 
-func (idx *fieldIndex) lookup(ptr any) fieldInfo {
-	if ptr == nil {
-		panic(fmt.Sprintf("validation: field reference on %s cannot be nil", idx.root))
-	}
-	rv := reflect.ValueOf(ptr)
-	if rv.Kind() != reflect.Pointer || rv.IsNil() {
-		panic(fmt.Sprintf("validation: field reference on %s must be a non-nil pointer to a struct field, not %T", idx.root, ptr))
-	}
-	addr := rv.Pointer()
-	elemType := rv.Type().Elem()
-	key := fieldKey{addr: addr, typ: elemType}
-
+func (idx *fieldIndex) lookup(ptr any, key fieldKey) fieldInfo {
 	if idx.ambiguous[key] {
 		panic(fmt.Sprintf("validation: field pointer of type %T on %s is ambiguous (multiple zero-sized fields share the same address)", ptr, idx.root))
 	}
 	if info, ok := idx.byKey[key]; ok {
-		if info.ambiguousName != "" {
-			panic(fmt.Sprintf("validation: JSON name %q in %s.%s contains validation path syntax; use a JSON name without dots or a literal *", info.ambiguousName, idx.root, info.path))
-		}
 		return info
 	}
 
+	addr := key.addr
 	for _, pr := range idx.pointers {
 		if addr >= pr.start && addr < pr.end {
 			panic(fmt.Sprintf("validation: cannot reference a field through pointer field %s.%s; define rules on %s or guard with rule.When", idx.root, pr.field, pr.elem))

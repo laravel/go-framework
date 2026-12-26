@@ -192,7 +192,7 @@ type embeddingOptions struct {
 	purpose         EmbeddingPurpose
 	timeout         time.Duration
 	headers         map[string]string
-	providerOptions map[string]map[string]any
+	providerOptions providerOptions
 	cacheOverride   *bool
 	cacheTTL        time.Duration
 	cacheStore      string
@@ -213,12 +213,6 @@ func (o embeddingOptions) clone() embeddingOptions {
 	cp := o
 	cp.inputs = append([]EmbeddingInput(nil), o.inputs...)
 	cp.headers = maps.Clone(o.headers)
-	if o.providerOptions != nil {
-		cp.providerOptions = make(map[string]map[string]any, len(o.providerOptions))
-		for k, v := range o.providerOptions {
-			cp.providerOptions[k] = maps.Clone(v)
-		}
-	}
 	return cp
 }
 
@@ -312,13 +306,7 @@ func (p *PendingEmbedding) Header(key, value string) *PendingEmbedding {
 // ProviderOption merges a provider-specific option into the request payload.
 func (p *PendingEmbedding) ProviderOption(provider, key string, value any) *PendingEmbedding {
 	cp := p.opts.clone()
-	if cp.providerOptions == nil {
-		cp.providerOptions = map[string]map[string]any{}
-	}
-	if cp.providerOptions[provider] == nil {
-		cp.providerOptions[provider] = map[string]any{}
-	}
-	cp.providerOptions[provider][key] = value
+	cp.providerOptions = cp.providerOptions.with(provider, key, value)
 	return &PendingEmbedding{opts: cp}
 }
 
@@ -462,13 +450,7 @@ func (p *PendingEmbeddings) Header(key, value string) *PendingEmbeddings {
 // ProviderOption merges a provider-specific option into the request payload.
 func (p *PendingEmbeddings) ProviderOption(provider, key string, value any) *PendingEmbeddings {
 	cp := p.opts.clone()
-	if cp.providerOptions == nil {
-		cp.providerOptions = map[string]map[string]any{}
-	}
-	if cp.providerOptions[provider] == nil {
-		cp.providerOptions[provider] = map[string]any{}
-	}
-	cp.providerOptions[provider][key] = value
+	cp.providerOptions = cp.providerOptions.with(provider, key, value)
 	return &PendingEmbeddings{opts: cp}
 }
 
@@ -560,12 +542,8 @@ func (p *PendingEmbeddings) Run(ctx context.Context) (*EmbeddingsResponse, error
 		return nil, err
 	}
 
-	provOpts := mergeProviderOptions(p.opts.providerOptions, prov.Name())
-	mergedHeaders := maps.Clone(headers)
-	if mergedHeaders == nil {
-		mergedHeaders = map[string]string{}
-	}
-	maps.Copy(mergedHeaders, p.opts.headers)
+	provOpts := maps.Clone(p.opts.providerOptions[prov.Name()])
+	mergedHeaders := mergeHeaders(headers, p.opts.headers)
 
 	started := time.Now()
 	ctx, span := startSpan(ctx, "ai.embed",
@@ -613,7 +591,6 @@ func (p *PendingEmbeddings) Run(ctx context.Context) (*EmbeddingsResponse, error
 	var totalUsage Usage
 	resolvedModel := model
 
-	// 1. Check cache if enabled.
 	inputKeys := make([]string, len(inputs))
 	if activeCache != nil {
 		if cfg.EmbeddingsCacheIndividually || len(inputs) == 1 {
@@ -643,7 +620,6 @@ func (p *PendingEmbeddings) Run(ctx context.Context) (*EmbeddingsResponse, error
 		}
 	}
 
-	// 2. Collect cache misses and optionally deduplicate identical inputs.
 	var missIndices []int
 	for i, ok := range resolved {
 		if !ok {
@@ -783,12 +759,8 @@ func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch
 			yield(EmbeddingBatch{}, err)
 			return
 		}
-		provOpts := mergeProviderOptions(p.opts.providerOptions, prov.Name())
-		mergedHeaders := maps.Clone(headers)
-		if mergedHeaders == nil {
-			mergedHeaders = map[string]string{}
-		}
-		maps.Copy(mergedHeaders, p.opts.headers)
+		provOpts := maps.Clone(p.opts.providerOptions[prov.Name()])
+		mergedHeaders := mergeHeaders(headers, p.opts.headers)
 
 		started := time.Now()
 		ctx, span := startSpan(ctx, "ai.embed",
@@ -833,7 +805,6 @@ func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch
 		chunkSize := effectiveEmbeddingBatchSize(p.opts.batchSize, prov.MaxEmbeddingBatchSize())
 		chunks := splitEmbeddingChunks(inputs, chunkSize)
 
-		// Preload cache hits.
 		individualCache := activeCache != nil && (cfg.EmbeddingsCacheIndividually || len(inputs) == 1)
 		inputKeys := make([]string, len(inputs))
 		cachedVecs := make([]Embedding, len(inputs))
@@ -1303,18 +1274,4 @@ func decodeEmbeddingJSONValue(provider string, raw any) (Embedding, error) {
 	default:
 		return nil, &ProviderError{Provider: provider, Message: "unexpected embedding value type"}
 	}
-}
-
-func mergeProviderOptions(all map[string]map[string]any, provider string) map[string]any {
-	if all == nil {
-		return nil
-	}
-	out := map[string]any{}
-	if specific, ok := all[provider]; ok {
-		maps.Copy(out, specific)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }

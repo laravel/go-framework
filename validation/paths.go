@@ -69,7 +69,7 @@ func walkSegments(t reflect.Type, segments []string, needKey bool) (place, bool)
 			if !structMetaFor(t).isPlain {
 				return p, false
 			}
-			field, ok := fieldNamed(t, segment)
+			field, ok := dot.FieldByName(t, segment)
 			if !ok {
 				return p, false
 			}
@@ -134,16 +134,6 @@ func unwrap(t reflect.Type) reflect.Type {
 	}
 }
 
-// fieldNamed finds the struct field that input names, as Bind matches it.
-// The field's Index leads to it from t.
-func fieldNamed(t reflect.Type, name string) (reflect.StructField, bool) {
-	if field, ok := dot.FieldByName(t, name); ok {
-		return field.StructField, true
-	}
-
-	return reflect.StructField{}, false
-}
-
 func compareKeys(a, b []part) int {
 	for i := range min(len(a), len(b)) {
 		x, y := a[i], b[i]
@@ -195,10 +185,7 @@ func (r *run) expand(base []string, pattern string) []match {
 		return []match{r.expandConcrete(base, pattern)}
 	}
 
-	var patSegs []string
-	if pattern != "" {
-		patSegs = strings.Split(pattern, ".")
-	}
+	patSegs := strings.Split(pattern, ".")
 	baseLen := len(base)
 	totalLen := baseLen + len(patSegs)
 
@@ -247,34 +234,25 @@ func (r *run) expand(base []string, pattern string) []match {
 			if !r.hasData {
 				nextPresent = present && !absentSometimes && nextTarget.IsValid()
 			}
-			visit(nextData, nextTarget, nextPresent, leftOut, depth+1, append(path[:len(path):len(path)], segment), stars)
+			visit(nextData, nextTarget, nextPresent, leftOut, depth+1, append(slices.Clip(path), segment), stars)
 			return
 		}
 
-		if !r.hasData {
-			if !curTarget.IsValid() {
+		if !r.hasData || dataNode == nil && r.defaultsFromTarget {
+			if r.hasData && curTarget.Kind() == reflect.Array && curTarget.IsZero() {
 				return
+			}
+			if r.hasData {
+				present, leftOut = false, true
 			}
 			for _, key := range targetKeys(curTarget) {
 				nextTarget := targetChild(curTarget, nil, key)
-				visit(nil, nextTarget, present && !absentSometimes, leftOut, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+				visit(nil, nextTarget, present, leftOut, depth+1, append(slices.Clip(path), key), append(slices.Clip(stars), key))
 			}
 			return
 		}
 
 		keys := keysOf(dataNode)
-		if len(keys) == 0 && dataNode == nil && r.defaultsFromTarget && curTarget.IsValid() {
-			if curTarget.Kind() == reflect.Array && curTarget.IsZero() {
-				return
-			}
-			if tKeys := targetKeys(curTarget); len(tKeys) > 0 {
-				for _, key := range tKeys {
-					nextTarget := targetChild(curTarget, nil, key)
-					visit(nil, nextTarget, false, true, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
-				}
-				return
-			}
-		}
 		if curTarget.IsValid() && curTarget.Kind() == reflect.Array && len(keys) < curTarget.Len() && allIndexKeys(keys) {
 			if isListNode(dataNode) || dataNode == nil {
 				keys = arrayKeys(keys, curTarget.Len())
@@ -282,7 +260,8 @@ func (r *run) expand(base []string, pattern string) []match {
 		}
 		for i, key := range keys {
 			nextData, dataOK := childOf(dataNode, key)
-			visit(nextData, itemTarget(curTarget, dataNode, keys, i), present && dataOK, leftOut, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+			nextTarget := itemTarget(curTarget, dataNode, keys, i)
+			visit(nextData, nextTarget, present && dataOK, leftOut, depth+1, append(slices.Clip(path), key), append(slices.Clip(stars), key))
 		}
 	}
 	visit(r.data, r.target, true, false, 0, nil, nil)
@@ -325,11 +304,9 @@ func (r *run) expandConcrete(base []string, pattern string) match {
 		}
 		// targetChild reads the parent's data to place segment, as expand does.
 		targetNode = targetChild(curTarget, dataNode, segment)
-		var dataOK bool
 		if r.hasData {
+			var dataOK bool
 			dataNode, dataOK = childOf(dataNode, segment)
-		}
-		if r.hasData {
 			present = present && dataOK
 		} else {
 			present = present && !absentSometimes && targetNode.IsValid()
@@ -413,32 +390,6 @@ func directTargetValue(cur reflect.Value) any {
 	return val
 }
 
-func (r *run) inspectTarget(segments []string) (any, bool, bool) {
-	v := r.target
-	for _, seg := range segments {
-		cur, absentSometimes := unwrapTarget(v)
-		if absentSometimes {
-			return nil, false, true
-		}
-		if !cur.IsValid() {
-			return nil, false, false
-		}
-		v = targetChild(cur, nil, seg)
-		if !v.IsValid() {
-			return nil, false, false
-		}
-	}
-	cur, absentSometimes := unwrapTarget(v)
-	if absentSometimes {
-		return nil, false, true
-	}
-	if !cur.IsValid() {
-		return nil, true, false
-	}
-
-	return directTargetValue(cur), true, false
-}
-
 // targetDefaultAt returns the pre-populated default value on r.target at
 // segments when DefaultsFromTarget is active. Unset Go zero struct fields,
 // absent Sometimes wrappers, nil pointers, blank strings, empty slices/maps,
@@ -500,19 +451,9 @@ func (r *run) targetDefaultAt(segments []string) (any, bool) {
 			return nil, false
 		}
 	}
-	val := cur.Interface()
-	switch typed := val.(type) {
-	case time.Time:
-		if typed.IsZero() {
-			return nil, false
-		}
-	case date.Date:
-		if typed == (date.Date{}) {
-			return nil, false
-		}
-	}
+	val := directTargetValue(cur)
 
-	return val, true
+	return val, val != nil
 }
 
 func unwrapTarget(v reflect.Value) (reflect.Value, bool) {
@@ -543,7 +484,7 @@ func targetChild(cur reflect.Value, dataNode any, seg string) reflect.Value {
 	}
 	switch cur.Kind() {
 	case reflect.Struct:
-		field, ok := fieldNamed(cur.Type(), seg)
+		field, ok := dot.FieldByName(cur.Type(), seg)
 		if !ok {
 			return reflect.Value{}
 		}

@@ -114,10 +114,6 @@ func newRun(ctx context.Context, w *Workflows, record RunRecord, lease Lease, en
 	for _, entry := range entries {
 		journal[entryKey{entry.Kind, entry.Name}] = entry
 	}
-	attributes := maps.Clone(record.Attributes)
-	if attributes == nil {
-		attributes = map[string]string{}
-	}
 
 	return &Run{
 		Context:      ctx,
@@ -130,7 +126,7 @@ func newRun(ctx context.Context, w *Workflows, record RunRecord, lease Lease, en
 		replacements: replacements,
 		journal:      journal,
 		reached:      map[entryKey]bool{},
-		attributes:   attributes,
+		attributes:   copyAttributes(record.Attributes),
 	}
 }
 

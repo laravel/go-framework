@@ -315,7 +315,7 @@ type classifyOptions struct {
 	model           string
 	timeout         time.Duration
 	headers         map[string]string
-	providerOptions map[string]map[string]any
+	providerOptions providerOptions
 }
 
 func (o classifyOptions) clone() classifyOptions {
@@ -323,12 +323,6 @@ func (o classifyOptions) clone() classifyOptions {
 	cp.input.Attachments = append([]Attachment(nil), o.input.Attachments...)
 	cp.questions = append([]Question(nil), o.questions...)
 	cp.headers = maps.Clone(o.headers)
-	if o.providerOptions != nil {
-		cp.providerOptions = make(map[string]map[string]any, len(o.providerOptions))
-		for k, v := range o.providerOptions {
-			cp.providerOptions[k] = maps.Clone(v)
-		}
-	}
 	return cp
 }
 
@@ -479,13 +473,7 @@ func (p *PendingClassification) Header(key, value string) *PendingClassification
 // ProviderOption merges a provider-specific option into the request payload.
 func (p *PendingClassification) ProviderOption(provider, key string, value any) *PendingClassification {
 	cp := p.opts.clone()
-	if cp.providerOptions == nil {
-		cp.providerOptions = map[string]map[string]any{}
-	}
-	if cp.providerOptions[provider] == nil {
-		cp.providerOptions[provider] = map[string]any{}
-	}
-	cp.providerOptions[provider][key] = value
+	cp.providerOptions = cp.providerOptions.with(provider, key, value)
 	return &PendingClassification{opts: cp}
 }
 
@@ -1095,18 +1083,12 @@ func runClassification(ctx context.Context, opts classifyOptions) (*Classificati
 			model = cand.provider.DefaultClassificationModel()
 		}
 
-		mergedHeaders := maps.Clone(cand.headers)
-		if mergedHeaders == nil {
-			mergedHeaders = map[string]string{}
-		}
-		maps.Copy(mergedHeaders, opts.headers)
-
 		req := ClassificationRequest{
 			Model:           model,
 			Input:           input,
 			Questions:       slices.Clone(opts.questions),
-			ProviderOptions: mergeProviderOptions(opts.providerOptions, cand.provider.Name()),
-			Headers:         mergedHeaders,
+			ProviderOptions: maps.Clone(opts.providerOptions[cand.provider.Name()]),
+			Headers:         mergeHeaders(cand.headers, opts.headers),
 			Timeout:         opts.timeout,
 		}
 

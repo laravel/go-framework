@@ -143,10 +143,10 @@ func (s *server) routes(settings config.Reverb) http.Handler {
 // A tracker holds the open connections' outboxes, so the server can close
 // them and wait for them when it stops.
 type tracker struct {
-	mu       sync.Mutex
-	open     map[*outbox]struct{}
-	stopping bool
-	closed   chan struct{}
+	mu   sync.Mutex
+	open map[*outbox]struct{}
+	// closed is nil until shutdown starts.
+	closed chan struct{}
 }
 
 // add tracks a new connection's outbox. It's false once the server is
@@ -154,7 +154,7 @@ type tracker struct {
 func (t *tracker) add(out *outbox) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.stopping {
+	if t.closed != nil {
 		return false
 	}
 	if t.open == nil {
@@ -169,7 +169,7 @@ func (t *tracker) done(out *outbox) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.open, out)
-	if t.stopping && len(t.open) == 0 {
+	if t.closed != nil && len(t.open) == 0 {
 		close(t.closed)
 	}
 }
@@ -179,15 +179,16 @@ func (t *tracker) done(out *outbox) {
 func (t *tracker) stop() <-chan struct{} {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.stopping {
-		t.stopping = true
-		t.closed = make(chan struct{})
-		if len(t.open) == 0 {
-			close(t.closed)
-		}
-		for out := range t.open {
-			out.close()
-		}
+	if t.closed != nil {
+		return t.closed
+	}
+
+	t.closed = make(chan struct{})
+	if len(t.open) == 0 {
+		close(t.closed)
+	}
+	for out := range t.open {
+		out.close()
 	}
 
 	return t.closed

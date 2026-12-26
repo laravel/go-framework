@@ -74,22 +74,25 @@ func (rec *Recorder) Handle(r *web.Request, next web.Next) *web.Response {
 	return res
 }
 
-// serve answers with the recorded entry id, or 404 when it's unknown or
-// expired.
 func (rec *Recorder) serve(r *web.Request, id string) *web.Response {
-	if r.Method == http.MethodGet && len(id) == 32 {
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		for _, entry := range rec.entries {
-			if entry.id == id && time.Since(entry.at) < maxAge {
-				res := web.NoContent().WithStatus(http.StatusOK).WithHeader("Content-Type", "application/json").WithHeader("Cache-Control", "no-store")
-				res.Body = entry.json
-				return res
-			}
-		}
+	res := web.NoContent().WithHeader("Cache-Control", "no-store")
+	if r.Method != http.MethodGet || len(id) != 32 {
+		return res.WithStatus(http.StatusNotFound)
 	}
 
-	return web.NoContent().WithStatus(http.StatusNotFound).WithHeader("Cache-Control", "no-store")
+	rec.mu.Lock()
+	for _, entry := range rec.entries {
+		if entry.id == id && time.Since(entry.at) < maxAge {
+			res.Body = entry.json
+			break
+		}
+	}
+	rec.mu.Unlock()
+
+	if res.Body == nil {
+		return res.WithStatus(http.StatusNotFound)
+	}
+	return res.WithStatus(http.StatusOK).WithHeader("Content-Type", "application/json")
 }
 
 // record tags res with the capture's id and keeps an entry describing the
@@ -193,14 +196,18 @@ func Mark(r *web.Request) {
 
 // Page captures the already resolved page without reading the HTTP body.
 func Page(r *web.Request, component string, encoded []byte) {
-	if c, ok := captured(r); ok {
-		c.component = component
-		if len(encoded) <= maxPage && json.Unmarshal(encoded, &c.page) == nil {
-			redact(c.page)
-			if url, ok := c.page["url"].(string); ok {
-				c.page["url"] = safeURL(url)
-			}
-		}
+	c, ok := captured(r)
+	if !ok {
+		return
+	}
+	c.component = component
+	if len(encoded) > maxPage || json.Unmarshal(encoded, &c.page) != nil {
+		return
+	}
+
+	redact(c.page)
+	if url, ok := c.page["url"].(string); ok {
+		c.page["url"] = safeURL(url)
 	}
 }
 
@@ -273,9 +280,10 @@ func nonempty(s string) *string {
 }
 
 func safeURL(s string) string {
-	url, _, _ := strings.Cut(s, "?")
-	url, _, _ = strings.Cut(url, "#")
-	return url
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 // sensitive are the words that make a prop's name, without separators,

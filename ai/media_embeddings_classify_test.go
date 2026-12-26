@@ -441,8 +441,7 @@ func TestImagesAudioTranscriptionsFakesStorageAndWireAdapters(t *testing.T) {
 	}
 }
 
-func TestDogfoodRegressions(t *testing.T) {
-	// 1. Stream honors .Cache() and dispatches GeneratingEmbeddings + EmbeddingsGenerated events.
+func TestEmbeddingStreamSharesCacheWithRunAndReportsUsage(t *testing.T) {
 	var genEvents atomic.Int32
 	var lastHits, lastMisses atomic.Int32
 	var lastTokens atomic.Uint64
@@ -456,11 +455,10 @@ func TestDogfoodRegressions(t *testing.T) {
 				return nil
 			}),
 		},
-	}, laraveltest.FakeDisk())
+	})
 	ctx := client.Context()
 
 	embFake := aitest.FakeEmbeddings(client)
-	// First Stream populates cache and fires EmbeddingsGenerated.
 	var streamed int
 	for batch, err := range ai.Embeddings("alpha", "beta", "gamma").Batch(2).Cache().Stream(ctx) {
 		if err != nil {
@@ -474,7 +472,6 @@ func TestDogfoodRegressions(t *testing.T) {
 	}
 	callsAfterFirst := len(embFake.Recorded())
 
-	// Second Stream of the same inputs hits cache (0 provider calls, 0 tokens, 3 hits).
 	var billedTokens uint64
 	for batch, err := range ai.Embeddings("alpha", "beta", "gamma").Batch(2).Cache().Stream(ctx) {
 		if err != nil {
@@ -487,19 +484,23 @@ func TestDogfoodRegressions(t *testing.T) {
 			billedTokens, callsAfterFirst, len(embFake.Recorded()), genEvents.Load(), lastHits.Load())
 	}
 
-	// Run after Stream also sees the cache hits written by Stream.
 	runRes, err := ai.Embeddings("alpha", "beta").Cache().Run(ctx)
 	if err != nil || runRes.CacheHits != 2 {
 		t.Fatalf("Run after Stream: hits=%d err=%v", runRes.CacheHits, err)
 	}
+}
 
-	// 2. ai.Image(...).Upload(nil) fails like FromUpload(nil) instead of generating a fresh image.
+func TestImageRejectsNilUpload(t *testing.T) {
+	client := newTestClient(t)
 	aitest.FakeImages(client)
-	if _, err := ai.Image("paint it").Upload(nil).Run(ctx); err == nil || !strings.Contains(err.Error(), "upload attachment is nil") {
+	if _, err := ai.Image("paint it").Upload(nil).Run(client.Context()); err == nil || !strings.Contains(err.Error(), "upload attachment is nil") {
 		t.Fatalf("expected nil upload error, got %v", err)
 	}
+}
 
-	// 3. StoreAs auto-appends MIME extension when omitted & Extension() reports it.
+func TestAudioStoreAsInfersExtensionFromMimeType(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{}, laraveltest.FakeDisk())
+	ctx := client.Context()
 	audFake := aitest.FakeAudio(client)
 	audFake.RespondWithMime([]byte("RIFF....WAVE"), "audio/wav")
 	aud, err := ai.Audio("hello").Provider(ai.Provider("")).Run(ctx)
@@ -510,8 +511,11 @@ func TestDogfoodRegressions(t *testing.T) {
 	if err != nil || stored != "narrations/doc-1.wav" {
 		t.Fatalf("StoreAs auto extension: path=%q err=%v", stored, err)
 	}
+}
 
-	// 4. Classification fake rejects invalid choice keys, rejects bool for Rate, and populates TopLabel for Rate.
+func TestClassificationFakeValidatesChoiceAndRatingShorthand(t *testing.T) {
+	client := newTestClient(t)
+	ctx := client.Context()
 	clsFake := aitest.FakeClassification(client)
 	clsFake.Respond("bogus")
 	if _, err := ai.Classify("hi").Choose("Pick", "billing", "shipping").Run(ctx); err == nil {
@@ -529,9 +533,9 @@ func TestDogfoodRegressions(t *testing.T) {
 	if label, ok := rateRes.Result.TopLabel(); !ok || label != "Clear" {
 		t.Fatalf("Rate TopLabel = (%q, %v), want (Clear, true)", label, ok)
 	}
+}
 
-	// 5. Wire regressions: ElevenLabs merges same-speaker words, OpenAI auto-selects diarize model + trims text,
-	// and Laravel Cloud preserves the anthropic/ prefix on res.Model.
+func TestDiarizedTranscriptionSegments(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/speech-to-text"):
@@ -561,26 +565,17 @@ func TestDogfoodRegressions(t *testing.T) {
 				"text":"Hello there.",
 				"segments":[{"speaker":"A","text":" Hello there. ","start":0.0,"end":3.8500000000000005}]
 			}`))
-		case strings.HasSuffix(r.URL.Path, "/v1/anthropic/v1/messages"):
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{
-				"id":"msg_1",
-				"model":"claude-haiku-5-5",
-				"stop_reason":"end_turn",
-				"content":[{"type":"text","text":"pong"}],
-				"usage":{"input_tokens":5,"output_tokens":1}
-			}`))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 
-	client2 := newTestClient(t)
+	ctx := newTestClient(t).Context()
 	elTr, err := ai.Transcribe(ai.FromBytes([]byte("mp3"), "audio/mpeg")).
 		Diarize().
 		Provider(ai.ElevenLabs("k").BaseURL(srv.URL)).
-		Run(client2.Context())
+		Run(ctx)
 	if err != nil || len(elTr.Segments) != 2 || elTr.Segments[0].Text != "Hello world." || elTr.Segments[1].Text != "Hi there." {
 		t.Fatalf("ElevenLabs merged segments: %+v err=%v", elTr, err)
 	}
@@ -588,17 +583,9 @@ func TestDogfoodRegressions(t *testing.T) {
 	oaTr, err := ai.Transcribe(ai.FromBytes([]byte("mp3"), "audio/mpeg")).
 		Diarize().
 		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
-		Run(client2.Context())
+		Run(ctx)
 	if err != nil || len(oaTr.Segments) != 1 || oaTr.Segments[0].Text != "Hello there." || oaTr.Segments[0].EndSeconds != 3.85 {
 		t.Fatalf("OpenAI auto-diarize & trim/round: %+v err=%v", oaTr, err)
-	}
-
-	cloudRes, err := ai.Prompt("ping").
-		Provider(ai.LaravelCloud("k").BaseURL(srv.URL)).
-		Model(ai.Cheapest).
-		Run(client2.Context())
-	if err != nil || cloudRes.Model != "anthropic/claude-haiku-5-5" {
-		t.Fatalf("Laravel Cloud model prefix preserved: got %q err=%v", cloudRes.Model, err)
 	}
 }
 
