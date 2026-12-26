@@ -112,7 +112,7 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 	}
 
 	if len(req.Tools) > 0 {
-		tools := encodeResponsesTools(req.Tools)
+		tools := encodeResponsesTools(p.name, req.Tools)
 		if len(tools) > 0 {
 			body["tools"] = tools
 		}
@@ -524,7 +524,7 @@ func encodeResponsesAttachment(att Attachment) map[string]any {
 	}
 }
 
-func encodeResponsesTools(tools []ToolSpec) []map[string]any {
+func encodeResponsesTools(provider string, tools []ToolSpec) []map[string]any {
 	var out []map[string]any
 	for _, t := range tools {
 		switch t.Kind {
@@ -544,6 +544,21 @@ func encodeResponsesTools(tools []ToolSpec) []map[string]any {
 			m := map[string]any{"type": "web_search"}
 			if loc, ok := t.Config["user_location"]; ok {
 				m["user_location"] = loc
+			}
+
+			filters := map[string]any{}
+			if domains, ok := t.Config["allowed_domains"]; ok {
+				filters["allowed_domains"] = domains
+			}
+			if domains, ok := t.Config["blocked_domains"]; ok {
+				key := "blocked_domains"
+				if provider == "xai" {
+					key = "excluded_domains"
+				}
+				filters[key] = domains
+			}
+			if len(filters) > 0 {
+				m["filters"] = filters
 			}
 			out = append(out, m)
 		case ToolKindCodeExecution:
