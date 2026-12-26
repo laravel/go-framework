@@ -194,7 +194,8 @@ type Attachment struct {
 	Path      string         `json:"path,omitzero"`
 	Disk      string         `json:"disk,omitzero"`
 
-	upload *web.Upload
+	upload     *web.Upload
+	sourceKind AttachmentKind
 }
 
 // FromBytes creates an in-memory [Attachment] from raw bytes and a MIME type.
@@ -302,6 +303,7 @@ func (a *Attachment) resolve(ctx context.Context, basePath string) error {
 		if a.MediaType == "" {
 			a.MediaType = guessMediaType(p)
 		}
+		a.sourceKind = AttachmentPath
 		a.Kind = AttachmentBase64
 		a.Data = base64.StdEncoding.EncodeToString(raw)
 		return nil
@@ -317,6 +319,7 @@ func (a *Attachment) resolve(ctx context.Context, basePath string) error {
 		if a.MediaType == "" {
 			a.MediaType = guessMediaType(a.Path)
 		}
+		a.sourceKind = AttachmentStorage
 		a.Kind = AttachmentBase64
 		a.Data = base64.StdEncoding.EncodeToString(raw)
 		return nil
@@ -345,6 +348,15 @@ func (a *Attachment) resolve(ctx context.Context, basePath string) error {
 	default:
 		return fmt.Errorf("ai: unsupported attachment kind %q", a.Kind)
 	}
+}
+
+func (a Attachment) forPersistence() Attachment {
+	if a.sourceKind == AttachmentPath || a.sourceKind == AttachmentStorage {
+		a.Kind = a.sourceKind
+		a.Data = ""
+		a.sourceKind = ""
+	}
+	return a
 }
 
 // IsImage reports whether the attachment has an image/* media type.

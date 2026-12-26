@@ -870,6 +870,87 @@ func TestAttachmentsAndEvents(t *testing.T) {
 	}
 }
 
+func TestConversationPersistenceKeepsStorageAndPathAttachmentReferences(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APP_BASE_PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "doc.txt"), []byte("hello attachment"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	client := newDBTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(
+		aitest.Text("Read attachments."),
+		aitest.Text("Summarized."),
+	)
+
+	if err := storage.From(client.Context()).Put(client.Context(), "invoices/2026-04.pdf", []byte("%PDF-1.4")); err != nil {
+		t.Fatalf("storage Put: %v", err)
+	}
+
+	alice := ai.OwnerFor("user-alice")
+	turn1, err := ai.Prompt("Inspect these").
+		ForUser(alice).
+		Attach(
+			ai.FromStorage("invoices/2026-04.pdf"),
+			ai.FromPath("doc.txt"),
+			ai.FromBytes([]byte("inline"), "text/plain").Name("note.txt"),
+		).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	assertResolved := func(label string, msg ai.Message) {
+		t.Helper()
+		var count int
+		for _, part := range msg.Parts {
+			if part.Kind == ai.PartAttachment && part.Attachment != nil {
+				if part.Attachment.Kind != ai.AttachmentBase64 || part.Attachment.Data == "" {
+					t.Fatalf("%s: expected resolved base64 attachment, got %+v", label, part.Attachment)
+				}
+				count++
+			}
+		}
+		if count != 3 {
+			t.Fatalf("%s: resolved attachments = %d, want 3", label, count)
+		}
+	}
+
+	assertResolved("turn 1", fake.Requests()[0].Request.Messages[0])
+
+	stored, err := ai.Conversations().Messages(client.Context(), turn1.ConversationID, alice)
+	if err != nil {
+		t.Fatalf("stored messages: %v", err)
+	}
+	var atts []*ai.Attachment
+	for _, part := range stored[0].Parts {
+		if part.Kind == ai.PartAttachment && part.Attachment != nil {
+			atts = append(atts, part.Attachment)
+		}
+	}
+	if len(atts) != 3 {
+		t.Fatalf("stored attachments = %d, want 3", len(atts))
+	}
+	if atts[0].Kind != ai.AttachmentStorage || atts[0].Path != "invoices/2026-04.pdf" || atts[0].Data != "" {
+		t.Fatalf("stored storage attachment = %+v, want kind=storage with empty data", atts[0])
+	}
+	if atts[1].Kind != ai.AttachmentPath || atts[1].Path != "doc.txt" || atts[1].Data != "" {
+		t.Fatalf("stored path attachment = %+v, want kind=path with empty data", atts[1])
+	}
+	if atts[2].Kind != ai.AttachmentBase64 || atts[2].Data == "" {
+		t.Fatalf("stored inline attachment = %+v, want kind=base64 with data", atts[2])
+	}
+
+	if _, err := ai.Prompt("Summarize them").
+		Continue(turn1.ConversationID, alice).
+		Run(client.Context()); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+
+	assertResolved("turn 2", fake.Requests()[1].Request.Messages[0])
+}
+
 type workflowApprovalDecision struct {
 	Approved bool   `json:"approved"`
 	Reason   string `json:"reason,omitempty"`

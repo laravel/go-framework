@@ -424,7 +424,8 @@ func appendConversationMessages(
 	}
 
 	for i, msg := range messages {
-		partsRaw := mustMarshalRaw(msg.Parts)
+		parts := persistedParts(msg.Parts)
+		partsRaw := mustMarshalRaw(parts)
 		var callsRaw, resultsRaw, attRaw, rowUsage any
 		if i == lastAssistantIdx && usage.TotalTokens() > 0 {
 			rowUsage = string(usageRaw)
@@ -436,7 +437,7 @@ func appendConversationMessages(
 			resultsRaw = string(mustMarshalRaw(results))
 		}
 		var atts []Attachment
-		for _, p := range msg.Parts {
+		for _, p := range parts {
 			if p.Kind == PartAttachment && p.Attachment != nil {
 				a := *p.Attachment
 				// Avoid duplicating huge inline base64 blobs into the attachments summary column.
@@ -480,6 +481,24 @@ func appendConversationMessages(
 		WhereEq("id", string(id)).
 		Update(ctx, db.Values{"updated_at": now})
 	return err
+}
+
+func persistedParts(parts []ContentPart) []ContentPart {
+	var out []ContentPart
+	for i, p := range parts {
+		if p.Kind == PartAttachment && p.Attachment != nil &&
+			(p.Attachment.sourceKind == AttachmentPath || p.Attachment.sourceKind == AttachmentStorage) {
+			if out == nil {
+				out = append([]ContentPart(nil), parts...)
+			}
+			a := p.Attachment.forPersistence()
+			out[i].Attachment = &a
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return parts
 }
 
 func markLatestAssistantStatus(ctx context.Context, id ConversationID, status MessageStatus) error {
