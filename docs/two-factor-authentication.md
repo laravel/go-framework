@@ -299,15 +299,20 @@ func TestUsersCanEnableTwoFactor(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
 
-	setup := client.ActingAs(&user).PasswordConfirmed().Post("/settings/two-factor", nil)
+	setup := client.ActingAs(&user).
+		PasswordConfirmed().
+		Post("/settings/two-factor", nil)
 
 	client.ActingAs(&user).
 		From("/settings/two-factor").
-		Post("/settings/two-factor/confirm", url.Values{"code": {setup.TwoFactorCode()}}).
+		Post("/settings/two-factor/confirm", url.Values{
+			"code": {setup.TwoFactorCode()},
+		}).
 		AssertRedirectBack().
 		AssertValid()
 
 	client.Refresh(&user)
+
 	if !auth.HasTwoFactor(&user) {
 		t.Fatal("expected two-factor authentication to be enabled")
 	}
@@ -343,11 +348,16 @@ func TestALoginRequiresBothFactors(t *testing.T) {
 		u.TwoFactor = new(crypt.NewEncrypted(credentials))
 	})
 
-	client.Post("/login", url.Values{"email": {user.Email}, "password": {"password"}}).
+	client.Post("/login", url.Values{
+		"email":    {user.Email},
+		"password": {"password"},
+	}).
 		AssertRedirect("/two-factor-challenge").
 		AssertGuest()
 
-	client.Post("/two-factor-challenge", url.Values{"code": {credentials.CurrentCode(client.Context())}}).
+	client.Post("/two-factor-challenge", url.Values{
+		"code": {credentials.CurrentCode(client.Context())},
+	}).
 		AssertAuthenticatedAs(&user)
 }
 ```
