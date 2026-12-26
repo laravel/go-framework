@@ -49,7 +49,7 @@ func (q *Query) InsertGetID(ctx context.Context, values Values) (int64, error) {
 	}
 
 	if conn.dialect == Postgres {
-		rows, err := conn.rows(ctx, statementHold, conn.rebind(sql+" returning "+conn.quote("id")), args...)
+		rows, err := conn.rows(ctx, statementHold, conn.rebind(sql+" returning "+conn.quote("id"), args...), args...)
 		if err != nil {
 			return 0, err
 		}
@@ -58,7 +58,7 @@ func (q *Query) InsertGetID(ctx context.Context, values Values) (int64, error) {
 		return id, err
 	}
 
-	result, err := conn.ExecContext(ctx, conn.rebind(sql), args...)
+	result, err := conn.ExecContext(ctx, conn.rebind(sql, args...), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -428,7 +428,7 @@ func updateSource(conn *DB, from any) (Expr, error) {
 	case *Query:
 		return subquery(from, unqualified(from.alias()))(conn)
 	case Expr:
-		return from, from.err
+		return conn.raw(from)
 	}
 
 	return Expr{}, fmt.Errorf("db: UpdateFrom reads a table's name, a *db.Query, or a db.Raw expression, but it was given %T", from)
@@ -627,7 +627,7 @@ func (q *Query) writeSQL(conn *DB, statement string, args []any) (string, []any,
 
 // affected runs a statement and returns how many rows it affected.
 func affected(ctx context.Context, conn *DB, statement string, args []any) (int64, error) {
-	result, err := conn.ExecContext(ctx, conn.rebind(statement), args...)
+	result, err := conn.ExecContext(ctx, conn.rebind(statement, args...), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -877,7 +877,7 @@ func (q *Query) returning(ctx context.Context, conn *DB, verb, statement string,
 		}
 	}
 
-	rows, err := conn.rows(ctx, statementHold, conn.rebind(sb.String()), args...)
+	rows, err := conn.rows(ctx, statementHold, conn.rebind(sb.String(), args...), args...)
 	if err != nil {
 		return err
 	}

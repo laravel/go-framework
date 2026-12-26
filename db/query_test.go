@@ -1593,6 +1593,73 @@ func TestIncrementTakesIntegersFloatsAndDecimals(t *testing.T) {
 	})
 }
 
+func TestDecimalOperandsInCalculationsAndComparisons(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_lines", func(table *db.Blueprint) {
+			table.ID()
+			table.Integer("quantity")
+			table.Decimal("total", 18, 2)
+			table.Text("label")
+		})
+		lines := db.Table("dbtest_lines")
+		amount := numeric.MustParse
+		price := amount("19.50")
+		insert(t, conn, "dbtest_lines", db.Values{"quantity": 3, "total": 0, "label": price})
+		insert(t, conn, "dbtest_lines", db.Values{"quantity": 1, "total": 0, "label": "other"})
+
+		if _, err := lines.Update(ctx, db.Values{"total": db.Raw("quantity * ?", &price)}); err != nil {
+			t.Error(err)
+		}
+		if got, err := lines.WhereBetween("quantity", amount("2.5"), amount("3.5")).Value[numeric.Decimal](ctx, "total"); err != nil || !got.Equal(amount("58.50")) {
+			t.Errorf("three items cost %s (%v), want 58.50", got, err)
+		}
+		if got, err := lines.WhereEq("label", price).WhereRaw("label = ?", price).Value[string](ctx, "label"); err != nil || got != "19.50" {
+			t.Errorf("label = %q (%v), want 19.50", got, err)
+		}
+
+		groups := lines.Select("quantity").GroupBy("quantity")
+		totals := db.TableSub(groups.SelectRaw("sum(quantity) as units"), "totals")
+		for name, query := range map[string]*db.Query{
+			"column":   lines.WhereGt("quantity", amount("2.5")),
+			"sum":      groups.Having("sum(quantity)", ">=", amount("2.5")),
+			"subquery": totals.WhereGt("units", amount("2.5")),
+		} {
+			if got, err := query.Pluck[int](ctx, "quantity"); err != nil || !slices.Equal(got, []int{3}) {
+				t.Errorf("%s matched %v (%v), want [3]", name, got, err)
+			}
+		}
+		if n, err := lines.WhereRaw("quantity * ? < ?", price, amount("20")).Delete(ctx); err != nil || n != 1 {
+			t.Errorf("deleted %d lines (%v), want 1", n, err)
+		}
+	})
+}
+
+func TestDecimalAmountsKeepEveryCent(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() == db.SQLite {
+			t.Skip("SQLite stores fractions as floats")
+		}
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_balances", func(table *db.Blueprint) {
+			table.ID()
+			table.Decimal("balance", 18, 2)
+		})
+		accounts := db.Table("dbtest_balances")
+		start := numeric.MustParse("100000000000000.01")
+		insert(t, conn, "dbtest_balances", db.Values{"balance": start})
+		if _, err := accounts.Increment(ctx, "balance", numeric.MustParse("0.01")); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := accounts.Value[numeric.Decimal](ctx, "balance"); err != nil || !got.Equal(numeric.MustParse("100000000000000.02")) {
+			t.Errorf("balance = %s (%v), want 100000000000000.02", got, err)
+		}
+		if found, err := accounts.WhereBetween("balance", start, start).Exists(ctx); err != nil || found {
+			t.Errorf("balance still in original range: %v (%v)", found, err)
+		}
+	})
+}
+
 func TestRawCursorYieldsRowsUntilTheLoopStops(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

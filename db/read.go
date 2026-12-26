@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/internal/queryarg"
+	"go.laravel.com/numeric"
 )
 
 // ToSQL compiles the query into a SELECT statement for ctx's dialect and
@@ -18,13 +21,17 @@ import (
 func (q *Query) ToSQL(ctx context.Context) (string, []any, error) {
 	conn := q.conn(ctx)
 	sql, args, err := q.compileSelect(conn)
+	sql = conn.rebind(sql, args...)
 	for i, arg := range args {
-		if c, ok := arg.(clock); ok {
-			args[i] = c.value(ctx)
+		switch v := arg.(type) {
+		case clock:
+			args[i] = v.value(ctx)
+		case queryarg.Decimal:
+			args[i] = v.Decimal
 		}
 	}
 
-	return conn.rebind(sql), args, err
+	return sql, args, err
 }
 
 // compileSelect writes the select statement with ? placeholders.
@@ -400,7 +407,7 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 
 		var err error
 		if c.kind == condCompare {
-			value := bind(c.value)
+			value := conn.decimalOperand(bind(c.value), c.derived)
 			if isNilValue(value) {
 				switch c.op {
 				case "=":
@@ -437,7 +444,7 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 			if j > 0 {
 				sb.WriteString(", ")
 			}
-			if args, err = writeOperand(sb, args, conn, bind(arg)); err != nil {
+			if args, err = writeOperand(sb, args, conn, conn.decimalOperand(bind(arg), c.derived)); err != nil {
 				return nil, err
 			}
 		}
@@ -454,7 +461,7 @@ func writeConditions(sb *strings.Builder, args []any, conn *DB, conditions []con
 func bindsArray(c condition) bool {
 	return len(c.values) > 1 && !strings.Contains(c.column, "->") && !slices.ContainsFunc(c.values, func(value any) bool {
 		switch value.(type) {
-		case Expr, *Query, Vector, pendingVector:
+		case Expr, *Query, Vector, pendingVector, numeric.Decimal, *numeric.Decimal:
 			return true
 		}
 
@@ -580,7 +587,7 @@ func (q *Query) query(ctx context.Context, kind holdKind) (*rows, source, error)
 	if err != nil {
 		return nil, source{}, err
 	}
-	rows, err := conn.rows(ctx, kind, conn.rebind(sql), args...)
+	rows, err := conn.rows(ctx, kind, conn.rebind(sql, args...), args...)
 
 	return rows, q.source(conn), err
 }
@@ -780,7 +787,7 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	rows, err := conn.rows(ctx, statementHold, conn.rebind(sql), args...)
+	rows, err := conn.rows(ctx, statementHold, conn.rebind(sql, args...), args...)
 	if err != nil {
 		return false, err
 	}
@@ -895,7 +902,7 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 		sql = "select " + outer + " from (" + sql + ") as laravel_aggregate"
 	}
 
-	rows, err := conn.rows(ctx, statementHold, conn.rebind(sql), args...)
+	rows, err := conn.rows(ctx, statementHold, conn.rebind(sql, args...), args...)
 	if err != nil {
 		return err
 	}
