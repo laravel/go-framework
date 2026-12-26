@@ -564,6 +564,36 @@ func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	}
 }
 
+func TestConversationTitlesAreLimitedByCharacter(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	aitest.New(client).PreventStrayPrompts().Respond(aitest.Text("OK"), aitest.Text("OK"))
+
+	derived := strings.Repeat("界", 80)
+	custom := "A" + strings.Repeat("界", 119)
+	for _, tc := range []struct {
+		prompt ai.Pending[string]
+		want   string
+	}{
+		{ai.Prompt(derived + "!"), derived},
+		{ai.Prompt("Hello").ConversationTitle(custom + "!"), custom},
+	} {
+		res, err := tc.prompt.ForUser(owner).Run(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conversation, err := ai.Conversations().Find(ctx, res.ConversationID, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if conversation.Title != tc.want {
+			t.Errorf("title = %q, want %q", conversation.Title, tc.want)
+		}
+	}
+}
+
 func TestPruneConversationsHandlesMoreExpiredRowsThanSQLVariableLimit(t *testing.T) {
 	const expired = 32767
 

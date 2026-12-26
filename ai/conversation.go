@@ -384,9 +384,7 @@ func createConversationRow(ctx context.Context, id ConversationID, owner *Owner,
 	if title == "" {
 		title = "New conversation"
 	}
-	if len(title) > 120 {
-		title = title[:120]
-	}
+
 	var userID any
 	if owner != nil && owner.UserID != "" {
 		userID = owner.UserID
@@ -395,7 +393,7 @@ func createConversationRow(ctx context.Context, id ConversationID, owner *Owner,
 		"id":         string(id),
 		"user_id":    userID,
 		"agent":      agentName,
-		"title":      title,
+		"title":      str.Take(title, 120),
 		"created_at": now,
 		"updated_at": now,
 	})
@@ -591,10 +589,8 @@ func defaultConversationTitle(prompt string) string {
 	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
-	if len(s) > 80 {
-		s = s[:80]
-	}
-	return s
+
+	return str.Take(s, 80)
 }
 
 func hasDatabaseScope(ctx context.Context) bool {
