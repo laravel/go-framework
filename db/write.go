@@ -460,7 +460,9 @@ func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []
 		writes[path.column] = append(writes[path.column], jsonWrite{path.steps, value})
 	}
 	for _, w := range writes {
-		slices.SortFunc(w, func(a, b jsonWrite) int { return strings.Compare(pathLiteral(a.steps), pathLiteral(b.steps)) })
+		slices.SortFunc(w, func(a, b jsonWrite) int {
+			return slices.CompareFunc(a.steps, b.steps, compareJSONSteps)
+		})
 	}
 	slices.Sort(columns)
 
