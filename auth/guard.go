@@ -84,6 +84,8 @@ type Session[U Authenticatable] struct {
 	RememberFor time.Duration
 }
 
+func (Session[U]) sessionGuard() {}
+
 // Handle loads the session user or remember cookie, attaches the auth guard to
 // r, invokes next, and queues any remember-cookie update on the response.
 func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
@@ -104,7 +106,10 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 	g := &guard[U]{accounts: accounts, username: username, rememberFor: rememberFor, session: r.Session()}
 	if r.Value(authguard.StatefulAPI{}) == true {
-		g.challenge = "Bearer"
+		g.tokenRoute = true
+		if scopes, ok := r.Value(routeScopesKey{}).([]string); ok {
+			g.routeScopes = scopes
+		}
 	}
 	if sent, err := r.Cookie(rememberCookie); err == nil {
 		var parsed remembered
@@ -424,8 +429,10 @@ type guard[U Authenticatable] struct {
 	sent *remembered
 	// acting reports whether WithUser logged the user in, rather than the
 	// session or a request guard.
-	acting    bool
-	challenge string
+	acting       bool
+	tokenRoute   bool
+	invalidToken bool
+	routeScopes  []string
 
 	mu          sync.Mutex
 	user        *U

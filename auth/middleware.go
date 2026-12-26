@@ -19,7 +19,9 @@ const intendedKey = "url.intended"
 
 // Authenticate is a middleware that allows only authenticated users to reach
 // the handler. Guests fail with [ErrUnauthenticated], returning HTTP 401 for
-// JSON requests or redirecting browsers to the route named "login":
+// JSON requests and routes that accept personal access tokens (with a
+// WWW-Authenticate Bearer challenge), or redirecting browsers to the route
+// named "login":
 //
 //	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 //		route.Get("/dashboard", dashboard.Show)
@@ -66,13 +68,14 @@ type RequireVerifiedEmail struct{}
 // Handle verifies that the current user is signed in and has a verified email
 // address before calling next.
 func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response {
-	verified, loggedIn := currentOf(r.Context()).emailVerified()
+	g := currentOf(r.Context())
+	verified, loggedIn := g.emailVerified()
 	switch {
 	case !loggedIn:
-		return web.Fail(currentOf(r).unauthenticated())
+		return web.Fail(g.unauthenticated())
 	case verified:
 		return next(r)
-	case r.ExpectsJSON() || !urls.Has(r, "verification.notice"):
+	case g.acceptsTokens() || r.ExpectsJSON() || !urls.Has(r, "verification.notice"):
 		return web.Fail(&web.Error{Status: http.StatusForbidden, Message: "Your email address is not verified."})
 	}
 	rememberIntended(r)

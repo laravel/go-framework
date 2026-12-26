@@ -227,7 +227,7 @@ The client sends its token in the `Authorization` header with each request over 
 curl https://example.com/api/user -H "Authorization: Bearer $TOKEN"
 ```
 
-Laravel looks up the token and asks the user provider for its owner. A valid token makes the user available through `models.CurrentUser(r)`, `auth.User[models.User](ctx)`, and `r.User[models.User]()` without starting a session. A bearer token doesn't log the user in to your `web` routes.
+Laravel looks up the token and asks the user provider for its owner. A valid token makes the user available through `models.CurrentUser(r)`, `auth.User[models.User](ctx)`, and `r.User[models.User]()` without starting a session. Personal access tokens also authenticate bare routes registered in `Routes.Bare` that don't start a session, answering guests with `401` and a `WWW-Authenticate: Bearer` challenge even when your application has a login page. A bearer token doesn't log the user in to your `web` routes.
 
 When Laravel returns a `401` response, your client can check the `WWW-Authenticate` header to decide what to do next. A value of `Bearer` asks the client to send a token. If the client sent an invalid, expired, or revoked token, the header reads `Bearer error="invalid_token"`. Ask the user for a new token before retrying the request.
 
@@ -246,7 +246,9 @@ route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 })
 ```
 
-If the token lacks a required scope, Laravel returns a `403` response. You may also check an individual scope for the authenticated user with `auth.TokenCan(r, ...)` (or for a specific user with `auth.TokenCanFor(ctx, user, ...)`), and inspect the current token with `auth.CurrentToken(r)`:
+If the token lacks a required scope, Laravel returns a `403` response whose `WWW-Authenticate` header tells the client which scopes the route needs, such as `Bearer error="insufficient_scope", scope="orders:read"`. Guests hitting a scoped route receive a `401` response whose `WWW-Authenticate` header names those same scopes.
+
+You may also check an individual scope for the authenticated user with `auth.TokenCan(r, ...)` (or for a specific user with `auth.TokenCanFor(ctx, user, ...)`), and inspect the current token with `auth.CurrentToken(r)`:
 
 ```go
 if auth.TokenCan(r, "orders:create") {

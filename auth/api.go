@@ -34,35 +34,59 @@ type apiGuard[U Authenticatable] struct {
 	tokens   bool
 	cookies  web.Stack
 	username string
+	scopes   []string
 }
 
 func (RequestGuard[U]) customGuard() {}
 
-// A route using Via owns its credential, even if it ultimately chooses a guest...
+// A route using Via owns its credential, and a route that starts a session
+// ignores bearer tokens instead of authenticating from them.
 func (m apiGuard[U]) ForRoute(stack web.Stack) web.Middleware {
-	if slices.ContainsFunc(stack, func(mw web.Middleware) bool {
-		_, custom := mw.(interface{ customGuard() })
-		return custom
-	}) {
-		m.tokens = false
+	for _, mw := range stack {
+		if _, custom := mw.(interface{ customGuard() }); custom {
+			m.tokens = false
+		}
+		if _, session := mw.(interface{ sessionGuard() }); session || authguard.StartsSession(mw) {
+			m.tokens = false
+			m.cookies = nil
+		}
+		if req, ok := mw.(requireScopes); ok {
+			for _, name := range req.names {
+				if !slices.Contains(m.scopes, name) {
+					m.scopes = append(m.scopes, name)
+				}
+			}
+		}
 	}
 	return m
 }
+
+type routeScopesKey struct{}
 
 func (m apiGuard[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	ctx := r.Context()
 	if len(m.cookies) > 0 && useCookies(r) {
 		ctx = context.WithValue(ctx, authguard.StatefulAPI{}, m.tokens)
+		if len(m.scopes) > 0 {
+			ctx = context.WithValue(ctx, routeScopesKey{}, m.scopes)
+		}
 		return web.Handler(next).Through(m.cookies...).Respond(r.WithContext(ctx))
 	}
 
-	g := &guard[U]{accounts: accounts[U]{users: usersOf[U](r, m.username), hasher: hash.From(r)}}
+	g := &guard[U]{
+		accounts:    accounts[U]{users: usersOf[U](r, m.username), hasher: hash.From(r)},
+		tokenRoute:  m.tokens,
+		routeScopes: m.scopes,
+	}
 	if len(m.cookies) > 0 {
 		// OrSession may fall back to a guest, but never open a session here...
 		ctx = context.WithValue(ctx, sessionKey{}, g)
 	}
-	if _, acting := actingAs[U](ctx); acting {
-		return next(r.WithContext(ctx))
+	if test, acting := actingAs[U](ctx); acting {
+		g.acting = true
+		g.user = test.currentUser()
+		_, g.testScopes = test.credential()
+		return next(r.WithContext(authguard.With(ctx, g)))
 	}
 	if m.tokens {
 		if err := g.authenticateToken(r); err != nil {
@@ -91,10 +115,9 @@ func useCookies(r *web.Request) bool {
 func (g *guard[U]) authenticateToken(r *web.Request) error {
 	bearer := r.BearerToken()
 	if bearer == "" {
-		g.challenge = "Bearer"
 		return nil
 	}
-	g.challenge = `Bearer error="invalid_token"`
+	g.invalidToken = true
 	id, digest := parseBearer(bearer)
 	if id == 0 || len(r.Header.Values("Authorization")) != 1 {
 		return nil
@@ -143,9 +166,20 @@ func (t *PersonalAccessToken) touch(ctx context.Context, now time.Time) error {
 	return err
 }
 
-func (g *guard[U]) unauthenticated() error {
-	if g.challenge != "" {
-		return bearerChallenge{value: g.challenge}
+func (g *guard[U]) acceptsTokens() bool {
+	return g.tokenRoute
+}
+
+func (g *guard[U]) unauthenticated(scopes ...string) error {
+	if g.tokenRoute {
+		if len(scopes) == 0 {
+			scopes = g.routeScopes
+		}
+		errCode := ""
+		if g.invalidToken {
+			errCode = "invalid_token"
+		}
+		return bearerChallenge{value: bearerHeader(errCode, scopes)}
 	}
 	return ErrUnauthenticated
 }
@@ -155,8 +189,44 @@ type bearerChallenge struct {
 	value string
 }
 
-func (bearerChallenge) Unwrap() error { return ErrUnauthenticated }
+func (bearerChallenge) Unwrap() error                      { return ErrUnauthenticated }
+func (bearerChallenge) Respond(*web.Request) *web.Response { return nil }
 
 func (e bearerChallenge) Header() http.Header {
 	return http.Header{"Www-Authenticate": {e.value}}
+}
+
+// bearerHeader builds an RFC 6750 Bearer challenge with an optional error code
+// and the scopes the route requires. Scopes are space-separated inside a quoted
+// string, so the scope parameter is omitted if any scope cannot be represented
+// cleanly there.
+func bearerHeader(errCode string, scopes []string) string {
+	var params []string
+	if errCode != "" {
+		params = append(params, `error="`+errCode+`"`)
+	}
+	if len(scopes) > 0 && allNameableScopes(scopes) {
+		params = append(params, `scope="`+strings.Join(scopes, " ")+`"`)
+	}
+	if len(params) == 0 {
+		return "Bearer"
+	}
+
+	return "Bearer " + strings.Join(params, ", ")
+}
+
+func allNameableScopes(scopes []string) bool {
+	for _, s := range scopes {
+		if s == "" {
+			return false
+		}
+		for i := range len(s) {
+			b := s[i]
+			if b < 0x21 || b > 0x7e || b == '"' || b == '\\' {
+				return false
+			}
+		}
+	}
+
+	return true
 }
