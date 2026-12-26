@@ -62,9 +62,10 @@ type QueueConnection struct {
 // [SQS.Suffix]. When Prefix is empty, Laravel looks up the URL by queue name
 // through SQS. A queue name that is already a URL is used verbatim.
 type SQS struct {
-	// Region is the AWS region, read from AWS_DEFAULT_REGION. When empty, the
-	// driver resolves the region using the standard AWS chain (AWS_REGION, the
-	// AWS profile, or EC2 instance metadata) and falls back to us-east-1.
+	// Region is the AWS region for the queue. The sqs connection reads
+	// SQS_REGION, then AWS_DEFAULT_REGION. If both are empty, the driver uses
+	// the standard AWS chain (AWS_REGION, the AWS profile, or EC2 instance
+	// metadata) and falls back to us-east-1.
 	Region string
 	// Prefix is the URL prefix up to the queue name, such as
 	// https://sqs.us-east-1.amazonaws.com/123456789012, read from SQS_PREFIX.
@@ -188,7 +189,7 @@ func queueFromEnv(env *Env) Queue {
 
 func sqsFromEnv(env *Env) SQS {
 	return SQS{
-		Region:        env.String("AWS_DEFAULT_REGION", ""),
+		Region:        env.String("SQS_REGION", env.String("AWS_DEFAULT_REGION")),
 		Prefix:        env.String("SQS_PREFIX", ""),
 		Suffix:        env.String("SQS_SUFFIX", ""),
 		Endpoint:      env.String("AWS_ENDPOINT_URL_SQS", ""),
