@@ -139,9 +139,7 @@ func (p *geminiProvider) buildBody(req TextRequest, stream bool) (map[string]any
 		body["generation_config"] = genConfig
 	}
 
-	if sub, ok := req.ProviderOptions["gemini"].(map[string]any); ok {
-		maps.Copy(body, sub)
-	}
+	req.applyOptions(body, p.name)
 
 	return body, nil
 }

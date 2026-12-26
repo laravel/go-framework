@@ -498,6 +498,42 @@ func TestOpenAIChoosesStrictModePerSchema(t *testing.T) {
 	}
 }
 
+func TestTextOptionsFollowEachFailoverTarget(t *testing.T) {
+	var primary, fallback map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			primary = body
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+
+		fallback = body
+		fmt.Fprint(w, `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Hi"}]}]}`)
+	}))
+	defer srv.Close()
+
+	_, err := ai.Agent("assistant").Option("store", true).Prompt("Hi").
+		Failover(
+			ai.OpenAICompatible(srv.URL, "key").Option("name", "local").Option("enable_thinking", true).Option("store", false),
+			ai.Gemini("key").BaseURL(srv.URL).Option("background", false),
+		).
+		Option("gemini", map[string]any{"background": true}).
+		Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if primary["store"] != true || primary["enable_thinking"] != true || primary["name"] != nil || primary["gemini"] != nil {
+		t.Errorf("unexpected compatible request: %v", primary)
+	}
+	if fallback["store"] != true || fallback["background"] != true || fallback["enable_thinking"] != nil {
+		t.Errorf("unexpected Gemini request: %v", fallback)
+	}
+}
+
 func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	var seenAuth, seenPath string
 	var seenStore any

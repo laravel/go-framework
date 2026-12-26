@@ -819,6 +819,12 @@ func runProviderStep[T any](
 			maps.Copy(headers, cand.headers)
 		}
 
+		options := ps.ProviderOptions
+		if len(cand.options) > 0 {
+			maps.Copy(cand.options, ps.ProviderOptions)
+			options = cand.options
+		}
+
 		req := TextRequest{
 			Model:                modelID,
 			Instructions:         ps.Instructions,
@@ -834,7 +840,7 @@ func runProviderStep[T any](
 			Reasoning:            ps.Reasoning,
 			CacheInstructions:    ps.CacheInstructions,
 			CacheToolDefinitions: ps.CacheToolDefinitions,
-			ProviderOptions:      ps.ProviderOptions,
+			ProviderOptions:      options,
 			Headers:              headers,
 			Timeout:              ps.Timeout,
 		}

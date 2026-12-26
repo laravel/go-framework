@@ -8,6 +8,7 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,24 @@ type TextRequest struct {
 	ProviderOptions      map[string]any
 	Headers              map[string]string
 	Timeout              time.Duration
+}
+
+func (req TextRequest) applyOptions(body map[string]any, providers ...string) {
+	for key, value := range req.ProviderOptions {
+		switch key {
+		case "anthropic", "openai", "gemini", "xai", "ollama", "openai-compatible", "laravel-cloud":
+			continue
+		}
+		if !slices.Contains(providers, key) {
+			body[key] = value
+		}
+	}
+
+	for _, name := range providers {
+		if options, ok := req.ProviderOptions[name].(map[string]any); ok {
+			maps.Copy(body, options)
+		}
+	}
 }
 
 // TextStep is the normalized output of a single model turn.
@@ -493,6 +512,7 @@ type serviceCandidate[P any] struct {
 	provider P
 	model    Model
 	headers  map[string]string
+	options  map[string]any
 }
 
 func (r *Registry) resolveTargets(target ProviderTarget, fallbackModel Model) ([]serviceCandidate[TextProvider], error) {
@@ -552,10 +572,21 @@ func (r *Registry) expandTarget(target ProviderTarget, fallbackModel Model, out 
 		}
 	}
 
+	var options map[string]any
+	if target.kind != targetDriver {
+		options = maps.Clone(target.options)
+	}
+	if target.kind == targetOpenAICompatible {
+		delete(options, "name")
+		delete(options, "embedding_model")
+		delete(options, "embedding_dimensions")
+	}
+
 	*out = append(*out, serviceCandidate[TextProvider]{
 		provider: provider,
 		model:    target.model,
 		headers:  maps.Clone(target.headers),
+		options:  options,
 	})
 	return nil
 }

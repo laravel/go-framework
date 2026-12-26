@@ -170,14 +170,7 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 		body["output_config"] = outputConfig
 	}
 
-	for k, v := range req.ProviderOptions {
-		if k != "anthropic" && k != "openai" && k != "gemini" {
-			body[k] = v
-		}
-	}
-	if sub, ok := req.ProviderOptions["anthropic"].(map[string]any); ok {
-		maps.Copy(body, sub)
-	}
+	req.applyOptions(body, "anthropic", p.name)
 
 	return body
 }

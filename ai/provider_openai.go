@@ -138,14 +138,7 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 		}
 	}
 
-	for k, v := range req.ProviderOptions {
-		if k != "anthropic" && k != "openai" && k != "gemini" {
-			body[k] = v
-		}
-	}
-	if sub, ok := req.ProviderOptions["openai"].(map[string]any); ok {
-		maps.Copy(body, sub)
-	}
+	req.applyOptions(body, "openai", p.name)
 
 	return body
 }
@@ -796,6 +789,9 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) (map[
 			},
 		}
 	}
+
+	req.applyOptions(body, p.name)
+
 	return body, nil
 }
 
