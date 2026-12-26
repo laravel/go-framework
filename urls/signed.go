@@ -4,9 +4,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -19,11 +19,16 @@ import (
 var (
 	// ErrInvalidSignature reports that a URL's signature is missing, malformed,
 	// or does not match the URL.
-	ErrInvalidSignature = errors.New("urls: invalid signature")
+	ErrInvalidSignature error = linkError("urls: invalid signature")
 	// ErrExpired reports that a signed URL has a valid signature but is past
 	// its expiration time.
-	ErrExpired = errors.New("urls: signed URL has expired")
+	ErrExpired error = linkError("urls: signed URL has expired")
 )
+
+type linkError string
+
+func (e linkError) Error() string { return string(e) }
+func (linkError) StatusCode() int { return http.StatusForbidden }
 
 // SignedRoute builds a signed URL for the named route, accepting parameters
 // the same way as [Generator.Route]:
