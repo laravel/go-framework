@@ -250,12 +250,9 @@ func (b *PendingBatch) build(q *Queue) (*batchSpec, error) {
 		method string
 	}{{b.then, &spec.Options.Then, "Then"}, {b.catch, &spec.Options.Catch, "Catch"}, {b.finally, &spec.Options.Finally, "Finally"}} {
 		for _, callback := range callbacks.from {
-			e, err := q.encodeCallback(callback)
+			e, err := q.encodeCallback(callback, "batch", callbacks.method)
 			if err != nil {
 				return nil, err
-			}
-			if _, ok := reflect.TypeOf(callback).MethodByName(callbacks.method); !ok {
-				return nil, fmt.Errorf("queue: the batch's %s callback %T has no %s method", callbacks.method, callback, callbacks.method)
 			}
 			*callbacks.into = append(*callbacks.into, e)
 		}
