@@ -256,7 +256,7 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		}
 	}
 	outer := outerNames(columns)
-	distinct := q.distinct && len(outer) > 0
+	unnamedRows := q.distinct && len(outer) == 0
 	if len(outer) == 0 {
 		outer = []string{"*"}
 	} else if q.keys != nil {
@@ -270,14 +270,43 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	if len(inner.columns) == 0 {
 		inner.columns = []selected{named(q.alias() + ".*")}
 	}
-	inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
-	if distinct {
-		inner.distinct = false
+
+	joinedOrder := unnamedRows && q.selectsSource() && q.ordersByJoin()
+	inner.distinct = unnamedRows && !joinedOrder
+	if q.distinct {
 		inner.columns = append(inner.columns, unnamed(fixed(partition+" as laravel_partition")))
 	}
+
+	var rank string
+	switch {
+	case joinedOrder:
+		// Two matches for one row may sort differently. Number each distinct
+		// source row before the join so we can keep its first match.
+		source := &Query{table: q.table, from: q.from, distinct: true}
+		numbered := TableSub(source, "laravel_source").SelectRaw("laravel_source.*, row_number() over () as laravel_id")
+		inner.from = subquery(numbered, q.alias())
+		rank = "row_number() over (" + over + ") as laravel_rank"
+	case unnamedRows && len(q.orders) == 0:
+		rank = "1 as laravel_rank"
+	case unnamedRows:
+		// Repeated rows share a rank, so DISTINCT can still remove them.
+		rank = "dense_rank() over (" + over + ") as laravel_rank"
+	default:
+		rank = "row_number() over (" + over + ") as laravel_row"
+	}
+	inner.columns = append(inner.columns, unnamed(fixed(rank, orderArgs...)))
 	sql, args, err := inner.compileSelect(conn)
-	if distinct {
-		names := strings.Join(outer, ", ")
+	names := strings.Join(outer, ", ")
+	if unnamedRows {
+		var filter string
+		if joinedOrder {
+			sql = "select laravel_matches.*, row_number() over (partition by laravel_partition, laravel_id order by laravel_rank) as laravel_copy from (" +
+				sql + ") as laravel_matches"
+			filter = " where laravel_copy = 1"
+		}
+		sql = "select laravel_distinct.*, row_number() over (partition by laravel_partition order by laravel_rank) as laravel_row from (" +
+			sql + ") as laravel_distinct" + filter
+	} else if q.distinct {
 		sql = "select " + names + ", row_number() over (partition by laravel_partition order by min(laravel_row)) as laravel_row from (" +
 			sql + ") as laravel_distinct group by laravel_partition, " + names
 	}
@@ -290,7 +319,19 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		rows = append(rows, fmt.Sprintf("laravel_row <= %d", q.offset+q.limit))
 	}
 
-	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, err
+	return "select " + names + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, err
+}
+
+// LimitPer reads the source table alone when the query names no columns.
+func (q *Query) selectsSource() bool {
+	return len(q.columns) == 0 || len(q.columns) == 1 && q.columns[0].name == q.alias()+".*"
+}
+
+// Raw expressions and unqualified columns may read the joined table too.
+func (q *Query) ordersByJoin() bool {
+	return len(q.joins) > 0 && slices.ContainsFunc(q.orders, func(o order) bool {
+		return o.sql != nil || qualifier(o.column) != q.alias()
+	})
 }
 
 // outerNames returns the names of columns in the rows of a subquery that
@@ -911,6 +952,19 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 // aggregate reads the same.
 func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column string) (string, error) {
 	d := conn.dialect
+	byName := func(name string) (string, error) {
+		sql, err := d.column(name)
+		return fmt.Sprintf(format, sql), err
+	}
+
+	if q.distinct && q.limitPer != "" && (q.hasLimit || q.offset > 0) && q.selectsSource() {
+		if column == "" {
+			return format, nil
+		}
+		if q.ownColumn(column) {
+			return byName(withoutTable(column))
+		}
+	}
 	if column == "" && len(q.columns) == 0 && !q.distinct && len(q.unions) == 0 {
 		// A row or group counts once whatever it reads, and reading
 		// every column fails on a grouped query.
@@ -927,10 +981,6 @@ func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 		return format, nil
 	}
 
-	byName := func(name string) (string, error) {
-		sql, err := d.column(name)
-		return fmt.Sprintf(format, sql), err
-	}
 	i, added := q.unionIndex(column), false
 	// Max, min, and a count of distinct values are the same however many
 	// times a value repeats.

@@ -347,6 +347,32 @@ func TestLimitPerLimitsEachGroupOfRows(t *testing.T) {
 	})
 }
 
+func TestLimitPerCountsEachDistinctPostOnce(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		// Each post matches itself and every later post, so Hello comes up twice before Popular.
+		posts := db.Table("dbtest_posts as p").On(conn).
+			Join("dbtest_posts as later", "later.id", ">=", "p.id").
+			Distinct().Limit(2).LimitPer("p.user_id")
+
+		for _, query := range []*db.Query{
+			posts.OrderBy("p.id"),
+			posts.Select("p.*").OrderBy("later.id").OrderBy("p.id"),
+		} {
+			rows, err := query.Get[post](ctx)
+			if err != nil || len(rows) != 2 || rows[0].Title != "Hello" || rows[1].Title != "Popular" {
+				t.Errorf("Get returned %+v (%v), want Hello and Popular", rows, err)
+			}
+			if count, err := query.Limit(10).Count(ctx); err != nil || count != 3 {
+				t.Errorf("Count returned %d (%v), want 3", count, err)
+			}
+			if votes, err := query.Sum[int64](ctx, "p.votes"); err != nil || votes != 111 {
+				t.Errorf("Sum returned %d (%v), want 111", votes, err)
+			}
+		}
+	})
+}
+
 type post struct {
 	ID    int64
 	Title string
