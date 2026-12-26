@@ -126,12 +126,13 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 		if name == "" {
 			name = "output"
 		}
+		schema, strict := normalizeStrictSchema(req.OutputSchema.Raw)
 		body["text"] = map[string]any{
 			"format": map[string]any{
 				"type":   "json_schema",
 				"name":   name,
-				"schema": normalizeStrictSchema(req.OutputSchema.Raw),
-				"strict": true,
+				"schema": schema,
+				"strict": strict,
 			},
 		}
 	}
@@ -533,12 +534,13 @@ func encodeResponsesTools(tools []ToolSpec) []map[string]any {
 			if len(schema) == 0 {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
 			}
+			schema, strict := normalizeStrictSchema(schema)
 			out = append(out, map[string]any{
 				"type":        "function",
 				"name":        t.Name,
 				"description": t.Description,
-				"parameters":  normalizeStrictSchema(schema),
-				"strict":      true,
+				"parameters":  schema,
+				"strict":      strict,
 			})
 		case ToolKindWebSearch:
 			m := map[string]any{"type": "web_search"}
@@ -767,12 +769,13 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 		if name == "" {
 			name = "output"
 		}
+		schema, strict := normalizeStrictSchema(req.OutputSchema.Raw)
 		body["response_format"] = map[string]any{
 			"type": "json_schema",
 			"json_schema": map[string]any{
 				"name":   name,
-				"schema": normalizeStrictSchema(req.OutputSchema.Raw),
-				"strict": true,
+				"schema": schema,
+				"strict": strict,
 			},
 		}
 	}

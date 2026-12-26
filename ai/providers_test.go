@@ -394,6 +394,56 @@ func writeAnthropicStream(t *testing.T, w http.ResponseWriter, stopReason, conte
 	send(map[string]any{"type": "message_stop"})
 }
 
+func TestOpenAIChoosesStrictModePerSchema(t *testing.T) {
+	type product struct {
+		Options map[string]string `json:"options,omitempty"`
+	}
+	type result struct {
+		Details any `json:"details"`
+	}
+	add := ai.Function("add_to_cart", "Add a product.", func(context.Context, product) (string, error) {
+		return "Added", nil
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+			return
+		}
+
+		var format map[string]any
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			format = body["response_format"].(map[string]any)["json_schema"].(map[string]any)
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"details\":42}"}}]}`)
+		} else {
+			tools := body["tools"].([]any)
+			cart := tools[0].(map[string]any)
+			if cart["strict"] != false || !reflect.DeepEqual(cart["parameters"], ai.MustSchemaOf[product]().Raw) {
+				t.Errorf("expected the original optional map, got %v", cart)
+			}
+			if tools[1].(map[string]any)["strict"] != true {
+				t.Errorf("expected a strict tool, got %v", tools[1])
+			}
+			format = body["text"].(map[string]any)["format"].(map[string]any)
+			fmt.Fprint(w, `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"details\":42}"}]}]}`)
+		}
+		if format["strict"] != false {
+			t.Errorf("expected non-strict output, got %v", format)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	for _, provider := range []ai.ProviderTarget{ai.OpenAI("key").BaseURL(srv.URL), ai.Ollama(srv.URL)} {
+		_, err := ai.Structured[result]("Add a red shirt.").Provider(provider).
+			Tools(add, ai.Client("checkout", "Check out.", ai.NoInput)).Run(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	var seenAuth, seenPath string
 	var seenStore any

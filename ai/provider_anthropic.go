@@ -156,9 +156,11 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 	}
 
 	if req.OutputSchema != nil && len(req.OutputSchema.Raw) > 0 {
+		schema := cloneMap(req.OutputSchema.Raw)
+		normalizeStrictNode(schema)
 		outputConfig["format"] = map[string]any{
 			"type":   "json_schema",
-			"schema": stripAnthropicOutputSchemaConstraints(normalizeStrictSchema(req.OutputSchema.Raw)),
+			"schema": stripAnthropicOutputSchemaConstraints(schema),
 		}
 	}
 	if len(outputConfig) > 0 {

@@ -963,7 +963,7 @@ The `ai.CreateTables` migration creates two tables that you can also query direc
 <a name="structured-output"></a>
 ## Structured output
 
-When your application needs typed data instead of prose, call `.Output[T]()` on an agent definition or prompt. Laravel derives a JSON Schema from `T`'s struct tags, sends strict schema constraints to the provider, validates the raw JSON response against every constraint, and decodes it into `res.Output`:
+When your application needs typed data instead of prose, call `.Output[T]()` on an agent definition or prompt. Laravel derives a JSON Schema from `T`'s struct tags and sends it to the provider. Laravel validates the JSON response against the schema before decoding it into `res.Output`:
 
 ```go
 type TicketTriage struct {
