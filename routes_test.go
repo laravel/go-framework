@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
+	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
 
@@ -46,6 +47,26 @@ func TestClientRouteHelpers(t *testing.T) {
 	client.Get(client.Route("posts.show", "post", 42)).AssertOK().AssertSee("post:42")
 	client.Get(client.SignedRoute("unsubscribe", "user", 7)).AssertOK().AssertSee("unsubscribed:7")
 	client.Get(client.TemporarySignedRoute("invite", time.Hour, "code", "abc")).AssertOK().AssertSee("invited:abc")
+}
+
+func TestFailReturnsForbiddenForInvalidAndExpiredSignatures(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/unsubscribe", func(r *web.Request) *web.Response {
+					if err := urls.Verify(r, r.URL); err != nil {
+						return web.Fail(err)
+					}
+
+					return web.NoContent()
+				}).Name("unsubscribe")
+			},
+		},
+	})
+
+	client.Get(client.SignedRoute("unsubscribe")).AssertNoContent()
+	client.Get("/unsubscribe").AssertForbidden().AssertError(urls.ErrInvalidSignature)
+	client.Get(client.TemporarySignedRoute("unsubscribe", -time.Minute)).AssertForbidden().AssertError(urls.ErrExpired)
 }
 
 func TestPathInt64AndCookieValue(t *testing.T) {
