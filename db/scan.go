@@ -234,6 +234,7 @@ type structScanMeta struct {
 	allTimePtrCount int
 	allTimeColIdx   []int
 	allTimePtrIdx   []int
+	snapshot        *modelstate.SnapshotLayout
 }
 
 var scanMetaCache sync.Map // reflect.Type -> *structScanMeta
@@ -290,6 +291,15 @@ func buildScanMeta(t reflect.Type) *structScanMeta {
 		allColSpec:      allColSpec,
 		allTimeCount:    timeCount,
 		allTimePtrCount: timePtrCount,
+	}
+	if m.model != nil {
+		cols := make([]string, len(specs))
+		types := make([]reflect.Type, len(specs))
+		for i, sp := range specs {
+			cols[i] = sp.column
+			types[i] = sp.fieldType
+		}
+		m.snapshot = modelstate.NewSnapshotLayout(cols, types)
 	}
 	if timeCount > 0 {
 		m.allTimeColIdx = slotIndex(specs, allColSpec, targetTime)
@@ -391,6 +401,7 @@ func classifyDirect(t reflect.Type) directScanKind {
 type scanPlan struct {
 	meta            *structScanMeta
 	colSpec         []int // -1 for unmatched columns
+	allColumns      bool
 	timeSlots       []sqliteTimeScanner
 	timePtrSlots    []sqliteTimePtrScanner
 	timeColIndex    []int // column index -> index into timeSlots (-1 if none)
@@ -418,6 +429,7 @@ func resolvePlanInto(plan *scanPlan, t reflect.Type, dialect Dialect, columns []
 		if exact {
 			plan.meta = meta
 			plan.colSpec = meta.allColSpec
+			plan.allColumns = true
 			if dialect == SQLite {
 				if meta.allTimeCount > 0 {
 					plan.timeColIndex = meta.allTimeColIdx
@@ -713,12 +725,18 @@ func scanOne(rows *rows, dst any, from source) error {
 		dests = make([]any, len(columns))
 	}
 
-	scan := func() error { return scanRowPlan(rows, plan, dests, &discard, elem, nil) }
 	if hasPlan && plan.meta.model != nil {
-		return modelstate.ScanInto(elem, plan.meta.model, scan)
+		return modelstate.ScanInto(elem, plan.meta.model, rows.db.pool, func() error {
+			return scanRow(rows, plan, dests, &discard, elem, nil)
+		}, func(m *modelstate.Model, merge, replaced bool) {
+			if replaced && !plan.allColumns {
+				plan.zeroUnscanned(elem)
+			}
+			plan.recordOriginal(m, elem, merge)
+		})
 	}
 
-	return scan()
+	return scanRowPlan(rows, plan, dests, &discard, elem, nil)
 }
 
 // scansWhole reports whether t scans as a single column value rather than a
@@ -734,9 +752,178 @@ func scanRowPlan(rows *rows, plan *scanPlan, dests []any, discard *any, elem ref
 	if plan != nil && plan.meta.model != nil {
 		m := field(elem, plan.meta.model).Addr().Interface().(*modelstate.Model)
 		modelstate.ReadFrom(m, rows.db.pool)
+		plan.recordOriginal(m, elem, false)
 	}
 
 	return nil
+}
+
+func (p *scanPlan) zeroUnscanned(elem reflect.Value) {
+	specs := p.meta.specs
+	scanned := make([]bool, len(specs))
+	for _, specIdx := range p.colSpec {
+		if specIdx >= 0 {
+			scanned[specIdx] = true
+		}
+	}
+	for i := range specs {
+		if !scanned[i] {
+			if f, err := elem.FieldByIndexErr(specs[i].index); err == nil {
+				f.SetZero()
+			}
+		}
+	}
+}
+
+func (p *scanPlan) recordOriginal(m *modelstate.Model, elem reflect.Value, merge bool) {
+	layout := p.meta.snapshot
+	orig, data := layout.NewOriginal(modelstate.OriginalOf(m), merge)
+	base := unsafe.Pointer(elem.UnsafeAddr())
+	specs := p.meta.specs
+
+	if p.allColumns {
+		orig.MarkAll()
+		for i := range specs {
+			copySnapshotField(data, layout, &specs[i], i, base, elem)
+		}
+	} else {
+		for _, specIdx := range p.colSpec {
+			if specIdx < 0 {
+				continue
+			}
+			orig.Mark(specIdx)
+			copySnapshotField(data, layout, &specs[specIdx], specIdx, base, elem)
+		}
+	}
+
+	modelstate.SetOriginal(m, orig)
+}
+
+func copySnapshotField(data unsafe.Pointer, layout *modelstate.SnapshotLayout, sp *fieldSpec, idx int, base unsafe.Pointer, elem reflect.Value) {
+	dst := unsafe.Add(data, layout.Offset(idx))
+	if sp.direct {
+		src := unsafe.Add(base, sp.offset)
+		switch sp.targetKind {
+		case targetPlain:
+			switch sp.directKind {
+			case directInt64:
+				*(*int64)(dst) = *(*int64)(src)
+				return
+			case directString:
+				*(*string)(dst) = *(*string)(src)
+				return
+			case directBool:
+				*(*bool)(dst) = *(*bool)(src)
+				return
+			case directInt:
+				*(*int)(dst) = *(*int)(src)
+				return
+			case directFloat64:
+				*(*float64)(dst) = *(*float64)(src)
+				return
+			case directInt32:
+				*(*int32)(dst) = *(*int32)(src)
+				return
+			case directUint64:
+				*(*uint64)(dst) = *(*uint64)(src)
+				return
+			case directInt16:
+				*(*int16)(dst) = *(*int16)(src)
+				return
+			case directInt8:
+				*(*int8)(dst) = *(*int8)(src)
+				return
+			case directUint:
+				*(*uint)(dst) = *(*uint)(src)
+				return
+			case directUint32:
+				*(*uint32)(dst) = *(*uint32)(src)
+				return
+			case directUint16:
+				*(*uint16)(dst) = *(*uint16)(src)
+				return
+			case directUint8:
+				*(*uint8)(dst) = *(*uint8)(src)
+				return
+			case directFloat32:
+				*(*float32)(dst) = *(*float32)(src)
+				return
+			case directBytes:
+				if b := *(*[]byte)(src); b != nil {
+					cp := make([]byte, len(b))
+					copy(cp, b)
+					*(*[]byte)(dst) = cp
+				} else {
+					*(*[]byte)(dst) = nil
+				}
+				return
+			case directPtrInt64:
+				if p := *(**int64)(src); p != nil {
+					v := *p
+					*(**int64)(dst) = &v
+				} else {
+					*(**int64)(dst) = nil
+				}
+				return
+			case directPtrString:
+				if p := *(**string)(src); p != nil {
+					v := *p
+					*(**string)(dst) = &v
+				} else {
+					*(**string)(dst) = nil
+				}
+				return
+			case directPtrBool:
+				if p := *(**bool)(src); p != nil {
+					v := *p
+					*(**bool)(dst) = &v
+				} else {
+					*(**bool)(dst) = nil
+				}
+				return
+			case directPtrInt:
+				if p := *(**int)(src); p != nil {
+					v := *p
+					*(**int)(dst) = &v
+				} else {
+					*(**int)(dst) = nil
+				}
+				return
+			case directPtrFloat64:
+				if p := *(**float64)(src); p != nil {
+					v := *p
+					*(**float64)(dst) = &v
+				} else {
+					*(**float64)(dst) = nil
+				}
+				return
+			}
+		case targetTime:
+			*(*time.Time)(dst) = *(*time.Time)(src)
+			return
+		case targetTimePtr:
+			if p := *(**time.Time)(src); p != nil {
+				v := *p
+				*(**time.Time)(dst) = &v
+			} else {
+				*(**time.Time)(dst) = nil
+			}
+			return
+		}
+	}
+
+	var srcVal reflect.Value
+	if sp.direct {
+		srcVal = reflect.NewAt(sp.fieldType, unsafe.Add(base, sp.offset)).Elem()
+	} else {
+		srcVal = field(elem, sp.index)
+	}
+	dstVal := reflect.NewAt(sp.fieldType, dst).Elem()
+	if layout.Mutable(idx) {
+		dstVal.Set(modelstate.CloneValue(srcVal))
+	} else {
+		dstVal.Set(srcVal)
+	}
 }
 
 func scanRow(rows *rows, plan *scanPlan, dests []any, discard *any, elem reflect.Value, keys *keyScan) error {

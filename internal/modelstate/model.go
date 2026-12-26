@@ -15,11 +15,13 @@ import (
 // Package db sets it.
 var OnRollback func(ctx context.Context, restore func())
 
-// Model records which relationships Laravel loaded and which connection
-// returned the row. Embed it as a value in a model struct.
+// Model records which relationships Laravel loaded, which connection returned
+// the row, and the column values read from the database. Embed it as a value in
+// a model struct.
 type Model struct {
-	pool   weak.Pointer[sql.DB] `json:"-"`
-	loaded *relation            `json:"-"`
+	pool     weak.Pointer[sql.DB] `json:"-"`
+	loaded   *relation            `json:"-"`
+	original *Original            `json:"-"`
 }
 
 // The list is immutable so loading another relationship on a copy of a
@@ -70,37 +72,65 @@ func ReadFrom(m *Model, pool *sql.DB) {
 	m.pool = weak.Make(pool)
 }
 
-// ScanInto discards relationships and aggregates when a caller reuses a
-// destination for another row. Reading back a create or update on the same
-// model preserves its associations.
-func ScanInto(v reflect.Value, index []int, scan func() error) error {
+// ScanInto discards relationships, aggregates, and recorded originals when a
+// caller reuses a destination for another row. Reading back a create or update
+// on the same model preserves its associations and merges the newly scanned
+// columns into its recorded originals.
+func ScanInto(v reflect.Value, index []int, pool *sql.DB, scan func() error, record func(m *Model, merge, replaced bool)) error {
 	state, err := v.FieldByIndexErr(index)
-	if err != nil || state.IsZero() {
-		return scan()
+	if err != nil {
+		if err := scan(); err != nil {
+			return err
+		}
+		if state, err = v.FieldByIndexErr(index); err == nil {
+			m := state.Addr().Interface().(*Model)
+			ReadFrom(m, pool)
+			record(m, false, false)
+		}
+
+		return nil
 	}
-	key, ok := v.Type().FieldByName("ID")
-	if !ok {
-		return scan()
-	}
+
 	m := state.Addr().Interface().(*Model)
+	key, hasKey := v.Type().FieldByName("ID")
 	persisted := m.pool != (weak.Pointer[sql.DB]{})
-	id, err := v.FieldByIndexErr(key.Index)
-	if err != nil || !persisted && id.IsZero() {
-		return scan()
+	var prevPool weak.Pointer[sql.DB]
+	var before any
+	trackRow := false
+	if !state.IsZero() && hasKey {
+		if id, idErr := v.FieldByIndexErr(key.Index); idErr == nil && (persisted || !id.IsZero()) {
+			trackRow = true
+			prevPool, before = m.pool, id.Interface()
+		}
 	}
 
 	// A scan can replace the ID before a later column fails to decode.
-	pool, before := m.pool, id.Interface()
 	err = scan()
-	if (!persisted || pool == m.pool) && reflect.DeepEqual(before, id.Interface()) {
+
+	if !trackRow {
+		if err == nil {
+			ReadFrom(m, pool)
+			record(m, false, false)
+		}
+
 		return err
 	}
 
-	Clear(m)
-	for _, f := range reflect.VisibleFields(v.Type()) {
-		if modelField(f, index) {
-			v.FieldByIndex(f.Index).SetZero()
+	newPool := weak.Make(pool)
+	id, idErr := v.FieldByIndexErr(key.Index)
+	sameRow := idErr == nil && (!persisted || prevPool == newPool) && reflect.DeepEqual(before, id.Interface())
+	if !sameRow {
+		Clear(m)
+		m.original = nil
+		for _, f := range reflect.VisibleFields(v.Type()) {
+			if modelField(f, index) {
+				v.FieldByIndex(f.Index).SetZero()
+			}
 		}
+	}
+	if err == nil {
+		ReadFrom(m, pool)
+		record(m, sameRow, !sameRow)
 	}
 
 	return err
@@ -118,7 +148,19 @@ func Mark(m *Model, name string) {
 	}
 }
 
-// Clear removes the loaded relationships while preserving the connection.
+// Clear removes the loaded relationships while preserving the connection and
+// recorded originals.
 func Clear(m *Model) {
 	m.loaded = nil
+}
+
+// OriginalOf returns the recorded original column values of m, or nil if none
+// have been recorded.
+func OriginalOf(m *Model) *Original {
+	return m.original
+}
+
+// SetOriginal replaces the recorded original column values of m.
+func SetOriginal(m *Model, orig *Original) {
+	m.original = orig
 }

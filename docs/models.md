@@ -30,7 +30,7 @@
     - [Replicating models](#replicating-models)
 - [Updating models](#updating-models)
     - [Updating only the fields a request sends](#updating-only-the-fields-a-request-sends)
-    - [Saving every column](#saving-every-column)
+    - [Saving changes on a struct](#saving-changes-on-a-struct)
     - [Incrementing a column](#incrementing-a-column)
     - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
@@ -48,7 +48,7 @@
 
 Laravel includes a built-in object-relational mapper (ORM) for working with your database using plain Go structs. Each database table has a corresponding model that lets you query, insert, update, and delete records cleanly without writing boilerplate SQL.
 
-A model is a Go struct that represents a row in a database table. Embed `model.Model` so Laravel tracks which connection returned the row and which [relationships](model-relationships.md#reading-loaded-relationships) you've loaded. You define the columns yourself, including the primary key and timestamps.
+A model is a Go struct that represents a row in a database table. Embed `model.Model` so Laravel tracks which connection returned the row, which column values it loaded, and which [relationships](model-relationships.md#reading-loaded-relationships) you've loaded. You define the columns yourself, including the primary key and timestamps.
 
 Before getting started, [configure your database](database.md#configuration) and create the model's table with a [migration](migrations.md). Models live in your application's `models` package, one file per model, alongside the included `User` model:
 
@@ -114,7 +114,7 @@ func Index(r *web.Request) *web.Response {
 
 Declare an `ID` field and a field for each additional [column](#defining-fields). Each field's Go type determines how Laravel reads and writes the column. The embedded `model.Model` adds no database columns or JSON fields.
 
-You may also query and save a struct without `model.Model`. In that case, Laravel can only tell a relationship was loaded when its field is non-nil, and `model.Is` compares primary keys alone.
+You may also query and save a struct without `model.Model`. Without it, `model.Update` writes every column you pass, `model.Save` writes every column except `id` and `created_at`, Laravel treats a relationship as loaded only when its field is non-nil, and `model.Is` compares primary keys alone.
 
 Models serialize to JSON using standard `json` struct tags. To control which fields appear in JSON and Inertia responses, check out [Serializing models](#serializing-models).
 
@@ -1002,7 +1002,7 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-`model.Update` compares each value against the model's current field and skips the query, [`Updating` hook](#hooks), and [`Updated` event](#events) when nothing changed. If the row no longer exists, `Update` returns `*db.NotFoundError`.
+For models that embed `model.Model`, `model.Update` compares each value against the column values loaded from the database and skips the query, [`Updating` hook](#hooks), and [`Updated` event](#events) when nothing changed. Because it compares against the loaded values rather than the struct's current fields, mutating a field on the struct before calling `model.Update` still writes the change. For structs without `model.Model` (or constructed in memory without loading from the database), `model.Update` writes every column you pass. If the row no longer exists, `Update` returns `*db.NotFoundError`.
 
 To update many rows in a single statement, check out [Updating many rows](#updating-many-rows).
 
@@ -1056,10 +1056,10 @@ func Update(r *web.Request) *web.Response {
 
 With this form, `{"name": "Taylor"}` updates `name` without touching `bio`, while `{"bio": null}` clears `bio` without touching `name`. Passing `Sometimes` values directly in `db.Values` works across `model.Update`, `model.Query[T]().Update`, `model.UpdateJoinRow`, `model.AttachWith`, and `model.SyncWith`.
 
-<a name="saving-every-column"></a>
-### Saving every column
+<a name="saving-changes-on-a-struct"></a>
+### Saving changes on a struct
 
-When you have already mutated several fields on a model struct, `model.Save` writes every column except `id` and `created_at`, refreshes `updated_at`, and reloads the stored row:
+When you mutate fields directly on a model struct, `model.Save` writes only the columns whose values changed since the model was loaded or created, updates `updated_at` (unless you changed `UpdatedAt` yourself), and refreshes the written fields from the stored row:
 
 ```go
 published := date.Now(r)
@@ -1069,7 +1069,7 @@ post.PublishedAt = &published
 err := model.Save(r, &post)
 ```
 
-`Save` only updates existing rows and returns an error if the model has a zero ID; use `model.Create` for new records.
+If nothing changed on a model that embeds `model.Model`, `Save` skips the query, [`Updating` hook](#hooks), and [`Updated` event](#events). For structs without `model.Model` (or constructed in memory), `Save` writes every column except `id` and `created_at` and reloads the full row. `Save` updates only existing rows and returns an error if the model has a zero ID; use `model.Create` for new records.
 
 <a name="incrementing-a-column"></a>
 ### Incrementing a column

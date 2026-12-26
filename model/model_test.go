@@ -574,8 +574,22 @@ func TestUpdateKeepsExplicitUpdatedAt(t *testing.T) {
 func TestUpdateWritesOnlyTheColumnsThatChange(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		var heard []string
-		ctx := listening(conn.Context(t.Context()), &heard)
-		post := find(t, conn, "hello")
+		ctx := withEvents(conn.Context(t.Context()), []event.Listener{
+			event.Listen(func(_ context.Context, e model.Updated[TrackedPost]) error {
+				heardUpdate := "updated " + e.Model.Title + ":"
+				for _, change := range e.Changes {
+					if change.Column != "updated_at" {
+						heardUpdate += fmt.Sprintf(" %s %v→%v", change.Column, change.Old, change.New)
+					}
+				}
+				heard = append(heard, heardUpdate)
+				return nil
+			}),
+		})
+		post, err := model.Query[TrackedPost]().Where("slug", "=", "hello").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
 		elsewhere := published.In(time.FixedZone("UTC-5", -5*60*60))
 
 		if err := model.Update(ctx, &post, db.Values{"title": "Hello", "votes": 12, "published_at": elsewhere, "body": nil}); err != nil {
@@ -1370,6 +1384,7 @@ func TestModelsWriteFieldsUnderANilEmbeddedPointer(t *testing.T) {
 // can't change or be deleted, and each create records a ticket in the
 // same transaction.
 type Story struct {
+	model.Model
 	ID        int64
 	Title     string
 	Slug      string
@@ -2171,6 +2186,7 @@ func TestModelsKeepWorkingAfterAColumnIsAdded(t *testing.T) {
 type PostStatus string
 
 type NullablePost struct {
+	model.Model
 	ID     int64
 	Title  string
 	Slug   string
