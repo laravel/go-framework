@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -630,7 +631,7 @@ func (p *openAICompatibleProvider) headers(req TextRequest) map[string]string {
 	return h
 }
 
-func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[string]any {
+func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) (map[string]any, error) {
 	var msgs []map[string]any
 	if req.Instructions != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": req.Instructions})
@@ -658,16 +659,14 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 							parts = append(parts, map[string]any{"type": "text", "text": part.Text})
 						}
 					case PartAttachment:
-						if part.Attachment != nil && part.Attachment.IsImage() {
-							url := part.Attachment.URL
-							if part.Attachment.Kind == AttachmentBase64 {
-								url = fmt.Sprintf("data:%s;base64,%s", part.Attachment.MediaType, part.Attachment.Data)
-							}
-							parts = append(parts, map[string]any{
-								"type":      "image_url",
-								"image_url": map[string]any{"url": url},
-							})
+						if part.Attachment == nil {
+							continue
 						}
+						content, err := p.encodeAttachment(*part.Attachment)
+						if err != nil {
+							return nil, err
+						}
+						parts = append(parts, content)
 					}
 				}
 				msgs = append(msgs, map[string]any{"role": "user", "content": parts})
@@ -776,11 +775,51 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 			},
 		}
 	}
-	return body
+	return body, nil
+}
+
+func (p *openAICompatibleProvider) encodeAttachment(att Attachment) (map[string]any, error) {
+	if att.IsImage() {
+		url := att.URL
+		if att.Kind == AttachmentBase64 {
+			url = fmt.Sprintf("data:%s;base64,%s", att.MediaType, att.Data)
+		}
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}}, nil
+	}
+	if att.Kind == AttachmentURL {
+		return nil, &UnsupportedAttachmentError{
+			Provider: p.name,
+			Message:  "only images can be attached by URL; attach the file contents instead",
+		}
+	}
+
+	if subtype, ok := strings.CutPrefix(mimeTypeEssence(att.MediaType), "audio/"); ok {
+		format := extensionForMime(att.MediaType)
+		if format == "bin" {
+			format = subtype
+		}
+		return map[string]any{
+			"type":        "input_audio",
+			"input_audio": map[string]any{"data": att.Data, "format": format},
+		}, nil
+	}
+
+	return map[string]any{
+		"type": "file",
+		"file": map[string]any{
+			"filename":  cmp.Or(att.Filename, "attachment"),
+			"file_data": fmt.Sprintf("data:%s;base64,%s", att.MediaType, att.Data),
+		},
+	}, nil
 }
 
 func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {
-	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), p.buildBody(req, false), req.Timeout)
+	body, err := p.buildBody(req, false)
+	if err != nil {
+		return TextStep{}, err
+	}
+
+	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), body, req.Timeout)
 	if err != nil {
 		return TextStep{}, err
 	}
@@ -829,8 +868,14 @@ func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextReq
 
 func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error] {
 	return func(yield func(StreamChunk, error) bool) {
+		body, err := p.buildBody(req, true)
+		if err != nil {
+			yield(StreamChunk{}, err)
+			return
+		}
+
 		headers := p.headers(req)
-		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), headers, p.buildBody(req, true), req.Timeout)
+		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), headers, body, req.Timeout)
 		if err != nil {
 			yield(StreamChunk{}, err)
 			return

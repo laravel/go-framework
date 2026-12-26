@@ -633,6 +633,49 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatibleAttachments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content []map[string]any `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		want := []map[string]any{
+			{"type": "text", "text": "Compare the invoice and voice note."},
+			{"type": "file", "file": map[string]any{"filename": "invoice.pdf", "file_data": "data:application/pdf;base64,JVBERg=="}},
+			{"type": "input_audio", "input_audio": map[string]any{"format": "mp3", "data": "SUQz"}},
+		}
+		if len(body.Messages) != 1 || !reflect.DeepEqual(body.Messages[0].Content, want) {
+			t.Errorf("unexpected messages: %+v", body.Messages)
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"They match."}}]}`)
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	_, err := ai.Prompt("Compare the invoice and voice note.").
+		Attach(
+			ai.FromBytes([]byte("%PDF"), "application/pdf").Name("invoice.pdf"),
+			ai.FromBytes([]byte("ID3"), "audio/mpeg"),
+		).
+		Provider(ai.Ollama(srv.URL)).
+		Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = ai.Prompt("Read the invoice.").
+		Attach(ai.FromURL("https://example.com/invoice.pdf", "application/pdf")).
+		Provider(ai.OpenAICompatible(srv.URL, "key")).
+		Stream(ctx).Finish()
+	if _, ok := errors.AsType[*ai.UnsupportedAttachmentError](err); !ok {
+		t.Fatalf("expected UnsupportedAttachmentError, got %v", err)
+	}
+}
+
 func TestProviderHTTPErrorClassification(t *testing.T) {
 	client := newTestClient(t)
 	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
