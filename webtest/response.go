@@ -687,10 +687,10 @@ func (res *Response) AssertValidIn(bag string, fields ...string) *Response {
 	return res
 }
 
-// validationErrors returns the errors of a failed validation, from a 422's
-// JSON or from the bag's errors in the session after a redirect.
+// validationErrors returns the errors of a failed validation, from a 422 or
+// 429's JSON or from the bag's errors in the session after a redirect.
 func (res *Response) validationErrors(bag string) map[string][]string {
-	if res.Status == http.StatusUnprocessableEntity {
+	if res.Status == http.StatusUnprocessableEntity || res.Status == http.StatusTooManyRequests {
 		var body struct {
 			Errors map[string][]string `json:"errors"`
 		}

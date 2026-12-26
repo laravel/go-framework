@@ -116,7 +116,8 @@ func TestPersonalAccessTokens(t *testing.T) {
 				AssertJSONPath("token.name", "Phone").AssertJSONPath("write", false).AssertHeaderMissing("Set-Cookie")
 			events.AssertDispatchedTimes[auth.UserAuthenticated[User]](1)
 			events.AssertNotDispatched[auth.LoggedIn[User]]()
-			device.PostJSON("/v1/orders", nil).AssertForbidden().AssertJSONPath("message", "Invalid scope provided.").AssertHeaderMissing("WWW-Authenticate")
+			device.PostJSON("/v1/orders", nil).AssertForbidden().AssertJSONPath("message", "Invalid scope provided.").
+				AssertHeader("WWW-Authenticate", `Bearer error="insufficient_scope", scope="write admin"`)
 			device.Get("/dashboard").AssertRedirect("/login").AssertHeaderMissing("WWW-Authenticate")
 			client.WithToken(second.PlainText()).PostJSON("/v1/orders", nil).AssertOK()
 

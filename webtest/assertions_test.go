@@ -615,10 +615,12 @@ func TestTheAuthAssertionsReadTheSessionsUser(t *testing.T) {
 		client := shop(t)
 		client.Get("/").AssertAuthenticated()
 		client.Post("/login", nil).AssertGuest().AssertAuthenticatedAs(&member{ID: 8})
+		client.Get("/").TwoFactorCode()
 	},
 		"want a user logged in to the session, but none is",
 		"want no user logged in to the session, but the user with ID 7 is",
 		"want the user with ID 8 logged in to the session, but the user with ID 7 is",
+		"the response has no pending two-factor setup in the session",
 	)
 }
 

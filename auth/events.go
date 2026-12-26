@@ -8,8 +8,9 @@ type Registered[U any] struct {
 	User U
 }
 
-// LoginThrottled is dispatched when [AttemptThrottled] blocks a login before
-// checking the credentials. Login is the original identifier the user entered.
+// LoginThrottled is dispatched when [Attempt], [AttemptThrottled], or
+// [Validate] blocks a password check before checking the credentials. Login is
+// the original identifier the user entered.
 type LoginThrottled struct {
 	Login      string
 	IP         string
@@ -63,9 +64,16 @@ type CurrentDeviceLoggedOut[U any] struct {
 	User U
 }
 
-// OtherDevicesLoggedOut is dispatched when [UpdatePassword] signs a user out
-// of their other devices. User holds the new password hash.
+// OtherDevicesLoggedOut is dispatched when [LogoutOtherDevices] or
+// [UpdatePassword] signs a user out of their other devices. User holds the new
+// password hash.
 type OtherDevicesLoggedOut[U any] struct {
+	User U
+}
+
+// PasswordUpdated is dispatched when [UpdatePassword] saves a new password for
+// the user. User holds the new password hash.
+type PasswordUpdated[U any] struct {
 	User U
 }
 
@@ -85,4 +93,51 @@ type PasswordReset[U any] struct {
 // unverified email address. User holds the verified address.
 type EmailVerified[U any] struct {
 	User U
+}
+
+// TwoFactorChallenged is dispatched when [Attempt], [AttemptThrottled], or
+// [LoginWithTwoFactor] starts a two-factor challenge instead of signing the
+// user in immediately.
+type TwoFactorChallenged[U any] struct {
+	User U
+}
+
+// TwoFactorFailed is dispatched when [CompleteTwoFactorChallenge] or
+// [VerifyTwoFactor] rejects an invalid or already used code.
+type TwoFactorFailed[U any] struct {
+	User U
+}
+
+// TwoFactorThrottled is dispatched when [CompleteTwoFactorChallenge],
+// [VerifyTwoFactor], or [ConfirmTwoFactor] blocks a code check after five
+// attempts in a minute.
+type TwoFactorThrottled[U any] struct {
+	User       U
+	RetryAfter time.Duration
+}
+
+// TwoFactorEnabled is dispatched when [ConfirmTwoFactor] saves confirmed
+// two-factor credentials for the user.
+type TwoFactorEnabled[U any] struct {
+	User U
+}
+
+// TwoFactorDisabled is dispatched when [DisableTwoFactor] removes confirmed
+// two-factor credentials for the user.
+type TwoFactorDisabled[U any] struct {
+	User U
+}
+
+// RecoveryCodesGenerated is dispatched when [ConfirmTwoFactor] generates the
+// initial recovery codes or [RegenerateRecoveryCodes] replaces them.
+type RecoveryCodesGenerated[U any] struct {
+	User U
+}
+
+// RecoveryCodeUsed is dispatched when a recovery code completes a login in
+// [CompleteTwoFactorChallenge] or [VerifyTwoFactor]. Remaining reports how
+// many recovery codes the user has left.
+type RecoveryCodeUsed[U any] struct {
+	User      U
+	Remaining int
 }

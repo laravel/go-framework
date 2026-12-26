@@ -198,6 +198,17 @@ func (c *Client) SetCookie(name, value string) {
 	c.jar.set(name, cookie.Escape(value))
 }
 
+// Cookie returns the unescaped value of cookie name currently stored in the
+// shared cookie jar, if present.
+func (c *Client) Cookie(name string) (string, bool) {
+	raw, ok := c.jar.all()[name]
+	if !ok {
+		return "", false
+	}
+
+	return cookie.Unescape(raw), true
+}
+
 // Get sends an HTTP GET request to path.
 func (c *Client) Get(path string) *Response {
 	return c.send(http.MethodGet, path, "", nil)

@@ -56,6 +56,7 @@ func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 			return nil, "", errors.New("laravel: a token prefix may contain only ASCII letters, digits, and -._~+/")
 		}
 	}
+	m.bareAuth, _ = guard.APIGuard(true, nil)
 
 	return owner, m.TokenPrefix, nil
 }

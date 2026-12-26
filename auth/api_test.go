@@ -20,6 +20,7 @@ import (
 	"go.laravel.com/mailtest"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
+	"go.laravel.com/session"
 	"go.laravel.com/web"
 )
 
@@ -46,7 +47,7 @@ func TestStatefulAPIProtectsBrowserWritesAndNeverFallsBackFromAuthorization(t *t
 	phone := issue(t, client.Context(), &other, auth.WithScopes("read"))
 
 	client.Get("/v1/me").AssertUnauthorized().AssertHeader("WWW-Authenticate", "Bearer").AssertHeaderMissing("Set-Cookie")
-	client.Get("/v1/orders").AssertUnauthorized().AssertHeader("WWW-Authenticate", "Bearer")
+	client.Get("/v1/orders").AssertUnauthorized().AssertHeader("WWW-Authenticate", `Bearer scope="read export"`)
 	client.WithHeader("Sec-Fetch-Site", "").PostJSON("/v1/orders", nil).AssertUnauthorized().AssertHeaderMissing("Set-Cookie")
 	client.DeleteJSON("/v1/current").AssertUnauthorized().AssertHeaderMissing("WWW-Authenticate")
 	client.Get("/v1/public").AssertOK().AssertJSONPath("write", false).AssertJSONPath("session", false)
@@ -140,8 +141,10 @@ func TestTokenScopesApplyOnlyToTheCaller(t *testing.T) {
 	full := client.ActingAs(&user)
 	limited := full.WithScopes("read")
 	limited.Get("/v1/policy").AssertOK().AssertJSONPath("caller", false).AssertJSONPath("token", nil)
-	limited.PostJSON("/v1/orders", nil).AssertForbidden()
-	full.WithScopes().Get("/v1/orders").AssertForbidden()
+	limited.PostJSON("/v1/orders", nil).AssertForbidden().
+		AssertHeader("WWW-Authenticate", `Bearer error="insufficient_scope", scope="write admin"`)
+	full.WithScopes().Get("/v1/orders").AssertForbidden().
+		AssertHeader("WWW-Authenticate", `Bearer error="insufficient_scope", scope="read export"`)
 	full.PostJSON("/v1/orders", nil).AssertOK()
 	limited.ActingAs(&user).PostJSON("/v1/orders", nil).AssertOK()
 	if auth.TokenCan(limited.Context(), "write") || !auth.TokenCan(limited.Context(), "read") || !auth.TokenCanFor(ctx, &user, "write") {
@@ -290,4 +293,100 @@ func TestAPIConfigurationRejectsMissingMiddlewareAndInvalidPrefixes(t *testing.T
 			t.Fatalf("expected a configuration error mentioning %q, got %v", want, err)
 		}
 	}
+}
+
+type barePackage struct {
+	register func(app *laravel.Registrar)
+}
+
+func (p barePackage) Register(app *laravel.Registrar) error {
+	p.register(app)
+	return nil
+}
+
+func TestBareRoutesWithoutSessionsAcceptPersonalAccessTokens(t *testing.T) {
+	store := session.NewMemoryStore(time.Hour)
+	o := tokenOptions()
+	webRoutes := o.Routes.Web
+	o.Routes.Web = func(route *routing.Router, cfg *config.Config) {
+		webRoutes(route, cfg)
+		route.Get("/web-scoped", identity).Middleware(auth.RequireScopes("orders:read"))
+	}
+	apiRoutes := o.Routes.API
+	o.Routes.API = func(route *routing.Router, cfg *config.Config) {
+		apiRoutes(route, cfg)
+		route.Post("/session", identity).Middleware(middleware.StartSession{Store: store}, auth.Authenticate{})
+	}
+	o.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+		via := auth.Via(func(*web.Request) (*User, error) { return nil, nil })
+		route.Post("/rpc/user", identity).Middleware(auth.Authenticate{})
+		route.Get("/events", func(*web.Request) *web.Response { return web.Text("events") }).
+			Middleware(auth.Authenticate{})
+		route.Get("/verified-events", func(*web.Request) *web.Response { return web.Text("events") }).
+			Middleware(auth.RequireVerifiedEmail{})
+		route.Post("/rpc/session", identity).Middleware(middleware.StartSession{Store: store}, auth.Authenticate{})
+		route.Post("/rpc/orders", identity).Middleware(auth.RequireScopes("orders:read", "orders:create"))
+		route.Post("/rpc/grouped-orders", identity).Middleware(auth.Authenticate{}, auth.RequireScopes("orders:read"))
+		route.Post("/rpc/quoted", identity).Middleware(auth.RequireScopes("orders:read", `say "hi"`))
+		route.Post("/rpc/custom", identity).Middleware(via, auth.RequireScopes("orders:read"))
+	}
+	o.Packages = append(o.Packages, barePackage{register: func(app *laravel.Registrar) {
+		app.Bare(func(route *routing.Router, _ *config.Config) {
+			route.Post("/pkg/mcp", identity).Middleware(auth.Authenticate{})
+		})
+	}})
+
+	client := laraveltest.New(t, o, laraveltest.RefreshDatabase)
+	user := createUser(t, client, "Taylor", "taylor@example.com", "secret")
+	admin := issue(t, client.Context(), &user, auth.WithScopes("orders:read", "orders:create"))
+	reader := issue(t, client.Context(), &user, auth.WithScopes("orders:read"))
+
+	// Bare routes authenticate bearer tokens without starting a session.
+	client.WithToken(reader.PlainText()).Post("/rpc/user", nil).AssertOK().
+		AssertJSONPath("user.email", user.Email).AssertHeaderMissing("Set-Cookie")
+	client.WithToken(reader.PlainText()).Post("/pkg/mcp", nil).AssertOK().
+		AssertJSONPath("user.email", user.Email).AssertHeaderMissing("Set-Cookie")
+
+	// Guests on bare token routes receive 401 + Bearer challenge, never a login redirect.
+	client.Post("/rpc/user", nil).AssertUnauthorized().AssertHeader("WWW-Authenticate", "Bearer")
+	client.WithHeader("Accept", "text/event-stream").Get("/events").AssertUnauthorized().
+		AssertHeader("WWW-Authenticate", "Bearer")
+	client.WithToken("invalid").WithHeader("Accept", "text/event-stream").Get("/events").AssertUnauthorized().
+		AssertHeader("WWW-Authenticate", `Bearer error="invalid_token"`)
+
+	// Unverified token users on bare non-JSON routes receive 403 instead of a verification redirect.
+	client.WithHeader("Accept", "text/event-stream").Get("/verified-events").AssertUnauthorized().
+		AssertHeader("WWW-Authenticate", "Bearer")
+	client.WithToken(reader.PlainText()).WithHeader("Accept", "text/event-stream").Get("/verified-events").
+		AssertForbidden()
+
+	// Routes that start a session ignore bearer tokens and emit no Bearer challenge.
+	client.WithToken(reader.PlainText()).PostJSON("/rpc/session", nil).AssertUnauthorized().
+		AssertHeaderMissing("WWW-Authenticate")
+	client.WithToken(reader.PlainText()).PostJSON("/v1/session", nil).AssertUnauthorized().
+		AssertHeaderMissing("WWW-Authenticate")
+
+	// RequireScopes names required scopes in both 401 and 403 challenges and omits unnameable scopes.
+	client.WithToken(admin.PlainText()).Post("/rpc/orders", nil).AssertOK()
+	client.WithToken(reader.PlainText()).Post("/rpc/orders", nil).AssertForbidden().
+		AssertHeader("WWW-Authenticate", `Bearer error="insufficient_scope", scope="orders:read orders:create"`)
+	client.Post("/rpc/orders", nil).AssertUnauthorized().
+		AssertHeader("WWW-Authenticate", `Bearer scope="orders:read orders:create"`)
+	client.WithToken("invalid").Post("/rpc/orders", nil).AssertUnauthorized().
+		AssertHeader("WWW-Authenticate", `Bearer error="invalid_token", scope="orders:read orders:create"`)
+	client.Post("/rpc/grouped-orders", nil).AssertUnauthorized().
+		AssertHeader("WWW-Authenticate", `Bearer scope="orders:read"`)
+	client.WithToken("invalid").Post("/rpc/grouped-orders", nil).AssertUnauthorized().
+		AssertHeader("WWW-Authenticate", `Bearer error="invalid_token", scope="orders:read"`)
+	client.Post("/rpc/quoted", nil).AssertUnauthorized().AssertHeader("WWW-Authenticate", "Bearer")
+	client.WithToken(reader.PlainText()).Post("/rpc/quoted", nil).AssertForbidden().
+		AssertHeader("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+
+	// Custom guards and web routes emit no Bearer challenge on scope failures.
+	client.WithToken(reader.PlainText()).PostJSON("/rpc/custom", nil).AssertUnauthorized().
+		AssertHeaderMissing("WWW-Authenticate")
+	client.ActingAs(&user).WithScopes("orders:create").PostJSON("/rpc/custom", nil).AssertForbidden().
+		AssertHeaderMissing("WWW-Authenticate")
+	client.ActingAs(&user).WithScopes("orders:create").Get("/web-scoped").AssertForbidden().
+		AssertHeaderMissing("WWW-Authenticate")
 }

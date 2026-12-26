@@ -5,8 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 
+	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/model"
@@ -47,9 +50,53 @@ type EmailVerifier[U any] interface {
 	MarkEmailAsVerified(ctx context.Context, user *U) error
 }
 
-// ModelUsers implements [Users] and [EmailVerifier] using the model package to
-// query U's database table. Users sign in by their email column, or by the
-// column configured in [ModelUsers.Username].
+// TwoFactorUpdate describes a conditional two-factor credential write passed
+// to [TwoFactorUpdater.UpdateTwoFactor]. It either stores updated credentials
+// or disables two-factor authentication while rotating the user's remember
+// token.
+type TwoFactorUpdate struct {
+	credentials   *TwoFactorCredentials
+	rememberToken string
+	disable       bool
+}
+
+func storeTwoFactor(creds TwoFactorCredentials) TwoFactorUpdate {
+	return TwoFactorUpdate{credentials: &creds}
+}
+
+func disableTwoFactor(rememberToken string) TwoFactorUpdate {
+	return TwoFactorUpdate{rememberToken: rememberToken, disable: true}
+}
+
+// Credentials returns the credentials to store, or nil when disabling
+// two-factor authentication.
+func (u TwoFactorUpdate) Credentials() *TwoFactorCredentials {
+	return u.credentials
+}
+
+// RememberToken returns the replacement remember token when disabling
+// two-factor authentication, or "" when storing credentials.
+func (u TwoFactorUpdate) RememberToken() string {
+	return u.rememberToken
+}
+
+// IsDisable reports whether u removes the user's two-factor credentials.
+func (u TwoFactorUpdate) IsDisable() bool {
+	return u.disable
+}
+
+// TwoFactorUpdater is an optional interface implemented by [Users] providers
+// (including [ModelUsers]) that persist conditional two-factor updates.
+type TwoFactorUpdater[U any] interface {
+	// UpdateTwoFactor writes update only if user's stored password and
+	// two-factor column still match user. It returns the updated user, or
+	// nil, nil if a concurrent change modified the account first.
+	UpdateTwoFactor(ctx context.Context, user *U, update TwoFactorUpdate) (*U, error)
+}
+
+// ModelUsers implements [Users], [EmailVerifier], and [TwoFactorUpdater] using
+// the model package to query U's database table. Users sign in by their email
+// column, or by the column configured in [ModelUsers.Username].
 //
 // Embed ModelUsers in your own type and override Find, FindForLogin, and
 // FindByEmail to filter which accounts may sign in or reset their password:
@@ -68,26 +115,27 @@ type ModelUsers[U Authenticatable] struct {
 	Username string
 }
 
-// Find loads the user with primary key id from U's table, returning nil, nil
-// when no row exists.
+// Find loads the user with primary key id from U's table on the writer
+// connection, returning nil, nil when no row exists.
 func (m ModelUsers[U]) Find(ctx context.Context, id string) (*U, error) {
-	user, err := model.Find[U](ctx, id)
+	user, err := model.Find[U](db.Writer(ctx), id)
 
 	return Found(&user, err)
 }
 
 // FindForLogin loads the first user matching login on [ModelUsers.Username]
-// ("email" by default), returning nil, nil when no row exists.
+// ("email" by default) on the writer connection, returning nil, nil when no
+// row exists.
 func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, error) {
-	user, err := model.Query[U]().WhereEq(cmp.Or(m.Username, "email"), login).First(ctx)
+	user, err := model.Query[U]().WhereEq(cmp.Or(m.Username, "email"), login).First(db.Writer(ctx))
 
 	return Found(&user, err)
 }
 
-// FindByEmail loads the first user matching email on the email column,
-// returning nil, nil when no row exists.
+// FindByEmail loads the first user matching email on the email column on the
+// writer connection, returning nil, nil when no row exists.
 func (m ModelUsers[U]) FindByEmail(ctx context.Context, email string) (*U, error) {
-	user, err := model.Query[U]().WhereEq("email", email).First(ctx)
+	user, err := model.Query[U]().WhereEq("email", email).First(db.Writer(ctx))
 
 	return Found(&user, err)
 }
@@ -97,17 +145,92 @@ func (m ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string)
 	return model.Update(ctx, user, db.Values{"password": hash})
 }
 
-// UpdateRememberToken updates the remember_token column for user without
-// modifying updated_at, so signing in and out does not count as an account
-// edit.
+// UpdateRememberToken conditionally updates the remember_token column for user
+// without modifying updated_at, so signing in and out does not count as an
+// account edit and stale requests cannot overwrite a newer token.
 func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token string) error {
 	values := db.Values{"remember_token": token}
 	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
 		values["updated_at"] = db.Raw("updated_at")
 	}
-	_, err := model.Query[U]().WhereEq("id", (*user).AuthIdentifier()).Update(ctx, values)
+	q := model.Query[U]().WhereEq("id", (*user).AuthIdentifier())
+	if old := (*user).AuthRememberToken(); old == "" {
+		q = q.WhereNull("remember_token")
+	} else {
+		q = q.WhereEq("remember_token", old)
+	}
+	_, err := q.Update(db.Writer(ctx), values)
 
 	return err
+}
+
+// UpdateTwoFactor atomically writes update only when user's password and
+// two_factor column still match the loaded values, without running model hooks
+// or modifying updated_at. It returns the reloaded user, or nil, nil if a
+// concurrent request modified the account first.
+func (m ModelUsers[U]) UpdateTwoFactor(ctx context.Context, user *U, update TwoFactorUpdate) (*U, error) {
+	tf, err := requireTwoFactorUser(user)
+	if err != nil {
+		return nil, err
+	}
+	if !hasTwoFactorColumn[U]() {
+		return nil, fmt.Errorf("auth: %s needs a two_factor column", typeName[U]())
+	}
+
+	values := db.Values{}
+	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
+		values["updated_at"] = db.Raw("updated_at")
+	}
+	if update.IsDisable() {
+		values["two_factor"] = nil
+		values["remember_token"] = update.RememberToken()
+	} else {
+		values["two_factor"] = crypt.NewEncrypted(*update.Credentials())
+	}
+
+	q := model.Query[U]().
+		Where("id", "=", (*user).AuthIdentifier()).
+		Where("password", "=", (*user).AuthPassword())
+	if old := tf.TwoFactorCredentials(); old == nil {
+		q = q.WhereNull("two_factor")
+	} else {
+		q = q.Where("two_factor", "=", old.payload)
+	}
+
+	changed, err := q.Update(db.Writer(ctx), values)
+	if err != nil || changed == 0 {
+		return nil, err
+	}
+
+	fresh, err := m.Find(ctx, (*user).AuthIdentifier())
+	if err != nil || fresh == nil {
+		return nil, err
+	}
+	if (*fresh).AuthPassword() != (*user).AuthPassword() {
+		return nil, nil
+	}
+	freshCreds := userTwoFactorCredentials(fresh)
+	if !freshCreds.equal(update.Credentials()) {
+		return nil, nil
+	}
+
+	return fresh, nil
+}
+
+func hasTwoFactorColumn[U any]() bool {
+	t := reflect.TypeFor[U]()
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		col, _, _ := strings.Cut(f.Tag.Get("db"), ",")
+		if col == "two_factor" || (col == "" && f.Name == "TwoFactor") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // MarkEmailAsVerified sets the email_verified_at column for user to the
@@ -171,4 +294,26 @@ type MustVerifyEmail interface {
 	// EmailForVerification returns the email address to verify. Changing it
 	// invalidates verification links sent to the old address.
 	EmailForVerification() string
+}
+
+// TwoFactorAuthenticatable is an [Authenticatable] user type that supports
+// two-factor authentication. Implement it on your user model with value
+// receivers:
+//
+//	func (u User) TwoFactorCredentials() *auth.TwoFactorCredentials {
+//		if u.TwoFactor == nil {
+//			return nil
+//		}
+//		return &u.TwoFactor.Value
+//	}
+//
+//	func (u User) TwoFactorAccount() string { return u.Email }
+type TwoFactorAuthenticatable interface {
+	Authenticatable
+	// TwoFactorCredentials returns the user's confirmed two-factor credentials,
+	// or nil if the user has not completed setup.
+	TwoFactorCredentials() *TwoFactorCredentials
+	// TwoFactorAccount returns the account label shown in authenticator apps,
+	// typically the user's email address.
+	TwoFactorAccount() string
 }
