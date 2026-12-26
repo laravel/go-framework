@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
 )
 
@@ -154,7 +155,7 @@ func join(separator string, list any) (string, error) {
 	_, items, err := elements(list)
 	texts := make([]string, len(items))
 	for i, item := range items {
-		texts[i] = display(item.Interface())
+		texts[i] = scalar.Text(item.Interface())
 	}
 
 	return strings.Join(texts, separator), err

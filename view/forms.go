@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"reflect"
 
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/internal/viewrequest"
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
@@ -56,10 +57,10 @@ func chosen(ctx context.Context, field string, value, current any) bool {
 		choice = current
 	}
 
-	want := display(value)
+	want := scalar.Text(value)
 	if items := reflect.ValueOf(choice); items.Kind() == reflect.Slice && items.Type().Elem().Kind() != reflect.Uint8 {
 		for i := range items.Len() {
-			if display(items.Index(i).Interface()) == want {
+			if scalar.Text(items.Index(i).Interface()) == want {
 				return true
 			}
 		}
@@ -67,7 +68,7 @@ func chosen(ctx context.Context, field string, value, current any) bool {
 		return false
 	}
 
-	return display(choice) == want
+	return scalar.Text(choice) == want
 }
 
 func oldInput(ctx context.Context, field string) (any, bool) {
