@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,38 @@ func TestValueConvertsStoredJSONTypes(t *testing.T) {
 	}
 	if _, ok := s.Value[string]("missing"); ok {
 		t.Error("Value of a missing key should report false")
+	}
+}
+
+func TestSessionPreservesLargeIntegers(t *testing.T) {
+	type checkout struct {
+		OrderID int64 `json:"order_id"`
+		Ref     any   `json:"ref"`
+	}
+	const id int64 = 1<<53 + 1
+	order := checkout{OrderID: math.MaxInt64, Ref: uint64(math.MaxUint64)}
+	s := session.New("", nil)
+	s.Put("order_id", id)
+	s.Put("checkout", order)
+	s.Put("limit", int64(1<<53))
+	s.FlashInput(map[string]any{"offset": -id})
+
+	for _, current := range []*session.Session{s, session.New(s.ID(), s.Encode())} {
+		if got, ok := current.Value[int64]("order_id"); !ok || got != id {
+			t.Errorf("Value(order_id) = %d, %t, want %d, true", got, ok, id)
+		}
+		if got, ok := current.Value[checkout]("checkout"); !ok || got != order {
+			t.Errorf("Value(checkout) = %v, %t, want %v, true", got, ok, order)
+		}
+		if got := current.Get("limit"); got != float64(1<<53) {
+			t.Errorf("Get(limit) = %v (%T), want float64(1<<53)", got, got)
+		}
+		if got, ok := current.OldInput("offset"); !ok || got != -id {
+			t.Errorf("OldInput(offset) = %v, %t, want %d, true", got, ok, -id)
+		}
+		if got, ok := current.Pull[int64]("order_id"); !ok || got != id {
+			t.Errorf("Pull(order_id) = %d, %t, want %d, true", got, ok, id)
+		}
 	}
 }
 

@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.laravel.com/internal/scalar"
 )
 
 // readBody reads the body by its content type. A body of any other type,
@@ -141,7 +143,7 @@ func (r *Request) readJSON() (map[string]any, error) {
 	}
 
 	var value any
-	if err := json.Unmarshal(raw, &value, r.state.input.jsonNumbers()); err != nil {
+	if err := json.Unmarshal(raw, &value, scalar.JSONNumbers(r.state.input.recordFloat)); err != nil {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "The request body is not valid JSON.", Err: err}
 	}
 
@@ -258,49 +260,15 @@ func decimalDigits(n int64) int64 {
 	return digits
 }
 
-// jsonNumbers preserves exact integer precision past 2^53 (int64 and uint64)
-// and records the raw JSON token of every number that decodes as float64 so
-// binding and validation never lose precision to shortest-round-trip formatting.
-func (in *input) jsonNumbers() json.Options {
-	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
-		if dec.PeekKind() != '0' {
-			return errors.ErrUnsupported
-		}
-
-		raw, err := dec.ReadValue()
-		if err != nil {
-			return err
-		}
-		text := string(raw)
-		*value, err = parseNumber(text)
-		if _, isFloat := (*value).(float64); isFloat && err == nil {
-			if path := dec.StackPointer(); path != "" {
-				if in.numberText == nil {
-					in.numberText = map[jsontext.Pointer]string{}
-				}
-				in.numberText[path] = text
-			}
-		}
-
-		return err
-	}))
-}
-
-// parseNumber decodes a JSON number as an int64 or uint64 when float64 would
-// lose its precision past 2^53, and as a float64 otherwise.
-func parseNumber(text string) (any, error) {
-	if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
-		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-			return integer, nil
-		}
-		if text[0] != '-' {
-			if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
-				return unsigned, nil
-			}
-		}
+// Keep the original decimal places and precision for binding and validation.
+func (in *input) recordFloat(path jsontext.Pointer, text string) {
+	if path == "" {
+		return
 	}
-
-	return strconv.ParseFloat(text, 64)
+	if in.numberText == nil {
+		in.numberText = map[jsontext.Pointer]string{}
+	}
+	in.numberText[path] = text
 }
 
 // transformJSON runs transforms on each scalar value in raw, keyed by its dot
@@ -420,7 +388,7 @@ func jsonScalar(tok jsontext.Token, rawToken []byte) (any, bool) {
 			number, err := tok.Float()
 			return number, err == nil
 		}
-		number, err := parseNumber(string(rawToken))
+		number, err := scalar.ParseNumber(string(rawToken))
 		return number, err == nil
 	}
 

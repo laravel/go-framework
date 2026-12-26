@@ -157,7 +157,7 @@ theme := r.Session().ValueOr("theme", "light")
 compact := r.Session().ValueOr("settings.compact", true)
 ```
 
-The session stores its data as JSON. The `Get` method returns the item as JSON decoded it, or `nil` when it's missing. A number you stored as an `int` comes back from `Get` as a `float64`, and a struct comes back as a `map[string]any`:
+The session stores its data as JSON. The `Get` method returns `nil` for a missing item and a `map[string]any` for a struct. Most numbers come back as a `float64`. To preserve precision, `Get` returns 64-bit integers outside the range `-2^53` to `2^53` as an `int64` or `uint64`:
 
 ```go
 status := r.Session().Get("status")

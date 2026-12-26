@@ -4,6 +4,9 @@ package scalar
 
 import (
 	"encoding"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -92,6 +95,45 @@ func NumberString(v reflect.Value) string {
 	}
 
 	return ""
+}
+
+// JSONNumbers decodes JSON numbers into any using [ParseNumber]. If non-nil,
+// recordFloat receives the path and original text of each float64.
+func JSONNumbers(recordFloat func(jsontext.Pointer, string)) json.Options {
+	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
+		if dec.PeekKind() != '0' {
+			return errors.ErrUnsupported
+		}
+
+		raw, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		text := string(raw)
+		*value, err = ParseNumber(text)
+		if _, isFloat := (*value).(float64); isFloat && err == nil && recordFloat != nil {
+			recordFloat(dec.StackPointer(), text)
+		}
+
+		return err
+	}))
+}
+
+// ParseNumber decodes JSON integers outside [-2^53, 2^53] as int64 or uint64
+// when they fit, and all other numbers as float64.
+func ParseNumber(text string) (any, error) {
+	if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
+		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+			return integer, nil
+		}
+		if text[0] != '-' {
+			if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+				return unsigned, nil
+			}
+		}
+	}
+
+	return strconv.ParseFloat(text, 64)
 }
 
 // ParseBool coerces a scalar request value to bool. Empty strings are rejected
