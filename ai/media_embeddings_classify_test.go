@@ -498,6 +498,25 @@ func TestImageRejectsNilUpload(t *testing.T) {
 	}
 }
 
+func TestAudioStoreUsesTheMimeTypeForGeneratedFilenames(t *testing.T) {
+	ctx := laraveltest.New(t, laravel.Options{}, laraveltest.FakeDisk()).Context()
+
+	for _, test := range []struct{ mimeType, extension string }{
+		{"audio/aac", ".aac"},
+		{"audio/unknown", ".bin"},
+		{"application/octet-stream", ".bin"},
+	} {
+		audio := ai.AudioResponse{Bytes: []byte("speech"), MimeType: test.mimeType}
+		path, err := audio.Store(ctx, "narrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(path, test.extension) {
+			t.Errorf("stored %s as %q, want extension %s", test.mimeType, path, test.extension)
+		}
+	}
+}
+
 func TestAudioStoreAsInfersExtensionFromMimeType(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{}, laraveltest.FakeDisk())
 	ctx := client.Context()

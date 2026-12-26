@@ -67,8 +67,7 @@ func mimeTypeEssence(mimeType string) string {
 }
 
 func extensionForMime(mimeType string) string {
-	base := mimeTypeEssence(mimeType)
-	switch base {
+	switch mimeTypeEssence(mimeType) {
 	case "image/jpeg", "image/jpg":
 		return "jpg"
 	case "image/png":
@@ -87,6 +86,8 @@ func extensionForMime(mimeType string) string {
 		return "ogg"
 	case "audio/flac":
 		return "flac"
+	case "audio/aac":
+		return "aac"
 	case "audio/mp4", "audio/m4a", "audio/x-m4a":
 		return "m4a"
 	case "audio/webm", "video/webm":
@@ -100,10 +101,7 @@ func extensionForMime(mimeType string) string {
 	case "audio/mpeg", "audio/mp3":
 		return "mp3"
 	default:
-		if strings.HasPrefix(base, "audio/") {
-			return "mp3"
-		}
-		return "png"
+		return "bin"
 	}
 }
 
