@@ -589,6 +589,75 @@ func TestDiarizedTranscriptionSegments(t *testing.T) {
 	}
 }
 
+func TestTranscriptionNormalizesMimeParameters(t *testing.T) {
+	type uploadedPart struct {
+		filename    string
+		contentType string
+	}
+	var got []uploadedPart
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mr, err := r.MultipartReader()
+		if err != nil {
+			t.Errorf("MultipartReader: %v", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for {
+			part, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Errorf("NextPart: %v", err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if part.FormName() == "file" {
+				got = append(got, uploadedPart{
+					filename:    part.FileName(),
+					contentType: part.Header.Get("Content-Type"),
+				})
+			}
+			_, _ = io.Copy(io.Discard, part)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"ok"}`))
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	if _, err := ai.Transcribe(ai.FromBytes([]byte("webm"), "audio/webm;codecs=opus")).
+		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
+		Run(ctx); err != nil {
+		t.Fatalf("OpenAI webm: %v", err)
+	}
+	if _, err := ai.Transcribe(ai.FromBytes([]byte("mp4"), "Audio/MP4; codecs=mp4a.40.2")).
+		Provider(ai.OpenAI("k").BaseURL(srv.URL)).
+		Run(ctx); err != nil {
+		t.Fatalf("OpenAI mp4: %v", err)
+	}
+	if _, err := ai.Transcribe(ai.FromBytes([]byte("webm"), "audio/webm;codecs=opus")).
+		Provider(ai.ElevenLabs("k").BaseURL(srv.URL)).
+		Run(ctx); err != nil {
+		t.Fatalf("ElevenLabs webm: %v", err)
+	}
+
+	want := []uploadedPart{
+		{filename: "file.webm", contentType: "audio/webm"},
+		{filename: "file.m4a", contentType: "audio/mp4"},
+		{filename: "file.webm", contentType: "audio/webm"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("upload %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
 func TestSimilaritySearchToolAndSimilarToWithPostgres(t *testing.T) {
 	pgURL := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
 	if pgURL == "" {
