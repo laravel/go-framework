@@ -965,7 +965,6 @@ func createWorkflowTables(t *testing.T, conn *db.DB, prefix string) {
 			table.LongText("output").Nullable()
 			table.Text("error").Nullable()
 			table.Timestamp("wake_at").Nullable()
-			table.Timestamp("queued_at").Nullable()
 			table.Timestamp("leased_until").Nullable()
 			table.String("lease_token").Length(36).Nullable()
 			table.Timestamp("created_at")
@@ -1816,42 +1815,38 @@ func (f waitThenSleepFlow) Handle(run *workflow.Run) error {
 	return run.Sleep(2*time.Hour, workflow.Named("later"))
 }
 
-func TestRecoveryGivesEachQueuedWakeUpTimeToRun(t *testing.T) {
+func TestRecoverGivesDueRunsTimeToLeaveTheQueue(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		useQueueTables(t, cfg, conn)
 		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, waitThenSleepFlow{}))
 		ctx := client.Context()
+		clearQueue := func() {
+			t.Helper()
+			if _, err := db.Table("apptest_jobs").On(conn).Delete(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := workflow.Start(ctx, waitThenSleepFlow{Token: "ready"}); err != nil {
 			t.Fatal(err)
 		}
 
-		client.Travel(5 * time.Minute)
-		client.Command("workflow:recover").AssertSuccessful()
+		client.Travel(14 * time.Minute)
+		client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("No overdue workflow runs found.")
 		client.AssertDatabaseCount("apptest_jobs", 1)
 
+		// A run whose job was lost is recovered once the wait is over.
+		clearQueue()
+		client.Travel(time.Minute)
+		client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("1 workflow run woken.")
+		client.AssertDatabaseCount("apptest_jobs", 1)
 		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		// A resumed run doesn't wait.
 		if _, err := workflow.Resume(ctx, workflow.Token[string]("ready"), "ok"); err != nil {
 			t.Fatal(err)
 		}
-		client.Command("workflow:recover").AssertSuccessful()
-		client.AssertDatabaseCount("apptest_jobs", 2)
-		client.Command("queue:work --stop-when-empty").AssertSuccessful()
-
-		// The original timeout arrives while the next sleep still has a wake-up queued.
-		client.Travel(time.Hour)
-		client.Command("queue:work --stop-when-empty").AssertSuccessful()
-		client.Travel(time.Hour)
-		client.Command("workflow:recover").AssertSuccessful()
-		client.AssertDatabaseCount("apptest_jobs", 1)
-
-		if _, err := db.Table("apptest_jobs").On(conn).Delete(ctx); err != nil {
-			t.Fatal(err)
-		}
-		client.Travel(15 * time.Minute)
-		client.Command("workflow:recover").AssertSuccessful()
-		client.AssertDatabaseCount("apptest_jobs", 1)
-		client.Travel(5 * time.Minute)
-		client.Command("workflow:recover").AssertSuccessful()
+		clearQueue()
+		client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("1 workflow run woken.")
 		client.AssertDatabaseCount("apptest_jobs", 1)
 	})
 }

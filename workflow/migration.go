@@ -23,7 +23,6 @@ func CreateTables(ctx context.Context) error {
 		table.LongText("output").Nullable()
 		table.Text("error").Nullable()
 		table.Timestamp("wake_at").Nullable()
-		table.Timestamp("queued_at").Nullable()
 		table.Timestamp("leased_until").Nullable()
 		table.String("lease_token").Length(36).Nullable()
 		table.Timestamp("created_at")

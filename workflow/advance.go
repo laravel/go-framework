@@ -143,9 +143,6 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease 
 		// same time, unless this job is that wake-up arriving early (Before
 		// accounts for stores truncating wakeAt to TimePrecision).
 		if record.WakeAt.Equal(wakeAt) && record.WakeAt.After(now) && scheduledFor.Before(wakeAt) {
-			if queue.From(ctx).Delays(record.Connection) {
-				return advanced{}, w.store.MarkQueued(ctx, record.ID, now)
-			}
 			return advanced{}, nil
 		}
 
@@ -303,23 +300,43 @@ func (d *definition) callFailed(ctx context.Context, input string, cause error) 
 	return nil
 }
 
+// recoveryWait is how long a due wake-up may wait in the queue before
+// [Workflows.Recover] counts it as lost.
+const recoveryWait = 15 * time.Minute
+
 // Recover enqueues an advance job for every overdue run whose sleep, timeout,
 // retry, resume, or expired lease was missed, such as after a worker crash or
-// cleared queue. It gives queued jobs 15 minutes to run once due and returns
+// cleared queue. It leaves a run whose start, sleep, timeout, or retry came due
+// less than 15 minutes ago to the job that may still be in the queue. It returns
 // the number of runs scheduled.
 func (w *Workflows) Recover(ctx context.Context) (int, error) {
 	now := scope.Now(ctx)
-	overdue, err := w.store.Overdue(ctx, now, now.Add(-15*time.Minute))
+	overdue, err := w.store.Overdue(ctx, now)
 	if err != nil {
 		return 0, err
 	}
+	woken := 0
 	for _, run := range overdue {
+		if mayBeQueued(ctx, run, now) {
+			continue
+		}
 		if err := w.schedule(ctx, run.ID, run.Connection, run.Queue, time.Time{}); err != nil {
 			return 0, err
 		}
+		woken++
 	}
 
-	return len(overdue), nil
+	return woken, nil
+}
+
+// mayBeQueued reports whether the run became due so recently that its wake-up
+// may still be in the queue. A connection that can't delay jobs never queues a
+// later wake-up, so its runs don't wait.
+func mayBeQueued(ctx context.Context, run RunRecord, now time.Time) bool {
+	waiting := run.Status == Pending || run.Status == Waiting
+	recent := !run.WakeAt.IsZero() && !run.WakeAt.After(now) && now.Sub(run.WakeAt) < recoveryWait
+
+	return waiting && recent && queue.From(ctx).Delays(run.Connection)
 }
 
 // schedule queues an advance of the run, at at, or straight away when at
@@ -332,8 +349,7 @@ func (w *Workflows) schedule(ctx context.Context, id RunID, connection, queueNam
 func (w *Workflows) enqueue(ctx context.Context, id RunID, connection, queueName string, at, wakeAt time.Time) error {
 	now := scope.Now(ctx)
 	due := at.After(now)
-	delays := queue.From(ctx).Delays(connection)
-	if due && !delays {
+	if due && !queue.From(ctx).Delays(connection) {
 		return nil
 	}
 	q := queue.From(ctx).Connection(connection).OnQueue(queueName)
@@ -341,11 +357,8 @@ func (w *Workflows) enqueue(ctx context.Context, id RunID, connection, queueName
 		q = q.Delay(at.Sub(now))
 	}
 	_, err := q.Dispatch(ctx, advanceJob{RunID: id, WakeAt: wakeAt})
-	if err != nil || !delays {
-		return err
-	}
 
-	return w.store.MarkQueued(ctx, id, scope.Now(ctx))
+	return err
 }
 
 // wake advances the run once, as a queued job does, and queues its next

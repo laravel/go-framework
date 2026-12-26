@@ -52,7 +52,7 @@ type Store interface {
 	// Claim takes the run's lease for lease, marks the run [Running], mints a
 	// distinct [Lease] fencing token, and returns it with the run and its
 	// entries. A lease that has run out counts as given up. Of two calls for
-	// one run, only one may claim it. A successful claim clears the queued wake-up.
+	// one run, only one may claim it.
 	Claim(ctx context.Context, id RunID, lease time.Duration) (Claim, error)
 	// Record saves an entry, in place of the run's entry of the same kind
 	// and name. It returns [ErrLeaseLost], and saves nothing, when the run
@@ -115,20 +115,15 @@ type Store interface {
 	// when Purge is set. It reports false when the run doesn't exist or has
 	// ended.
 	Cancel(ctx context.Context, id RunID, reason string, now time.Time) (bool, error)
-	// Retry marks a failed run [Pending] again, due at now, and clears its
-	// error, failed entries, and queued wake-up. It reports false when the run
+	// Retry marks a failed run [Pending] again, due at now, without its
+	// error and without its failed entries. It reports false when the run
 	// hasn't failed or has lost its data.
 	Retry(ctx context.Context, id RunID, now time.Time) (bool, error)
-	// MarkQueued records when a wake-up was queued for an unfinished run
-	// without changing its WakeAt.
-	MarkQueued(ctx context.Context, id RunID, at time.Time) error
 	// Overdue returns the runs that should have advanced by now and
 	// haven't: pending and waiting runs whose WakeAt has passed, waiting
 	// runs whose wait a resume has answered, and running runs whose lease
-	// has run out. It skips wake-ups queued after cutoff. For queued timers,
-	// WakeAt must also be at or before cutoff unless a resume or expired
-	// lease makes the run due.
-	Overdue(ctx context.Context, now, cutoff time.Time) ([]RunRecord, error)
+	// has run out.
+	Overdue(ctx context.Context, now time.Time) ([]RunRecord, error)
 	// Prune deletes the runs that finished before before, with their
 	// entries and values, and returns how many runs it deleted.
 	Prune(ctx context.Context, before time.Time) (int64, error)
