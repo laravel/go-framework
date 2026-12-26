@@ -1762,7 +1762,7 @@ OpenAI and ElevenLabs return MP3 audio (`audio/mpeg`) by default. Gemini returns
 <a name="storing-audio"></a>
 ### Storing audio
 
-Store generated audio on your application's [storage disks](filesystem.md) with `.Store(ctx, directory, opts...)` or `.StoreAs(ctx, directory, name, opts...)`. Pass `ai.Disk(...)` to write to a named disk such as `public` or `s3`. If `name` omits a file extension, Laravel appends `.mp3` or `.wav` from the audio's MIME type automatically (or inspect `audio.Extension()`):
+Store generated audio on your application's [storage disks](filesystem.md) with `.Store(ctx, directory, opts...)` or `.StoreAs(ctx, directory, name, opts...)`. Pass `ai.Disk(...)` to write to a named disk such as `public` or `s3`. If `name` omits a file extension, Laravel uses the audio's MIME type to choose one. You may check the extension with `audio.Extension()`:
 
 ```go
 audio, err := ai.Audio("Thanks for subscribing.").Female().Run(r)
