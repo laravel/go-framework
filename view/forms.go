@@ -50,10 +50,9 @@ func old(ctx context.Context, field string, fallback ...any) string {
 // chosen reports whether value is the field's old input, or else current.
 func chosen(ctx context.Context, field string, value, current any, checkbox bool) bool {
 	choice, ok := oldInput(ctx, field)
-	want := display(value)
 	if !ok {
 		if state := indirect(reflect.ValueOf(current)); state.Kind() == reflect.Bool {
-			if option, ok := scalar.ParseBool(want); ok {
+			if option, ok := scalar.ParseBool(display(value)); ok {
 				return option == state.Bool()
 			}
 
@@ -62,6 +61,7 @@ func chosen(ctx context.Context, field string, value, current any, checkbox bool
 		choice = current
 	}
 
+	want := display(value)
 	if items := reflect.ValueOf(choice); items.Kind() == reflect.Slice && items.Type().Elem().Kind() != reflect.Uint8 {
 		for i := range items.Len() {
 			if display(items.Index(i).Interface()) == want {
