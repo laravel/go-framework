@@ -1,6 +1,83 @@
 # Laravel Go Changelog
 
-## [Unreleased](https://github.com/laravel/go-framework/compare/v0.6.0...0.x)
+## [Unreleased](https://github.com/laravel/go-framework/compare/v0.7.0...0.x)
+
+## [v0.7.0](https://github.com/laravel/go-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
+
+Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). `numeric.Decimal` can no longer be compared with `==`, and if your environment sets `ASSET_URL`, your pages now load their assets from it.
+
+### Added
+
+* Set `ASSET_URL` to [serve your built Vite assets from a CDN](docs/vite.md#serving-assets-from-a-cdn). [#962](https://github.com/laravel/go-framework/pull/962)
+* Set `SQS_REGION` when your [SQS queues](docs/queues.md#amazon-sqs) are in a different region from your other AWS services. [#959](https://github.com/laravel/go-framework/pull/959)
+* Return `auth.ErrUserNotFound` from a [user provider or request guard](docs/authentication.md#stateless-authentication) to turn a user away. You may also return a query's error as it is when no row matches. [#948](https://github.com/laravel/go-framework/pull/948)
+* `WhereJSONContains` can use a GIN index on PostgreSQL and a multi-valued index on MySQL. [#956](https://github.com/laravel/go-framework/pull/956)
+* When a [sub-agent's](docs/ai.md#sub-agents) tool needs approval, the parent agent pauses and lists it with its own pending approvals. [#1000](https://github.com/laravel/go-framework/pull/1000)
+* Agents can send PDFs, audio, and other files to OpenAI-compatible providers, instead of only images. [#979](https://github.com/laravel/go-framework/pull/979)
+
+### Changed
+
+* `numeric.Decimal` can't be compared with `==`. Use `Equal` or `Cmp`. [#965](https://github.com/laravel/go-framework/pull/965)
+* Dispatching a chain fails when a `Catch` callback has no `Catch` method. [#961](https://github.com/laravel/go-framework/pull/961)
+* Prompts [check their default](docs/console.md#running-unattended) before they accept it, including when a command runs unattended. [#985](https://github.com/laravel/go-framework/pull/985)
+* Stored AI conversations keep a [reference to each file](docs/ai.md#attachments-in-stored-conversations) attached from a storage disk or a local path, instead of a copy of the file. [#954](https://github.com/laravel/go-framework/pull/954)
+* Gemini and OpenAI-compatible providers receive the options you set with `Option`, and each provider in a failover chain receives its own options. [#1005](https://github.com/laravel/go-framework/pull/1005)
+* Gemini requests fail when a web search has a domain filter, because Gemini can't apply it. [#978](https://github.com/laravel/go-framework/pull/978)
+* Typesense searches that filter by `nil` return an error, and so do Meilisearch searches that compare a range or a list with `nil`. [#1004](https://github.com/laravel/go-framework/pull/1004)
+* [`workflow:recover`](docs/workflows.md#commands) waits until a run is 15 minutes overdue, so it no longer repeats jobs that are still in the queue. [#983](https://github.com/laravel/go-framework/pull/983)
+* `laravel.Run` loads `.env` into the process environment before it builds your application, so libraries you set up in `services.New` can read it. [#1002](https://github.com/laravel/go-framework/pull/1002)
+
+### Fixed
+
+Database, cache, and queues:
+
+* On MySQL and MariaDB, a transaction that a deadlock rolled back returns the deadlock, even if your code ignores the first error. [#997](https://github.com/laravel/go-framework/pull/997)
+* On MySQL and MariaDB, an update or upsert that both sets a column and reads it in another expression reads the value from before the update. [#1006](https://github.com/laravel/go-framework/pull/1006)
+* Changing join rows through a `belongs_to_many` relationship with a scope leaves the pair's other join rows alone. [#957](https://github.com/laravel/go-framework/pull/957)
+* Calculations and comparisons with a `numeric.Decimal` stay exact on MariaDB, work with integer columns on PostgreSQL, and compare as numbers on SQLite. [#973](https://github.com/laravel/go-framework/pull/973)
+* `LimitPer` with `Distinct` counts each row once. [#975](https://github.com/laravel/go-framework/pull/975)
+* Counts and other aggregates work on a grouped or distinct query that has an order. [#998](https://github.com/laravel/go-framework/pull/998)
+* Updating several items of a JSON array applies them in order, so item 10 comes after item 9. [#969](https://github.com/laravel/go-framework/pull/969)
+* `model.Update` skips timestamps that were `nil` and stay `nil`. [#1003](https://github.com/laravel/go-framework/pull/1003)
+* Reading a table's columns on MariaDB returns `nil` for a column without a default. [#984](https://github.com/laravel/go-framework/pull/984)
+* The database cache store accepts keys longer than 255 characters. [#953](https://github.com/laravel/go-framework/pull/953)
+* Large SQS payloads are kept for 14 days after a delayed job is due, instead of 14 days after you dispatch it. [#993](https://github.com/laravel/go-framework/pull/993)
+* API requests that use a session follow `PreventStaleDatabaseReads` when your `web` middleware group has it. [#991](https://github.com/laravel/go-framework/pull/991)
+
+Views and responses:
+
+* `selected` and `checked` match `bool` values, including pointers and your own `bool` types. [#963](https://github.com/laravel/go-framework/pull/963)
+* Views and translations print floats in digits, such as `1250000.5` instead of `1.2500005e+06`. Translations also show the value of a pointer, and nothing for `nil`. [#972](https://github.com/laravel/go-framework/pull/972)
+* Relationships that you loaded and found empty appear as `null` in views and broadcasts, instead of being left out. [#970](https://github.com/laravel/go-framework/pull/970)
+* The `unique` view helper compares pointers by their values. [#960](https://github.com/laravel/go-framework/pull/960)
+* `web.Fail` responds with a `403` when a signed URL is invalid or expired. [#966](https://github.com/laravel/go-framework/pull/966)
+
+AI SDK:
+
+* An approved tool call runs once, even if two requests approve it, and its result is saved even if the user disconnects. [#996](https://github.com/laravel/go-framework/pull/996), [#1000](https://github.com/laravel/go-framework/pull/1000)
+* Web searches on OpenAI and xAI follow the domains you allow or block. [#978](https://github.com/laravel/go-framework/pull/978)
+* A stream from Anthropic or an OpenAI-compatible provider that ends early fails instead of looking like a complete answer. [#967](https://github.com/laravel/go-framework/pull/967)
+* Failover stops once a stream has sent part of its answer, so users never see two answers joined together. [#986](https://github.com/laravel/go-framework/pull/986)
+* Errors that an OpenAI-compatible provider sends in a successful response or in a stream are reported as errors. [#990](https://github.com/laravel/go-framework/pull/990)
+* When OpenAI refuses a request, you receive the refusal message, and Laravel doesn't ask for the structured output again. [#980](https://github.com/laravel/go-framework/pull/980)
+* When Laravel repairs structured output, the conversation stores the accepted answer with the tokens used by both attempts. [#968](https://github.com/laravel/go-framework/pull/968)
+* Tools and output with open-ended fields, such as a map, work on OpenAI. [#981](https://github.com/laravel/go-framework/pull/981)
+* Optional fields in structured output accept `null`. [#977](https://github.com/laravel/go-framework/pull/977)
+* An agent can't run a tool that your step middleware removed. [#951](https://github.com/laravel/go-framework/pull/951)
+* Changes you make to one step's messages no longer end up in the stored conversation. [#1001](https://github.com/laravel/go-framework/pull/1001)
+* A failed run no longer marks an earlier reply as failed. [#995](https://github.com/laravel/go-framework/pull/995)
+* Claude requests use the thinking and sampling settings that the model's version supports. [#982](https://github.com/laravel/go-framework/pull/982)
+* Gemini conversations replay earlier replies in their original order. [#994](https://github.com/laravel/go-framework/pull/994)
+* Cached embeddings are read from the cache store you choose. [#976](https://github.com/laravel/go-framework/pull/976)
+* Conversation titles are no longer cut in the middle of a character. [#988](https://github.com/laravel/go-framework/pull/988)
+* Pruning old conversations deletes them in batches. [#950](https://github.com/laravel/go-framework/pull/950)
+* Uploads and generated media get the right extension and MIME type, such as `.aac` and `.webm`. [#952](https://github.com/laravel/go-framework/pull/952), [#964](https://github.com/laravel/go-framework/pull/964)
+
+Other fixes:
+
+* Prompts read pasted text and arrow keys correctly, and keep text you type ahead for the next prompt. [#971](https://github.com/laravel/go-framework/pull/971)
+* A process keeps all of its output when your writer is slow. [#992](https://github.com/laravel/go-framework/pull/992)
+* `laraveltest.RefreshDatabase` runs migrations with your application's services available. [#989](https://github.com/laravel/go-framework/pull/989)
 
 ## [v0.6.0](https://github.com/laravel/go-framework/compare/v0.5.0...v0.6.0) - 2026-12-26
 
