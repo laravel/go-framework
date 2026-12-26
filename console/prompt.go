@@ -69,8 +69,9 @@ func Searchable() Option {
 }
 
 // Validate registers a validation callback run on each submitted answer (or on
-// each selected item in a menu). If check returns an error, the prompt displays
-// the error message and asks again. Type T must match the prompt's answer type.
+// each selected item in a menu). If check returns an error, the prompt asks
+// again or returns the error when running unattended. Type T must match the
+// prompt's answer type.
 func Validate[T any](check func(answer T) error) Option {
 	return func(p *prompt) { p.validators = append(p.validators, check) }
 }
@@ -160,8 +161,8 @@ type searchAnswerer interface {
 //	name, err := c.Ask(ctx, "What is the user's name?", console.Required())
 //
 // When [Console.Input] is nil, Ask returns the value set with [Default] or an
-// error if no default was provided. If ctx is canceled before an answer is
-// submitted, Ask returns ctx.Err().
+// error if the default is missing or fails validation. If ctx is canceled
+// before an answer is submitted, Ask returns ctx.Err().
 func (c *Console) Ask(ctx context.Context, question string, options ...Option) (string, error) {
 	p, err := newTextPrompt(question, options)
 	if err != nil {
@@ -374,6 +375,9 @@ func (c *Console) Select[T comparable](ctx context.Context, question string, ite
 		if at < 0 {
 			return zero, unanswered(question, "a default")
 		}
+		if err := menu.accept([]int{at}); err != nil {
+			return zero, unaccepted(question, err)
+		}
 
 		return items[at].Value, nil
 	}
@@ -452,6 +456,9 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 	if c.Input == nil {
 		if !p.hasValues && !p.hasAnswer {
 			return nil, unanswered(question, "defaults")
+		}
+		if err := menu.accept(starting); err != nil {
+			return nil, unaccepted(question, err)
 		}
 
 		return values(starting), nil
@@ -631,7 +638,7 @@ func (c *Console) searchInput[T comparable](
 			i, invalid := menu.pick(answer, -1)
 			if invalid != nil {
 				if eof {
-					return zero, fmt.Errorf("the prompt `%s` needs an answer: %w", p.question, invalid)
+					return zero, unaccepted(p.question, invalid)
 				}
 				pickTone = terminal.Warning
 				c.promptWarning(invalid.Error())
@@ -786,6 +793,10 @@ func unanswered(question, fallback string) error {
 	return fmt.Errorf("the prompt `%s` needs an answer, but nobody can give one: pass the value as an option, or give the prompt %s", question, fallback)
 }
 
+func unaccepted(question string, err error) error {
+	return fmt.Errorf("the prompt `%s` needs an answer: %w", question, err)
+}
+
 // checksOf returns the prompt's Validate checks, which take a T.
 func checksOf[T any](p *prompt) ([]func(T) error, error) {
 	checks := make([]func(T) error, len(p.validators))
@@ -804,9 +815,9 @@ func checksOf[T any](p *prompt) ([]func(T) error, error) {
 // doesn't accept it.
 func (p *prompt) check(answer string) (string, error) {
 	if answer == "" && p.fallback != nil {
-		return *p.fallback, nil
+		answer = *p.fallback
 	}
-	if answer == "" && p.required {
+	if p.required && strings.TrimSpace(answer) == "" {
 		return "", notAccepted("An answer is required.")
 	}
 	if p.parse != nil {
@@ -839,8 +850,12 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 		if p.fallback == nil {
 			return "", unanswered(p.question, "a default")
 		}
+		value, err := p.check("")
+		if err != nil {
+			return "", unaccepted(p.question, err)
+		}
 
-		return *p.fallback, nil
+		return value, nil
 	case answerer:
 		answer, err := input.Answer(p.question)
 		if err != nil {
@@ -871,7 +886,7 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 			return value, nil
 		}
 		if eof {
-			return "", fmt.Errorf("the prompt `%s` needs an answer: %w", p.question, invalid)
+			return "", unaccepted(p.question, invalid)
 		}
 		tone = terminal.Warning
 		c.promptWarning(invalid.Error())

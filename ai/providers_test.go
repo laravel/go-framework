@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,6 +104,59 @@ func TestAnthropicWireSyncStreamAndTokenNormalization(t *testing.T) {
 	}
 	if streamRes.Text != "Hello!" || streamRes.Usage.InputTokens != 55 || streamRes.Usage.OutputTokens != 7 {
 		t.Fatalf("unexpected stream result: text=%q usage=%+v", streamRes.Text, streamRes.Usage)
+	}
+}
+
+func TestAnthropicThinkingAndSamplingFollowTheModelVersion(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}`)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	prompt := ai.Prompt("Review this contract.").Provider(ai.Anthropic("key").BaseURL(srv.URL))
+	for _, tt := range []struct {
+		model    string
+		thinking string
+		sampling bool
+	}{
+		{"claude-sonnet-4-20250514", "enabled", true},
+		{"claude-haiku-4-5-20251001", "enabled", true},
+		{"claude-sonnet-4-6", "adaptive", true},
+		{"claude-opus-4-7", "adaptive", false},
+		{"anthropic/claude-opus-4.8", "adaptive", false},
+		{"claude-sonnet-5", "adaptive", false},
+		{"claude-opus-5-6", "adaptive", false},
+		{"claude-mythos-preview", "adaptive", false},
+	} {
+		t.Run(tt.model, func(t *testing.T) {
+			request := prompt.Model(ai.ModelID(tt.model)).Temperature(0.2).TopP(0.9)
+			if _, err := request.Reasoning(ai.ReasoningHigh).Run(client.Context()); err != nil {
+				t.Fatal(err)
+			}
+			thinking, _ := body["thinking"].(map[string]any)
+			config, _ := body["output_config"].(map[string]any)
+			if thinking["type"] != tt.thinking || (tt.thinking == "adaptive" && config["effort"] != "high") {
+				t.Errorf("thinking = %v, effort = %v, want %s thinking", thinking, config["effort"], tt.thinking)
+			}
+			if body["temperature"] != nil || body["top_p"] != nil {
+				t.Error("sent sampling parameters with reasoning enabled")
+			}
+
+			if _, err := request.Run(client.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"temperature", "top_p"} {
+				if _, sent := body[key]; sent != tt.sampling {
+					t.Errorf("sent %s = %t, want %t", key, sent, tt.sampling)
+				}
+			}
+		})
 	}
 }
 
@@ -394,6 +448,56 @@ func writeAnthropicStream(t *testing.T, w http.ResponseWriter, stopReason, conte
 	send(map[string]any{"type": "message_stop"})
 }
 
+func TestOpenAIChoosesStrictModePerSchema(t *testing.T) {
+	type product struct {
+		Options map[string]string `json:"options,omitempty"`
+	}
+	type result struct {
+		Details any `json:"details"`
+	}
+	add := ai.Function("add_to_cart", "Add a product.", func(context.Context, product) (string, error) {
+		return "Added", nil
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+			return
+		}
+
+		var format map[string]any
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			format = body["response_format"].(map[string]any)["json_schema"].(map[string]any)
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"details\":42}"}}]}`)
+		} else {
+			tools := body["tools"].([]any)
+			cart := tools[0].(map[string]any)
+			if cart["strict"] != false || !reflect.DeepEqual(cart["parameters"], ai.MustSchemaOf[product]().Raw) {
+				t.Errorf("expected the original optional map, got %v", cart)
+			}
+			if tools[1].(map[string]any)["strict"] != true {
+				t.Errorf("expected a strict tool, got %v", tools[1])
+			}
+			format = body["text"].(map[string]any)["format"].(map[string]any)
+			fmt.Fprint(w, `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"details\":42}"}]}]}`)
+		}
+		if format["strict"] != false {
+			t.Errorf("expected non-strict output, got %v", format)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	for _, provider := range []ai.ProviderTarget{ai.OpenAI("key").BaseURL(srv.URL), ai.Ollama(srv.URL)} {
+		_, err := ai.Structured[result]("Add a red shirt.").Provider(provider).
+			Tools(add, ai.Client("checkout", "Check out.", ai.NoInput)).Run(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	var seenAuth, seenPath string
 	var seenStore any
@@ -520,6 +624,73 @@ func TestOpenAIOptionalFieldsAcceptNull(t *testing.T) {
 	}
 }
 
+func TestOpenAIRefusalsKeepTheirTextAndSkipStructuredOutputRepair(t *testing.T) {
+	const response = `{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"I can't help."}]}]}`
+	for name, test := range map[string]struct {
+		target ai.ProviderTarget
+		reply  string
+		events []string
+	}{
+		"responses": {
+			target: ai.OpenAI("key"),
+			reply:  response,
+			events: []string{
+				`{"type":"response.refusal.delta","delta":"I can't"}`,
+				`{"type":"response.refusal.delta","delta":" help."}`,
+				`{"type":"response.completed","response":` + response + `}`,
+			},
+		},
+		"chat completions": {
+			target: ai.OpenAICompatible("", "key").WithModel(ai.ModelID("llama-3.3")),
+			reply:  `{"choices":[{"message":{"content":null,"refusal":"I can't help."},"finish_reason":"stop"}]}`,
+			events: []string{
+				`{"choices":[{"delta":{"refusal":"I can't"}}]}`,
+				`{"choices":[{"delta":{"refusal":" help."}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				var body map[string]any
+				_ = json.UnmarshalRead(r.Body, &body)
+				if body["stream"] == true {
+					w.Header().Set("Content-Type", "text/event-stream")
+					for _, event := range test.events {
+						fmt.Fprintf(w, "data: %s\n\n", event)
+					}
+					return
+				}
+				_, _ = io.WriteString(w, test.reply)
+			}))
+			defer srv.Close()
+
+			ctx := newTestClient(t).Context()
+			prompt := ai.Prompt("Extract invoice").Provider(test.target.BaseURL(srv.URL))
+			check := func(res *ai.Response[string], err error) {
+				t.Helper()
+				if err != nil || res.Text != "I can't help." || res.FinishReason != ai.FinishContentFilter {
+					t.Errorf("expected a refusal, got %+v, %v", res, err)
+				}
+			}
+			check(prompt.Run(ctx))
+			check(prompt.Stream(ctx).Finish())
+
+			_, err := prompt.Output[invoiceExtract]().Run(ctx)
+			invalid, ok := errors.AsType[*ai.InvalidOutputError](err)
+			if !ok || !strings.Contains(invalid.Message, "refused") || !strings.Contains(invalid.Message, "I can't help.") {
+				t.Errorf("expected a refusal error, got %v", err)
+			}
+			if n := requests.Load(); n != 3 {
+				t.Errorf("got %d requests, want 3 without a repair", n)
+			}
+		})
+	}
+}
+
 func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
 	paris := []string{`call_a weather {"city":"Paris"}`}
 	both := append(paris, `call_b weather {"city":"Rome"}`)
@@ -578,6 +749,58 @@ func TestOpenAICompatibleStreamsKeepToolCallsApart(t *testing.T) {
 			}
 			if !slices.Equal(got, test.want) {
 				t.Fatalf("tool calls = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestWebSearchDomainFilters(t *testing.T) {
+	client := newTestClient(t)
+	allowed := ai.AllowedDomains("go.dev", "pkg.go.dev")
+	blocked := ai.BlockedDomains("example.com")
+
+	for _, test := range []struct {
+		name     string
+		provider ai.ProviderTarget
+		option   ai.WebSearchOption
+		want     string
+	}{
+		{"OpenAI allowed", ai.OpenAI("key"), allowed, `[{"filters":{"allowed_domains":["go.dev","pkg.go.dev"]},"type":"web_search"}]`},
+		{"OpenAI blocked", ai.OpenAI("key"), blocked, `[{"filters":{"blocked_domains":["example.com"]},"type":"web_search"}]`},
+		{"xAI allowed", ai.XAI("key"), allowed, `[{"filters":{"allowed_domains":["go.dev","pkg.go.dev"]},"type":"web_search"}]`},
+		{"xAI blocked", ai.XAI("key"), blocked, `[{"filters":{"excluded_domains":["example.com"]},"type":"web_search"}]`},
+		{"Gemini unrestricted", ai.Gemini("key"), nil, `[{"type":"google_search"}]`},
+		{"Gemini allowed", ai.Gemini("key"), allowed, ""},
+		{"Gemini blocked", ai.Gemini("key"), blocked, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.want == "" {
+					t.Error("sent a restricted search to Gemini")
+				}
+				var body struct {
+					Tools jsontext.Value `json:"tools"`
+				}
+				if err := json.UnmarshalRead(r.Body, &body); err != nil {
+					t.Error(err)
+				}
+				if err := body.Tools.Canonicalize(); err != nil || string(body.Tools) != test.want {
+					t.Errorf("sent tools %s, want %s", body.Tools, test.want)
+				}
+				fmt.Fprint(w, `{"status":"completed","output":[]}`)
+			}))
+			defer srv.Close()
+
+			_, err := ai.Prompt("What changed in Go?").
+				Provider(test.provider.BaseURL(srv.URL)).
+				Tools(ai.WebSearch(test.option)).
+				Run(client.Context())
+			if test.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "domain") {
+					t.Fatalf("expected a domain filter error, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -670,6 +893,49 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatibleAttachments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content []map[string]any `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		want := []map[string]any{
+			{"type": "text", "text": "Compare the invoice and voice note."},
+			{"type": "file", "file": map[string]any{"filename": "invoice.pdf", "file_data": "data:application/pdf;base64,JVBERg=="}},
+			{"type": "input_audio", "input_audio": map[string]any{"format": "mp3", "data": "SUQz"}},
+		}
+		if len(body.Messages) != 1 || !reflect.DeepEqual(body.Messages[0].Content, want) {
+			t.Errorf("unexpected messages: %+v", body.Messages)
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"They match."}}]}`)
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	_, err := ai.Prompt("Compare the invoice and voice note.").
+		Attach(
+			ai.FromBytes([]byte("%PDF"), "application/pdf").Name("invoice.pdf"),
+			ai.FromBytes([]byte("ID3"), "audio/mpeg"),
+		).
+		Provider(ai.Ollama(srv.URL)).
+		Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = ai.Prompt("Read the invoice.").
+		Attach(ai.FromURL("https://example.com/invoice.pdf", "application/pdf")).
+		Provider(ai.OpenAICompatible(srv.URL, "key")).
+		Stream(ctx).Finish()
+	if _, ok := errors.AsType[*ai.UnsupportedAttachmentError](err); !ok {
+		t.Fatalf("expected UnsupportedAttachmentError, got %v", err)
+	}
+}
+
 func TestProviderHTTPErrorClassification(t *testing.T) {
 	client := newTestClient(t)
 	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -702,6 +968,41 @@ func TestProviderHTTPErrorClassification(t *testing.T) {
 	var ic *ai.InsufficientCreditsError
 	if !errors.As(err, &ic) {
 		t.Fatalf("expected InsufficientCreditsError, got %v", err)
+	}
+}
+
+func TestOpenAICompatibleClassifiesErrorsInSuccessfulResponses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event string
+		switch r.Header.Get("X-Mode") {
+		case "rate-limit":
+			event = `{"error":{"code":429,"message":"Slow down"}}`
+		case "choice":
+			event = `{"choices":[{"delta":{"content":"Partial"},"error":{"code":502,"message":"Upstream failed"}}]}`
+		default:
+			_, _ = io.WriteString(w, `{"error":{"code":400,"message":"Invalid key: sk-test"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", event)
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	provider := ai.OpenAICompatible(srv.URL, "sk-test")
+	_, err := ai.Prompt("Hi").Provider(provider).Run(ctx)
+	if e, ok := errors.AsType[*ai.ProviderError](err); !ok || e.Status != 400 || e.Retryable || e.Message != "Invalid key: [redacted]" {
+		t.Errorf("expected a non-retryable 400 with a redacted key, got %v", err)
+	}
+
+	_, err = ai.Prompt("Hi").Provider(provider).Header("X-Mode", "rate-limit").Stream(ctx).Finish()
+	if _, ok := errors.AsType[*ai.RateLimitedError](err); !ok {
+		t.Errorf("expected a rate limit error, got %v", err)
+	}
+
+	_, err = ai.Prompt("Hi").Provider(provider).Header("X-Mode", "choice").Stream(ctx).Finish()
+	if e, ok := errors.AsType[*ai.ProviderError](err); !ok || e.Status != 502 || e.Message != "Upstream failed" {
+		t.Errorf("expected the choice's error, got %v", err)
 	}
 }
 
@@ -862,6 +1163,51 @@ func TestToolCallsCutOffByTheTokenLimitDoNotRun(t *testing.T) {
 	}
 }
 
+func TestStreamsFailOverOnlyBeforeTheFirstOutput(t *testing.T) {
+	client := newTestClient(t)
+	for name, delta := range map[string]string{
+		"before output":  "",
+		"after text":     `{"type":"text_delta","text":"Your order "}`,
+		"after citation": `{"type":"citations_delta","citation":{"url":"https://example.com/orders"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+					if delta != "" {
+						t.Error("contacted the fallback after streaming output")
+					}
+					fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"backup"},"finish_reason":"stop"}]}`+"\n\n")
+					return
+				}
+
+				if delta != "" {
+					fmt.Fprintf(w, `data: {"type":"content_block_delta","index":0,"delta":%s}`+"\n\n", delta)
+				}
+				fmt.Fprint(w, `data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}`+"\n\n")
+			}))
+			defer srv.Close()
+
+			var failure error
+			res, err := ai.Prompt("Where is my order?").
+				Failover(ai.Anthropic("key").BaseURL(srv.URL), ai.OpenAICompatible(srv.URL, "key")).
+				Stream(client.Context()).
+				OnError(func(_ context.Context, err error) { failure = err }).
+				Finish()
+			if delta == "" {
+				if err != nil || failure != nil || res.Text != "backup" {
+					t.Fatalf("expected the backup reply, got %+v, error %v, OnError %v", res, err, failure)
+				}
+				return
+			}
+
+			if _, ok := errors.AsType[*ai.OverloadedError](err); !ok || failure != err {
+				t.Fatalf("expected the overload from Finish and OnError, got %v and %v", err, failure)
+			}
+		})
+	}
+}
+
 func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
 	answer := func(text string, delay time.Duration) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -905,6 +1251,71 @@ func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
 	_, err := prompt.Provider(ai.OpenAI("key").BaseURL(slow.URL)).Run(client.Context())
 	if !errors.Is(err, ai.ErrCancelled) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("without a backup: got error %v", err)
+	}
+}
+
+func TestGeminiReplaysAssistantStepsWithRepairedToolCalls(t *testing.T) {
+	var body struct {
+		Input []map[string]any `json:"input"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first := body.Input == nil
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		if first {
+			fmt.Fprint(w, `{"status":"requires_action","steps":[
+				{"type":"thought","signature":"sig"},
+				{"type":"model_output","content":[{"type":"text","text":"Checking."}]},
+				{"type":"google_search_call","signature":"search"},
+				{"type":"function_call","name":"wether","arguments":{"place":"Paris"},"signature":"call"}
+			]}`)
+			return
+		}
+		fmt.Fprint(w, `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Sunny."}]}]}`)
+	}))
+	defer srv.Close()
+
+	type location struct {
+		City string `json:"city"`
+	}
+	weather := ai.Function("weather", "Look up the weather", func(context.Context, location) (string, error) {
+		return "sunny", nil
+	})
+	previous := ai.Message{Role: ai.RoleAssistant, Parts: []ai.ContentPart{
+		ai.ReplayPart(ai.ReplayBlock{Provider: "gemini", Kind: "thought", Data: []byte(`{"type":"thought","signature":"old"}`)}),
+		ai.TextPart("Paris."),
+	}}
+	_, err := ai.Prompt("What's the weather there?").
+		Provider(ai.Gemini("key").BaseURL(srv.URL)).
+		Messages(ai.UserMessage("Where's the Eiffel Tower?"), previous).
+		Tools(weather).
+		RepairToolCall(func(context.Context, ai.ToolRepairContext) (*ai.ToolCall, error) {
+			return &ai.ToolCall{Name: "weather", Arguments: []byte(`{"city":"Paris"}`)}, nil
+		}).Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := body.Input
+	if len(input) != 9 || input[8]["type"] != "function_result" {
+		t.Fatalf("unexpected Gemini input: %v", input)
+	}
+	id, _ := input[8]["call_id"].(string)
+	var want []map[string]any
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`[
+		{"type":"thought","signature":"old"},
+		{"type":"model_output","content":[{"type":"text","text":"Paris."}]},
+		{"type":"user_input","content":[{"type":"text","text":"What's the weather there?"}]},
+		{"type":"thought","signature":"sig"},
+		{"type":"model_output","content":[{"type":"text","text":"Checking."}]},
+		{"type":"google_search_call","signature":"search"},
+		{"type":"function_call","id":%q,"name":"weather","arguments":{"city":"Paris"},"signature":"call"}
+	]`, id)), &want); err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || !reflect.DeepEqual(input[1:8], want) {
+		t.Fatalf("unexpected Gemini replay: %v", input)
 	}
 }
 

@@ -675,6 +675,26 @@ func TestWithoutForeignKeyConstraintsDeletesParentsBeforeChildren(t *testing.T) 
 	})
 }
 
+func TestColumnsDistinguishAMissingDefaultFromTheStringNULL(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		create(t, conn, "schematest_profiles", func(table *db.Blueprint) {
+			table.String("nickname").Nullable()
+			table.String("label").Default("NULL")
+		})
+
+		columns, err := conn.Schema().Columns(conn.Context(t.Context()), "schematest_profiles")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := columns[0].Default; got != nil {
+			t.Errorf("nickname's default is %q, want nil", *got)
+		}
+		if columns[1].Default == nil {
+			t.Error("label's default is nil, want the string NULL")
+		}
+	})
+}
+
 func TestSchemaInspectionReadsTablesColumnsIndexesAndForeignKeys(t *testing.T) {
 	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
 		ctx := conn.Context(t.Context())

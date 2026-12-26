@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/str"
 )
@@ -66,26 +67,42 @@ func executeRun[T any](
 		conversationID = cfg.conversationID
 		isNewConv      bool
 		persistedCount int
+		assistantID    string
 		hasRunTools    bool
 		resumingState  *pausedApprovalState
-		deniedPaused   bool
+		conversation   Conversation
+		pendingState   *string
+		pausedID       string
+		owners         []Owner
 		lastProvider   string
 		lastModel      string
 		lastResponseID string
 	)
 
+	if cfg.remember && conversationID != "" {
+		if cfg.owner != nil && cfg.owner.UserID != "" {
+			owners = []Owner{*cfg.owner}
+		}
+		var err error
+		conversation, err = (ConversationStore{}).Find(db.Writer(ctx), conversationID, owners...)
+		if err != nil {
+			return nil, err
+		}
+		pendingState = conversation.PendingState
+	}
+
 	if cfg.resumeDecisions != nil {
 		var state pausedApprovalState
 		var err error
-		if cfg.approvalToken != nil {
+		if cfg.resumeFromConv && conversationID != "" {
+			state, err = conversation.pendingApproval(db.Writer(ctx))
+		} else if cfg.approvalToken != nil && pendingState == nil {
 			state, err = decodeApprovalToken(ctx, *cfg.approvalToken)
-			if err == nil && state.ConversationID != "" && !cfg.resumeFromConv {
+			if err == nil && state.ConversationID != "" {
 				err = &ApprovalMismatchError{
 					Message: fmt.Sprintf("approval token belongs to stored conversation %q; resume it with Resume(conversationID, decisions, owner)", state.ConversationID),
 				}
 			}
-		} else if cfg.resumeFromConv && conversationID != "" {
-			state, err = loadConversationPendingState(ctx, conversationID, cfg.owner)
 		} else {
 			err = &ApprovalMismatchError{Message: "Resume requires an ApprovalToken or ConversationID"}
 		}
@@ -93,9 +110,7 @@ func executeRun[T any](
 			return nil, err
 		}
 		resumingState = &state
-		if state.ConversationID != "" && conversationID == "" {
-			conversationID = state.ConversationID
-		}
+		pausedID = state.AssistantID
 		messages = cloneMessages(state.Messages)
 		persistedCount = len(messages)
 		steps = slices.Clone(state.Steps)
@@ -106,23 +121,24 @@ func executeRun[T any](
 	} else {
 		hasNewPrompt := cfg.prompt != "" || len(cfg.attachments) > 0
 		if cfg.remember && conversationID != "" {
-			var owners []Owner
-			if cfg.owner != nil && cfg.owner.UserID != "" {
-				owners = []Owner{*cfg.owner}
+			if pendingState != nil {
+				state, err := conversation.pendingApproval(db.Writer(ctx))
+				if err != nil {
+					return nil, err
+				}
+				pausedID = state.AssistantID
+				if !hasNewPrompt {
+					return nil, &ApprovalMismatchError{Message: "conversation is awaiting tool approvals"}
+				}
 			}
-			conversation, err := (ConversationStore{}).Find(ctx, conversationID, owners...)
-			if err != nil {
-				return nil, err
-			}
-			loaded, err := (ConversationStore{}).RecentMessages(ctx, conversationID, cfg.maxConversationMessages, owners...)
+			loaded, err := (ConversationStore{}).RecentMessages(db.Writer(ctx), conversationID, cfg.maxConversationMessages, owners...)
 			if err != nil {
 				return nil, err
 			}
 			messages = append(messages, loaded...)
 			persistedCount = len(messages)
-			if hasNewPrompt && conversation.PendingState != nil {
+			if pendingState != nil {
 				messages = denyUnansweredCalls(messages)
-				deniedPaused = true
 			}
 		} else if cfg.remember && conversationID == "" {
 			conversationID = NewConversationID()
@@ -163,7 +179,7 @@ func executeRun[T any](
 			isNewConv = false
 		}
 		if len(messages) > persistedCount {
-			if err := appendConversationMessages(
+			savedID, err := appendConversationMessages(
 				flushCtx,
 				conversationID,
 				cfg.owner,
@@ -172,12 +188,32 @@ func executeRun[T any](
 				stepUsage,
 				cfg.meta,
 				status,
-			); err != nil {
+			)
+			if savedID != "" && len(steps) > 0 {
+				assistantID = savedID
+			}
+			if err != nil {
 				return err
 			}
 			persistedCount = len(messages)
 		}
 		return nil
+	}
+
+	finishApproval := func(ctx context.Context) error {
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			if err := replaceConversationPendingState(ctx, conversationID, pendingState, nil); err != nil {
+				return err
+			}
+			if err := markAssistantStatus(ctx, conversationID, pausedID, MessageStatusCompleted); err != nil {
+				return err
+			}
+			return flushConversation(ctx, Usage{}, MessageStatusCompleted)
+		})
+		if err == nil {
+			pendingState = nil
+		}
+		return err
 	}
 
 	toolIndex := indexTools(cfg.tools)
@@ -210,8 +246,9 @@ func executeRun[T any](
 	}
 	defer func() {
 		if retErr != nil {
-			if cfg.remember && !isNewConv && conversationID != "" && hasDatabaseScope(ctx) {
-				_ = markLatestAssistantStatus(context.WithoutCancel(ctx), conversationID, MessageStatusFailed)
+			// An approval that's still claimed keeps its status until someone reconciles it.
+			if pendingState == nil {
+				_ = markAssistantStatus(context.WithoutCancel(ctx), conversationID, assistantID, MessageStatusFailed)
 			}
 			prov := lastProvider
 			if prov == "" {
@@ -233,16 +270,12 @@ func executeRun[T any](
 			})
 		}
 	}()
-	if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
+	if pendingState != nil && resumingState == nil {
+		if err := finishApproval(ctx); err != nil {
+			return nil, err
+		}
+	} else if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
 		return nil, err
-	}
-	if deniedPaused {
-		if err := saveConversationPendingState(ctx, conversationID, nil); err != nil {
-			return nil, err
-		}
-		if err := markLatestAssistantStatus(ctx, conversationID, MessageStatusCompleted); err != nil {
-			return nil, err
-		}
 	}
 	if emit != nil {
 		if !emit(StreamEvent[T]{
@@ -265,9 +298,20 @@ func executeRun[T any](
 			autoApproved[toolName] = true
 		}
 
-		execResults, err := executeLocalTools(ctx, reg, &cfg, invocationID, resumingState.StepNumber, approvedCalls, toolIndex, emit)
-		if err != nil {
-			return nil, err
+		if pendingState != nil {
+			// Keep the snapshot for reconciliation if the process dies during a tool call.
+			running := `{"running":` + *pendingState + `}`
+			if err := replaceConversationPendingState(ctx, conversationID, pendingState, &running); err != nil {
+				return nil, err
+			}
+			pendingState = &running
+		}
+		// Only the request that claimed the approval may change its reply's status.
+		assistantID = pausedID
+
+		execResults, toolErr := executeLocalTools(ctx, reg, &cfg, invocationID, resumingState.StepNumber, approvedCalls, toolIndex, emit)
+		if toolErr != nil && pendingState == nil {
+			return nil, toolErr
 		}
 		if len(approvedCalls) > 0 {
 			hasRunTools = true
@@ -281,34 +325,38 @@ func executeRun[T any](
 		for _, res := range deniedResults {
 			resultByID[res.CallID] = res
 		}
-		ordered := make([]ToolResult, 0, len(resumingState.Pending))
+		allToolResults = make([]ToolResult, 0, len(resumingState.Pending))
 		for _, p := range resumingState.Pending {
-			if res, ok := resultByID[p.CallID]; ok {
-				ordered = append(ordered, res)
-				allToolResults = append(allToolResults, res)
-				if emit != nil {
-					rCopy := res
-					emit(StreamEvent[T]{
-						Kind:         StreamEventToolResult,
-						InvocationID: invocationID,
-						CallID:       rCopy.CallID,
-						ToolName:     rCopy.Name,
-						ToolResult:   &rCopy,
-					})
+			res, ok := resultByID[p.CallID]
+			if !ok {
+				res = ToolResult{
+					CallID:  p.CallID,
+					Name:    p.ToolName,
+					IsError: true,
+					Output:  jsontext.Value(`{"error":"Tool execution was interrupted."}`),
 				}
 			}
+			allToolResults = append(allToolResults, res)
 		}
 
-		messages = append(messages, ToolMessage(ordered...))
-		if cfg.resumeFromConv && conversationID != "" && hasDatabaseScope(ctx) {
-			if err := saveConversationPendingState(ctx, conversationID, nil); err != nil {
-				return nil, err
+		messages = append(messages, ToolMessage(allToolResults...))
+		if pendingState != nil {
+			if err := finishApproval(context.WithoutCancel(ctx)); err != nil {
+				return nil, errors.Join(toolErr, err)
 			}
-			if err := markLatestAssistantStatus(ctx, conversationID, MessageStatusCompleted); err != nil {
-				return nil, err
-			}
-			if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
-				return nil, err
+		}
+		if toolErr != nil {
+			return nil, toolErr
+		}
+		if emit != nil {
+			for _, res := range allToolResults {
+				emit(StreamEvent[T]{
+					Kind:         StreamEventToolResult,
+					InvocationID: invocationID,
+					CallID:       res.CallID,
+					ToolName:     res.Name,
+					ToolResult:   &res,
+				})
 			}
 		}
 	}
@@ -452,7 +500,7 @@ func executeRun[T any](
 			answerUsage := step.Usage
 			if schema != nil {
 				decoded, repair, err := decodeOrRepairOutput[T](
-					ctx, reg, invocationID, pending, schema, step.Text, hasRunTools, emit,
+					ctx, reg, invocationID, pending, schema, &step, hasRunTools, emit,
 				)
 				if err != nil {
 					return nil, err
@@ -569,7 +617,8 @@ func executeRun[T any](
 				return nil, err
 			}
 			if cfg.remember && conversationID != "" && hasDatabaseScope(ctx) {
-				if err := saveConversationPendingState(ctx, conversationID, &pauseState); err != nil {
+				pauseState.AssistantID = assistantID
+				if err := saveConversationPendingState(ctx, conversationID, pauseState); err != nil {
 					return nil, err
 				}
 			}
@@ -816,11 +865,12 @@ func runProviderStep[T any](
 		)
 
 		var (
-			raw     TextStep
-			callErr error
+			raw        TextStep
+			emittedAny bool
+			callErr    error
 		)
 		if emit != nil {
-			raw, callErr = runStreamingCandidate[T](stepCtx, reg, ps.Agent, invocationID, cand.provider, req, emit)
+			raw, emittedAny, callErr = runStreamingCandidate[T](stepCtx, reg, ps.Agent, invocationID, cand.provider, req, emit)
 		} else {
 			raw, callErr = runSyncCandidate(stepCtx, reg, ps.Agent, cand.provider, req)
 			raw.dropCutOffToolCalls()
@@ -840,7 +890,7 @@ func runProviderStep[T any](
 				Model:        modelID,
 				Err:          callErr,
 			})
-			if idx+1 < len(candidates) && isFailoverEligible(callErr) {
+			if !emittedAny && idx+1 < len(candidates) && isFailoverEligible(callErr) {
 				continue
 			}
 			return StepOutcome{}, callErr
@@ -909,8 +959,8 @@ func runStreamingCandidate[T any](
 	invocationID string,
 	p TextProvider,
 	req TextRequest,
-	emit streamEmitter[T],
-) (TextStep, error) {
+	send streamEmitter[T],
+) (TextStep, bool, error) {
 	var seq func(func(StreamChunk, error) bool)
 	if hook := reg.FakeHook(); hook != nil {
 		if fakeSeq, handled := hook.StreamText(ctx, agentName, p.Name(), req); handled {
@@ -932,44 +982,40 @@ func runStreamingCandidate[T any](
 		toolInputs    []*partialToolCall
 	)
 
+	emit := func(event StreamEvent[T]) bool {
+		emittedAny = true
+		return send(event)
+	}
+
 	for chunk, err := range seq {
 		if err != nil {
-			if emittedAny {
-				// Do not fail over once bytes have already been streamed to the client.
-				if pe, ok := errors.AsType[*ProviderError](err); ok {
-					pe.Retryable = false
-				}
-			}
-			return TextStep{}, err
+			return TextStep{}, emittedAny, err
 		}
 
 		switch chunk.Kind {
 		case ChunkTextDelta:
-			emittedAny = true
 			if !textStarted {
 				textStarted = true
 				if !emit(StreamEvent[T]{Kind: StreamEventTextStart, InvocationID: invocationID}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 			textBuf.WriteString(chunk.Delta)
 			if !emit(StreamEvent[T]{Kind: StreamEventTextDelta, InvocationID: invocationID, Delta: chunk.Delta}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkReasoningDelta:
-			emittedAny = true
 			if !reasonStarted {
 				reasonStarted = true
 				if !emit(StreamEvent[T]{Kind: StreamEventReasoningStart, InvocationID: invocationID}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 			reasonBuf.WriteString(chunk.Delta)
 			if !emit(StreamEvent[T]{Kind: StreamEventReasoningDelta, InvocationID: invocationID, Delta: chunk.Delta}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkToolCallDelta:
-			emittedAny = true
 			input := continuedToolCall(toolInputs, 0, false, chunk.CallID, chunk.ToolName)
 			if input == nil {
 				input = &partialToolCall{id: chunk.CallID, name: chunk.ToolName}
@@ -983,7 +1029,7 @@ func runStreamingCandidate[T any](
 				ToolName:     chunk.ToolName,
 				Delta:        chunk.Delta,
 			}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkToolCall:
 			if chunk.ToolCall != nil {
@@ -994,7 +1040,7 @@ func runStreamingCandidate[T any](
 				c := *chunk.Citation
 				step.Citations = append(step.Citations, c)
 				if !emit(StreamEvent[T]{Kind: StreamEventCitation, InvocationID: invocationID, Citation: &c}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 		case ChunkReplayBlock:
@@ -1021,7 +1067,7 @@ func runStreamingCandidate[T any](
 	}
 
 	if !finished {
-		return TextStep{}, &ProviderError{
+		return TextStep{}, emittedAny, &ProviderError{
 			Provider:  p.Name(),
 			Message:   "the stream ended before the model finished",
 			Retryable: !emittedAny,
@@ -1045,7 +1091,7 @@ func runStreamingCandidate[T any](
 			ToolName:     tc.Name,
 			ToolCall:     &tc,
 		}) {
-			return TextStep{}, ErrCancelled
+			return TextStep{}, emittedAny, ErrCancelled
 		}
 	}
 	for _, input := range toolInputs {
@@ -1060,17 +1106,26 @@ func runStreamingCandidate[T any](
 			Data:         mustMarshalRaw(input.args.String()),
 			Error:        "This tool call was not executed because the reply was cut off.",
 		}) {
-			return TextStep{}, ErrCancelled
+			return TextStep{}, emittedAny, ErrCancelled
 		}
 	}
 
 	step.Text = textBuf.String()
 	step.Reasoning = reasonBuf.String()
-	return step, nil
+	return step, emittedAny, nil
 }
 
-func decodeStructuredOutput[T any](rawText string, schema Schema) (T, error) {
+func decodeStructuredOutput[T any](step *Step, schema Schema) (T, error) {
 	var zero T
+	rawText := step.Text
+	if step.FinishReason == FinishContentFilter {
+		message := "the model refused the request"
+		if rawText != "" {
+			message += ": " + rawText
+		}
+		return zero, &InvalidOutputError{Raw: rawText, Message: message}
+	}
+
 	trimmed := stripJSONFences(rawText)
 	raw := jsontext.Value(trimmed)
 	if err := validateJSONAgainstSchema(raw, schema); err != nil {
@@ -1089,13 +1144,13 @@ func decodeOrRepairOutput[T any](
 	invocationID string,
 	ps *PendingStep,
 	schema *Schema,
-	rawText string,
+	step *Step,
 	hasRunTools bool,
 	emit streamEmitter[T],
 ) (T, *StepOutcome, error) {
-	out, err := decodeStructuredOutput[T](rawText, *schema)
-	if err == nil {
-		return out, nil, nil
+	out, err := decodeStructuredOutput[T](step, *schema)
+	if err == nil || step.FinishReason == FinishContentFilter {
+		return out, nil, err
 	}
 
 	// Single repair retry: ask the model to fix its invalid JSON output.
@@ -1104,7 +1159,7 @@ func decodeOrRepairOutput[T any](
 	repairStep.Tools = nil
 	repairStep.ToolChoice = ToolChoiceNone
 	repairStep.Messages = append(cloneMessages(ps.Messages),
-		AssistantMessage(rawText),
+		AssistantMessage(step.Text),
 		UserMessage(fmt.Sprintf("Your previous JSON response failed schema validation: %s. Return ONLY valid JSON matching the required schema.", err.Error())),
 	)
 
@@ -1112,7 +1167,7 @@ func decodeOrRepairOutput[T any](
 	if retryErr != nil {
 		return out, nil, err
 	}
-	out, err = decodeStructuredOutput[T](outcome.Step.Text, *schema)
+	out, err = decodeStructuredOutput[T](&outcome.Step, *schema)
 	return out, &outcome, err
 }
 
@@ -1487,7 +1542,7 @@ func executeLocalTools[T any](
 			}
 			for _, hook := range cfg.onToolFinish {
 				if hookErr := hook(ctx, call, errRes); hookErr != nil {
-					return ToolResult{}, hookErr
+					return errRes, hookErr
 				}
 			}
 			return errRes, nil
@@ -1509,7 +1564,7 @@ func executeLocalTools[T any](
 		})
 		for _, hook := range cfg.onToolFinish {
 			if hookErr := hook(ctx, call, res); hookErr != nil {
-				return ToolResult{}, hookErr
+				return res, hookErr
 			}
 		}
 		return res, nil
@@ -1519,13 +1574,13 @@ func executeLocalTools[T any](
 	if cfg.toolConcurrency <= 1 || len(calls) == 1 {
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
+				return results[:i], fmt.Errorf("%w: %v", ErrCancelled, err)
 			}
 			res, err := runOne(call)
-			if err != nil {
-				return nil, err
-			}
 			results[i] = res
+			if err != nil {
+				return results[:i+1], err
+			}
 		}
 		return results, nil
 	}
@@ -1543,23 +1598,22 @@ func executeLocalTools[T any](
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			res, err := runOne(tc)
+			results[idx] = res
 			if err != nil {
 				errMu.Lock()
 				if firstErr == nil {
 					firstErr = err
 				}
 				errMu.Unlock()
-				return
 			}
-			results[idx] = res
 		}(i, call)
 	}
 	wg.Wait()
 	if firstErr != nil {
-		return nil, firstErr
+		return results, firstErr
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
+		return results, fmt.Errorf("%w: %v", ErrCancelled, err)
 	}
 	return results, nil
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.laravel.com/cache"
@@ -112,6 +113,27 @@ func TestALargePayloadOverflowsIntoTheCache(t *testing.T) {
 	if string(job.Payload()) != string(large) {
 		t.Errorf("Reserve returned a payload of %d bytes, want the %d pushed", len(job.Payload()), len(large))
 	}
+}
+
+func TestOverflowPayloadSurvivesTheDelayAndSQSRetentionPeriod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 15 * 24 * time.Hour
+		d := New(config.SQS{OverflowAlways: true}, Options{Cache: cache.New(cache.NewMemoryStore(), "")})
+		payload := `{"job":"reminder"}`
+		m, err := d.message(t.Context(), "https://sqs.test/1/emails", envelope{Payload: &payload}, delay, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		time.Sleep(delay + 13*24*time.Hour)
+		job, err := d.open(t.Context(), m.body, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(job.payload) != payload {
+			t.Errorf("got %q, want %q", job.payload, payload)
+		}
+	})
 }
 
 // stoppingStore stops the worker as it reads a payload, as when SIGTERM

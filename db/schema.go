@@ -199,7 +199,7 @@ func (s *SchemaBuilder) EnsureVectorExtension(ctx context.Context) error {
 	return vectorError(s.db.dialect)
 }
 
-// dialect returns MySQL for MariaDB, whose catalog queries are the same.
+// dialect groups MariaDB with MySQL for shared schema queries.
 func (s *SchemaBuilder) dialect() Dialect {
 	if s.db.dialect == MariaDB {
 		return MySQL

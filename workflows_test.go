@@ -1815,6 +1815,42 @@ func (f waitThenSleepFlow) Handle(run *workflow.Run) error {
 	return run.Sleep(2*time.Hour, workflow.Named("later"))
 }
 
+func TestRecoverGivesDueRunsTimeToLeaveTheQueue(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, waitThenSleepFlow{}))
+		ctx := client.Context()
+		clearQueue := func() {
+			t.Helper()
+			if _, err := db.Table("apptest_jobs").On(conn).Delete(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := workflow.Start(ctx, waitThenSleepFlow{Token: "ready"}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Travel(14 * time.Minute)
+		client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("No overdue workflow runs found.")
+		client.AssertDatabaseCount("apptest_jobs", 1)
+
+		// A run whose job was lost is recovered once the wait is over.
+		clearQueue()
+		client.Travel(time.Minute)
+		client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("1 workflow run woken.")
+		client.AssertDatabaseCount("apptest_jobs", 1)
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		// A resumed run doesn't wait.
+		if _, err := workflow.Resume(ctx, workflow.Token[string]("ready"), "ok"); err != nil {
+			t.Fatal(err)
+		}
+		clearQueue()
+		client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("1 workflow run woken.")
+		client.AssertDatabaseCount("apptest_jobs", 1)
+	})
+}
+
 func TestAnEarlyWakeUpReschedulesInsteadOfHangingTheRun(t *testing.T) {
 	base := time.Date(2026, 12, 7, 12, 0, 0, 800_123_456, time.UTC)
 

@@ -121,8 +121,8 @@ func (e *TooManyStepsError) TraceSummary() (string, string) {
 	return "ai.too_many_steps", e.Error()
 }
 
-// InvalidOutputError is returned when a model's structured output fails JSON
-// decoding or schema constraint validation even after a repair attempt.
+// InvalidOutputError is returned when a model refuses a structured output
+// request or its output still fails validation after a repair attempt.
 type InvalidOutputError struct {
 	Raw     string
 	Message string

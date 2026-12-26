@@ -228,6 +228,25 @@ func TestARunDoesntWaitForProgramsLeftInTheBackground(t *testing.T) {
 	}
 }
 
+type slowWriter struct{ bytes.Buffer }
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(200 * time.Millisecond)
+
+	return w.Buffer.Write(p)
+}
+
+func TestASlowWriterReceivesAllOfTheOutput(t *testing.T) {
+	var out slowWriter
+	res, err := runner(t).Stdout(&out).EnsureSuccessful().Shell(t.Context(), "printf first; sleep 0.05; printf last")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "firstlast" || res.Output != "firstlast" {
+		t.Errorf("the writer got %q and the result got %q", out.String(), res.Output)
+	}
+}
+
 func TestWritersReceiveOutputAsItsWritten(t *testing.T) {
 	var out, errOut bytes.Buffer
 	running, err := runner(t).Stdout(&out).Stderr(&errOut).Quietly().StartShell(t.Context(), "echo building; echo warning >&2; sleep 0.3; echo built")

@@ -30,10 +30,12 @@ import (
 //		return orders.ReserveStock(ctx, order)
 //	})
 //
-// Transaction commits when fn returns nil, and rolls back when fn returns an
-// error or panics (re-panicking after rollback). Inside an existing
+// Transaction tries to commit when fn returns nil and rolls back when fn
+// returns an error or panics (re-panicking after rollback). Inside an existing
 // transaction, Transaction creates a savepoint so a failure in fn rolls back
-// only its own writes and lets the outer transaction continue.
+// only its own writes. If MySQL or MariaDB rolls back the whole transaction
+// on a deadlock, subsequent queries and Transaction return the deadlock
+// even if fn returns nil.
 //
 // Work that outlives fn, such as a goroutine started inside fn, must not use
 // the transaction context after Transaction returns because queries on an ended
@@ -199,7 +201,12 @@ func (d *DB) Begin(ctx context.Context) (*DB, error) {
 		// The savepoint's statements don't guard this level, so a failed
 		// statement on this level ends its aborted state here.
 		d.guard(ctx)
-		savepoint := d.child(transaction{Tx: d.tx.Tx, depth: d.tx.depth + 1, frame: &frame{parent: d.tx.frame}, releaseParent: release})
+		savepoint := d.child(transaction{
+			physicalTransaction: d.tx.physicalTransaction,
+			depth:               d.tx.depth + 1,
+			frame:               &frame{parent: d.tx.frame},
+			releaseParent:       release,
+		})
 		hold, err := savepoint.tx.level.take(ctx, statementHold)
 		if err != nil {
 			release()
@@ -222,13 +229,22 @@ func (d *DB) Begin(ctx context.Context) (*DB, error) {
 		return nil, err
 	}
 
-	return d.child(transaction{Tx: sqlTx, depth: 1, frame: &frame{}}), nil
+	return d.rootTransaction(sqlTx), nil
 }
 
-// A transaction is a transaction, or a savepoint that shares the *sql.Tx
-// of the transaction it's in.
-type transaction struct {
+func (d *DB) rootTransaction(tx *sql.Tx) *DB {
+	return d.child(transaction{physicalTransaction: &physicalTransaction{Tx: tx}, depth: 1, frame: &frame{}})
+}
+
+// All savepoints share the server's transaction. Only the level holding
+// the connection may read or set the error that rolled it back.
+type physicalTransaction struct {
 	*sql.Tx
+	failed error
+}
+
+type transaction struct {
+	*physicalTransaction
 	// depth is 1 for a transaction and more for a savepoint.
 	depth int
 	// level is the transaction's or savepoint's hold on the connection,
@@ -298,9 +314,13 @@ func (d *DB) Commit(ctx context.Context) error {
 		return err
 	}
 
-	release, err := d.hold(ctx, statementHold)
+	release, err := d.holdLevel(ctx, statementHold)
 	if err != nil {
 		return err
+	}
+	if failed := d.tx.failed; failed != nil {
+		release()
+		return errors.Join(failed, d.Rollback(ctx))
 	}
 	if d.tx.depth > 1 {
 		_, err = d.execHeld(ctx, release, "release savepoint "+d.savepoint())
@@ -354,13 +374,15 @@ func (d *DB) Rollback(ctx context.Context) error {
 	if d.tx.depth > 1 {
 		// The outer transaction can still commit after the child context is canceled.
 		rollbackCtx := context.WithoutCancel(ctx)
-		release, err := d.hold(rollbackCtx, statementHold)
+		release, err := d.holdLevel(rollbackCtx, statementHold)
 		if err != nil {
 			return err
 		}
-		_, err = d.execHeld(rollbackCtx, func() {}, "rollback to savepoint "+d.savepoint())
-		if err == nil {
-			_, err = d.execHeld(rollbackCtx, func() {}, "release savepoint "+d.savepoint())
+		if d.tx.failed == nil {
+			_, err = d.execHeld(rollbackCtx, func() {}, "rollback to savepoint "+d.savepoint())
+			if err == nil {
+				_, err = d.execHeld(rollbackCtx, func() {}, "release savepoint "+d.savepoint())
+			}
 		}
 		release()
 		d.end()
@@ -382,6 +404,19 @@ func (d *DB) Rollback(ctx context.Context) error {
 	d.tx.frame.finish(TransactionRolledBack)
 
 	return err
+}
+
+type transactionClassifier interface {
+	InvalidatesTransaction(err error) bool
+}
+
+func (d *DB) recordFailure(err error) {
+	if err == nil || d.tx == nil {
+		return
+	}
+	if classifier, ok := d.driver.(transactionClassifier); ok && classifier.InvalidatesTransaction(err) {
+		d.tx.failed = err
+	}
 }
 
 type commitClassifier interface {

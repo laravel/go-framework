@@ -676,27 +676,24 @@ func TestTickRunsATickInTheClientsTransaction(t *testing.T) {
 	})
 }
 
-func TestRefreshDatabaseMigrationsCanReadConfigFromContext(t *testing.T) {
-	var appName string
-	cfg := config.Default()
-	cfg.Database.URL = "sqlite::memory:"
-	options := laravel.Options{
-		Config:  cfg,
-		Drivers: []db.Driver{sqlite.Driver},
-		Migrations: []db.Migration{
-			{
-				Name: "001_read_config",
-				Run: func(ctx context.Context) error {
-					appName = config.From(ctx).App.Name
-					return nil
-				},
-			},
-		},
-	}
-	laraveltest.New(t, options, laraveltest.RefreshDatabase)
-	if appName == "" {
-		t.Error("migration did not receive config from ctx")
-	}
+func TestRefreshDatabaseMigrationsRunInTheApplicationContext(t *testing.T) {
+	type services struct{ flights *db.DB }
+	options := flights("sqlite::memory:")
+	options.Config.App.Name = "Airline"
+	options.Services = laravel.BuildServices(func(_ *config.Env, app *laravel.App) services {
+		return services{db.From(app.Context(t.Context()))}
+	})
+	options.Migrations = append(options.Migrations, db.Migration{Name: "2026_11_19_120000_book_flight", Run: func(ctx context.Context) error {
+		conn := laravel.ServicesOf[*services](ctx).flights
+		laravel.OnFinish(ctx, func(ctx context.Context) error {
+			return db.Table("laraveltest_flights").On(conn).Insert(ctx, db.Values{"name": config.From(ctx).App.Name})
+		})
+
+		return nil
+	}})
+
+	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "Airline"})
 }
 
 // dumped is the flights application with a schema dump that squashes the
