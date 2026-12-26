@@ -910,7 +910,7 @@ Laravel provides the following events in the `auth` package. For events that car
 | --- | --- |
 | `AttemptingLogin` | `Attempt` or `AttemptThrottled` is about to check the credentials. |
 | `CredentialsValidated[U]` | `Attempt`, `AttemptThrottled`, or `Validate` finds the credentials valid, before the user is logged in. |
-| `CurrentDeviceLoggedOut[U]` | `LogoutCurrentDevice` logs a user out, or a surviving session stops logging its user in because the password changed elsewhere. Drivers that delete other sessions immediately, such as `database`, don't dispatch this on the other device. Listen for `OtherDevicesLoggedOut[U]` to audit the sign-out. |
+| `CurrentDeviceLoggedOut[U]` | `LogoutCurrentDevice` logs a user out. |
 | `EmailVerified[U]` | `VerifyEmail` verifies a previously unverified address. |
 | `LoggedIn[U]` | `Login`, `LoginWithTwoFactor`, `Attempt`, or `AttemptThrottled` logs a user in, or a "remember me" cookie logs them back in. |
 | `LoggedOut[U]` | `Logout` logs a user out. |
