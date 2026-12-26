@@ -637,10 +637,10 @@ func Keys[T any](models []T) []any {
 //
 //	user, created, err := model.FirstOrCreate[User](ctx, db.Values{"email": email}, db.Values{"name": name})
 //
-// Add a unique index on the attributes columns so concurrent calls race
-// safely: if another request inserts the same row first, FirstOrCreate catches
-// the unique constraint violation and returns the existing row with created
-// set to false.
+// With a unique index on the lookup columns, FirstOrCreate returns the row
+// another request inserted first with created set to false. If the database
+// rolls back the transaction during the lookup, FirstOrCreate returns that
+// error instead.
 func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
 	return firstOrCreate[T](ctx, "FirstOrCreate", attributes, values)
 }
@@ -703,8 +703,9 @@ func firstOrCreate[T any](ctx context.Context, operation string, attributes, val
 	if db.IsUniqueViolation(err) {
 		// MySQL's plain reads in a transaction see the rows as of its first
 		// read, so only a locking read sees the row another request committed.
-		if existing, findErr := query.SharedLock().First(ctx); findErr == nil {
-			return existing, false, nil
+		existing, findErr := query.SharedLock().First(ctx)
+		if !errors.Is(findErr, sql.ErrNoRows) {
+			return existing, false, findErr
 		}
 	}
 

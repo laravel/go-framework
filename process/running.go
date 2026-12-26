@@ -18,11 +18,6 @@ import (
 	"go.laravel.com/internal/cause"
 )
 
-// drain is how long a run waits for the pipes to close once the process
-// has exited, for programs it left running in the background that hold
-// them open.
-const drain = 100 * time.Millisecond
-
 var (
 	errTimedOut = errors.New("process: timed out")
 	errIdle     = errors.New("process: idle")
@@ -180,7 +175,7 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
-	process := execCmd(ctx, cmd, out)
+	process := execCmd(ctx, cmd)
 	var killed atomic.Bool
 	process.Cancel = func() error {
 		err := kill(process)
@@ -204,14 +199,15 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 	}
 
 	started := time.Now()
-	if err := process.Start(); err != nil {
+	pipes, err := startPiped(process)
+	if err != nil {
 		stopTimers()
 		cancel(nil)
 		return nil, startError(cmd, err)
 	}
 
 	go func() {
-		waitErr := process.Wait()
+		waitErr := pipes.wait(process, out)
 		stopTimers()
 		stopped := cause.Of(ctx)
 		cancel(nil)
@@ -255,7 +251,7 @@ func (r *Running) replay(fake Fake) error {
 	return nil
 }
 
-func execCmd(ctx context.Context, cmd *Command, out *output) *exec.Cmd {
+func execCmd(ctx context.Context, cmd *Command) *exec.Cmd {
 	var process *exec.Cmd
 	if cmd.Script != "" {
 		process = shell(ctx, cmd.Script)
@@ -267,10 +263,8 @@ func execCmd(ctx context.Context, cmd *Command, out *output) *exec.Cmd {
 	process.Env = environment(cmd)
 	if cmd.Input != "" {
 		process.Stdin = strings.NewReader(cmd.Input)
+		process.WaitDelay = drain
 	}
-	process.Stdout = stream{output: out, kind: stdout}
-	process.Stderr = stream{output: out, kind: stderr}
-	process.WaitDelay = drain
 
 	return process
 }

@@ -66,9 +66,10 @@ func executeRun[T any](
 		conversationID = cfg.conversationID
 		isNewConv      bool
 		persistedCount int
+		assistantID    string
 		hasRunTools    bool
 		resumingState  *pausedApprovalState
-		deniedPaused   bool
+		deniedPaused   *pausedApprovalState
 		lastProvider   string
 		lastModel      string
 		lastResponseID string
@@ -121,8 +122,12 @@ func executeRun[T any](
 			messages = append(messages, loaded...)
 			persistedCount = len(messages)
 			if hasNewPrompt && conversation.PendingState != nil {
+				state, err := conversation.pendingApproval(ctx)
+				if err != nil {
+					return nil, err
+				}
 				messages = denyUnansweredCalls(messages)
-				deniedPaused = true
+				deniedPaused = &state
 			}
 		} else if cfg.remember && conversationID == "" {
 			conversationID = NewConversationID()
@@ -163,7 +168,7 @@ func executeRun[T any](
 			isNewConv = false
 		}
 		if len(messages) > persistedCount {
-			if err := appendConversationMessages(
+			savedID, err := appendConversationMessages(
 				flushCtx,
 				conversationID,
 				cfg.owner,
@@ -172,7 +177,11 @@ func executeRun[T any](
 				stepUsage,
 				cfg.meta,
 				status,
-			); err != nil {
+			)
+			if savedID != "" && len(steps) > 0 {
+				assistantID = savedID
+			}
+			if err != nil {
 				return err
 			}
 			persistedCount = len(messages)
@@ -210,9 +219,7 @@ func executeRun[T any](
 	}
 	defer func() {
 		if retErr != nil {
-			if cfg.remember && !isNewConv && conversationID != "" && hasDatabaseScope(ctx) {
-				_ = markLatestAssistantStatus(context.WithoutCancel(ctx), conversationID, MessageStatusFailed)
-			}
+			_ = markAssistantStatus(context.WithoutCancel(ctx), conversationID, assistantID, MessageStatusFailed)
 			prov := lastProvider
 			if prov == "" {
 				prov = initialProviderName
@@ -236,11 +243,11 @@ func executeRun[T any](
 	if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
 		return nil, err
 	}
-	if deniedPaused {
+	if deniedPaused != nil {
 		if err := saveConversationPendingState(ctx, conversationID, nil); err != nil {
 			return nil, err
 		}
-		if err := markLatestAssistantStatus(ctx, conversationID, MessageStatusCompleted); err != nil {
+		if err := markAssistantStatus(ctx, conversationID, deniedPaused.AssistantID, MessageStatusCompleted); err != nil {
 			return nil, err
 		}
 	}
@@ -261,6 +268,7 @@ func executeRun[T any](
 		if err != nil {
 			return nil, err
 		}
+		assistantID = resumingState.AssistantID
 		for _, toolName := range newAuto {
 			autoApproved[toolName] = true
 		}
@@ -304,7 +312,7 @@ func executeRun[T any](
 			if err := saveConversationPendingState(ctx, conversationID, nil); err != nil {
 				return nil, err
 			}
-			if err := markLatestAssistantStatus(ctx, conversationID, MessageStatusCompleted); err != nil {
+			if err := markAssistantStatus(ctx, conversationID, assistantID, MessageStatusCompleted); err != nil {
 				return nil, err
 			}
 			if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
@@ -569,6 +577,7 @@ func executeRun[T any](
 				return nil, err
 			}
 			if cfg.remember && conversationID != "" && hasDatabaseScope(ctx) {
+				pauseState.AssistantID = assistantID
 				if err := saveConversationPendingState(ctx, conversationID, &pauseState); err != nil {
 					return nil, err
 				}

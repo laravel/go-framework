@@ -633,6 +633,49 @@ func TestGeminiInteractionsAndLaravelCloudDualRouting(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatibleAttachments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content []map[string]any `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		want := []map[string]any{
+			{"type": "text", "text": "Compare the invoice and voice note."},
+			{"type": "file", "file": map[string]any{"filename": "invoice.pdf", "file_data": "data:application/pdf;base64,JVBERg=="}},
+			{"type": "input_audio", "input_audio": map[string]any{"format": "mp3", "data": "SUQz"}},
+		}
+		if len(body.Messages) != 1 || !reflect.DeepEqual(body.Messages[0].Content, want) {
+			t.Errorf("unexpected messages: %+v", body.Messages)
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"They match."}}]}`)
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	_, err := ai.Prompt("Compare the invoice and voice note.").
+		Attach(
+			ai.FromBytes([]byte("%PDF"), "application/pdf").Name("invoice.pdf"),
+			ai.FromBytes([]byte("ID3"), "audio/mpeg"),
+		).
+		Provider(ai.Ollama(srv.URL)).
+		Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = ai.Prompt("Read the invoice.").
+		Attach(ai.FromURL("https://example.com/invoice.pdf", "application/pdf")).
+		Provider(ai.OpenAICompatible(srv.URL, "key")).
+		Stream(ctx).Finish()
+	if _, ok := errors.AsType[*ai.UnsupportedAttachmentError](err); !ok {
+		t.Fatalf("expected UnsupportedAttachmentError, got %v", err)
+	}
+}
+
 func TestProviderHTTPErrorClassification(t *testing.T) {
 	client := newTestClient(t)
 	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -903,6 +946,71 @@ func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
 	_, err := prompt.Provider(ai.OpenAI("key").BaseURL(slow.URL)).Run(client.Context())
 	if !errors.Is(err, ai.ErrCancelled) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("without a backup: got error %v", err)
+	}
+}
+
+func TestGeminiReplaysAssistantStepsWithRepairedToolCalls(t *testing.T) {
+	var body struct {
+		Input []map[string]any `json:"input"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first := body.Input == nil
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		if first {
+			fmt.Fprint(w, `{"status":"requires_action","steps":[
+				{"type":"thought","signature":"sig"},
+				{"type":"model_output","content":[{"type":"text","text":"Checking."}]},
+				{"type":"google_search_call","signature":"search"},
+				{"type":"function_call","name":"wether","arguments":{"place":"Paris"},"signature":"call"}
+			]}`)
+			return
+		}
+		fmt.Fprint(w, `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Sunny."}]}]}`)
+	}))
+	defer srv.Close()
+
+	type location struct {
+		City string `json:"city"`
+	}
+	weather := ai.Function("weather", "Look up the weather", func(context.Context, location) (string, error) {
+		return "sunny", nil
+	})
+	previous := ai.Message{Role: ai.RoleAssistant, Parts: []ai.ContentPart{
+		ai.ReplayPart(ai.ReplayBlock{Provider: "gemini", Kind: "thought", Data: []byte(`{"type":"thought","signature":"old"}`)}),
+		ai.TextPart("Paris."),
+	}}
+	_, err := ai.Prompt("What's the weather there?").
+		Provider(ai.Gemini("key").BaseURL(srv.URL)).
+		Messages(ai.UserMessage("Where's the Eiffel Tower?"), previous).
+		Tools(weather).
+		RepairToolCall(func(context.Context, ai.ToolRepairContext) (*ai.ToolCall, error) {
+			return &ai.ToolCall{Name: "weather", Arguments: []byte(`{"city":"Paris"}`)}, nil
+		}).Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := body.Input
+	if len(input) != 9 || input[8]["type"] != "function_result" {
+		t.Fatalf("unexpected Gemini input: %v", input)
+	}
+	id, _ := input[8]["call_id"].(string)
+	var want []map[string]any
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`[
+		{"type":"thought","signature":"old"},
+		{"type":"model_output","content":[{"type":"text","text":"Paris."}]},
+		{"type":"user_input","content":[{"type":"text","text":"What's the weather there?"}]},
+		{"type":"thought","signature":"sig"},
+		{"type":"model_output","content":[{"type":"text","text":"Checking."}]},
+		{"type":"google_search_call","signature":"search"},
+		{"type":"function_call","id":%q,"name":"weather","arguments":{"city":"Paris"},"signature":"call"}
+	]`, id)), &want); err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || !reflect.DeepEqual(input[1:8], want) {
+		t.Fatalf("unexpected Gemini replay: %v", input)
 	}
 }
 

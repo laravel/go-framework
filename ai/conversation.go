@@ -151,6 +151,7 @@ func CreateTables(ctx context.Context) error {
 type pausedApprovalState struct {
 	Agent          string            `json:"agent"`
 	ConversationID ConversationID    `json:"conversation_id,omitzero"`
+	AssistantID    string            `json:"assistant_id,omitzero"`
 	Messages       []Message         `json:"messages"`
 	Pending        []PendingApproval `json:"pending"`
 	StepNumber     int               `json:"step_number"`
@@ -410,7 +411,7 @@ func appendConversationMessages(
 	usage Usage,
 	meta map[string]any,
 	status MessageStatus,
-) error {
+) (string, error) {
 	if status == "" {
 		status = MessageStatusCompleted
 	}
@@ -435,6 +436,7 @@ func appendConversationMessages(
 		}
 	}
 
+	var assistantID string
 	for i, msg := range messages {
 		parts := persistedParts(ctx, msg.Parts)
 		partsRaw := mustMarshalRaw(parts)
@@ -467,8 +469,9 @@ func appendConversationMessages(
 		if i == lastAssistantIdx {
 			rowStatus = status
 		}
+		messageID := str.UUID7()
 		err := db.Table(conversationMessagesTable).Insert(ctx, db.Values{
-			"id":              str.UUID7(),
+			"id":              messageID,
 			"conversation_id": string(id),
 			"user_id":         userID,
 			"agent":           agentName,
@@ -485,14 +488,17 @@ func appendConversationMessages(
 			"updated_at":      ts,
 		})
 		if err != nil {
-			return err
+			return assistantID, err
+		}
+		if msg.Role == RoleAssistant {
+			assistantID = messageID
 		}
 	}
 
 	_, err := db.Table(conversationsTable).
 		WhereEq("id", string(id)).
 		Update(ctx, db.Values{"updated_at": now})
-	return err
+	return assistantID, err
 }
 
 // persistedParts returns parts with each file read from a path or a storage
@@ -515,21 +521,14 @@ func persistedParts(ctx context.Context, parts []ContentPart) []ContentPart {
 	return parts
 }
 
-func markLatestAssistantStatus(ctx context.Context, id ConversationID, status MessageStatus) error {
-	row, err := db.Table(conversationMessagesTable).
-		WhereEq("conversation_id", string(id)).
-		WhereEq("role", string(RoleAssistant)).
-		OrderByDesc("created_at").
-		OrderByDesc("id").
-		First[ConversationMessage](ctx)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return nil
-		}
-		return err
+func markAssistantStatus(ctx context.Context, id ConversationID, assistantID string, status MessageStatus) error {
+	if assistantID == "" {
+		return nil
 	}
-	_, err = db.Table(conversationMessagesTable).
-		WhereEq("id", row.ID).
+
+	_, err := db.Table(conversationMessagesTable).
+		WhereEq("conversation_id", string(id)).
+		WhereEq("id", assistantID).
 		Update(ctx, db.Values{
 			"status":     string(status),
 			"updated_at": scope.Now(ctx),
@@ -570,6 +569,10 @@ func loadConversationPendingState(ctx context.Context, id ConversationID, owner 
 	if err != nil {
 		return pausedApprovalState{}, err
 	}
+	return conv.pendingApproval(ctx)
+}
+
+func (conv Conversation) pendingApproval(ctx context.Context) (pausedApprovalState, error) {
 	if conv.PendingState == nil || strings.TrimSpace(*conv.PendingState) == "" {
 		return pausedApprovalState{}, &ApprovalMismatchError{Message: "conversation has no pending tool approvals"}
 	}
@@ -579,6 +582,21 @@ func loadConversationPendingState(ctx context.Context, id ConversationID, owner 
 	}
 	if len(state.Pending) == 0 {
 		return pausedApprovalState{}, &ApprovalMismatchError{Message: "conversation has no pending tool approvals"}
+	}
+
+	// Older pauses didn't store the assistant ID. Only use an unambiguous match.
+	if state.AssistantID == "" {
+		ids, err := db.Table(conversationMessagesTable).
+			WhereEq("conversation_id", string(conv.ID)).
+			WhereEq("role", string(RoleAssistant)).
+			WhereEq("status", string(MessageStatusAwaitingApproval)).
+			Limit(2).Pluck[string](ctx, "id")
+		if err != nil {
+			return pausedApprovalState{}, err
+		}
+		if len(ids) == 1 {
+			state.AssistantID = ids[0]
+		}
 	}
 	return state, nil
 }
