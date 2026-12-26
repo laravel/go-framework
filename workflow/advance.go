@@ -371,9 +371,9 @@ type advanceJob struct {
 func (advanceJob) JobName() string { return "laravel.workflow.advance" }
 
 func (advanceJob) JobOptions() queue.Options {
-	// A step may run as long as its own timeout allows, and the lease
-	// keeps other advances out.
-	return queue.Options{Tries: 10, Timeout: time.Hour, Backoff: []time.Duration{time.Second, 10 * time.Second, time.Minute}}
+	// Steps enforce their own timeouts, and the run's lease is renewed while
+	// it works.
+	return queue.Options{Tries: 10, Timeout: -1, Backoff: []time.Duration{time.Second, 10 * time.Second, time.Minute}}
 }
 
 func (j advanceJob) Handle(ctx context.Context) error {

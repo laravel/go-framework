@@ -1967,6 +1967,49 @@ func TestAnEarlyWakeUpReschedulesInsteadOfHangingTheRun(t *testing.T) {
 	})
 }
 
+type longStepFlow struct{}
+
+func (longStepFlow) Handle(run *workflow.Run) error {
+	if err := run.Do("export", func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			return errors.New("step timeout did not set a deadline")
+		}
+		if remaining := time.Until(deadline); remaining < 2*time.Hour {
+			return fmt.Errorf("step deadline capped at %s, want ~3h", remaining)
+		}
+		return nil
+	}, workflow.Tries(1), workflow.Timeout(3*time.Hour)); err != nil {
+		return err
+	}
+
+	return run.Do("unlimited", func(ctx context.Context) error {
+		if deadline, ok := ctx.Deadline(); ok {
+			return fmt.Errorf("step without timeout had deadline %s", time.Until(deadline))
+		}
+		return nil
+	}, workflow.Tries(1))
+}
+
+func TestAWorkflowAdvanceJobDoesNotCapStepTimeoutsAtOneHour(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, longStepFlow{}))
+		ctx := client.Context()
+
+		id, err := workflow.Start(ctx, longStepFlow{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		info, found, err := workflow.Find(ctx, id)
+		if err != nil || !found || info.Status != workflow.Completed {
+			t.Fatalf("Find = (%+v, %v, %v), want completed", info, found, err)
+		}
+	})
+}
+
 type badWorkflowOptions struct{}
 
 func (badWorkflowOptions) Handle(*workflow.Run) error { return nil }

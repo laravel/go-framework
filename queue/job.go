@@ -52,7 +52,8 @@ type Options struct {
 	// empty slice retries immediately.
 	Backoff []time.Duration
 	// Timeout is the maximum duration for a single attempt, including
-	// middleware. Zero defaults to 60 seconds.
+	// middleware. Zero defaults to 60 seconds. A negative value disables the
+	// timeout.
 	Timeout time.Duration
 	// RetryFor is the time window after dispatch during which the job may be
 	// retried. When positive, it replaces Tries as the retry limit, and a
@@ -162,12 +163,15 @@ func (o Options) tries() int {
 	return max(o.Tries, 1)
 }
 
-func (o Options) timeout() time.Duration {
+func (o Options) timeout() (time.Duration, bool) {
+	if o.Timeout < 0 {
+		return 0, false
+	}
 	if o.Timeout > 0 {
-		return o.Timeout
+		return o.Timeout, true
 	}
 
-	return defaultTimeout
+	return defaultTimeout, true
 }
 
 // backoff returns the wait before the run after attempt.
