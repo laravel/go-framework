@@ -45,6 +45,9 @@ type Vite struct {
 	// BuildDir is the build output directory inside PublicDir, matching Vite's
 	// build.outDir option. Leave it empty when build files live directly in PublicDir.
 	BuildDir string
+	// AssetURL is the base URL before BuildDir, such as https://cdn.example.com.
+	// Leave it empty for root-relative URLs. The development server ignores it.
+	AssetURL string
 	// HotFile is the path to the file where the Vite development server writes its URL.
 	HotFile string
 	// Cache retains the first hot-file lookup and manifest read for the lifetime
@@ -153,7 +156,7 @@ func (v *Vite) Tags(ctx context.Context, entries ...string) (template.HTML, erro
 		tags := []string{script(url+"/@vite/client", "", nonce)}
 		for _, entry := range entries {
 			if isCSS(entry) {
-				tags = append(tags, stylesheet(url+"/"+entry, "", nonce))
+				tags = append(tags, v.stylesheet(url+"/"+entry, "", nonce))
 			} else {
 				tags = append(tags, script(url+"/"+entry, "", nonce))
 			}
@@ -185,7 +188,7 @@ func (v *Vite) Tags(ctx context.Context, entries ...string) (template.HTML, erro
 
 	var tags []string
 	for _, file := range stylesheets {
-		tags = append(tags, stylesheet(v.asset(file), m.integrity[file], nonce))
+		tags = append(tags, v.stylesheet(v.asset(file), m.integrity[file], nonce))
 	}
 	for _, file := range preloads {
 		if !slices.Contains(scripts, file) {
@@ -331,13 +334,14 @@ func (v *Vite) manifestPath() string {
 }
 
 func (v *Vite) asset(file string) string {
+	base := strings.TrimRight(v.AssetURL, "/")
 	// An empty build directory must not make //file, which browsers read
 	// as a URL on another host.
 	if build := strings.Trim(v.BuildDir, "/"); build != "" {
-		return "/" + build + "/" + file
+		return base + "/" + build + "/" + file
 	}
 
-	return "/" + file
+	return base + "/" + file
 }
 
 func readHot(path string) (string, bool) {
@@ -371,8 +375,14 @@ func script(src, integrity, nonce string) string {
 	return `<script type="module" src="` + html.EscapeString(src) + `"` + attributes(integrity, nonce) + `></script>`
 }
 
-func stylesheet(href, integrity, nonce string) string {
-	return `<link rel="stylesheet" href="` + html.EscapeString(href) + `"` + attributes(integrity, nonce) + `>`
+func (v *Vite) stylesheet(href, integrity, nonce string) string {
+	attrs := attributes(integrity, nonce)
+	// Unlike modules, stylesheets need an explicit CORS request for cross-origin integrity checks.
+	if v.AssetURL != "" && integrity != "" {
+		attrs += ` crossorigin="anonymous"`
+	}
+
+	return `<link rel="stylesheet" href="` + html.EscapeString(href) + `"` + attrs + `>`
 }
 
 // attributes renders a tag's integrity and nonce attributes, leaving out

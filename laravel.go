@@ -650,6 +650,7 @@ func New(options Options) (*App, error) {
 
 	stop := make(chan struct{})
 	assets := vite.New(cmp.Or(public, "public"))
+	assets.AssetURL = cfg.App.AssetURL
 	assets.Cache = !cfg.App.Debug
 
 	if cfg.App.Env == config.Local && cfg.Inertia.DevTools {

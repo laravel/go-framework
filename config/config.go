@@ -115,6 +115,8 @@ type App struct {
 	// URL is the application's base URL without a trailing slash, read from
 	// APP_URL.
 	URL string
+	// AssetURL is the base URL for built Vite assets, read from ASSET_URL.
+	AssetURL string
 	// Locale is the application's default language, such as en or pt_BR, read
 	// from APP_LOCALE. [go.laravel.com/lang.WithLocale] changes it for one
 	// request.
@@ -309,6 +311,7 @@ func FromEnv(env *Env) *Config {
 			Env:             Environment(env.String("APP_ENV", string(Production))),
 			Debug:           env.Bool("APP_DEBUG", false),
 			URL:             strings.TrimRight(env.String("APP_URL", "http://localhost"), "/"),
+			AssetURL:        env.String("ASSET_URL", ""),
 			Locale:          env.String("APP_LOCALE", "en"),
 			FallbackLocale:  env.String("APP_FALLBACK_LOCALE", "en"),
 			Key:             env.String("APP_KEY", ""),
