@@ -1,7 +1,9 @@
 package model
 
 import (
+	"bytes"
 	"context"
+	"encoding"
 	"fmt"
 	"maps"
 	"reflect"
@@ -135,11 +137,29 @@ func assign(field reflect.Value, value any) error {
 		if wrapped, err := fillWrapped(field, value); wrapped {
 			return err
 		}
+		if (v.Kind() == reflect.String || v.Type() == bytesType) && reflect.PointerTo(t).Implements(textUnmarshalerType) {
+			var text []byte
+			if v.Kind() == reflect.String {
+				text = []byte(v.String())
+			} else {
+				text = bytes.Clone(v.Bytes())
+			}
+			decoded := reflect.New(t)
+			if err := decoded.Interface().(encoding.TextUnmarshaler).UnmarshalText(text); err == nil {
+				field.Set(decoded.Elem())
+				return nil
+			}
+		}
 		return fmt.Errorf("a %s isn't a %s", v.Type(), t)
 	}
 
 	return nil
 }
+
+var (
+	bytesType           = reflect.TypeFor[[]byte]()
+	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
+)
 
 func isNumber(kind reflect.Kind) bool {
 	return isInteger(kind) || kind == reflect.Float32 || kind == reflect.Float64

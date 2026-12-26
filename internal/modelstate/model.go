@@ -72,17 +72,34 @@ func ReadFrom(m *Model, pool *sql.DB) {
 	m.pool = weak.Make(pool)
 }
 
+// unshare copies any embedded pointer struct along index so updating the model
+// state or embedded fields on a value copy never mutates the original copy.
+func unshare(v reflect.Value, index []int) reflect.Value {
+	for i, x := range index {
+		if i > 0 && v.Kind() == reflect.Pointer {
+			copied := reflect.New(v.Type().Elem())
+			if !v.IsNil() {
+				copied.Elem().Set(v.Elem())
+			}
+			v.Set(copied)
+			v = copied.Elem()
+		}
+		v = v.Field(x)
+	}
+
+	return v
+}
+
 // ScanInto discards relationships, aggregates, and recorded originals when a
 // caller reuses a destination for another row. Reading back a create or update
 // on the same model preserves its associations and merges the newly scanned
 // columns into its recorded originals.
-func ScanInto(v reflect.Value, index []int, pool *sql.DB, scan func() error, record func(m *Model, merge, replaced bool)) error {
-	state, err := v.FieldByIndexErr(index)
-	if err != nil {
+func ScanInto(v reflect.Value, index []int, pool *sql.DB, scannedID bool, scan func() error, record func(m *Model, merge, replaced bool)) error {
+	if _, err := v.FieldByIndexErr(index); err != nil {
 		if err := scan(); err != nil {
 			return err
 		}
-		if state, err = v.FieldByIndexErr(index); err == nil {
+		if state, err := v.FieldByIndexErr(index); err == nil {
 			m := state.Addr().Interface().(*Model)
 			ReadFrom(m, pool)
 			record(m, false, false)
@@ -91,6 +108,7 @@ func ScanInto(v reflect.Value, index []int, pool *sql.DB, scan func() error, rec
 		return nil
 	}
 
+	state := unshare(v, index)
 	m := state.Addr().Interface().(*Model)
 	key, hasKey := v.Type().FieldByName("ID")
 	persisted := m.pool != (weak.Pointer[sql.DB]{})
@@ -105,7 +123,7 @@ func ScanInto(v reflect.Value, index []int, pool *sql.DB, scan func() error, rec
 	}
 
 	// A scan can replace the ID before a later column fails to decode.
-	err = scan()
+	err := scan()
 
 	if !trackRow {
 		if err == nil {
@@ -118,7 +136,7 @@ func ScanInto(v reflect.Value, index []int, pool *sql.DB, scan func() error, rec
 
 	newPool := weak.Make(pool)
 	id, idErr := v.FieldByIndexErr(key.Index)
-	sameRow := idErr == nil && (!persisted || prevPool == newPool) && reflect.DeepEqual(before, id.Interface())
+	sameRow := scannedID && idErr == nil && (!persisted || prevPool == newPool) && reflect.DeepEqual(before, id.Interface())
 	if !sameRow {
 		Clear(m)
 		m.original = nil

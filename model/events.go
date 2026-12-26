@@ -1,7 +1,9 @@
 package model
 
 import (
+	"bytes"
 	"reflect"
+	"strings"
 	"time"
 
 	"go.laravel.com/db"
@@ -178,7 +180,37 @@ func equalValues(a, b any) bool {
 		return ta.Equal(*tb)
 	}
 
-	return reflect.DeepEqual(a, b)
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+
+	return equalJSONColumn(a, b)
+}
+
+func equalJSONColumn(a, b any) bool {
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta == nil || ta != tb {
+		return false
+	}
+	elem := ta
+	if elem.Kind() == reflect.Pointer {
+		if reflect.ValueOf(a).IsNil() || reflect.ValueOf(b).IsNil() {
+			return false
+		}
+		elem = elem.Elem()
+	}
+	if elem.PkgPath() != "go.laravel.com/db" || !strings.HasPrefix(elem.Name(), "JSON[") {
+		return false
+	}
+	ma, okA := a.(interface{ MarshalJSON() ([]byte, error) })
+	mb, okB := b.(interface{ MarshalJSON() ([]byte, error) })
+	if !okA || !okB {
+		return false
+	}
+	ba, errA := ma.MarshalJSON()
+	bb, errB := mb.MarshalJSON()
+
+	return errA == nil && errB == nil && bytes.Equal(ba, bb)
 }
 
 // sharesMemory reports whether a and b, which are equal, reach the same map,

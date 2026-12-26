@@ -226,6 +226,7 @@ type fieldSpec struct {
 type structScanMeta struct {
 	scansWhole      bool
 	model           []int
+	idSpec          int
 	fields          []Field
 	specs           []fieldSpec
 	byColumn        map[string]int
@@ -283,8 +284,19 @@ func buildScanMeta(t reflect.Type) *structScanMeta {
 		}
 	}
 
+	idSpec := -1
+	if idField, hasID := t.FieldByName("ID"); hasID {
+		for i, sp := range specs {
+			if slices.Equal(sp.index, idField.Index) {
+				idSpec = i
+				break
+			}
+		}
+	}
+
 	m := &structScanMeta{
 		model:           modelstate.Index(t),
+		idSpec:          idSpec,
 		fields:          fields,
 		specs:           specs,
 		byColumn:        byColumn,
@@ -726,7 +738,8 @@ func scanOne(rows *rows, dst any, from source) error {
 	}
 
 	if hasPlan && plan.meta.model != nil {
-		return modelstate.ScanInto(elem, plan.meta.model, rows.db.pool, func() error {
+		scannedID := plan.meta.idSpec >= 0 && (plan.allColumns || slices.Contains(plan.colSpec, plan.meta.idSpec))
+		return modelstate.ScanInto(elem, plan.meta.model, rows.db.pool, scannedID, func() error {
 			return scanRow(rows, plan, dests, &discard, elem, nil)
 		}, func(m *modelstate.Model, merge, replaced bool) {
 			if replaced && !plan.allColumns {

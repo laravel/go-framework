@@ -2,9 +2,13 @@ package model_test
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"maps"
+	"math/big"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -647,7 +651,8 @@ func TestOriginalStateLifecycleAcrossOperationsAndRollbacks(t *testing.T) {
 			t.Errorf("retried Save: attempts=%d err=%v stored=%q, want Retried Save after 2", attempts, err, stored.Title)
 		}
 
-		// 7. Rolled-back Create clears original state so Save doesn't skip.
+		// 7. Rolled-back Create restores the struct (including zero ID, timestamps,
+		// defaults, and original state) so deadlock retries re-insert cleanly.
 		var rolledBack TrackedPost
 		rollbackErr := errors.New("rollback")
 		_ = db.Transaction(ctx, func(ctx context.Context) error {
@@ -657,8 +662,30 @@ func TestOriginalStateLifecycleAcrossOperationsAndRollbacks(t *testing.T) {
 			}
 			return rollbackErr
 		})
-		if err := model.Save(ctx, &rolledBack); !errors.As(err, new(*db.NotFoundError)) {
-			t.Errorf("Save after rolled-back Create returned %v, want NotFoundError", err)
+		if rolledBack.ID != 0 || !rolledBack.CreatedAt.IsZero() || rolledBack.Status != "" {
+			t.Errorf("rolled-back Create left populated fields: %+v", rolledBack)
+		}
+		if err := model.Save(ctx, &rolledBack); err == nil || !strings.Contains(err.Error(), "model.Create") {
+			t.Errorf("Save after rolled-back Create returned %v, want zero-ID error", err)
+		}
+		retriedCreate := TrackedPost{Title: "Retried Create", Slug: "retried-create"}
+		createAttempts := 0
+		err = db.TransactionWithAttempts(ctx, 2, func(ctx context.Context) error {
+			createAttempts++
+			if err := model.Create(ctx, &retriedCreate); err != nil {
+				return err
+			}
+			if createAttempts == 1 {
+				return &db.QueryError{SQL: "insert", Err: errors.New("deadlock"), Failure: db.Deadlock}
+			}
+			return nil
+		})
+		if err != nil || createAttempts != 2 || retriedCreate.ID == 0 {
+			t.Fatalf("retried Create: attempts=%d id=%d err=%v", createAttempts, retriedCreate.ID, err)
+		}
+		queries, err = capture(func() error { return model.Save(ctx, &retriedCreate) })
+		if err != nil || len(queries) != 0 {
+			t.Errorf("Save after retried Create ran %v (%v), want no queries", queries, err)
 		}
 
 		// 8. Delete inside a rolled-back transaction restores originals;
@@ -905,4 +932,251 @@ func TestWideModelTracksMoreThan64Columns(t *testing.T) {
 	if len(recorded) != 1 {
 		t.Errorf("clean Update on column 66 ran %v, want no extra query", recorded)
 	}
+}
+
+type privateBag struct {
+	items []string
+}
+
+func (b privateBag) Value() (driver.Value, error) {
+	return strings.Join(b.items, ","), nil
+}
+
+func (b *privateBag) Scan(src any) error {
+	var raw string
+	switch v := src.(type) {
+	case nil:
+		b.items = nil
+		return nil
+	case string:
+		raw = v
+	case []byte:
+		raw = string(v)
+	default:
+		return fmt.Errorf("unexpected type %T", src)
+	}
+	if raw == "" {
+		b.items = nil
+		return nil
+	}
+	b.items = strings.Split(raw, ",")
+	return nil
+}
+
+type textAmount struct {
+	n *big.Int
+}
+
+func (a textAmount) MarshalText() ([]byte, error) {
+	if a.n == nil {
+		return []byte("0"), nil
+	}
+	return a.n.MarshalText()
+}
+
+func (a *textAmount) UnmarshalText(text []byte) error {
+	var n big.Int
+	if err := n.UnmarshalText(text); err != nil {
+		return err
+	}
+	a.n = &n
+	return nil
+}
+
+func TestCustomUnexportedMutableAndTextUnmarshalerAndJSONEdgeCases(t *testing.T) {
+	var recorded []string
+	conn, err := db.Open(db.Config{
+		URL: "sqlite::memory:",
+		Listener: func(_ context.Context, q db.ExecutedQuery) {
+			recorded = append(recorded, strings.ToLower(q.SQL))
+		},
+	}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx := conn.Context(t.Context())
+	if _, err := conn.Exec(ctx, `create table custom_tracked (
+	id integer primary key autoincrement,
+	bag text not null default '',
+	amount text not null default '0',
+	ip text not null default '127.0.0.1',
+	tags text not null default '[]',
+	meta text not null default '{}',
+	opt_tags text
+	)`); err != nil {
+		t.Fatal(err)
+	}
+
+	row := CustomTrackedRow{
+		Bag:     privateBag{items: []string{"alpha", "beta"}},
+		Amount:  textAmount{n: big.NewInt(12345)},
+		IP:      netip.MustParseAddr("10.0.0.1"),
+		Tags:    db.NewJSON([]string(nil)),
+		Meta:    db.NewJSON(map[string]int(nil)),
+		OptTags: nil,
+	}
+	if err := model.Create(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Clean Save with unexported mutable fields (privateBag, big.Int) and
+	// nil-vs-empty JSON slices/maps runs zero queries.
+	recorded = nil
+	if err := model.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 0 {
+		t.Fatalf("clean Save ran %v, want no queries", recorded)
+	}
+
+	// Also verify resetting Tags/Meta back to nil (which marshals identically to []/{})
+	// does not cause a spurious Save or Update.
+	row.Tags = db.NewJSON([]string(nil))
+	row.Meta = db.NewJSON(map[string]int(nil))
+	recorded = nil
+	if err := model.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 0 {
+		t.Fatalf("Save with nil-vs-empty JSON ran %v, want no queries", recorded)
+	}
+
+	// 2. Mutating unexported slice inside privateBag and big.Int is detected by Save.
+	row.Bag.items[0] = "gamma"
+	recorded = nil
+	if err := model.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0], `"bag"`) || strings.Contains(recorded[0], `"amount"`) {
+		t.Fatalf("Save after mutating privateBag ran %v, want update of bag only", recorded)
+	}
+
+	row.Amount.n.SetInt64(99999)
+	recorded = nil
+	if err := model.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0], `"amount"`) || strings.Contains(recorded[0], `"bag"`) {
+		t.Fatalf("Save after mutating textAmount ran %v, want update of amount only", recorded)
+	}
+
+	// 3. *db.JSON[T] nil vs non-nil empty slice remains distinct (NULL vs []).
+	emptyTags := db.NewJSON([]string{})
+	row.OptTags = &emptyTags
+	recorded = nil
+	if err := model.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0], `"opt_tags"`) {
+		t.Fatalf("Save changing OptTags nil -> [] ran %v, want update of opt_tags", recorded)
+	}
+
+	// 4. model.Update passing string or []byte for an encoding.TextUnmarshaler column
+	// (netip.Addr) skips no-op updates and writes genuine changes.
+	recorded = nil
+	if err := model.Update(ctx, &row, db.Values{"ip": "10.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 0 {
+		t.Fatalf("no-op Update with string for TextUnmarshaler ran %v, want no queries", recorded)
+	}
+	if err := model.Update(ctx, &row, db.Values{"ip": []byte("10.0.0.1")}); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 0 {
+		t.Fatalf("no-op Update with []byte for TextUnmarshaler ran %v, want no queries", recorded)
+	}
+	if err := model.Update(ctx, &row, db.Values{"ip": "10.0.0.2"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 1 || row.IP != netip.MustParseAddr("10.0.0.2") {
+		t.Fatalf("dirty Update for TextUnmarshaler: queries=%v ip=%v", recorded, row.IP)
+	}
+}
+
+type CustomTrackedRow struct {
+	model.Model
+	ID      int64
+	Bag     privateBag
+	Amount  textAmount
+	IP      netip.Addr
+	Tags    db.JSON[[]string]
+	Meta    db.JSON[map[string]int]
+	OptTags *db.JSON[[]string]
+}
+
+func (CustomTrackedRow) TableName() string { return "custom_tracked" }
+
+type PtrTrackedBase struct {
+	model.Model
+	ID int64
+}
+
+type PtrTrackedPost struct {
+	*PtrTrackedBase
+	Title string
+	Slug  string
+}
+
+func (PtrTrackedPost) TableName() string { return "modeltest_posts" }
+
+func TestSelectOneIntoWithoutIDAndPointerEmbeddedModelIsolation(t *testing.T) {
+	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(func() error) ([]string, error)) {
+		ctx := conn.Context(t.Context())
+		first := findTracked(t, conn, "hello")
+		second := findTracked(t, conn, "popular")
+
+		// 1. Reusing a destination without selecting id must not treat it as the
+		// same row or merge into the previous row's originals.
+		reused := first
+		if err := db.SelectOneInto(ctx, &reused, "select title from modeltest_posts where id = ?", second.ID); err != nil {
+			t.Fatal(err)
+		}
+		if reused.ID != 0 {
+			t.Fatalf("SelectOneInto without id kept old ID = %d, want 0", reused.ID)
+		}
+		if reused.Title != second.Title {
+			t.Fatalf("SelectOneInto without id Title = %q, want %q", reused.Title, second.Title)
+		}
+		if err := model.Save(ctx, &reused); err == nil || !strings.Contains(err.Error(), "model.Create") {
+			t.Fatalf("Save on ID-less rescanned model returned %v, want zero-ID error", err)
+		}
+		if stored := findTracked(t, conn, "hello"); stored.Title != first.Title {
+			t.Errorf("row 1 was modified: %q, want %q", stored.Title, first.Title)
+		}
+
+		// 2. Pointer-embedded model.Model: saving or deleting a value copy must not
+		// mutate the original copy's recorded original state.
+		p1, err := model.Query[PtrTrackedPost]().Where("slug", "=", "hello").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p2 := p1
+		p2.Title = "Pointer Copy Edit"
+		if err := model.Save(ctx, &p2); err != nil {
+			t.Fatal(err)
+		}
+		// p1 is still holding its original Title ("Hello") and its own original
+		// snapshot, so saving p1 must detect no change against its own loaded state.
+		queries, err := capture(func() error { return model.Save(ctx, &p1) })
+		if err != nil || len(queries) != 0 {
+			t.Errorf("Save on untouched original copy after saving value copy ran %v (%v), want no queries", queries, err)
+		}
+
+		// Deleting p2 must not clear p1's original snapshot either.
+		p3 := p2
+		_ = db.Transaction(ctx, func(ctx context.Context) error {
+			if err := model.Delete(ctx, &p3); err != nil {
+				return err
+			}
+			// Inside the transaction, p2's original state must remain intact.
+			q, err := capture(func() error { return model.Save(ctx, &p2) })
+			if err != nil || len(q) != 0 {
+				t.Errorf("Save on p2 after deleting value copy p3 ran %v (%v), want no queries", q, err)
+			}
+			return errors.New("rollback")
+		})
+	})
 }

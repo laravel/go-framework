@@ -48,16 +48,30 @@ func FindMany[T any](ctx context.Context, keys any) ([]T, error) {
 // insert. Create then dispatches a [Created] event.
 func Create[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Create")
+	hook, hasHook := any(m).(CreatingHook)
+	var before T
+	if hasHook || db.InTransaction(ctx) {
+		before = *m
+	}
+
 	create := func(ctx context.Context) error {
-		if err := s.create(ctx, reflect.ValueOf(m).Elem()); err != nil {
+		v := reflect.ValueOf(m).Elem()
+		if err := s.create(ctx, v); err != nil {
 			return err
+		}
+		if db.InTransaction(ctx) {
+			key := s.keyOf(v)
+			modelstate.OnRollback(ctx, func() {
+				if reflect.DeepEqual(s.keyOf(v), key) {
+					*m = before
+				}
+			})
 		}
 
 		return dispatcher(ctx).Dispatch(ctx, Created[T]{Model: *m})
 	}
 
-	hook, ok := any(m).(CreatingHook)
-	if !ok {
+	if !hasHook {
 		return create(ctx)
 	}
 
@@ -525,16 +539,16 @@ func Delete[T any](ctx context.Context, m *T) error {
 			return &db.NotFoundError{Table: s.table}
 		}
 		if s.stateIndex != nil {
-			if state, err := v.FieldByIndexErr(s.stateIndex); err == nil {
-				ms := state.Addr().Interface().(*Model)
+			if _, err := v.FieldByIndexErr(s.stateIndex); err == nil {
+				ms := unshared(v, s.stateIndex).Addr().Interface().(*Model)
 				prevOrig := modelstate.OriginalOf(ms)
 				modelstate.SetOriginal(ms, nil)
 				if prevOrig != nil && db.InTransaction(ctx) {
 					key := s.keyOf(v)
 					modelstate.OnRollback(ctx, func() {
 						if reflect.DeepEqual(s.keyOf(v), key) {
-							if state, err := v.FieldByIndexErr(s.stateIndex); err == nil {
-								modelstate.SetOriginal(state.Addr().Interface().(*Model), prevOrig)
+							if _, err := v.FieldByIndexErr(s.stateIndex); err == nil {
+								modelstate.SetOriginal(unshared(v, s.stateIndex).Addr().Interface().(*Model), prevOrig)
 							}
 						}
 					})
@@ -925,36 +939,6 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 	if err != nil {
 		return err
 	}
-
-	var prevState Model
-	hasPrevState := false
-	if s.stateIndex != nil && db.InTransaction(ctx) {
-		if state, stateErr := v.FieldByIndexErr(s.stateIndex); stateErr == nil {
-			prevState = *state.Addr().Interface().(*Model)
-			hasPrevState = true
-		}
-	}
-
-	err = s.insertRow(ctx, conn, v, values)
-	if err == nil && s.stateIndex != nil && db.InTransaction(ctx) {
-		key := s.keyOf(v)
-		modelstate.OnRollback(ctx, func() {
-			if reflect.DeepEqual(s.keyOf(v), key) {
-				if state, stateErr := v.FieldByIndexErr(s.stateIndex); stateErr == nil {
-					if hasPrevState {
-						*state.Addr().Interface().(*Model) = prevState
-					} else {
-						*state.Addr().Interface().(*Model) = Model{}
-					}
-				}
-			}
-		})
-	}
-
-	return err
-}
-
-func (s *schema) insertRow(ctx context.Context, conn *db.DB, v reflect.Value, values db.Values) error {
 	if len(values) == 0 {
 		return s.insertDefaults(ctx, conn, v)
 	}
@@ -967,10 +951,8 @@ func (s *schema) insertRow(ctx context.Context, conn *db.DB, v reflect.Value, va
 		if err := db.Table(s.table).Insert(ctx, values); err != nil {
 			return err
 		}
-	} else if key, err := db.Table(s.table).InsertGetID(ctx, values); err != nil {
+	} else if key, err = db.Table(s.table).InsertGetID(ctx, values); err != nil {
 		return err
-	} else {
-		return s.readBack(ctx, conn, v, key)
 	}
 
 	return s.readBack(ctx, conn, v, key)
@@ -1013,8 +995,13 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 	if returned == nil {
 		returned = s.columnNames
 	}
+	selectCols := returned
+	if !slices.Contains(selectCols, s.key.Column) {
+		selectCols = append(slices.Clone(selectCols), s.key.Column)
+		slices.Sort(selectCols)
+	}
 	key := s.restoreOnRollback(ctx, v, returned)
-	query = query.Select(returned...)
+	query = query.Select(selectCols...)
 	if returns(conn) {
 		err = query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
 	} else if _, err = query.Update(ctx, values); err == nil {
@@ -1114,8 +1101,8 @@ func (s *schema) restoreOnRollback(ctx context.Context, v reflect.Value, columns
 			s.field(column).Value(v).Set(before[i])
 		}
 		if hasState {
-			if state, err := v.FieldByIndexErr(s.stateIndex); err == nil {
-				modelstate.SetOriginal(state.Addr().Interface().(*Model), prevOrig)
+			if _, err := v.FieldByIndexErr(s.stateIndex); err == nil {
+				modelstate.SetOriginal(unshared(v, s.stateIndex).Addr().Interface().(*Model), prevOrig)
 			}
 		}
 	})

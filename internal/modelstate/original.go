@@ -1,6 +1,10 @@
 package modelstate
 
 import (
+	"bytes"
+	"database/sql"
+	"database/sql/driver"
+	"encoding"
 	"reflect"
 	"strconv"
 	"unsafe"
@@ -333,6 +337,11 @@ func cloneValue(v reflect.Value, depth int, seen map[cloneRef]reflect.Value) ref
 		return cp
 
 	case reflect.Struct:
+		if hasUnexportedMutable(t) {
+			if cp, ok := cloneViaInterfaces(v); ok {
+				return cp
+			}
+		}
 		cp := reflect.New(t).Elem()
 		cp.Set(v)
 		for i := range t.NumField() {
@@ -345,4 +354,64 @@ func cloneValue(v reflect.Value, depth int, seen map[cloneRef]reflect.Value) ref
 	}
 
 	return v
+}
+
+func hasUnexportedMutable(t reflect.Type) bool {
+	for i := range t.NumField() {
+		sf := t.Field(i)
+		if !sf.IsExported() && IsMutable(sf.Type) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// cloneViaInterfaces deep-copies a struct that has unexported mutable fields
+// (such as big.Int, decimal.Decimal, url.URL, or custom Scanner/Valuer types)
+// by round-tripping through driver.Valuer/sql.Scanner, TextMarshaler/Unmarshaler,
+// or BinaryMarshaler/Unmarshaler.
+func cloneViaInterfaces(v reflect.Value) (reflect.Value, bool) {
+	t := v.Type()
+	ptrType := reflect.PointerTo(t)
+	tmp := reflect.New(t)
+	tmp.Elem().Set(v)
+
+	if ptrType.Implements(reflect.TypeFor[sql.Scanner]()) {
+		if valuer, ok := tmp.Interface().(driver.Valuer); ok {
+			if dv, err := valuer.Value(); err == nil {
+				if b, isBytes := dv.([]byte); isBytes {
+					dv = bytes.Clone(b)
+				}
+				cp := reflect.New(t)
+				if err := cp.Interface().(sql.Scanner).Scan(dv); err == nil {
+					return cp.Elem(), true
+				}
+			}
+		}
+	}
+
+	if ptrType.Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
+		if marshaler, ok := tmp.Interface().(encoding.TextMarshaler); ok {
+			if text, err := marshaler.MarshalText(); err == nil {
+				cp := reflect.New(t)
+				if err := cp.Interface().(encoding.TextUnmarshaler).UnmarshalText(bytes.Clone(text)); err == nil {
+					return cp.Elem(), true
+				}
+			}
+		}
+	}
+
+	if ptrType.Implements(reflect.TypeFor[encoding.BinaryUnmarshaler]()) {
+		if marshaler, ok := tmp.Interface().(encoding.BinaryMarshaler); ok {
+			if data, err := marshaler.MarshalBinary(); err == nil {
+				cp := reflect.New(t)
+				if err := cp.Interface().(encoding.BinaryUnmarshaler).UnmarshalBinary(bytes.Clone(data)); err == nil {
+					return cp.Elem(), true
+				}
+			}
+		}
+	}
+
+	return reflect.Value{}, false
 }
