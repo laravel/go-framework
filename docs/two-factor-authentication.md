@@ -74,7 +74,9 @@ Add the challenge routes alongside your login routes in `routes/web.go`, naming 
 
 ```go
 route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Router) {
-	route.Get("/two-factor-challenge", twofactor.ShowChallenge).Name("two-factor.challenge")
+	route.Get("/two-factor-challenge", twofactor.ShowChallenge).
+		Name("two-factor.challenge")
+
 	route.Post("/two-factor-challenge", twofactor.Challenge)
 })
 ```
