@@ -960,3 +960,54 @@ func TestPruneDeletesExpiredRowsAtOnce(t *testing.T) {
 		t.Errorf("pruning a store that isn't a PruningStore reported %t, %v, want false, nil", prunes, err)
 	}
 }
+
+func TestLongKeysAndLocksWorkAcrossStores(t *testing.T) {
+	each(t, func(t *testing.T, c *cache.Cache, _ func()) {
+		ctx := t.Context()
+		prefix := strings.Repeat("k", 260)
+		first, second := prefix+":one", prefix+":two"
+
+		firstLock := c.Lock(first, time.Minute)
+		secondLock := c.Lock(second, time.Minute)
+		if ok, err := firstLock.Acquire(ctx); err != nil || !ok {
+			t.Fatalf("firstLock.Acquire = %v, %v, want true, nil", ok, err)
+		}
+		if ok, err := secondLock.Acquire(ctx); err != nil || !ok {
+			t.Fatalf("secondLock.Acquire = %v, %v, want true, nil (long locks sharing a 255-character prefix must not collide)", ok, err)
+		}
+		if ok, err := firstLock.Release(ctx); err != nil || !ok {
+			t.Fatalf("firstLock.Release = %v, %v, want true, nil", ok, err)
+		}
+		if ok, err := secondLock.Release(ctx); err != nil || !ok {
+			t.Fatalf("secondLock.Release = %v, %v, want true, nil", ok, err)
+		}
+		if ok, err := firstLock.Acquire(ctx); err != nil || !ok {
+			t.Fatalf("re-acquiring firstLock = %v, %v, want true, nil", ok, err)
+		}
+		if ok, err := firstLock.Release(ctx); err != nil || !ok {
+			t.Fatalf("second firstLock.Release = %v, %v, want true, nil", ok, err)
+		}
+
+		if added, err := c.Add(ctx, first, int64(1), time.Minute); err != nil || !added {
+			t.Fatalf("Add(first) = %v, %v, want true, nil", added, err)
+		}
+		if added, err := c.Add(ctx, second, int64(2), time.Minute); err != nil || !added {
+			t.Fatalf("Add(second) = %v, %v, want true, nil", added, err)
+		}
+		if got, ok, err := c.Get[int64](ctx, first); err != nil || !ok || got != 1 {
+			t.Fatalf("Get(first) = %d, %v, %v, want 1, true, nil", got, ok, err)
+		}
+		if got, ok, err := c.Get[int64](ctx, second); err != nil || !ok || got != 2 {
+			t.Fatalf("Get(second) = %d, %v, %v, want 2, true, nil", got, ok, err)
+		}
+		if total, ok, err := c.Increment(ctx, first, 4); err != nil || !ok || total != 5 {
+			t.Fatalf("Increment(first) = %d, %v, %v, want 5, true, nil", total, ok, err)
+		}
+		if err := c.Forget(ctx, first); err != nil {
+			t.Fatalf("Forget(first): %v", err)
+		}
+		if err := c.Forget(ctx, second); err != nil {
+			t.Fatalf("Forget(second): %v", err)
+		}
+	})
+}
