@@ -361,6 +361,9 @@ type join struct {
 	// scoped is a query of the related models of a relationship with a
 	// scope, whose join rows its writes may change, or nil.
 	scoped *db.Query
+	// filter is a correlated subquery on the related table that applies the
+	// relationship's scope to each join row, or nil.
+	filter *db.Query
 	// relatedKey is the related table's key column.
 	relatedKey string
 	// related is the related model's schema, used to extract keys when callers
@@ -517,7 +520,7 @@ func (j join) held(ctx context.Context) (*db.Query, error) {
 		return nil, err
 	}
 
-	return j.rows().WhereIn(j.relatedColumn, keys), nil
+	return j.rows().WhereIn(j.relatedColumn, keys).WhereExists(j.filter), nil
 }
 
 func (j join) rows() *db.Query {
@@ -591,6 +594,9 @@ func joinOf[K, T any](m *T, operation string, name ...string) (join, error) {
 	if r.scope != "" {
 		j.scoped = r.rows(s, related, nil).Where(r.keys(s, related).remote, "=", j.key)
 		j.relatedKey = related.table + "." + related.key.Column
+		j.filter = r.scoped(db.Table(related.table), related).
+			Reorder().
+			WhereColumn(j.relatedKey, "=", j.table+"."+j.relatedColumn)
 	}
 
 	return j, nil

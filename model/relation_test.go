@@ -861,6 +861,100 @@ func TestFilteredRelationshipsHoldTheRowsTheirScopeKeeps(t *testing.T) {
 	})
 }
 
+func TestScopedBelongsToManyWritesOnlyMatchingJoinRows(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		if _, err := conn.Exec(ctx, "drop table article_tag"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "create table article_tag (article_id bigint not null, tag_id bigint not null, pinned boolean not null default false, note varchar(255) null, unique (article_id, tag_id, pinned))"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Table("article_tag").Insert(ctx,
+			db.Values{"article_id": b.hello.ID, "tag_id": b.rust.ID, "pinned": true},
+			db.Values{"article_id": b.hello.ID, "tag_id": b.rust.ID, "pinned": false},
+			db.Values{"article_id": b.hello.ID, "tag_id": b.golang.ID, "pinned": false},
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		type row struct {
+			TagID  int64
+			Pinned bool
+			Note   *string
+		}
+		rows := func() []row {
+			t.Helper()
+			got, err := db.Table("article_tag").
+				Select("tag_id", "pinned", "note").
+				Where("article_id", "=", b.hello.ID).
+				OrderBy("tag_id").
+				OrderBy("pinned").
+				Get[row](ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+
+		detached, err := model.DetachFrom(ctx, &b.hello, "pinned_tags", b.rust.ID, b.golang.ID)
+		if err != nil || detached != 1 {
+			t.Fatalf("DetachFrom deleted %d rows (%v), want 1", detached, err)
+		}
+		wantUnpinned := []row{
+			{TagID: b.golang.ID, Pinned: false},
+			{TagID: b.rust.ID, Pinned: false},
+		}
+		if diff := cmp.Diff(wantUnpinned, rows()); diff != "" {
+			t.Fatalf("after DetachFrom, join rows differ (-want +got):\n%s", diff)
+		}
+
+		attachPinned := func() {
+			t.Helper()
+			if err := db.Table("article_tag").Insert(ctx, db.Values{
+				"article_id": b.hello.ID,
+				"tag_id":     b.rust.ID,
+				"pinned":     true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		attachPinned()
+		changes, err := model.Sync(ctx, &b.hello, "pinned_tags", []int64{})
+		if err != nil || !slices.Equal(changes.Detached, []int64{b.rust.ID}) {
+			t.Fatalf("Sync changed %+v (%v), want detached=[%d]", changes, err, b.rust.ID)
+		}
+		if diff := cmp.Diff(wantUnpinned, rows()); diff != "" {
+			t.Fatalf("after Sync, join rows differ (-want +got):\n%s", diff)
+		}
+
+		attachPinned()
+		changes, err = model.Toggle(ctx, &b.hello, "pinned_tags", []int64{b.rust.ID})
+		if err != nil || !slices.Equal(changes.Detached, []int64{b.rust.ID}) {
+			t.Fatalf("Toggle changed %+v (%v), want detached=[%d]", changes, err, b.rust.ID)
+		}
+		if diff := cmp.Diff(wantUnpinned, rows()); diff != "" {
+			t.Fatalf("after Toggle, join rows differ (-want +got):\n%s", diff)
+		}
+
+		attachPinned()
+		if err := model.UpdateJoinRow(ctx, &b.hello, b.rust.ID, db.Values{"note": "top"}, "pinned_tags"); err != nil {
+			t.Fatalf("UpdateJoinRow: %v", err)
+		}
+		top := "top"
+		wantUpdated := []row{
+			{TagID: b.golang.ID, Pinned: false},
+			{TagID: b.rust.ID, Pinned: false},
+			{TagID: b.rust.ID, Pinned: true, Note: &top},
+		}
+		if diff := cmp.Diff(wantUpdated, rows()); diff != "" {
+			t.Fatalf("after UpdateJoinRow, join rows differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
 // Guest has 5 votes, so it isn't a popular article, and an or in a
 // constraint must not reach it past the relationship's own conditions.
 func TestAnOrInAConstraintStaysInsideTheRelationship(t *testing.T) {
