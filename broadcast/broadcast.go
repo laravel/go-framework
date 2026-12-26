@@ -43,6 +43,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/modelstate"
 )
 
 // Channel identifies a WebSocket channel to broadcast on. Construct one with
@@ -549,7 +550,7 @@ func (b *Broadcaster) prepare(ctx context.Context, message Message, payload, pro
 		return Message{}, err
 	}
 	// Sorted keys keep a map payload the same on every run.
-	data, err := json.Marshal(payload, json.Deterministic(true))
+	data, err := json.Marshal(payload, modelstate.JSON)
 	if err != nil {
 		return Message{}, fmt.Errorf("broadcast: the payload of %s doesn't encode as JSON: %w", message.Name, err)
 	}
@@ -606,7 +607,7 @@ const inertiaKey = "__inertia"
 // object, under the key Inertia's client reads. An empty object leaves the
 // payload as it was.
 func withProps(name string, data jsontext.Value, props any) (jsontext.Value, error) {
-	encoded, err := json.Marshal(props, json.Deterministic(true))
+	encoded, err := json.Marshal(props, modelstate.JSON)
 	if err != nil {
 		return nil, fmt.Errorf("broadcast: the Inertia props of %s don't encode as JSON: %w", name, err)
 	}
@@ -692,7 +693,7 @@ func (b *Broadcaster) Authorize(socket string, channel Channel, member *Member) 
 		data, err := json.Marshal(struct {
 			UserID   string `json:"user_id"`
 			UserInfo any    `json:"user_info"`
-		}{member.ID, member.Info}, json.Deterministic(true))
+		}{member.ID, member.Info}, modelstate.JSON)
 		if err != nil {
 			return Grant{}, fmt.Errorf("broadcast: the member's information doesn't encode as JSON: %w", err)
 		}
