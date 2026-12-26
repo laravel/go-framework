@@ -816,11 +816,12 @@ func runProviderStep[T any](
 		)
 
 		var (
-			raw     TextStep
-			callErr error
+			raw        TextStep
+			emittedAny bool
+			callErr    error
 		)
 		if emit != nil {
-			raw, callErr = runStreamingCandidate[T](stepCtx, reg, ps.Agent, invocationID, cand.provider, req, emit)
+			raw, emittedAny, callErr = runStreamingCandidate[T](stepCtx, reg, ps.Agent, invocationID, cand.provider, req, emit)
 		} else {
 			raw, callErr = runSyncCandidate(stepCtx, reg, ps.Agent, cand.provider, req)
 			raw.dropCutOffToolCalls()
@@ -840,7 +841,7 @@ func runProviderStep[T any](
 				Model:        modelID,
 				Err:          callErr,
 			})
-			if idx+1 < len(candidates) && isFailoverEligible(callErr) {
+			if !emittedAny && idx+1 < len(candidates) && isFailoverEligible(callErr) {
 				continue
 			}
 			return StepOutcome{}, callErr
@@ -909,8 +910,8 @@ func runStreamingCandidate[T any](
 	invocationID string,
 	p TextProvider,
 	req TextRequest,
-	emit streamEmitter[T],
-) (TextStep, error) {
+	send streamEmitter[T],
+) (TextStep, bool, error) {
 	var seq func(func(StreamChunk, error) bool)
 	if hook := reg.FakeHook(); hook != nil {
 		if fakeSeq, handled := hook.StreamText(ctx, agentName, p.Name(), req); handled {
@@ -932,44 +933,40 @@ func runStreamingCandidate[T any](
 		toolInputs    []*partialToolCall
 	)
 
+	emit := func(event StreamEvent[T]) bool {
+		emittedAny = true
+		return send(event)
+	}
+
 	for chunk, err := range seq {
 		if err != nil {
-			if emittedAny {
-				// Do not fail over once bytes have already been streamed to the client.
-				if pe, ok := errors.AsType[*ProviderError](err); ok {
-					pe.Retryable = false
-				}
-			}
-			return TextStep{}, err
+			return TextStep{}, emittedAny, err
 		}
 
 		switch chunk.Kind {
 		case ChunkTextDelta:
-			emittedAny = true
 			if !textStarted {
 				textStarted = true
 				if !emit(StreamEvent[T]{Kind: StreamEventTextStart, InvocationID: invocationID}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 			textBuf.WriteString(chunk.Delta)
 			if !emit(StreamEvent[T]{Kind: StreamEventTextDelta, InvocationID: invocationID, Delta: chunk.Delta}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkReasoningDelta:
-			emittedAny = true
 			if !reasonStarted {
 				reasonStarted = true
 				if !emit(StreamEvent[T]{Kind: StreamEventReasoningStart, InvocationID: invocationID}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 			reasonBuf.WriteString(chunk.Delta)
 			if !emit(StreamEvent[T]{Kind: StreamEventReasoningDelta, InvocationID: invocationID, Delta: chunk.Delta}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkToolCallDelta:
-			emittedAny = true
 			input := continuedToolCall(toolInputs, 0, false, chunk.CallID, chunk.ToolName)
 			if input == nil {
 				input = &partialToolCall{id: chunk.CallID, name: chunk.ToolName}
@@ -983,7 +980,7 @@ func runStreamingCandidate[T any](
 				ToolName:     chunk.ToolName,
 				Delta:        chunk.Delta,
 			}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkToolCall:
 			if chunk.ToolCall != nil {
@@ -994,7 +991,7 @@ func runStreamingCandidate[T any](
 				c := *chunk.Citation
 				step.Citations = append(step.Citations, c)
 				if !emit(StreamEvent[T]{Kind: StreamEventCitation, InvocationID: invocationID, Citation: &c}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 		case ChunkReplayBlock:
@@ -1021,7 +1018,7 @@ func runStreamingCandidate[T any](
 	}
 
 	if !finished {
-		return TextStep{}, &ProviderError{
+		return TextStep{}, emittedAny, &ProviderError{
 			Provider:  p.Name(),
 			Message:   "the stream ended before the model finished",
 			Retryable: !emittedAny,
@@ -1045,7 +1042,7 @@ func runStreamingCandidate[T any](
 			ToolName:     tc.Name,
 			ToolCall:     &tc,
 		}) {
-			return TextStep{}, ErrCancelled
+			return TextStep{}, emittedAny, ErrCancelled
 		}
 	}
 	for _, input := range toolInputs {
@@ -1060,13 +1057,13 @@ func runStreamingCandidate[T any](
 			Data:         mustMarshalRaw(input.args.String()),
 			Error:        "This tool call was not executed because the reply was cut off.",
 		}) {
-			return TextStep{}, ErrCancelled
+			return TextStep{}, emittedAny, ErrCancelled
 		}
 	}
 
 	step.Text = textBuf.String()
 	step.Reasoning = reasonBuf.String()
-	return step, nil
+	return step, emittedAny, nil
 }
 
 func decodeStructuredOutput[T any](rawText string, schema Schema) (T, error) {

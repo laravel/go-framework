@@ -668,6 +668,51 @@ func TestProviderHTTPErrorClassification(t *testing.T) {
 	}
 }
 
+func TestStreamsFailOverOnlyBeforeTheFirstOutput(t *testing.T) {
+	client := newTestClient(t)
+	for name, delta := range map[string]string{
+		"before output":  "",
+		"after text":     `{"type":"text_delta","text":"Your order "}`,
+		"after citation": `{"type":"citations_delta","citation":{"url":"https://example.com/orders"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+					if delta != "" {
+						t.Error("contacted the fallback after streaming output")
+					}
+					fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"backup"},"finish_reason":"stop"}]}`+"\n\n")
+					return
+				}
+
+				if delta != "" {
+					fmt.Fprintf(w, `data: {"type":"content_block_delta","index":0,"delta":%s}`+"\n\n", delta)
+				}
+				fmt.Fprint(w, `data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}`+"\n\n")
+			}))
+			defer srv.Close()
+
+			var failure error
+			res, err := ai.Prompt("Where is my order?").
+				Failover(ai.Anthropic("key").BaseURL(srv.URL), ai.OpenAICompatible(srv.URL, "key")).
+				Stream(client.Context()).
+				OnError(func(_ context.Context, err error) { failure = err }).
+				Finish()
+			if delta == "" {
+				if err != nil || failure != nil || res.Text != "backup" {
+					t.Fatalf("expected the backup reply, got %+v, error %v, OnError %v", res, err, failure)
+				}
+				return
+			}
+
+			if _, ok := errors.AsType[*ai.OverloadedError](err); !ok || failure != err {
+				t.Fatalf("expected the overload from Finish and OnError, got %v and %v", err, failure)
+			}
+		})
+	}
+}
+
 func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
