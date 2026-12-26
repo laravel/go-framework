@@ -780,13 +780,17 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 }
 
 func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {
-	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), p.buildBody(req, false), req.Timeout)
+	headers := p.headers(req)
+	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), headers, p.buildBody(req, false), req.Timeout)
 	if err != nil {
 		return TextStep{}, err
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return TextStep{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("decoding response: %v", err), Err: err}
+	}
+	if err := p.responseError(headers, parsed); err != nil {
+		return TextStep{}, err
 	}
 
 	step := TextStep{
@@ -866,8 +870,8 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("invalid SSE JSON: %v", err), Err: err})
 				return
 			}
-			if payload["error"] != nil || stringField(payload, "type") == "error" {
-				yield(StreamChunk{}, classifyHTTPError(p.name, headers, 500, nil, []byte(data)))
+			if err := p.responseError(headers, payload); err != nil {
+				yield(StreamChunk{}, err)
 				return
 			}
 
@@ -965,6 +969,28 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 			Model:        model,
 		}, nil)
 	}
+}
+
+func (p *openAICompatibleProvider) responseError(headers map[string]string, payload map[string]any) error {
+	classify := func(body map[string]any) error {
+		status := int(floatField(mapField(body, "error"), "code"))
+		if status < 400 || status > 599 {
+			status = http.StatusInternalServerError
+		}
+
+		return classifyHTTPError(p.name, headers, status, nil, mustMarshalRaw(body))
+	}
+
+	if payload["error"] != nil || stringField(payload, "type") == "error" {
+		return classify(payload)
+	}
+	for _, raw := range sliceField(payload, "choices") {
+		if choice, ok := raw.(map[string]any); ok && choice["error"] != nil {
+			return classify(choice)
+		}
+	}
+
+	return nil
 }
 
 type partialToolCall struct {

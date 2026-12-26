@@ -668,6 +668,41 @@ func TestProviderHTTPErrorClassification(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatibleClassifiesErrorsInSuccessfulResponses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event string
+		switch r.Header.Get("X-Mode") {
+		case "rate-limit":
+			event = `{"error":{"code":429,"message":"Slow down"}}`
+		case "choice":
+			event = `{"choices":[{"delta":{"content":"Partial"},"error":{"code":502,"message":"Upstream failed"}}]}`
+		default:
+			_, _ = io.WriteString(w, `{"error":{"code":400,"message":"Invalid key: sk-test"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", event)
+	}))
+	defer srv.Close()
+
+	ctx := newTestClient(t).Context()
+	provider := ai.OpenAICompatible(srv.URL, "sk-test")
+	_, err := ai.Prompt("Hi").Provider(provider).Run(ctx)
+	if e, ok := errors.AsType[*ai.ProviderError](err); !ok || e.Status != 400 || e.Retryable || e.Message != "Invalid key: [redacted]" {
+		t.Errorf("expected a non-retryable 400 with a redacted key, got %v", err)
+	}
+
+	_, err = ai.Prompt("Hi").Provider(provider).Header("X-Mode", "rate-limit").Stream(ctx).Finish()
+	if _, ok := errors.AsType[*ai.RateLimitedError](err); !ok {
+		t.Errorf("expected a rate limit error, got %v", err)
+	}
+
+	_, err = ai.Prompt("Hi").Provider(provider).Header("X-Mode", "choice").Stream(ctx).Finish()
+	if e, ok := errors.AsType[*ai.ProviderError](err); !ok || e.Status != 502 || e.Message != "Upstream failed" {
+		t.Errorf("expected the choice's error, got %v", err)
+	}
+}
+
 func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
