@@ -1732,6 +1732,53 @@ func TestOnlyTheOutermostTransactionRetriesADeadlock(t *testing.T) {
 	})
 }
 
+func TestAHandledDeadlockInASavepointFailsTheWholeTransaction(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
+			t.Skip("MySQL and MariaDB roll back the whole transaction on a deadlock")
+		}
+		ctx := conn.Context(t.Context())
+		vote := func(ctx context.Context, id int) error {
+			_, err := db.Exec(ctx, "update dbtest_posts set votes = votes + 1 where id = ?", id)
+			return err
+		}
+
+		var ready sync.WaitGroup
+		results := make(chan error, 2)
+		ready.Add(2)
+		for _, posts := range [][2]int{{1, 2}, {2, 1}} {
+			go func() {
+				locked := sync.OnceFunc(ready.Done)
+				defer locked()
+				results <- db.Transaction(ctx, func(tx context.Context) error {
+					if err := vote(tx, posts[0]); err != nil {
+						return err
+					}
+					locked()
+					ready.Wait()
+
+					err := db.Transaction(tx, func(inner context.Context) error {
+						return vote(inner, posts[1])
+					})
+					if db.FailureOf(err) != db.Deadlock {
+						return err
+					}
+					if err := vote(tx, 3); db.FailureOf(err) != db.Deadlock {
+						t.Errorf("a write after the deadlock returned %v, want the deadlock", err)
+					}
+
+					return nil
+				})
+			}()
+		}
+
+		first, second := <-results, <-results
+		if first != nil && second != nil || db.FailureOf(errors.Join(first, second)) != db.Deadlock {
+			t.Errorf("transactions returned %v and %v, want one commit and one deadlock", first, second)
+		}
+	})
+}
+
 func TestSkipLockedClaimsRowsThatNoOtherTransactionLocked(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		if conn.Dialect() == db.SQLite {

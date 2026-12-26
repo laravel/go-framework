@@ -489,6 +489,49 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 	}
 }
 
+func TestFailedRunsPreserveCompletedAndPendingReplies(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	alice := ai.OwnerFor("alice")
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	agent := ai.Agent("billing").Tools(refund)
+	aitest.New(client).PreventStrayPrompts().Respond(
+		aitest.Text("Your order hasn't shipped."),
+		aitest.Overloaded(),
+		aitest.Reply{}.CallWithID("call_1", "refund", nil),
+	)
+
+	first, err := agent.Prompt("Where is my order?").ForUser(alice).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent.Prompt("When will it ship?").Continue(first.ConversationID, alice).Run(ctx)
+	var overloaded *ai.OverloadedError
+	if !errors.As(err, &overloaded) {
+		t.Fatalf("Continue: got %v, want *ai.OverloadedError", err)
+	}
+
+	if _, err := agent.Prompt("Refund it").Continue(first.ConversationID, alice).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent.Resume(first.ConversationID, ai.Approve("unknown"), alice).Run(ctx)
+	var mismatch *ai.ApprovalMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Resume: got %v, want *ai.ApprovalMismatchError", err)
+	}
+
+	statuses, err := db.Table("agent_conversation_messages").
+		WhereEq("role", string(ai.RoleAssistant)).
+		OrderBy("created_at").OrderBy("id").
+		Pluck[ai.MessageStatus](ctx, "status")
+	want := []ai.MessageStatus{ai.MessageStatusCompleted, ai.MessageStatusAwaitingApproval}
+	if err != nil || !slices.Equal(statuses, want) {
+		t.Fatalf("assistant statuses = %v, err = %v, want %v", statuses, err, want)
+	}
+}
+
 func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	client := newDBTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
@@ -561,6 +604,36 @@ func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	deleted, err := ai.PruneConversations(client.Context(), -time.Minute)
 	if err != nil || deleted != 2 {
 		t.Fatalf("PruneConversations = %d, err = %v, want 2", deleted, err)
+	}
+}
+
+func TestConversationTitlesAreLimitedByCharacter(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	aitest.New(client).PreventStrayPrompts().Respond(aitest.Text("OK"), aitest.Text("OK"))
+
+	derived := strings.Repeat("界", 80)
+	custom := "A" + strings.Repeat("界", 119)
+	for _, tc := range []struct {
+		prompt ai.Pending[string]
+		want   string
+	}{
+		{ai.Prompt(derived + "!"), derived},
+		{ai.Prompt("Hello").ConversationTitle(custom + "!"), custom},
+	} {
+		res, err := tc.prompt.ForUser(owner).Run(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conversation, err := ai.Conversations().Find(ctx, res.ConversationID, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if conversation.Title != tc.want {
+			t.Errorf("title = %q, want %q", conversation.Title, tc.want)
+		}
 	}
 }
 
@@ -708,6 +781,43 @@ func TestResumeClaimsApprovalAndSavesTheResultAfterDisconnect(t *testing.T) {
 	}
 	if results := messages[2].ToolResults(); len(results) != 1 || results[0].CallID != "c1" || string(results[0].Output) != `"refunded"` {
 		t.Fatalf("stored refund: %+v", results)
+	}
+}
+
+func TestResumeThatLosesTheClaimLeavesTheWinnersReplyAlone(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	alice := ai.OwnerFor("alice")
+	refunds := 0
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		refunds++
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.Agent("billing").Tools(refund)
+	aitest.New(client).Respond(aitest.Reply{}.CallWithID("c1", "refund", nil), aitest.Text("Done."))
+	paused, err := billing.Prompt("Refund order 42").ForUser(alice).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The winner runs after the loser has read the approval, but before it claims it.
+	resume := billing.Resume(paused.ConversationID, ai.Approve("c1"), alice)
+	_, err = resume.OnStart(func(context.Context, ai.StartInfo) error {
+		_, err := resume.Run(ctx)
+		return err
+	}).Run(ctx)
+	var mismatch *ai.ApprovalMismatchError
+	if !errors.As(err, &mismatch) || refunds != 1 {
+		t.Fatalf("got %v and %d refunds, want *ai.ApprovalMismatchError and one refund", err, refunds)
+	}
+
+	statuses, err := db.Table("agent_conversation_messages").
+		WhereEq("role", string(ai.RoleAssistant)).
+		OrderBy("created_at").OrderBy("id").
+		Pluck[ai.MessageStatus](ctx, "status")
+	want := []ai.MessageStatus{ai.MessageStatusCompleted, ai.MessageStatusCompleted}
+	if err != nil || !slices.Equal(statuses, want) {
+		t.Fatalf("assistant statuses = %v, err = %v, want %v", statuses, err, want)
 	}
 }
 

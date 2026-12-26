@@ -81,6 +81,7 @@ func (p preparer) PrepareContext(ctx context.Context, query string) (driver.Stmt
 	p.db.guard(ctx)
 	stmt, err := p.db.tx.PrepareContext(ctx, query)
 	if err != nil {
+		p.db.recordFailure(p.db.wrap(query, err))
 		return nil, err
 	}
 
@@ -126,7 +127,7 @@ func (s prepared) Query([]driver.Value) (driver.Rows, error) { return nil, errPr
 // hold takes the transaction's turn, if the statement is on one.
 func (s prepared) hold(ctx context.Context) (func(), error) {
 	if s.db.tx == nil {
-		return func() {}, nil
+		return nil, nil
 	}
 
 	return s.db.hold(ctx, statementHold)
@@ -144,9 +145,8 @@ func (s prepared) ExecContext(ctx context.Context, args []driver.NamedValue) (dr
 		return s.stmt.ExecContext(ctx, params...)
 	})
 	s.db.recordWrite(ctx, s.sql, err)
-	release()
 
-	return result, s.db.finish(ctx, s.sql, start, err)
+	return result, s.db.finishHeld(ctx, s.sql, start, err, release)
 }
 
 func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -161,8 +161,7 @@ func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 		return s.stmt.QueryContext(ctx, params...)
 	})
 	if err != nil {
-		release()
-		return nil, s.db.finish(ctx, s.sql, start, err)
+		return nil, s.db.finishHeld(ctx, s.sql, start, err, release)
 	}
 	s.db.recordWrite(ctx, s.sql, nil)
 	r := &rows{Rows: sqlRows, ctx: ctx, db: s.db, sql: s.sql, start: start, release: release}

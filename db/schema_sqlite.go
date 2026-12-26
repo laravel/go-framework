@@ -373,7 +373,7 @@ func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(t
 		return d.wrap("begin", err)
 	}
 
-	return d.complete(ctx, d.child(transaction{Tx: sqlTx, depth: 1, frame: &frame{}}), func(tx *DB) error {
+	return d.complete(ctx, d.rootTransaction(sqlTx), func(tx *DB) error {
 		if err := fn(tx); err != nil || !check {
 			return err
 		}

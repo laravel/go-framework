@@ -152,8 +152,13 @@ func (s *SchemaBuilder) Columns(ctx context.Context, table string) ([]ColumnInfo
 			from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
 			where a.attrelid = to_regclass(?) and a.attnum > 0 and not a.attisdropped order by a.attnum`, s.db.quote(table))
 	case MySQL:
+		defaultValue := "column_default"
+		if s.db.dialect == MariaDB {
+			defaultValue = "nullif(column_default, 'NULL')"
+		}
+
 		return s.db.Select[ColumnInfo](ctx, "select column_name as `name`, column_type as `type`, (is_nullable = 'YES') as `nullable`, "+
-			"column_default as `default`, (extra like '%auto_increment%') as `auto_increment`, column_comment as `comment` "+
+			defaultValue+" as `default`, (extra like '%auto_increment%') as `auto_increment`, column_comment as `comment` "+
 			"from information_schema.columns where table_schema = database() and table_name = ? order by ordinal_position", table)
 	default:
 		return s.db.Select[ColumnInfo](ctx, `select name, type, ("notnull" = 0) as nullable, dflt_value as "default",

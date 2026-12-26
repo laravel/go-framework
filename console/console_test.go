@@ -59,6 +59,35 @@ func TestPromptsTakeTheirDefault(t *testing.T) {
 	}
 }
 
+func TestPromptsValidateTheirDefaults(t *testing.T) {
+	blocked := errors.New("Use staging for this.")
+	check := console.Validate(func(env string) error {
+		if env == "production" {
+			return blocked
+		}
+
+		return nil
+	})
+
+	c, _, _ := answering("\nstaging\n")
+	env, err := c.Ask(t.Context(), "Where?", console.Default("production"), check)
+	if err != nil || env != "staging" {
+		t.Errorf("Ask returned %q, %v, want staging after rejecting the default", env, err)
+	}
+
+	c = console.New(nil, io.Discard, io.Discard)
+	if _, err := c.Ask(t.Context(), "Where?", console.Default("   "), console.Required()); err == nil {
+		t.Error("Ask accepted a blank required default")
+	}
+	choices := []string{"staging", "production"}
+	if _, err := c.Choice(t.Context(), "Where?", choices, console.Default("production"), check); !errors.Is(err, blocked) {
+		t.Errorf("Choice returned %v, want %v", err, blocked)
+	}
+	if _, err := c.MultiChoice(t.Context(), "Where?", choices, console.Defaults(), console.Required()); err == nil {
+		t.Error("MultiChoice accepted an empty required selection")
+	}
+}
+
 func TestChoiceTakesANameOrANumber(t *testing.T) {
 	c, _, stderr := answering("3\n2\nstaging\n")
 	choices := []string{"production", "staging"}

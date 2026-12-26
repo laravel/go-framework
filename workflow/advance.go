@@ -300,21 +300,43 @@ func (d *definition) callFailed(ctx context.Context, input string, cause error) 
 	return nil
 }
 
+// recoveryWait is how long a due wake-up may wait in the queue before
+// [Workflows.Recover] counts it as lost.
+const recoveryWait = 15 * time.Minute
+
 // Recover enqueues an advance job for every overdue run whose sleep, timeout,
 // retry, resume, or expired lease was missed, such as after a worker crash or
-// cleared queue. It returns the number of runs scheduled.
+// cleared queue. It leaves a run whose start, sleep, timeout, or retry came due
+// less than 15 minutes ago to the job that may still be in the queue. It returns
+// the number of runs scheduled.
 func (w *Workflows) Recover(ctx context.Context) (int, error) {
-	overdue, err := w.store.Overdue(ctx, scope.Now(ctx))
+	now := scope.Now(ctx)
+	overdue, err := w.store.Overdue(ctx, now)
 	if err != nil {
 		return 0, err
 	}
+	woken := 0
 	for _, run := range overdue {
+		if mayBeQueued(ctx, run, now) {
+			continue
+		}
 		if err := w.schedule(ctx, run.ID, run.Connection, run.Queue, time.Time{}); err != nil {
 			return 0, err
 		}
+		woken++
 	}
 
-	return len(overdue), nil
+	return woken, nil
+}
+
+// mayBeQueued reports whether the run became due so recently that its wake-up
+// may still be in the queue. A connection that can't delay jobs never queues a
+// later wake-up, so its runs don't wait.
+func mayBeQueued(ctx context.Context, run RunRecord, now time.Time) bool {
+	waiting := run.Status == Pending || run.Status == Waiting
+	recent := !run.WakeAt.IsZero() && !run.WakeAt.After(now) && now.Sub(run.WakeAt) < recoveryWait
+
+	return waiting && recent && queue.From(ctx).Delays(run.Connection)
 }
 
 // schedule queues an advance of the run, at at, or straight away when at

@@ -67,9 +67,12 @@ func executeRun[T any](
 		conversationID = cfg.conversationID
 		isNewConv      bool
 		persistedCount int
+		assistantID    string
 		hasRunTools    bool
 		resumingState  *pausedApprovalState
+		conversation   Conversation
 		pendingState   *string
+		pausedID       string
 		owners         []Owner
 		lastProvider   string
 		lastModel      string
@@ -80,7 +83,8 @@ func executeRun[T any](
 		if cfg.owner != nil && cfg.owner.UserID != "" {
 			owners = []Owner{*cfg.owner}
 		}
-		conversation, err := (ConversationStore{}).Find(db.Writer(ctx), conversationID, owners...)
+		var err error
+		conversation, err = (ConversationStore{}).Find(db.Writer(ctx), conversationID, owners...)
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +95,7 @@ func executeRun[T any](
 		var state pausedApprovalState
 		var err error
 		if cfg.resumeFromConv && conversationID != "" {
-			state, err = decodeConversationPendingState(pendingState)
+			state, err = conversation.pendingApproval(db.Writer(ctx))
 		} else if cfg.approvalToken != nil && pendingState == nil {
 			state, err = decodeApprovalToken(ctx, *cfg.approvalToken)
 			if err == nil && state.ConversationID != "" {
@@ -106,6 +110,7 @@ func executeRun[T any](
 			return nil, err
 		}
 		resumingState = &state
+		pausedID = state.AssistantID
 		messages = cloneMessages(state.Messages)
 		persistedCount = len(messages)
 		steps = slices.Clone(state.Steps)
@@ -117,9 +122,11 @@ func executeRun[T any](
 		hasNewPrompt := cfg.prompt != "" || len(cfg.attachments) > 0
 		if cfg.remember && conversationID != "" {
 			if pendingState != nil {
-				if _, err := decodeConversationPendingState(pendingState); err != nil {
+				state, err := conversation.pendingApproval(db.Writer(ctx))
+				if err != nil {
 					return nil, err
 				}
+				pausedID = state.AssistantID
 				if !hasNewPrompt {
 					return nil, &ApprovalMismatchError{Message: "conversation is awaiting tool approvals"}
 				}
@@ -172,7 +179,7 @@ func executeRun[T any](
 			isNewConv = false
 		}
 		if len(messages) > persistedCount {
-			if err := appendConversationMessages(
+			savedID, err := appendConversationMessages(
 				flushCtx,
 				conversationID,
 				cfg.owner,
@@ -181,7 +188,11 @@ func executeRun[T any](
 				stepUsage,
 				cfg.meta,
 				status,
-			); err != nil {
+			)
+			if savedID != "" && len(steps) > 0 {
+				assistantID = savedID
+			}
+			if err != nil {
 				return err
 			}
 			persistedCount = len(messages)
@@ -194,7 +205,7 @@ func executeRun[T any](
 			if err := replaceConversationPendingState(ctx, conversationID, pendingState, nil); err != nil {
 				return err
 			}
-			if err := markLatestAssistantStatus(ctx, conversationID, MessageStatusCompleted); err != nil {
+			if err := markAssistantStatus(ctx, conversationID, pausedID, MessageStatusCompleted); err != nil {
 				return err
 			}
 			return flushConversation(ctx, Usage{}, MessageStatusCompleted)
@@ -235,8 +246,9 @@ func executeRun[T any](
 	}
 	defer func() {
 		if retErr != nil {
-			if pendingState == nil && cfg.remember && !isNewConv && conversationID != "" && hasDatabaseScope(ctx) {
-				_ = markLatestAssistantStatus(context.WithoutCancel(ctx), conversationID, MessageStatusFailed)
+			// An approval that's still claimed keeps its status until someone reconciles it.
+			if pendingState == nil {
+				_ = markAssistantStatus(context.WithoutCancel(ctx), conversationID, assistantID, MessageStatusFailed)
 			}
 			prov := lastProvider
 			if prov == "" {
@@ -294,6 +306,8 @@ func executeRun[T any](
 			}
 			pendingState = &running
 		}
+		// Only the request that claimed the approval may change its reply's status.
+		assistantID = pausedID
 
 		execResults, toolErr := executeLocalTools(ctx, reg, &cfg, invocationID, resumingState.StepNumber, approvedCalls, toolIndex, emit)
 		if toolErr != nil && pendingState == nil {
@@ -603,6 +617,7 @@ func executeRun[T any](
 				return nil, err
 			}
 			if cfg.remember && conversationID != "" && hasDatabaseScope(ctx) {
+				pauseState.AssistantID = assistantID
 				if err := saveConversationPendingState(ctx, conversationID, pauseState); err != nil {
 					return nil, err
 				}
@@ -850,11 +865,12 @@ func runProviderStep[T any](
 		)
 
 		var (
-			raw     TextStep
-			callErr error
+			raw        TextStep
+			emittedAny bool
+			callErr    error
 		)
 		if emit != nil {
-			raw, callErr = runStreamingCandidate[T](stepCtx, reg, ps.Agent, invocationID, cand.provider, req, emit)
+			raw, emittedAny, callErr = runStreamingCandidate[T](stepCtx, reg, ps.Agent, invocationID, cand.provider, req, emit)
 		} else {
 			raw, callErr = runSyncCandidate(stepCtx, reg, ps.Agent, cand.provider, req)
 			raw.dropCutOffToolCalls()
@@ -874,7 +890,7 @@ func runProviderStep[T any](
 				Model:        modelID,
 				Err:          callErr,
 			})
-			if idx+1 < len(candidates) && isFailoverEligible(callErr) {
+			if !emittedAny && idx+1 < len(candidates) && isFailoverEligible(callErr) {
 				continue
 			}
 			return StepOutcome{}, callErr
@@ -943,8 +959,8 @@ func runStreamingCandidate[T any](
 	invocationID string,
 	p TextProvider,
 	req TextRequest,
-	emit streamEmitter[T],
-) (TextStep, error) {
+	send streamEmitter[T],
+) (TextStep, bool, error) {
 	var seq func(func(StreamChunk, error) bool)
 	if hook := reg.FakeHook(); hook != nil {
 		if fakeSeq, handled := hook.StreamText(ctx, agentName, p.Name(), req); handled {
@@ -966,44 +982,40 @@ func runStreamingCandidate[T any](
 		toolInputs    []*partialToolCall
 	)
 
+	emit := func(event StreamEvent[T]) bool {
+		emittedAny = true
+		return send(event)
+	}
+
 	for chunk, err := range seq {
 		if err != nil {
-			if emittedAny {
-				// Do not fail over once bytes have already been streamed to the client.
-				if pe, ok := errors.AsType[*ProviderError](err); ok {
-					pe.Retryable = false
-				}
-			}
-			return TextStep{}, err
+			return TextStep{}, emittedAny, err
 		}
 
 		switch chunk.Kind {
 		case ChunkTextDelta:
-			emittedAny = true
 			if !textStarted {
 				textStarted = true
 				if !emit(StreamEvent[T]{Kind: StreamEventTextStart, InvocationID: invocationID}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 			textBuf.WriteString(chunk.Delta)
 			if !emit(StreamEvent[T]{Kind: StreamEventTextDelta, InvocationID: invocationID, Delta: chunk.Delta}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkReasoningDelta:
-			emittedAny = true
 			if !reasonStarted {
 				reasonStarted = true
 				if !emit(StreamEvent[T]{Kind: StreamEventReasoningStart, InvocationID: invocationID}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 			reasonBuf.WriteString(chunk.Delta)
 			if !emit(StreamEvent[T]{Kind: StreamEventReasoningDelta, InvocationID: invocationID, Delta: chunk.Delta}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkToolCallDelta:
-			emittedAny = true
 			input := continuedToolCall(toolInputs, 0, false, chunk.CallID, chunk.ToolName)
 			if input == nil {
 				input = &partialToolCall{id: chunk.CallID, name: chunk.ToolName}
@@ -1017,7 +1029,7 @@ func runStreamingCandidate[T any](
 				ToolName:     chunk.ToolName,
 				Delta:        chunk.Delta,
 			}) {
-				return TextStep{}, ErrCancelled
+				return TextStep{}, emittedAny, ErrCancelled
 			}
 		case ChunkToolCall:
 			if chunk.ToolCall != nil {
@@ -1028,7 +1040,7 @@ func runStreamingCandidate[T any](
 				c := *chunk.Citation
 				step.Citations = append(step.Citations, c)
 				if !emit(StreamEvent[T]{Kind: StreamEventCitation, InvocationID: invocationID, Citation: &c}) {
-					return TextStep{}, ErrCancelled
+					return TextStep{}, emittedAny, ErrCancelled
 				}
 			}
 		case ChunkReplayBlock:
@@ -1055,7 +1067,7 @@ func runStreamingCandidate[T any](
 	}
 
 	if !finished {
-		return TextStep{}, &ProviderError{
+		return TextStep{}, emittedAny, &ProviderError{
 			Provider:  p.Name(),
 			Message:   "the stream ended before the model finished",
 			Retryable: !emittedAny,
@@ -1079,7 +1091,7 @@ func runStreamingCandidate[T any](
 			ToolName:     tc.Name,
 			ToolCall:     &tc,
 		}) {
-			return TextStep{}, ErrCancelled
+			return TextStep{}, emittedAny, ErrCancelled
 		}
 	}
 	for _, input := range toolInputs {
@@ -1094,13 +1106,13 @@ func runStreamingCandidate[T any](
 			Data:         mustMarshalRaw(input.args.String()),
 			Error:        "This tool call was not executed because the reply was cut off.",
 		}) {
-			return TextStep{}, ErrCancelled
+			return TextStep{}, emittedAny, ErrCancelled
 		}
 	}
 
 	step.Text = textBuf.String()
 	step.Reasoning = reasonBuf.String()
-	return step, nil
+	return step, emittedAny, nil
 }
 
 func decodeStructuredOutput[T any](rawText string, schema Schema) (T, error) {
