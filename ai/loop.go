@@ -57,26 +57,28 @@ func executeRun[T any](
 	}()
 
 	var (
-		messages       []Message
-		steps          []Step
-		totalUsage     Usage
-		allToolCalls   []ToolCall
-		allToolResults []ToolResult
-		allCitations   []Citation
-		autoApproved   = map[string]bool{}
-		conversationID = cfg.conversationID
-		isNewConv      bool
-		persistedCount int
-		assistantID    string
-		hasRunTools    bool
-		resumingState  *pausedApprovalState
-		conversation   Conversation
-		pendingState   *string
-		pausedID       string
-		owners         []Owner
-		lastProvider   string
-		lastModel      string
-		lastResponseID string
+		messages         []Message
+		steps            []Step
+		totalUsage       Usage
+		allToolCalls     []ToolCall
+		allToolResults   []ToolResult
+		allCitations     []Citation
+		pendingApprovals []PendingApproval
+		children         []pausedAgent
+		autoApproved     = map[string]bool{}
+		conversationID   = cfg.conversationID
+		isNewConv        bool
+		persistedCount   int
+		assistantID      string
+		hasRunTools      bool
+		resumingState    *pausedApprovalState
+		conversation     Conversation
+		pendingState     *string
+		pausedID         string
+		owners           []Owner
+		lastProvider     string
+		lastModel        string
+		lastResponseID   string
 	)
 
 	if cfg.remember && conversationID != "" {
@@ -115,6 +117,7 @@ func executeRun[T any](
 		persistedCount = len(messages)
 		steps = slices.Clone(state.Steps)
 		totalUsage = state.Usage
+		hasRunTools = state.HasRunTools
 		for _, name := range state.AutoApproved {
 			autoApproved[name] = true
 		}
@@ -288,14 +291,76 @@ func executeRun[T any](
 		}
 	}
 
-	// A missing decision must stop the whole batch before any tool has side effects.
-	if resumingState != nil {
-		approvedCalls, deniedResults, newAuto, err := preflightApprovalDecisions(resumingState.Pending, *cfg.resumeDecisions)
-		if err != nil {
+	runTools := func(stepNum int, tasks []toolTask, tools map[string]toolDefinition) ([]ToolResult, error) {
+		var ready []*toolTask
+		for i := range tasks {
+			if tasks[i].result.CallID == "" && len(tasks[i].pending) == 0 {
+				ready = append(ready, &tasks[i])
+			}
+		}
+		if len(ready) > 0 {
+			hasRunTools = true
+		}
+		err := executeLocalTools(ctx, reg, &cfg, invocationID, stepNum, ready, tools, emit)
+		if err != nil && pendingState == nil {
 			return nil, err
 		}
-		for _, toolName := range newAuto {
-			autoApproved[toolName] = true
+		var results []ToolResult
+		for _, task := range tasks {
+			if !task.token.IsZero() {
+				// Provider call IDs are local to a child, so two children may use the same ID.
+				child := pausedAgent{Call: task.call, Token: task.token, IDs: make(map[string]string)}
+				for _, p := range task.pending {
+					id := str.UUID7()
+					child.IDs[id] = p.CallID
+					p.CallID = id
+					pendingApprovals = append(pendingApprovals, p)
+					if emit != nil {
+						call := ToolCall{ID: id, Name: p.ToolName, Arguments: p.Arguments}
+						emit(StreamEvent[T]{Kind: StreamEventToolCall, InvocationID: invocationID, CallID: id, ToolName: p.ToolName, ToolCall: &call})
+					}
+				}
+				children = append(children, child)
+				continue
+			}
+			if len(task.pending) > 0 {
+				pendingApprovals = append(pendingApprovals, task.pending...)
+				continue
+			}
+			res := task.result
+			if res.CallID == "" {
+				res = ToolResult{
+					CallID:  task.call.ID,
+					Name:    task.call.Name,
+					IsError: true,
+					Output:  jsontext.Value(`{"error":"Tool execution was interrupted."}`),
+				}
+			}
+			results = append(results, res)
+		}
+		if len(results) > 0 {
+			messages = append(messages, ToolMessage(results...))
+			allToolResults = append(allToolResults, results...)
+		}
+		if pendingState != nil && len(pendingApprovals) == 0 {
+			if saveErr := finishApproval(context.WithoutCancel(ctx)); saveErr != nil {
+				return nil, errors.Join(err, saveErr)
+			}
+		}
+		if emit != nil && err == nil {
+			for _, res := range results {
+				emit(StreamEvent[T]{Kind: StreamEventToolResult, InvocationID: invocationID, CallID: res.CallID, ToolName: res.Name, ToolResult: &res})
+			}
+		}
+		return results, err
+	}
+
+	var resumeErr error
+	// A missing decision must stop the whole batch before any tool has side effects.
+	if resumingState != nil {
+		tasks, err := resumingState.preflight(*cfg.resumeDecisions, autoApproved)
+		if err != nil {
+			return nil, err
 		}
 
 		if pendingState != nil {
@@ -309,55 +374,14 @@ func executeRun[T any](
 		// Only the request that claimed the approval may change its reply's status.
 		assistantID = pausedID
 
-		execResults, toolErr := executeLocalTools(ctx, reg, &cfg, invocationID, resumingState.StepNumber, approvedCalls, toolIndex, emit)
-		if toolErr != nil && pendingState == nil {
-			return nil, toolErr
+		results, err := runTools(resumingState.StepNumber, tasks, toolIndex)
+		if err != nil && len(pendingApprovals) == 0 {
+			return nil, err
 		}
-		if len(approvedCalls) > 0 {
-			hasRunTools = true
-		}
-
-		// Preserve original pending call order for tool results.
-		resultByID := map[string]ToolResult{}
-		for _, res := range execResults {
-			resultByID[res.CallID] = res
-		}
-		for _, res := range deniedResults {
-			resultByID[res.CallID] = res
-		}
-		allToolResults = make([]ToolResult, 0, len(resumingState.Pending))
-		for _, p := range resumingState.Pending {
-			res, ok := resultByID[p.CallID]
-			if !ok {
-				res = ToolResult{
-					CallID:  p.CallID,
-					Name:    p.ToolName,
-					IsError: true,
-					Output:  jsontext.Value(`{"error":"Tool execution was interrupted."}`),
-				}
-			}
-			allToolResults = append(allToolResults, res)
-		}
-
-		messages = append(messages, ToolMessage(allToolResults...))
-		if pendingState != nil {
-			if err := finishApproval(context.WithoutCancel(ctx)); err != nil {
-				return nil, errors.Join(toolErr, err)
-			}
-		}
-		if toolErr != nil {
-			return nil, toolErr
-		}
-		if emit != nil {
-			for _, res := range allToolResults {
-				emit(StreamEvent[T]{
-					Kind:         StreamEventToolResult,
-					InvocationID: invocationID,
-					CallID:       res.CallID,
-					ToolName:     res.Name,
-					ToolResult:   &res,
-				})
-			}
+		resumeErr = err
+		if len(steps) > 0 {
+			last := &steps[len(steps)-1]
+			last.ToolResults = append(last.ToolResults, results...)
 		}
 	}
 
@@ -392,7 +416,7 @@ func executeRun[T any](
 		return nil
 	}
 
-	for stepNum := len(steps) + 1; ; stepNum++ {
+	for stepNum := len(steps) + 1; len(pendingApprovals) == 0; stepNum++ {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
 		}
@@ -529,7 +553,7 @@ func executeRun[T any](
 		}
 
 		resolvedCalls := make([]ToolCall, len(step.ToolCalls))
-		preErrors := map[string]ToolResult{}
+		tasks := make([]toolTask, len(step.ToolCalls))
 		hasClientCall := false
 
 		for i, tc := range step.ToolCalls {
@@ -540,8 +564,9 @@ func executeRun[T any](
 				return nil, err
 			}
 			resolvedCalls[i] = repaired
+			tasks[i].call = repaired
 			if preErr != nil {
-				preErrors[repaired.ID] = *preErr
+				tasks[i].result = *preErr
 			} else if isClient {
 				hasClientCall = true
 			}
@@ -560,172 +585,35 @@ func executeRun[T any](
 		}
 
 		// Repairs can change the arguments that determine whether a call needs approval.
-		var pendingApprovals []PendingApproval
-		for _, tc := range resolvedCalls {
-			if _, hasErr := preErrors[tc.ID]; hasErr {
+		for i, tc := range resolvedCalls {
+			if tasks[i].result.IsError || autoApproved[tc.Name] {
 				continue
 			}
-			if autoApproved[tc.Name] {
-				continue
-			}
-			tool, ok := stepToolIndex[tc.Name]
-			if !ok {
-				continue
-			}
-			needs, err := checkNeedsApproval(ctx, tool, tc)
+			needs, err := checkNeedsApproval(ctx, stepToolIndex[tc.Name], tc)
 			if err != nil {
 				return nil, err
 			}
 			if needs {
-				pendingApprovals = append(pendingApprovals, PendingApproval{
-					CallID:    tc.ID,
-					ToolName:  tc.Name,
-					Arguments: tc.Arguments,
-				})
+				tasks[i].pending = []PendingApproval{{CallID: tc.ID, ToolName: tc.Name, Arguments: tc.Arguments}}
 			}
 		}
 
-		if len(pendingApprovals) > 0 {
-			steps = append(steps, step)
-			if err := finishStep(step); err != nil {
-				return nil, err
-			}
-
-			if err := flushConversation(ctx, step.Usage, MessageStatusAwaitingApproval); err != nil {
-				return nil, err
-			}
-
-			var autoList []string
-			for k := range autoApproved {
-				autoList = append(autoList, k)
-			}
-			slices.Sort(autoList)
-			pauseState := pausedApprovalState{
-				Agent:          cfg.agentName,
-				ConversationID: conversationID,
-				Messages:       cloneMessages(messages),
-				Pending:        pendingApprovals,
-				StepNumber:     stepNum,
-				Steps:          slices.Clone(steps),
-				Usage:          totalUsage,
-				AutoApproved:   autoList,
-				Provider:       lastProvider,
-				Model:          lastModel,
-			}
-			token, err := encodeApprovalToken(ctx, pauseState)
-			if err != nil {
-				return nil, err
-			}
-			if cfg.remember && conversationID != "" && hasDatabaseScope(ctx) {
-				pauseState.AssistantID = assistantID
-				if err := saveConversationPendingState(ctx, conversationID, pauseState); err != nil {
-					return nil, err
-				}
-			}
-
-			dispatchEvent(ctx, ApprovalRequested{
-				InvocationID:   invocationID,
-				Agent:          cfg.agentName,
-				ConversationID: conversationID,
-				Approvals:      pendingApprovals,
-			})
-			if emit != nil {
-				emit(StreamEvent[T]{
-					Kind:             StreamEventApprovalRequest,
-					InvocationID:     invocationID,
-					PendingApprovals: pendingApprovals,
-					ApprovalToken:    token,
-				})
-			}
-
-			paused := &Response[T]{
-				Output:           outputVal,
-				Text:             finalText,
-				Reasoning:        finalReason,
-				Usage:            totalUsage,
-				Steps:            steps,
-				ToolCalls:        allToolCalls,
-				ToolResults:      allToolResults,
-				Citations:        allCitations,
-				Messages:         messages,
-				FinishReason:     finishReason,
-				StoppedBy:        StoppedAwaitingApproval,
-				Provider:         lastProvider,
-				Model:            lastModel,
-				ResponseID:       lastResponseID,
-				ConversationID:   conversationID,
-				PendingApprovals: pendingApprovals,
-				ApprovalToken:    token,
-			}
-			dispatchEvent(ctx, Prompted{
-				InvocationID:     invocationID,
-				Agent:            cfg.agentName,
-				Provider:         lastProvider,
-				Model:            lastModel,
-				Usage:            totalUsage,
-				Steps:            len(steps),
-				StoppedBy:        StoppedAwaitingApproval,
-				AwaitingApproval: true,
-				Duration:         time.Since(runStart),
-			})
-			if emit != nil {
-				emit(StreamEvent[T]{Kind: StreamEventFinish, InvocationID: invocationID, Response: paused})
-			}
-			return paused, nil
-		}
-
-		var executableCalls []ToolCall
-		for _, tc := range resolvedCalls {
-			if _, hasErr := preErrors[tc.ID]; !hasErr {
-				executableCalls = append(executableCalls, tc)
-			}
-		}
-
-		execResults, err := executeLocalTools(ctx, reg, &cfg, invocationID, stepNum, executableCalls, stepToolIndex, emit)
+		step.ToolResults, err = runTools(stepNum, tasks, stepToolIndex)
 		if err != nil {
 			return nil, err
 		}
-		if len(executableCalls) > 0 {
-			hasRunTools = true
-		}
-
-		resultByID := preErrors
-		for _, r := range execResults {
-			resultByID[r.CallID] = r
-		}
-
-		orderedResults := make([]ToolResult, 0, len(resolvedCalls))
-		for _, tc := range resolvedCalls {
-			if res, ok := resultByID[tc.ID]; ok {
-				orderedResults = append(orderedResults, res)
-				if emit != nil {
-					rCopy := res
-					emit(StreamEvent[T]{
-						Kind:         StreamEventToolResult,
-						InvocationID: invocationID,
-						CallID:       rCopy.CallID,
-						ToolName:     rCopy.Name,
-						ToolResult:   &rCopy,
-					})
-				}
+		steps = append(steps, step)
+		if len(pendingApprovals) == 0 {
+			if err := flushConversation(ctx, step.Usage, MessageStatusCompleted); err != nil {
+				return nil, err
 			}
 		}
-
-		step.ToolResults = orderedResults
-		allToolResults = append(allToolResults, orderedResults...)
-		steps = append(steps, step)
-		if len(orderedResults) > 0 {
-			messages = append(messages, ToolMessage(orderedResults...))
-		}
-
-		if err := flushConversation(ctx, step.Usage, MessageStatusCompleted); err != nil {
-			return nil, err
-		}
-
 		if err := finishStep(step); err != nil {
 			return nil, err
 		}
-
+		if len(pendingApprovals) > 0 {
+			break
+		}
 		if outcome.Action.stop {
 			stoppedBy = StoppedMiddleware
 			if schema == nil {
@@ -742,37 +630,92 @@ func executeRun[T any](
 		}
 	}
 
-	if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
+	var token ApprovalToken
+	if len(pendingApprovals) > 0 {
+		stoppedBy = StoppedAwaitingApproval
+		step := steps[len(steps)-1]
+		lastProvider, lastModel, lastResponseID = step.Provider, step.Model, step.ResponseID
+		finalText, finalReason, finishReason = step.Text, step.Reasoning, step.FinishReason
+		pauseState := pausedApprovalState{
+			Agent:          cfg.agentName,
+			ConversationID: conversationID,
+			Messages:       messages,
+			Pending:        pendingApprovals,
+			Children:       children,
+			HasRunTools:    hasRunTools,
+			StepNumber:     len(steps),
+			Steps:          steps,
+			Usage:          totalUsage,
+			AutoApproved:   slices.Sorted(maps.Keys(autoApproved)),
+			Provider:       lastProvider,
+			Model:          lastModel,
+		}
+		var err error
+		token, err = encodeApprovalToken(ctx, pauseState)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.remember && conversationID != "" && hasDatabaseScope(ctx) {
+			err = db.Transaction(context.WithoutCancel(ctx), func(ctx context.Context) error {
+				if err := flushConversation(ctx, step.Usage, MessageStatusAwaitingApproval); err != nil {
+					return err
+				}
+				pauseState.AssistantID = assistantID
+				return saveConversationPendingState(ctx, conversationID, pendingState, pauseState)
+			})
+			if err != nil || resumeErr != nil {
+				return nil, errors.Join(resumeErr, err)
+			}
+		}
+
+		dispatchEvent(ctx, ApprovalRequested{
+			InvocationID:   invocationID,
+			Agent:          cfg.agentName,
+			ConversationID: conversationID,
+			Approvals:      pendingApprovals,
+		})
+		if emit != nil {
+			emit(StreamEvent[T]{
+				Kind:             StreamEventApprovalRequest,
+				InvocationID:     invocationID,
+				PendingApprovals: pendingApprovals,
+				ApprovalToken:    token,
+			})
+		}
+	} else if err := flushConversation(ctx, Usage{}, MessageStatusCompleted); err != nil {
 		return nil, err
 	}
 
 	result := &Response[T]{
-		Output:         outputVal,
-		Text:           finalText,
-		Reasoning:      finalReason,
-		Usage:          totalUsage,
-		Steps:          steps,
-		ToolCalls:      allToolCalls,
-		ToolResults:    allToolResults,
-		Citations:      allCitations,
-		Messages:       messages,
-		FinishReason:   finishReason,
-		StoppedBy:      stoppedBy,
-		Provider:       lastProvider,
-		Model:          lastModel,
-		ResponseID:     lastResponseID,
-		ConversationID: conversationID,
+		PendingApprovals: pendingApprovals,
+		ApprovalToken:    token,
+		Output:           outputVal,
+		Text:             finalText,
+		Reasoning:        finalReason,
+		Usage:            totalUsage,
+		Steps:            steps,
+		ToolCalls:        allToolCalls,
+		ToolResults:      allToolResults,
+		Citations:        allCitations,
+		Messages:         messages,
+		FinishReason:     finishReason,
+		StoppedBy:        stoppedBy,
+		Provider:         lastProvider,
+		Model:            lastModel,
+		ResponseID:       lastResponseID,
+		ConversationID:   conversationID,
 	}
 
 	dispatchEvent(ctx, Prompted{
-		InvocationID: invocationID,
-		Agent:        cfg.agentName,
-		Provider:     lastProvider,
-		Model:        lastModel,
-		Usage:        totalUsage,
-		Steps:        len(steps),
-		StoppedBy:    stoppedBy,
-		Duration:     time.Since(runStart),
+		AwaitingApproval: result.AwaitingApproval(),
+		InvocationID:     invocationID,
+		Agent:            cfg.agentName,
+		Provider:         lastProvider,
+		Model:            lastModel,
+		Usage:            totalUsage,
+		Steps:            len(steps),
+		StoppedBy:        stoppedBy,
+		Duration:         time.Since(runStart),
 	})
 	if emit != nil {
 		emit(StreamEvent[T]{Kind: StreamEventFinish, InvocationID: invocationID, Response: result})
@@ -1320,56 +1263,87 @@ func checkNeedsApproval(ctx context.Context, tool toolDefinition, call ToolCall)
 	return false, nil
 }
 
-func preflightApprovalDecisions(
-	pending []PendingApproval,
-	decisions Decisions,
-) (approved []ToolCall, denied []ToolResult, autoApprove []string, err error) {
-	pendingByID := make(map[string]PendingApproval, len(pending))
-	for _, p := range pending {
+type pausedAgent struct {
+	Call  ToolCall          `json:"call"`
+	Token ApprovalToken     `json:"token"`
+	IDs   map[string]string `json:"ids"`
+}
+
+type agentResume struct {
+	token     ApprovalToken
+	decisions Decisions
+}
+
+type toolTask struct {
+	call    ToolCall
+	resume  *agentResume
+	result  ToolResult
+	pending []PendingApproval
+	token   ApprovalToken
+}
+
+func (state pausedApprovalState) preflight(decisions Decisions, autoApproved map[string]bool) ([]toolTask, error) {
+	pendingByID := make(map[string]PendingApproval, len(state.Pending))
+	for _, p := range state.Pending {
 		pendingByID[p.CallID] = p
 	}
 	for id := range decisions.items {
 		if _, ok := pendingByID[id]; !ok {
-			return nil, nil, nil, &ApprovalMismatchError{
+			return nil, &ApprovalMismatchError{
 				Message: fmt.Sprintf("decision supplied for unknown pending tool call %q", id),
 			}
 		}
 	}
-	for _, p := range pending {
+	children := make(map[string]*pausedAgent)
+	for i, child := range state.Children {
+		for id := range child.IDs {
+			children[id] = &state.Children[i]
+		}
+	}
+	resumes := make(map[*pausedAgent]*agentResume)
+	var tasks []toolTask
+	for _, p := range state.Pending {
 		dec, ok := decisions.items[p.CallID]
 		if !ok {
-			return nil, nil, nil, &ApprovalMismatchError{
+			return nil, &ApprovalMismatchError{
 				Message: fmt.Sprintf("missing approval decision for tool call %q (%s)", p.CallID, p.ToolName),
 			}
 		}
-		switch dec.Action {
-		case ActionApprove, ActionAlwaysApprove:
-			args := p.Arguments
-			if len(dec.Arguments) > 0 {
-				args = dec.Arguments
+		if dec.Action != ActionApprove && dec.Action != ActionAlwaysApprove && dec.Action != ActionDeny {
+			return nil, &ApprovalMismatchError{
+				Message: fmt.Sprintf("invalid approval action %q for call %q", dec.Action, p.CallID),
 			}
-			approved = append(approved, ToolCall{
-				ID:        p.CallID,
-				Name:      p.ToolName,
-				Arguments: args,
-			})
-			if dec.Action == ActionAlwaysApprove {
-				autoApprove = append(autoApprove, p.ToolName)
+		}
+		if child := children[p.CallID]; child != nil {
+			resume := resumes[child]
+			if resume == nil {
+				resume = &agentResume{token: child.Token, decisions: NewDecisions()}
+				resumes[child] = resume
+				tasks = append(tasks, toolTask{call: child.Call, resume: resume})
 			}
-		case ActionDeny:
+			dec.CallID = child.IDs[p.CallID]
+			resume.decisions.items[dec.CallID] = dec
+			continue
+		}
+		task := toolTask{call: ToolCall{ID: p.CallID, Name: p.ToolName, Arguments: p.Arguments}}
+		if dec.Action == ActionDeny {
 			reason := dec.Reason
 			if reason == "" {
 				reason = "Tool execution was denied by user."
 			}
-			denied = append(denied, deniedResult(p.CallID, p.ToolName, reason))
-		default:
-			return nil, nil, nil, &ApprovalMismatchError{
-				Message: fmt.Sprintf("invalid approval action %q for call %q", dec.Action, p.CallID),
+			task.result = deniedResult(p.CallID, p.ToolName, reason)
+		} else {
+			if len(dec.Arguments) > 0 {
+				task.call.Arguments = dec.Arguments
+			}
+			if dec.Action == ActionAlwaysApprove {
+				autoApproved[p.ToolName] = true
 			}
 		}
+		tasks = append(tasks, task)
 	}
 
-	return approved, denied, autoApprove, nil
+	return tasks, nil
 }
 
 func deniedResult(callID, toolName, reason string) ToolResult {
@@ -1418,12 +1392,12 @@ func executeLocalTools[T any](
 	cfg *runConfig,
 	invocationID string,
 	stepNum int,
-	calls []ToolCall,
+	tasks []*toolTask,
 	toolIndex map[string]toolDefinition,
 	emit streamEmitter[T],
-) ([]ToolResult, error) {
-	if len(calls) == 0 {
-		return nil, nil
+) error {
+	if len(tasks) == 0 {
+		return nil
 	}
 
 	var progressCh chan ToolProgressEvent
@@ -1451,7 +1425,8 @@ func executeLocalTools[T any](
 
 	agentName := cfg.agentName
 	recorder, _ := reg.FakeHook().(toolCallRecorder)
-	runOne := func(call ToolCall) (ToolResult, error) {
+	runOne := func(task *toolTask) (ToolResult, error) {
+		call := task.call
 		start := time.Now()
 		dispatchEvent(ctx, ToolCalling{
 			InvocationID: invocationID,
@@ -1490,7 +1465,7 @@ func executeLocalTools[T any](
 		)
 
 		next := func(tCtx context.Context, tc ToolCall) (res ToolResult, err error) {
-			if !exists || tool.execute == nil {
+			if !exists {
 				return ToolResult{}, &NoSuchToolError{Name: tc.Name}
 			}
 			defer func() {
@@ -1498,7 +1473,7 @@ func executeLocalTools[T any](
 					err = fmt.Errorf("tool %q panicked: %v", tc.Name, rec)
 				}
 			}()
-			out, execErr := tool.run(tCtx, tc.Arguments)
+			out, execErr := tool.run(tCtx, tc.Arguments, task)
 			if execErr != nil {
 				return ToolResult{}, execErr
 			}
@@ -1523,6 +1498,9 @@ func executeLocalTools[T any](
 		res, err := next(toolCtx, call)
 		dur := time.Since(start)
 		endSpan(span, err)
+		if len(task.pending) > 0 {
+			return ToolResult{}, err
+		}
 
 		if err != nil {
 			dispatchEvent(ctx, ToolFailed{
@@ -1570,19 +1548,18 @@ func executeLocalTools[T any](
 		return res, nil
 	}
 
-	results := make([]ToolResult, len(calls))
-	if cfg.toolConcurrency <= 1 || len(calls) == 1 {
-		for i, call := range calls {
+	if cfg.toolConcurrency <= 1 || len(tasks) == 1 {
+		for _, task := range tasks {
 			if err := ctx.Err(); err != nil {
-				return results[:i], fmt.Errorf("%w: %v", ErrCancelled, err)
+				return fmt.Errorf("%w: %v", ErrCancelled, err)
 			}
-			res, err := runOne(call)
-			results[i] = res
+			res, err := runOne(task)
+			task.result = res
 			if err != nil {
-				return results[:i+1], err
+				return err
 			}
 		}
-		return results, nil
+		return nil
 	}
 
 	sem := make(chan struct{}, cfg.toolConcurrency)
@@ -1591,14 +1568,14 @@ func executeLocalTools[T any](
 		errMu    sync.Mutex
 		firstErr error
 	)
-	for i, call := range calls {
+	for _, task := range tasks {
 		wg.Add(1)
-		go func(idx int, tc ToolCall) {
+		go func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			res, err := runOne(tc)
-			results[idx] = res
+			res, err := runOne(task)
+			task.result = res
 			if err != nil {
 				errMu.Lock()
 				if firstErr == nil {
@@ -1606,16 +1583,16 @@ func executeLocalTools[T any](
 				}
 				errMu.Unlock()
 			}
-		}(i, call)
+		}()
 	}
 	wg.Wait()
 	if firstErr != nil {
-		return results, firstErr
+		return firstErr
 	}
 	if err := ctx.Err(); err != nil {
-		return results, fmt.Errorf("%w: %v", ErrCancelled, err)
+		return fmt.Errorf("%w: %v", ErrCancelled, err)
 	}
-	return results, nil
+	return nil
 }
 
 func buildAssistantMessage(raw TextStep, calls []ToolCall) Message {

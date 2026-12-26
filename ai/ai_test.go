@@ -742,6 +742,88 @@ func TestNewMessageDeniesToolCallsWaitingForApproval(t *testing.T) {
 	}
 }
 
+func TestApprovalKeepsOtherResultsInTheSameStep(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	emails := 0
+	email := ai.Function("email", "Email the customer", func(context.Context, struct{}) (string, error) {
+		emails++
+		return "sent", nil
+	})
+	refund := ai.Function("refund", "Refund the order", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.Agent("billing").Tools(email, refund)
+	aitest.New(client).Respond(
+		aitest.Reply{}.CallWithID("a", "email", nil).CallWithID("b", "refund", nil).CallWithID("c", "email", `[]`),
+		aitest.Text("Done."),
+	)
+	paused, err := billing.Prompt("Email the customer and refund the order").ForUser(owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emails != 1 || len(paused.ToolResults) != 2 || !paused.ToolResults[1].IsError {
+		t.Fatalf("before approval: emails=%d, results=%+v", emails, paused.ToolResults)
+	}
+	if _, err := billing.Resume(paused.ConversationID, ai.Approve("b"), owner).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := ai.Conversations().Messages(ctx, paused.ConversationID, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answered []string
+	for _, msg := range messages {
+		for _, result := range msg.ToolResults() {
+			answered = append(answered, result.CallID)
+		}
+	}
+	if emails != 1 || !slices.Equal(answered, []string{"a", "c", "b"}) {
+		t.Fatalf("after approval: emails=%d, answered=%v", emails, answered)
+	}
+}
+
+func TestAgentToolPausesAndResumesWithItsParent(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	type result struct {
+		Refunded bool `json:"refunded"`
+	}
+	refunds := 0
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		refunds++
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.AgentOf[result]("billing").Tools(refund)
+	support := ai.Agent("support").Tools(ai.AgentTool("billing", "Handle refunds", billing))
+	fake := aitest.New(client).PreventStrayPrompts()
+	aitest.ForAgent(fake, support, aitest.Reply{}.CallWithID("delegate", "billing", `{"prompt":"Refund both orders"}`), aitest.Text("Done."))
+	aitest.ForAgent(fake, billing, aitest.Call("refund", nil), aitest.Call("refund", nil), aitest.Text(`{"refunded":true}`))
+	paused, err := support.Prompt("Refund both orders").ForUser(owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !paused.AwaitingApproval() || len(paused.PendingApprovals) != 1 || paused.PendingApprovals[0].ToolName != "refund" || len(paused.ToolResults) != 0 || refunds != 0 {
+		t.Fatalf("first pause: approvals=%v, results=%v, refunds=%d", paused.PendingApprovals, paused.ToolResults, refunds)
+	}
+	second, err := support.Resume(paused.ConversationID, ai.Approve(paused.PendingApprovals[0].CallID), owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.AwaitingApproval() || len(second.PendingApprovals) != 1 || refunds != 1 {
+		t.Fatalf("second pause: approvals=%v, refunds=%d", second.PendingApprovals, refunds)
+	}
+	done, err := support.Resume(paused.ConversationID, ai.Deny(second.PendingApprovals[0].CallID, "Duplicate"), owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refunds != 1 || len(done.ToolResults) != 1 || done.ToolResults[0].CallID != "delegate" || string(done.ToolResults[0].Output) != `{"refunded":true}` {
+		t.Fatalf("refunds=%d, parent results=%+v", refunds, done.ToolResults)
+	}
+}
+
 func TestResumeClaimsApprovalAndSavesTheResultAfterDisconnect(t *testing.T) {
 	client := newDBTestClient(t)
 	ctx := client.Context()
