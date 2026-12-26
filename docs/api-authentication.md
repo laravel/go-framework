@@ -227,7 +227,7 @@ The client sends its token in the `Authorization` header with each request over 
 curl https://example.com/api/user -H "Authorization: Bearer $TOKEN"
 ```
 
-Laravel looks up the token and asks the user provider for its owner. A valid token makes the user available through `models.CurrentUser(r)`, `auth.User[models.User](ctx)`, and `r.User[models.User]()` without starting a session. Personal access tokens also authenticate bare routes registered in `Routes.Bare` that don't start a session, answering guests with `401` and a `WWW-Authenticate: Bearer` challenge even when your application has a login page. A bearer token doesn't log the user in to your `web` routes.
+Laravel looks up the token and asks the user provider for its owner. A valid token makes the user available through `models.CurrentUser(r)`, `auth.User[models.User](ctx)`, and `r.User[models.User]()` without starting a session. A bearer token doesn't log the user in to your `web` routes.
 
 When Laravel returns a `401` response, your client can check the `WWW-Authenticate` header to decide what to do next. A value of `Bearer` asks the client to send a token. If the client sent an invalid, expired, or revoked token, the header reads `Bearer error="invalid_token"`. Ask the user for a new token before retrying the request.
 
