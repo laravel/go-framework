@@ -2166,12 +2166,13 @@ func TestModelsKeepWorkingAfterAColumnIsAdded(t *testing.T) {
 type PostStatus string
 
 type NullablePost struct {
-	ID     int64
-	Title  string
-	Slug   string
-	Body   *string
-	Votes  *int64
-	Status *PostStatus
+	ID          int64
+	Title       string
+	Slug        string
+	Body        *string
+	Votes       *int64
+	Status      *PostStatus
+	PublishedAt *time.Time
 }
 
 func (NullablePost) TableName() string { return "modeltest_posts" }
@@ -2193,6 +2194,7 @@ func TestConvertibleValuesFillPointerFields(t *testing.T) {
 		}
 
 		values["votes"] = 42
+		values["published_at"] = (*time.Time)(nil)
 		queries, err := capture(func() error { return model.Update(ctx, &post, values) })
 		if err != nil || len(queries) != 0 {
 			t.Errorf("an update to the values the post holds ran %v, %v, want no queries", queries, err)
