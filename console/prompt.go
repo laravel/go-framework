@@ -950,6 +950,18 @@ func (c *Console) readLine(ctx context.Context, secret bool) (string, error) {
 
 	file, isFile := c.Input.(*os.File)
 	if secret && isFile && term.IsTerminal(int(file.Fd())) {
+		// ReadPassword can't see input the previous prompt already read.
+		if c.pending != "" {
+			e := editor{selected: -1}
+			var line string
+			err := c.raw(ctx, file, func() {}, func(answer string, _ bool) { line = answer }, func(key string) (string, bool, error) {
+				answer, done := e.press(key, &prompt{})
+				return answer, done, nil
+			})
+
+			return line, err
+		}
+
 		fd := int(file.Fd())
 		state, err := term.GetState(fd)
 		if err != nil {
