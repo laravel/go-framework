@@ -48,16 +48,30 @@ func FindMany[T any](ctx context.Context, keys any) ([]T, error) {
 // insert. Create then dispatches a [Created] event.
 func Create[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Create")
+	hook, hasHook := any(m).(CreatingHook)
+	var before T
+	if hasHook || db.InTransaction(ctx) {
+		before = *m
+	}
+
 	create := func(ctx context.Context) error {
-		if err := s.create(ctx, reflect.ValueOf(m).Elem()); err != nil {
+		v := reflect.ValueOf(m).Elem()
+		if err := s.create(ctx, v); err != nil {
 			return err
+		}
+		if db.InTransaction(ctx) {
+			key := s.keyOf(v)
+			modelstate.OnRollback(ctx, func() {
+				if reflect.DeepEqual(s.keyOf(v), key) {
+					*m = before
+				}
+			})
 		}
 
 		return dispatcher(ctx).Dispatch(ctx, Created[T]{Model: *m})
 	}
 
-	hook, ok := any(m).(CreatingHook)
-	if !ok {
+	if !hasHook {
 		return create(ctx)
 	}
 
@@ -268,49 +282,75 @@ func (s *schema) create(ctx context.Context, v reflect.Value) error {
 	return s.insert(ctx, v, values)
 }
 
-// Save updates every non-key, non-created_at column of an existing model,
-// updates UpdatedAt, and reloads m from the stored row. It returns an error if
-// m has a zero ID, or [*db.NotFoundError] if the row no longer exists.
+// Save writes the changed columns of an existing model (plus updated_at unless
+// you changed UpdatedAt yourself) and refreshes those fields from the stored
+// row, skipping id and created_at. When m embeds [Model] and was loaded or
+// created from the database, Save writes only the columns whose values differ
+// from the loaded row, and skips the query, hooks, and events when nothing
+// changed. For structs without recorded originals, Save writes every non-key,
+// non-created_at column, updates UpdatedAt, and reloads the full row.
 //
-// If *T implements [UpdatingHook], Updating runs first. Save then dispatches
-// an [Updated] event; when listeners are registered, Save locks and reads the
-// previous row in the same transaction to populate [Updated.Changes]. A
-// rollback puts m's fields back as [Update] describes.
+// Save returns an error if m has a zero ID, or [*db.NotFoundError] if the row
+// no longer exists. If *T implements [UpdatingHook], Updating runs first with
+// the columns being written. Save then dispatches an [Updated] event. A
+// rollback puts m's written fields and recorded originals back as [Update]
+// describes.
 func Save[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Save")
 	v := reflect.ValueOf(m).Elem()
 	if err := s.requireID(v, "Save"); err != nil {
 		return err
 	}
-	stamp(v, s.updatedAt, stampTime(ctx), false)
 
-	values := db.Values{}
-	for _, f := range s.fields {
-		if f.Column != s.key.Column && (s.createdAt == nil || f.Column != s.createdAt.Column) {
-			values[f.Column] = f.Value(v).Interface()
+	orig := s.original(v)
+	if orig == nil {
+		values := db.Values{}
+		for _, f := range s.fields {
+			if f.Column != s.key.Column && (s.createdAt == nil || f.Column != s.createdAt.Column) {
+				values[f.Column] = f.Value(v).Interface()
+			}
 		}
+		if s.updatedAt != nil {
+			values[s.updatedAt.Column] = stampTime(ctx)
+		}
+
+		return updatingStored(ctx, m, values, false, nil, nil)
 	}
 
-	return updatingStored(ctx, m, values, false)
+	dirty, needsStored := s.dirtyFields(v, orig)
+	if len(dirty) == 0 {
+		return nil
+	}
+	values := s.touched(ctx, dirty)
+	if s.updatedAt != nil && !orig.Loaded(s.updatedAt.Column) {
+		needsStored = true
+	}
+	if needsStored || s.needsStoredForHook(v, orig) {
+		return updatingStored(ctx, m, values, true, nil, nil)
+	}
+
+	return updating(ctx, m, values, true, nil, orig, nil)
 }
 
-// Update writes only the columns in values whose new value differs from m's
-// current field (plus updated_at unless values sets it), then refreshes those
-// fields on m from the database. Values may include [db.Expr] expressions,
-// which are always written:
+// Update writes the columns in values to m's database row (plus updated_at
+// unless values sets it), then refreshes those fields on m from the database.
+// Values may include [db.Expr] expressions, which are always written:
 //
 //	err := model.Update(ctx, &post, db.Values{"title": form.Title, "views": db.Raw("views + 1")})
 //
-// If every entry in values matches m's current fields, Update runs no query,
-// skips hooks, and dispatches no event. A value that shares a map, slice, or
-// pointer with m's field is always written, since changing it in place
-// changes the field too. Update returns an error if m has a
-// zero ID, or [*db.NotFoundError] if the row no longer exists. If *T
-// implements [UpdatingHook], Updating runs before the write, and Update
-// dispatches an [Updated] event afterward.
+// When m embeds [Model] and was loaded or created from the database, Update
+// compares each value against the recorded original row, skips unchanged
+// columns, and runs no query, hook, or event when nothing changed. Mutating a
+// field on m before calling Update does not hide the change, since Update
+// compares against the original row rather than m's current fields. For
+// structs without recorded originals, Update writes every column in values.
 //
-// If ctx's transaction or savepoint rolls back, the fields that Update wrote go
-// back to the values they had before it.
+// Update returns an error if m has a zero ID, or [*db.NotFoundError] if the
+// row no longer exists. If *T implements [UpdatingHook], Updating runs before
+// the write, and Update dispatches an [Updated] event afterward.
+//
+// If ctx's transaction or savepoint rolls back, the fields that Update wrote
+// and m's recorded originals go back to the values they had before it.
 func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	s := writeSchema[T]("Update")
 	v := reflect.ValueOf(m).Elem()
@@ -318,24 +358,37 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 		return err
 	}
 	resolved := s.expand(resolveValues(values))
-	dirty, shared := s.dirty(v, resolved)
+	if len(resolved) == 0 {
+		return nil
+	}
+
+	orig := s.original(v)
+	if orig == nil {
+		values = s.touched(ctx, resolved)
+		return updatingStored(ctx, m, values, true, nil, nil)
+	}
+
+	dirty, clean, needsStored := s.dirtyValues(orig, resolved)
 	if len(dirty) == 0 {
+		s.syncClean(ctx, v, orig, clean)
 		return nil
 	}
 	if s.updatedAt != nil {
 		if explicit, ok := resolved[s.updatedAt.Column]; ok {
 			if _, changed := dirty[s.updatedAt.Column]; !changed {
 				dirty[s.updatedAt.Column] = explicit
+				clean = slices.DeleteFunc(clean, func(c string) bool { return c == s.updatedAt.Column })
 			}
+		} else if !orig.Loaded(s.updatedAt.Column) {
+			needsStored = true
 		}
 	}
 	values = s.touched(ctx, dirty)
-	if shared {
-		return updatingStored(ctx, m, values, true)
+	if needsStored || s.needsStoredForHook(v, orig) {
+		return updatingStored(ctx, m, values, true, orig, clean)
 	}
-	before := *m
 
-	return updating(ctx, m, values, true, &before)
+	return updating(ctx, m, values, true, nil, orig, clean)
 }
 
 type optionalValue interface {
@@ -390,12 +443,12 @@ func adding(ctx context.Context, column string, by int64) db.Expr {
 	return db.Raw(quote(db.From(ctx), column)+" + ?", by)
 }
 
-// updatingStored is updating for a model whose fields may no longer hold what
-// its row does. When an [Updated] event has listeners, it locks and reads the
-// row first, so the event's changes start from the stored values.
-func updatingStored[T any](ctx context.Context, m *T, values db.Values, named bool) error {
+// updatingStored is updating for a model whose recorded originals don't cover
+// every column being written. When an [Updated] event has listeners, it locks
+// and reads the row first, so the event's changes start from the stored values.
+func updatingStored[T any](ctx context.Context, m *T, values db.Values, named bool, cleanOrig *modelstate.Original, clean []string) error {
 	if !dispatcher(ctx).HasListeners(ctx, Updated[T]{}) {
-		return updating(ctx, m, values, named, nil)
+		return updating(ctx, m, values, named, nil, cleanOrig, clean)
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
@@ -405,15 +458,16 @@ func updatingStored[T any](ctx context.Context, m *T, values db.Values, named bo
 			return err
 		}
 
-		return updating(ctx, m, values, named, &before)
+		return updating(ctx, m, values, named, &before, cleanOrig, clean)
 	})
 }
 
 // updating writes values to the model's row, after its Updating hook when
 // it has one, in a transaction with the update. With named, it reads back
-// only the columns it writes, and otherwise every column. With before, the
-// model as its row was, it then dispatches an [Updated] event.
-func updating[T any](ctx context.Context, m *T, values db.Values, named bool, before *T) error {
+// only the columns it writes, and otherwise every column. When listeners are
+// registered for [Updated], it computes changes from before (if provided) or
+// from beforeOrig and dispatches the event.
+func updating[T any](ctx context.Context, m *T, values db.Values, named bool, before *T, beforeOrig *modelstate.Original, clean []string) error {
 	s := schemaOf[T]()
 	v := reflect.ValueOf(m).Elem()
 	write := func(ctx context.Context, values db.Values) error {
@@ -429,11 +483,25 @@ func updating[T any](ctx context.Context, m *T, values db.Values, named bool, be
 			}
 			slices.Sort(returned)
 		}
-		if err := s.update(ctx, v, values, returned); err != nil || before == nil {
+		if err := s.update(ctx, v, values, returned); err != nil {
 			return err
 		}
+		if len(clean) > 0 && beforeOrig != nil {
+			s.syncClean(ctx, v, beforeOrig, clean)
+		}
+		if !dispatcher(ctx).HasListeners(ctx, Updated[T]{}) {
+			return nil
+		}
+		var changes []Change
+		if before != nil {
+			changes = s.changes(reflect.ValueOf(before).Elem(), v, values)
+		} else if beforeOrig != nil {
+			changes = s.changesFromOriginal(beforeOrig, v, values)
+		} else {
+			return nil
+		}
 
-		return dispatcher(ctx).Dispatch(ctx, Updated[T]{Model: *m, Changes: s.changes(reflect.ValueOf(before).Elem(), v, values)})
+		return dispatcher(ctx).Dispatch(ctx, Updated[T]{Model: *m, Changes: changes})
 	}
 
 	hook, ok := v.Addr().Interface().(UpdatingHook)
@@ -462,12 +530,30 @@ func updating[T any](ctx context.Context, m *T, values db.Values, named bool, be
 func Delete[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Delete")
 	remove := func(ctx context.Context) error {
-		deleted, err := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).Delete(ctx)
+		v := reflect.ValueOf(m).Elem()
+		deleted, err := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(v)).Delete(ctx)
 		if err != nil {
 			return err
 		}
 		if deleted == 0 {
 			return &db.NotFoundError{Table: s.table}
+		}
+		if s.stateIndex != nil {
+			if _, err := v.FieldByIndexErr(s.stateIndex); err == nil {
+				ms := unshared(v, s.stateIndex).Addr().Interface().(*Model)
+				prevOrig := modelstate.OriginalOf(ms)
+				modelstate.SetOriginal(ms, nil)
+				if prevOrig != nil && db.InTransaction(ctx) {
+					key := s.keyOf(v)
+					modelstate.OnRollback(ctx, func() {
+						if reflect.DeepEqual(s.keyOf(v), key) {
+							if _, err := v.FieldByIndexErr(s.stateIndex); err == nil {
+								modelstate.SetOriginal(unshared(v, s.stateIndex).Addr().Interface().(*Model), prevOrig)
+							}
+						}
+					})
+				}
+			}
 		}
 
 		return dispatcher(ctx).Dispatch(ctx, Deleted[T]{Model: *m})
@@ -909,22 +995,122 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 	if returned == nil {
 		returned = s.columnNames
 	}
-	s.restoreOnRollback(ctx, v, returned)
-	query = query.Select(returned...)
-	if returns(conn) {
-		return query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
+	selectCols := returned
+	if !slices.Contains(selectCols, s.key.Column) {
+		selectCols = append(slices.Clone(selectCols), s.key.Column)
+		slices.Sort(selectCols)
 	}
-	if _, err := query.Update(ctx, values); err != nil {
-		return err
+	key := s.restoreOnRollback(ctx, v, returned)
+	query = query.Select(selectCols...)
+	if returns(conn) {
+		err = query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
+	} else if _, err = query.Update(ctx, values); err == nil {
+		err = query.FirstInto(ctx, v.Addr().Interface())
+	}
+	if err == nil && key != nil {
+		*key = s.keyOf(v)
 	}
 
-	return query.FirstInto(ctx, v.Addr().Interface())
+	return err
 }
 
-// restoreOnRollback puts back the fields of columns if the transaction that ctx
-// is in rolls back, so the model that v holds matches its row again. A variable
-// that has since been given another row's model keeps that model's values.
-func (s *schema) restoreOnRollback(ctx context.Context, v reflect.Value, columns []string) {
+// original returns v's recorded original column values, or nil when the model
+// doesn't embed [Model], has no recorded originals, or its ID no longer
+// matches the recorded primary key.
+func (s *schema) original(v reflect.Value) *modelstate.Original {
+	if s.stateIndex == nil {
+		return nil
+	}
+	state, err := v.FieldByIndexErr(s.stateIndex)
+	if err != nil {
+		return nil
+	}
+	orig := modelstate.OriginalOf(state.Addr().Interface().(*Model))
+	if orig == nil {
+		return nil
+	}
+	if origKey, ok := orig.Column(s.key.Column); ok && !equalValues(origKey.Interface(), s.keyOf(v)) {
+		return nil
+	}
+
+	return orig
+}
+
+func (s *schema) needsStoredForHook(v reflect.Value, orig *modelstate.Original) bool {
+	_, hooked := v.Addr().Interface().(UpdatingHook)
+
+	return hooked && !orig.AllLoaded(s.columnNames)
+}
+
+// syncClean resets any named column in clean whose field on v diverged from
+// orig back to orig's value, so Update leaves v matching the requested values.
+func (s *schema) syncClean(ctx context.Context, v reflect.Value, orig *modelstate.Original, clean []string) {
+	var synced []string
+	for _, column := range clean {
+		f, ok := s.lookup(column)
+		if !ok {
+			continue
+		}
+		origField, loaded := orig.Column(column)
+		if !loaded {
+			continue
+		}
+		if !equalValues(f.Value(v).Interface(), origField.Interface()) {
+			synced = append(synced, column)
+		}
+	}
+	if len(synced) == 0 {
+		return
+	}
+	s.restoreFieldsOnRollback(ctx, v, synced)
+	for _, column := range synced {
+		origField, _ := orig.Column(column)
+		s.field(column).Value(v).Set(modelstate.CloneValue(origField))
+	}
+}
+
+// restoreOnRollback puts back the fields of columns and recorded originals if
+// the transaction that ctx is in rolls back, so the model that v holds matches
+// its row again. A variable that has since been given another row's model keeps
+// that model's values.
+func (s *schema) restoreOnRollback(ctx context.Context, v reflect.Value, columns []string) *any {
+	if !db.InTransaction(ctx) {
+		return nil
+	}
+	key := s.keyOf(v)
+	before := make([]reflect.Value, len(columns))
+	for i, column := range columns {
+		current := s.field(column).Value(v)
+		before[i] = reflect.New(current.Type()).Elem()
+		before[i].Set(current)
+	}
+	var prevOrig *modelstate.Original
+	hasState := false
+	if s.stateIndex != nil {
+		if state, err := v.FieldByIndexErr(s.stateIndex); err == nil {
+			prevOrig = modelstate.OriginalOf(state.Addr().Interface().(*Model))
+			hasState = true
+		}
+	}
+
+	modelstate.OnRollback(ctx, func() {
+		if !reflect.DeepEqual(s.keyOf(v), key) {
+			return
+		}
+		for i, column := range columns {
+			s.field(column).Value(v).Set(before[i])
+		}
+		if hasState {
+			if _, err := v.FieldByIndexErr(s.stateIndex); err == nil {
+				modelstate.SetOriginal(unshared(v, s.stateIndex).Addr().Interface().(*Model), prevOrig)
+			}
+		}
+	})
+
+	return &key
+}
+
+func (s *schema) restoreFieldsOnRollback(ctx context.Context, v reflect.Value, columns []string) {
 	if !db.InTransaction(ctx) {
 		return
 	}

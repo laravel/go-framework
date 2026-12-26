@@ -18,6 +18,7 @@ import (
 )
 
 type Kit struct {
+	model.Model
 	ID        int64
 	Slug      string
 	Tags      db.JSON[[]string]
@@ -173,6 +174,7 @@ func TestWritesTakeThePlainValueOfAJSONColumn(t *testing.T) {
 }
 
 type Workspace struct {
+	model.Model
 	ID       int64
 	Settings db.JSON[map[string]any]
 	Roles    db.JSON[[]string]

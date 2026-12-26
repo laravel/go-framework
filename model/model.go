@@ -112,14 +112,17 @@ import (
 	"go.laravel.com/str"
 )
 
-// Model remembers a row's database connection for [Is] and tracks which
-// relationships [Builder.With], [Load], and [Associate] have populated.
-// Embed Model by value to call post.RelationLoaded("user") even when
-// post.User is nil. Model adds no columns to the table.
+// Model remembers a row's database connection for [Is], records the column
+// values last read from the database so [Update] and [Save] write only changed
+// columns, and tracks which relationships [Builder.With], [Load], and
+// [Associate] have populated. Embed Model by value to call
+// post.RelationLoaded("user") even when post.User is nil. Model adds no
+// columns to the table.
 //
 // Plain structs without Model can still be queried and saved. For those
-// structs [LoadMissing] and [Refresh] use non-nil fields to identify loaded
-// relationships, and [Is] compares only primary keys.
+// structs [Update] writes every column passed to it, [Save] writes every
+// non-key, non-created_at column, [LoadMissing] and [Refresh] use non-nil
+// fields to identify loaded relationships, and [Is] compares only primary keys.
 type Model = modelstate.Model
 
 // schema is what the package knows about a model type, or about an element

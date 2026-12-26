@@ -996,7 +996,7 @@ If `Post` has only one parent relationship that accepts a `User`, you may omit `
 model.Associate(&post, r.User[models.User]())
 ```
 
-To change the author of an existing post, associate the new author and save the post with [`model.Save`](models.md#saving-every-column):
+To change the author of an existing post, associate the new author and save the post with [`model.Save`](models.md#saving-changes-on-a-struct):
 
 ```go
 model.Associate(&post, &author)

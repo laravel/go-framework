@@ -57,3 +57,29 @@ func BenchmarkGetWithRelations(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkGet1000TrackedModels(b *testing.B) {
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(b.Context())
+	if _, err := conn.Exec(ctx, "create table modeltest_articles (id integer primary key autoincrement, user_id bigint not null, editor_id bigint null, author_email varchar(255) not null, title varchar(255) not null, votes integer not null)"); err != nil {
+		b.Fatal(err)
+	}
+	batch := make([]Article, 1000)
+	for i := range batch {
+		batch[i] = Article{UserID: 1, AuthorEmail: "taylor@example.com", Title: "Hello World", Votes: int64(i)}
+	}
+	if err := model.InsertMany(ctx, batch); err != nil {
+		b.Fatal(err)
+	}
+
+	for b.Loop() {
+		articles, err := model.Query[Article]().Get(ctx)
+		if err != nil || len(articles) != 1000 {
+			b.Fatalf("read %d articles (%v)", len(articles), err)
+		}
+	}
+}
