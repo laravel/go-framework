@@ -19,6 +19,9 @@ import (
 const (
 	conversationsTable        = "agent_conversations"
 	conversationMessagesTable = "agent_conversation_messages"
+	// pruneChunk is how many conversations one prune statement deletes, within
+	// every database's limit on placeholders.
+	pruneChunk = 1000
 )
 
 // ConversationID uniquely identifies a persisted agent conversation.
@@ -338,23 +341,25 @@ func (ConversationStore) Delete(ctx context.Context, id ConversationID, owner ..
 // conversations.
 func PruneConversations(ctx context.Context, olderThan time.Duration) (int64, error) {
 	cutoff := scope.Now(ctx).Add(-olderThan)
-	rows, err := db.Table(conversationsTable).
-		Where("updated_at", "<", cutoff).
-		Get[Conversation](ctx)
-	if err != nil {
-		return 0, err
+	var deleted int64
+	for {
+		ids, err := db.Table(conversationsTable).
+			Where("updated_at", "<", cutoff).
+			OrderBy("updated_at").
+			Limit(pruneChunk).
+			Pluck[string](ctx, "id")
+		if err != nil || len(ids) == 0 {
+			return deleted, err
+		}
+		if _, err := db.Table(conversationMessagesTable).WhereIn("conversation_id", ids).Delete(ctx); err != nil {
+			return deleted, err
+		}
+		n, err := db.Table(conversationsTable).WhereIn("id", ids).Delete(ctx)
+		deleted += n
+		if err != nil {
+			return deleted, err
+		}
 	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	ids := make([]any, len(rows))
-	for i, r := range rows {
-		ids[i] = string(r.ID)
-	}
-	if _, err := db.Table(conversationMessagesTable).WhereIn("conversation_id", ids).Delete(ctx); err != nil {
-		return 0, err
-	}
-	return db.Table(conversationsTable).WhereIn("id", ids).Delete(ctx)
 }
 
 func decodeStoredMessage(row ConversationMessage) (Message, error) {

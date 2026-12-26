@@ -521,6 +521,61 @@ func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	}
 }
 
+func TestPruneConversationsHandlesMoreExpiredRowsThanSQLVariableLimit(t *testing.T) {
+	const expired = 32767
+
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	now := time.Now().UTC()
+	old := now.Add(-40 * 24 * time.Hour)
+
+	if _, err := db.Exec(ctx,
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
+		 INSERT INTO agent_conversations (id, agent, title, created_at, updated_at)
+		 SELECT printf('expired-%05d', n), 'bot', 'Old', ?, ? FROM seq`,
+		expired, old, old,
+	); err != nil {
+		t.Fatalf("seed expired conversations: %v", err)
+	}
+
+	if err := db.Table("agent_conversations").Insert(ctx, db.Values{
+		"id":         "recent-1",
+		"agent":      "bot",
+		"title":      "Recent",
+		"created_at": now,
+		"updated_at": now,
+	}); err != nil {
+		t.Fatalf("seed recent conversation: %v", err)
+	}
+
+	if _, err := db.Exec(ctx,
+		`INSERT INTO agent_conversation_messages (id, conversation_id, agent, role, status, content, parts, created_at, updated_at)
+		 VALUES ('msg-1', 'expired-00001', 'bot', 'user', 'completed', 'hi', '[]', ?, ?),
+		        ('msg-2', 'expired-32767', 'bot', 'user', 'completed', 'hi', '[]', ?, ?),
+		        ('msg-3', 'recent-1', 'bot', 'user', 'completed', 'hi', '[]', ?, ?)`,
+		old, old, old, old, now, now,
+	); err != nil {
+		t.Fatalf("seed messages: %v", err)
+	}
+
+	deleted, err := ai.PruneConversations(ctx, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("PruneConversations: %v", err)
+	}
+	if deleted != expired {
+		t.Fatalf("PruneConversations = %d, want %d", deleted, expired)
+	}
+
+	remainingConvs, err := db.Table("agent_conversations").Count(ctx)
+	if err != nil || remainingConvs != 1 {
+		t.Fatalf("remaining conversations = %d, err = %v, want 1", remainingConvs, err)
+	}
+	remainingMsgs, err := db.Table("agent_conversation_messages").Count(ctx)
+	if err != nil || remainingMsgs != 1 {
+		t.Fatalf("remaining messages = %d, err = %v, want 1", remainingMsgs, err)
+	}
+}
+
 func TestNewMessageDeniesToolCallsWaitingForApproval(t *testing.T) {
 	client := newDBTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
