@@ -61,9 +61,13 @@ func storeMedia(ctx context.Context, data []byte, mimeType, directory, name stri
 	return target, nil
 }
 
-func extensionForMime(mimeType string) string {
+func mimeTypeEssence(mimeType string) string {
 	base, _, _ := strings.Cut(mimeType, ";")
-	base = strings.ToLower(strings.TrimSpace(base))
+	return strings.ToLower(strings.TrimSpace(base))
+}
+
+func extensionForMime(mimeType string) string {
+	base := mimeTypeEssence(mimeType)
 	switch base {
 	case "image/jpeg", "image/jpg":
 		return "jpg"
@@ -85,6 +89,10 @@ func extensionForMime(mimeType string) string {
 		return "flac"
 	case "audio/mp4", "audio/m4a", "audio/x-m4a":
 		return "m4a"
+	case "audio/webm", "video/webm":
+		return "webm"
+	case "video/mp4":
+		return "mp4"
 	case "audio/ulaw":
 		return "ulaw"
 	case "audio/alaw":
@@ -216,8 +224,8 @@ func buildMultipartBody(fields []formField, files []multipartFile) ([]byte, stri
 			name = "file." + extensionForMime(f.mimeType)
 		}
 		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, escapeQuotes(f.field), escapeQuotes(path.Base(name))))
-		if f.mimeType != "" {
-			h.Set("Content-Type", f.mimeType)
+		if mime := mimeTypeEssence(f.mimeType); mime != "" {
+			h.Set("Content-Type", mime)
 		} else {
 			h.Set("Content-Type", "application/octet-stream")
 		}

@@ -372,7 +372,7 @@ func (a Attachment) forPersistence(ctx context.Context) Attachment {
 
 // IsImage reports whether the attachment has an image/* media type.
 func (a Attachment) IsImage() bool {
-	return strings.HasPrefix(a.MediaType, "image/")
+	return strings.HasPrefix(mimeTypeEssence(a.MediaType), "image/")
 }
 
 func guessMediaType(path string) string {
