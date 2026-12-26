@@ -217,6 +217,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			model        = req.Model
 			usage        = map[string]any{}
 			finishReason = FinishStop
+			finished     bool
 			// A later fallback block changes these, so they are yielded once the message ends.
 			replay    []map[string]any
 			toolCalls []ToolCall
@@ -239,6 +240,11 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			}
 
 			evType := stringField(payload, "type")
+			if evType == "message_stop" {
+				finished = true
+				break
+			}
+
 			switch evType {
 			case "error":
 				errObj := mapField(payload, "error")
@@ -355,6 +361,10 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 				}
 				mergeAnthropicUsage(usage, mapField(payload, "usage"))
 			}
+		}
+
+		if !finished {
+			return
 		}
 
 		for _, block := range replay {

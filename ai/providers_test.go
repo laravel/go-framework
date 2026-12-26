@@ -193,7 +193,8 @@ func TestAnthropicReplaysFallbackBlocksInPlace(t *testing.T) {
 			`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
 			`{"type":"message_stop"}`,
 		}, "\n\ndata: ") + "\n\n",
-		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}` + "\n\n",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}` + "\n\n" +
+			`data: {"type":"message_stop"}` + "\n\n",
 		// Without streaming, the fallback block always comes first.
 		`{"model":"claude-opus-4-8","stop_reason":"tool_use","content":[` + fallback + `,
 			{"type":"text","text":"Checking."},
@@ -670,9 +671,16 @@ func TestProviderHTTPErrorClassification(t *testing.T) {
 func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		event := `{"type":"response.output_text.delta","item_id":"msg_1","delta":"half an ans"}`
-		if strings.Contains(r.URL.Path, "/interactions") {
+		var event string
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			event = `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half an ans"}}`
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			event = `{"choices":[{"delta":{"content":"half an ans"},"finish_reason":null}]}`
+		case strings.Contains(r.URL.Path, "/interactions"):
 			event = `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"half an ans"}}`
+		default:
+			event = `{"type":"response.output_text.delta","item_id":"msg_1","delta":"half an ans"}`
 		}
 		_, _ = io.WriteString(w, "data: "+event+"\n\n")
 	}))
@@ -680,8 +688,10 @@ func TestStreamsCutOffBeforeTheProviderFinishesFail(t *testing.T) {
 
 	client := newTestClient(t)
 	for name, target := range map[string]ai.ProviderTarget{
-		"openai": ai.OpenAI("key").BaseURL(srv.URL),
-		"gemini": ai.Gemini("key").BaseURL(srv.URL),
+		"anthropic":         ai.Anthropic("key").BaseURL(srv.URL),
+		"openai-compatible": ai.OpenAICompatible(srv.URL, "key"),
+		"openai":            ai.OpenAI("key").BaseURL(srv.URL),
+		"gemini":            ai.Gemini("key").BaseURL(srv.URL),
 	} {
 		res, err := ai.Prompt("Hi").Provider(target).Stream(client.Context()).Finish()
 		if providerErr, ok := errors.AsType[*ai.ProviderError](err); !ok || providerErr.Provider != name {
