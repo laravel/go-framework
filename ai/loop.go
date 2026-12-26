@@ -398,9 +398,12 @@ func executeRun[T any](
 
 		// Re-sync messages if PrepareStep or OnStepStart modified them.
 		messages = cloneMessages(pending.Messages)
-		stepToolIndex := indexTools(pending.Tools)
 
+		var sentTools []Tool
+		hasSentTools := false
 		next := func(sCtx context.Context, ps *PendingStep) (StepOutcome, error) {
+			sentTools = ps.Tools
+			hasSentTools = true
 			return runProviderStep[T](sCtx, reg, invocationID, ps, schema, hasRunTools, emit)
 		}
 		for i := len(cfg.middlewares) - 1; i >= 0; i-- {
@@ -418,6 +421,12 @@ func executeRun[T any](
 		if err != nil {
 			return nil, err
 		}
+
+		activeTools := pending.Tools
+		if hasSentTools {
+			activeTools = sentTools
+		}
+		stepToolIndex := indexTools(activeTools)
 
 		step := outcome.Step
 		rawStep := outcome.raw
@@ -475,7 +484,7 @@ func executeRun[T any](
 
 		for i, tc := range step.ToolCalls {
 			repaired, preErr, isClient, err := validateOrRepairToolCall(
-				ctx, tc, stepToolIndex, pending.Tools, stepNum, cfg.repairToolCall, cfg.repairUnknownTools, stepNum >= maxSteps,
+				ctx, tc, stepToolIndex, activeTools, stepNum, cfg.repairToolCall, cfg.repairUnknownTools, stepNum >= maxSteps,
 			)
 			if err != nil {
 				return nil, err
