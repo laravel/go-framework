@@ -59,7 +59,7 @@ func (u User) TwoFactorCredentials() *auth.TwoFactorCredentials {
 func (u User) TwoFactorAccount() string { return u.Email }
 ```
 
-To check whether a user has enabled two-factor authentication, call `auth.HasTwoFactor(user)`. This function returns `false` until the user confirms setup.
+`TwoFactorAccount` returns the account label shown in the user's authenticator app when they scan the QR code (typically their email address). To check whether a user has enabled two-factor authentication, call `auth.HasTwoFactor(user)`, which returns `false` until the user confirms setup.
 
 <a name="challenging-users-at-login"></a>
 ## Challenging users at login
