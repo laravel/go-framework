@@ -489,6 +489,49 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 	}
 }
 
+func TestFailedRunsPreserveCompletedAndPendingReplies(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	alice := ai.OwnerFor("alice")
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	agent := ai.Agent("billing").Tools(refund)
+	aitest.New(client).PreventStrayPrompts().Respond(
+		aitest.Text("Your order hasn't shipped."),
+		aitest.Overloaded(),
+		aitest.Reply{}.CallWithID("call_1", "refund", nil),
+	)
+
+	first, err := agent.Prompt("Where is my order?").ForUser(alice).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent.Prompt("When will it ship?").Continue(first.ConversationID, alice).Run(ctx)
+	var overloaded *ai.OverloadedError
+	if !errors.As(err, &overloaded) {
+		t.Fatalf("Continue: got %v, want *ai.OverloadedError", err)
+	}
+
+	if _, err := agent.Prompt("Refund it").Continue(first.ConversationID, alice).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent.Resume(first.ConversationID, ai.Approve("unknown"), alice).Run(ctx)
+	var mismatch *ai.ApprovalMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Resume: got %v, want *ai.ApprovalMismatchError", err)
+	}
+
+	statuses, err := db.Table("agent_conversation_messages").
+		WhereEq("role", string(ai.RoleAssistant)).
+		OrderBy("created_at").OrderBy("id").
+		Pluck[ai.MessageStatus](ctx, "status")
+	want := []ai.MessageStatus{ai.MessageStatusCompleted, ai.MessageStatusAwaitingApproval}
+	if err != nil || !slices.Equal(statuses, want) {
+		t.Fatalf("assistant statuses = %v, err = %v, want %v", statuses, err, want)
+	}
+}
+
 func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	client := newDBTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
