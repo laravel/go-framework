@@ -610,7 +610,7 @@ func (p *PendingEmbeddings) Run(ctx context.Context) (*EmbeddingsResponse, error
 			}
 		} else {
 			batchKey := embeddingBatchCacheKey(prov.Name(), model, dimensions, p.opts.purpose, provOpts, inputs)
-			if vecs, ok, err := cache.Get[[]Embedding](ctx, batchKey); err == nil && ok && len(vecs) == len(inputs) {
+			if vecs, ok, err := activeCache.Get[[]Embedding](ctx, batchKey); err == nil && ok && len(vecs) == len(inputs) {
 				copy(results, vecs)
 				cacheHits = len(inputs)
 				for i := range resolved {
@@ -829,7 +829,7 @@ func (p *PendingEmbeddings) Stream(ctx context.Context) iter.Seq2[EmbeddingBatch
 				}
 			} else {
 				batchKey := embeddingBatchCacheKey(prov.Name(), model, dimensions, p.opts.purpose, provOpts, inputs)
-				if vecs, ok, cerr := cache.Get[[]Embedding](ctx, batchKey); cerr == nil && ok && len(vecs) == len(inputs) {
+				if vecs, ok, cerr := activeCache.Get[[]Embedding](ctx, batchKey); cerr == nil && ok && len(vecs) == len(inputs) {
 					copy(cachedVecs, vecs)
 					for i := range cachedMask {
 						cachedMask[i] = true

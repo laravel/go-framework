@@ -19,6 +19,7 @@ import (
 	"go.laravel.com"
 	"go.laravel.com/ai"
 	"go.laravel.com/aitest"
+	"go.laravel.com/cache"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/laraveltest"
@@ -487,6 +488,37 @@ func TestEmbeddingStreamSharesCacheWithRunAndReportsUsage(t *testing.T) {
 	runRes, err := ai.Embeddings("alpha", "beta").Cache().Run(ctx)
 	if err != nil || runRes.CacheHits != 2 {
 		t.Fatalf("Run after Stream: hits=%d err=%v", runRes.CacheHits, err)
+	}
+}
+
+func TestEmbeddingStreamAndRunReadBatchesFromTheSelectedStore(t *testing.T) {
+	t.Setenv("AI_EMBEDDINGS_CACHE_INDIVIDUALLY", "false")
+	client := newDBTestClient(t, db.Migration{Name: "2026_01_02_000000_create_cache_tables", Run: cache.CreateTables})
+	ctx := client.Context()
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,1]}]}`))
+	}))
+	defer srv.Close()
+
+	batch := ai.Embeddings("alpha", "beta").Provider(ai.OpenAI("key").BaseURL(srv.URL)).Cache().CacheStore("database")
+	for range 2 {
+		for _, err := range batch.Stream(ctx) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	res, err := batch.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CacheHits != 2 || requests.Load() != 1 {
+		t.Fatalf("got %d cache hits and %d provider requests, want 2 hits and 1 request", res.CacheHits, requests.Load())
 	}
 }
 
