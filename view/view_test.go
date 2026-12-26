@@ -22,6 +22,31 @@ import (
 	"go.laravel.com/web"
 )
 
+func TestViewsPrintFloatsInDigitsAndPassNumbersToFunctions(t *testing.T) {
+	const page = `{{$total := sum "Total" .Orders | round 2}}` +
+		`{{$total}}|{{$total | money}}|{{.Rate}}|{{selected "budget" 1000000 .Budget}}` +
+		`<script>total={{$total}}</script>`
+	client := laraveltest.New(t, laravel.Options{
+		Views: fstest.MapFS{"orders.html": {Data: []byte(page)}},
+		ViewFuncs: func(context.Context) template.FuncMap {
+			return template.FuncMap{"money": func(n float64) string { return fmt.Sprintf("$%.2f", n) }}
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(*web.Request) *web.Response {
+				return web.View("orders", map[string]any{
+					"Orders": []order{{Total: 1250000.25}, {Total: 3000000}},
+					"Rate":   float32(0.00001),
+					"Budget": 1000000.0,
+				})
+			})
+		}},
+	})
+
+	client.Get("/orders").AssertOK().
+		AssertSeeHTML(`4250000.25|$4250000.25|0.00001|true`).
+		AssertSeeHTML(`<script>total= 4250000.25 </script>`)
+}
+
 func TestAViewDoesntBorrowTheBlocksOfAViewItOnlyNames(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
 		Views: fstest.MapFS{

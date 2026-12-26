@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -67,15 +66,15 @@ func replacement(placeholder string, pairs []any) (string, bool) {
 	}
 	for i := 0; i < len(pairs); i += 2 {
 		if pairs[i].(string) == placeholder {
-			return format(pairs[i+1]), true
+			return scalar.Text(pairs[i+1]), true
 		}
 	}
 	for i := 0; i < len(pairs); i += 2 {
 		switch name := pairs[i].(string); placeholder {
 		case upperFirst(name):
-			return upperFirst(format(pairs[i+1])), true
+			return upperFirst(scalar.Text(pairs[i+1])), true
 		case strings.ToUpper(name):
-			return strings.ToUpper(format(pairs[i+1])), true
+			return strings.ToUpper(scalar.Text(pairs[i+1])), true
 		}
 	}
 
@@ -86,21 +85,6 @@ func upperFirst(text string) string {
 	_, size := utf8.DecodeRuneInString(text)
 
 	return strings.ToUpper(text[:size]) + text[size:]
-}
-
-// format returns a value as people read it. fmt would write a large float
-// with an exponent.
-func format(value any) string {
-	switch value := value.(type) {
-	case string:
-		return value
-	case float64:
-		return strconv.FormatFloat(value, 'f', -1, 64)
-	case float32:
-		return strconv.FormatFloat(float64(value), 'f', -1, 32)
-	}
-
-	return fmt.Sprint(value)
 }
 
 func formatCount(count any) (string, error) {

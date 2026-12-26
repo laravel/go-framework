@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	texttemplate "text/template"
 
 	"go.laravel.com/internal/reload"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/internal/viewrequest"
 )
 
@@ -183,6 +185,7 @@ func (s *Set) helpers(ctx context.Context) template.FuncMap {
 	if _, ok := funcs["dict"]; !ok {
 		funcs["dict"] = dict
 	}
+	funcs["_laravel_float"] = printFloat
 
 	return funcs
 }
@@ -252,7 +255,7 @@ func (s *Set) compile() *compiled {
 		}
 		f := &file{trees: trees}
 		for _, tree := range trees {
-			f.refs = append(f.refs, references(tree.Root)...)
+			f.refs = append(f.refs, prepare(tree.Root)...)
 		}
 		lib[src.name] = f
 	}
@@ -346,10 +349,9 @@ func parseTrees(src source, funcs texttemplate.FuncMap) ([]*parse.Tree, error) {
 	return append(blocks, t.Tree), nil
 }
 
-// references returns the names that a tree may include: those of the
-// templates it calls, and those it gives render. Other strings, such as a
-// route's name, aren't references, even when a view has the same name.
-func references(node parse.Node) []string {
+// prepare formats printed values and collects the names of the views the
+// tree includes through template and render.
+func prepare(node parse.Node) []string {
 	var names []string
 	var walk func(node parse.Node)
 	walk = func(node parse.Node) {
@@ -362,6 +364,9 @@ func references(node parse.Node) []string {
 			}
 		case *parse.ActionNode:
 			walk(n.Pipe)
+			if len(n.Pipe.Decl) == 0 {
+				formatOutput(n.Pipe)
+			}
 		case *parse.PipeNode:
 			if n != nil {
 				for _, cmd := range n.Cmds {
@@ -400,6 +405,38 @@ func references(node parse.Node) []string {
 
 	return names
 }
+
+// Format only the final value so functions in the pipeline still receive
+// numbers. html/template requires explicit escapers to come last.
+func formatOutput(pipe *parse.PipeNode) {
+	last := pipe.Cmds[len(pipe.Cmds)-1]
+	if fn, ok := last.Args[0].(*parse.IdentifierNode); ok && (fn.Ident == "html" || fn.Ident == "urlquery") {
+		return
+	}
+
+	pipe.Cmds = append(pipe.Cmds, &parse.CommandNode{
+		NodeType: parse.NodeCommand,
+		Pos:      pipe.Pos,
+		Args:     []parse.Node{parse.NewIdentifier("_laravel_float").SetPos(pipe.Pos)},
+	})
+}
+
+func printFloat(value any) any {
+	v := reflect.ValueOf(value)
+	for v.Kind() == reflect.Pointer && v.Type().NumMethod() == 0 {
+		v = v.Elem()
+	}
+	if v.CanFloat() && v.Type().NumMethod() == 0 {
+		return digits(scalar.NumberString(v))
+	}
+
+	return value
+}
+
+type digits string
+
+// MarshalJSON keeps a float in a script a number rather than a quoted string.
+func (d digits) MarshalJSON() ([]byte, error) { return []byte(d), nil }
 
 // closure returns the files that the view named name includes, directly or
 // through other files, with each referenced file before the file that

@@ -4,6 +4,7 @@ package scalar
 
 import (
 	"encoding"
+	"fmt"
 	"math"
 	"math/big"
 	"reflect"
@@ -30,6 +31,30 @@ func IsNil(v any) bool {
 	rv := reflect.ValueOf(v)
 
 	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
+// Text returns the text a view or translation shows for a value. Nil shows
+// nothing, pointers show their values, and numbers have no exponent.
+func Text(value any) string {
+	if IsNil(value) {
+		return ""
+	}
+	switch v := value.(type) {
+	case string:
+		return v
+	case fmt.Stringer, error, fmt.Formatter:
+		return fmt.Sprint(v)
+	}
+
+	v := reflect.ValueOf(value)
+	if v.Kind() == reflect.Pointer {
+		return Text(v.Elem().Interface())
+	}
+	if v.CanFloat() {
+		return NumberString(v)
+	}
+
+	return fmt.Sprint(value)
 }
 
 // TextMarshaler returns the marshaler for v or its address. For a pointer
