@@ -871,6 +871,71 @@ func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
 	}
 }
 
+func TestGeminiReplaysAssistantStepsWithRepairedToolCalls(t *testing.T) {
+	var body struct {
+		Input []map[string]any `json:"input"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first := body.Input == nil
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		if first {
+			fmt.Fprint(w, `{"status":"requires_action","steps":[
+				{"type":"thought","signature":"sig"},
+				{"type":"model_output","content":[{"type":"text","text":"Checking."}]},
+				{"type":"google_search_call","signature":"search"},
+				{"type":"function_call","name":"wether","arguments":{"place":"Paris"},"signature":"call"}
+			]}`)
+			return
+		}
+		fmt.Fprint(w, `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Sunny."}]}]}`)
+	}))
+	defer srv.Close()
+
+	type location struct {
+		City string `json:"city"`
+	}
+	weather := ai.Function("weather", "Look up the weather", func(context.Context, location) (string, error) {
+		return "sunny", nil
+	})
+	previous := ai.Message{Role: ai.RoleAssistant, Parts: []ai.ContentPart{
+		ai.ReplayPart(ai.ReplayBlock{Provider: "gemini", Kind: "thought", Data: []byte(`{"type":"thought","signature":"old"}`)}),
+		ai.TextPart("Paris."),
+	}}
+	_, err := ai.Prompt("What's the weather there?").
+		Provider(ai.Gemini("key").BaseURL(srv.URL)).
+		Messages(ai.UserMessage("Where's the Eiffel Tower?"), previous).
+		Tools(weather).
+		RepairToolCall(func(context.Context, ai.ToolRepairContext) (*ai.ToolCall, error) {
+			return &ai.ToolCall{Name: "weather", Arguments: []byte(`{"city":"Paris"}`)}, nil
+		}).Run(newTestClient(t).Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := body.Input
+	if len(input) != 9 || input[8]["type"] != "function_result" {
+		t.Fatalf("unexpected Gemini input: %v", input)
+	}
+	id, _ := input[8]["call_id"].(string)
+	var want []map[string]any
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`[
+		{"type":"thought","signature":"old"},
+		{"type":"model_output","content":[{"type":"text","text":"Paris."}]},
+		{"type":"user_input","content":[{"type":"text","text":"What's the weather there?"}]},
+		{"type":"thought","signature":"sig"},
+		{"type":"model_output","content":[{"type":"text","text":"Checking."}]},
+		{"type":"google_search_call","signature":"search"},
+		{"type":"function_call","id":%q,"name":"weather","arguments":{"city":"Paris"},"signature":"call"}
+	]`, id)), &want); err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || !reflect.DeepEqual(input[1:8], want) {
+		t.Fatalf("unexpected Gemini replay: %v", input)
+	}
+}
+
 func TestProviderCompatibilityFixes(t *testing.T) {
 	client := newTestClient(t)
 
