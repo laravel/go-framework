@@ -27,6 +27,11 @@ func (q *Query) Insert(ctx context.Context, rows ...Values) error {
 
 // InsertOrIgnore inserts rows while skipping any that violate a unique
 // constraint, returning the number of rows inserted.
+//
+// Only PostgreSQL limits this to unique violations. MySQL and MariaDB also
+// change values that don't fit their column, such as a string that's too long,
+// and skip rows that violate a foreign key. SQLite also skips rows with NULL in
+// a NOT NULL column. Use [Query.Insert] when invalid data must return an error.
 func (q *Query) InsertOrIgnore(ctx context.Context, rows ...Values) (int64, error) {
 	conn := q.conn(ctx)
 	switch conn.dialect {

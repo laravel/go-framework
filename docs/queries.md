@@ -876,6 +876,9 @@ inserted, err := db.Table("users").InsertOrIgnore(ctx,
 )
 ```
 
+> [!WARNING]
+> `InsertOrIgnore` may also hide errors other than duplicates. For example, MySQL and MariaDB may shorten a string that's too long for its column and insert the row anyway. Use `Insert` when invalid data must return an error.
+
 To insert rows directly from the results of another query, use `InsertUsing`. It fills the columns you name in the same order as the subquery's selected columns, and returns how many rows it inserted:
 
 ```go
