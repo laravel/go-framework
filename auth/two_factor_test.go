@@ -286,7 +286,7 @@ func tfOptions() laravel.Options {
 					})
 					route.Get("/settings/two-factor", func(r *web.Request) *web.Response {
 						user := auth.User[tfUser](r)
-						pending, err := auth.PendingTwoFactor(r)
+						pending, err := auth.PendingTwoFactorSetup(r)
 						if err != nil {
 							return web.Fail(err)
 						}

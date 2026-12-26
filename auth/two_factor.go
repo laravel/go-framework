@@ -136,9 +136,9 @@ func EnableTwoFactor(r *web.Request) error {
 	return currentOf(r.Context()).enableTwoFactor(r.Context())
 }
 
-// PendingTwoFactor returns the setup key and QR code for a pending two-factor
+// PendingTwoFactorSetup returns the setup key and QR code for a pending two-factor
 // setup in the current session, or nil if setup has not been started.
-func PendingTwoFactor(r *web.Request) (*TwoFactorSetup, error) {
+func PendingTwoFactorSetup(r *web.Request) (*TwoFactorSetup, error) {
 	return currentOf(r.Context()).pendingTwoFactor(r.Context())
 }
 
@@ -286,7 +286,7 @@ func (g *guard[U]) enableTwoFactor(ctx context.Context) error {
 }
 
 func (g *guard[U]) pendingTwoFactor(ctx context.Context) (*TwoFactorSetup, error) {
-	if err := g.requireSession("PendingTwoFactor"); err != nil {
+	if err := g.requireSession("PendingTwoFactorSetup"); err != nil {
 		return nil, err
 	}
 	setup, ok, err := g.pendingSetup(ctx)
