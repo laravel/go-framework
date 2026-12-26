@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"math"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/config"
@@ -118,12 +121,6 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 		}
 	}
 
-	if req.Temperature != nil && anthropicSupportsSampling(req.Model, req.Reasoning) {
-		body["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil && anthropicSupportsSampling(req.Model, req.Reasoning) {
-		body["top_p"] = *req.TopP
-	}
 	if len(req.StopSequences) > 0 {
 		body["stop_sequences"] = req.StopSequences
 	}
@@ -141,17 +138,23 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 		}
 	}
 
+	version := claudeVersion(req.Model)
 	outputConfig := map[string]any{}
 	if req.Reasoning != "" && req.Reasoning != ReasoningNone {
-		thinking, effort := encodeAnthropicReasoning(req.Model, req.Reasoning)
-		if thinking != nil {
-			if budget, ok := thinking["budget_tokens"].(int); ok && maxTokens <= budget {
-				body["max_tokens"] = budget + 1024
-			}
-			body["thinking"] = thinking
+		thinking, effort := encodeAnthropicReasoning(version, req.Reasoning)
+		body["thinking"] = thinking
+		if budget, ok := thinking["budget_tokens"].(int); ok && maxTokens <= budget {
+			body["max_tokens"] = budget + 1024
 		}
 		if effort != "" {
 			outputConfig["effort"] = effort
+		}
+	} else if version < 407 {
+		if req.Temperature != nil {
+			body["temperature"] = *req.Temperature
+		}
+		if req.TopP != nil {
+			body["top_p"] = *req.TopP
 		}
 	}
 
@@ -806,9 +809,23 @@ func encodeAnthropicToolChoice(choice ToolChoice) map[string]any {
 	}
 }
 
-func encodeAnthropicReasoning(model string, effort ReasoningEffort) (thinking map[string]any, outEffort string) {
-	adaptive := usesAdaptiveAnthropicThinking(model)
-	if adaptive {
+// Limit each version part to two digits so a release date can't become the minor version.
+var claudeVersionPattern = regexp.MustCompile(`(?i)\bclaude-(?:[a-z]+-)?(\d{1,2})(?:[-.](\d{1,2}))?\b`)
+
+// claudeVersion returns major*100 + minor, treating unversioned aliases as the latest model.
+func claudeVersion(model string) int {
+	parts := claudeVersionPattern.FindStringSubmatch(model)
+	if parts == nil {
+		return math.MaxInt
+	}
+
+	major, _ := strconv.Atoi(parts[1])
+	minor, _ := strconv.Atoi(parts[2])
+	return major*100 + minor
+}
+
+func encodeAnthropicReasoning(version int, effort ReasoningEffort) (thinking map[string]any, outEffort string) {
+	if version >= 406 {
 		level := string(effort)
 		if level == "minimal" {
 			level = "low"
@@ -827,30 +844,6 @@ func encodeAnthropicReasoning(model string, effort ReasoningEffort) (thinking ma
 		budget = 24576
 	}
 	return map[string]any{"type": "enabled", "budget_tokens": budget}, ""
-}
-
-func usesAdaptiveAnthropicThinking(model string) bool {
-	m := strings.ToLower(model)
-	return strings.Contains(m, "claude-5") ||
-		strings.Contains(m, "5-5") ||
-		strings.Contains(m, "5-2") ||
-		strings.Contains(m, "4-6") ||
-		strings.Contains(m, "4.6") ||
-		strings.Contains(m, "fable")
-}
-
-// anthropicSupportsSampling reports whether Anthropic accepts temperature/top_p
-// for the given model and reasoning mode. Claude 5.x deprecates sampling
-// parameters (returning 400), and thinking mode forbids custom temperature/top_p.
-func anthropicSupportsSampling(model string, reasoning ReasoningEffort) bool {
-	if reasoning != "" && reasoning != ReasoningNone {
-		return false
-	}
-	m := strings.ToLower(model)
-	if strings.Contains(m, "claude-5") || strings.Contains(m, "5-5") || strings.Contains(m, "5-2") || strings.Contains(m, "fable") {
-		return false
-	}
-	return true
 }
 
 func messagesHaveToolHistory(messages []Message) bool {

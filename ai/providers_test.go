@@ -106,6 +106,59 @@ func TestAnthropicWireSyncStreamAndTokenNormalization(t *testing.T) {
 	}
 }
 
+func TestAnthropicThinkingAndSamplingFollowTheModelVersion(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}`)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	prompt := ai.Prompt("Review this contract.").Provider(ai.Anthropic("key").BaseURL(srv.URL))
+	for _, tt := range []struct {
+		model    string
+		thinking string
+		sampling bool
+	}{
+		{"claude-sonnet-4-20250514", "enabled", true},
+		{"claude-haiku-4-5-20251001", "enabled", true},
+		{"claude-sonnet-4-6", "adaptive", true},
+		{"claude-opus-4-7", "adaptive", false},
+		{"anthropic/claude-opus-4.8", "adaptive", false},
+		{"claude-sonnet-5", "adaptive", false},
+		{"claude-opus-5-6", "adaptive", false},
+		{"claude-mythos-preview", "adaptive", false},
+	} {
+		t.Run(tt.model, func(t *testing.T) {
+			request := prompt.Model(ai.ModelID(tt.model)).Temperature(0.2).TopP(0.9)
+			if _, err := request.Reasoning(ai.ReasoningHigh).Run(client.Context()); err != nil {
+				t.Fatal(err)
+			}
+			thinking, _ := body["thinking"].(map[string]any)
+			config, _ := body["output_config"].(map[string]any)
+			if thinking["type"] != tt.thinking || (tt.thinking == "adaptive" && config["effort"] != "high") {
+				t.Errorf("thinking = %v, effort = %v, want %s thinking", thinking, config["effort"], tt.thinking)
+			}
+			if body["temperature"] != nil || body["top_p"] != nil {
+				t.Error("sent sampling parameters with reasoning enabled")
+			}
+
+			if _, err := request.Run(client.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"temperature", "top_p"} {
+				if _, sent := body[key]; sent != tt.sampling {
+					t.Errorf("sent %s = %t, want %t", key, sent, tt.sampling)
+				}
+			}
+		})
+	}
+}
+
 func TestStepsKeepTheUsageObjectTheirProviderReported(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
