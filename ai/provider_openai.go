@@ -829,7 +829,8 @@ func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextReq
 
 func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error] {
 	return func(yield func(StreamChunk, error) bool) {
-		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), p.buildBody(req, true), req.Timeout)
+		headers := p.headers(req)
+		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), headers, p.buildBody(req, true), req.Timeout)
 		if err != nil {
 			yield(StreamChunk{}, err)
 			return
@@ -843,6 +844,7 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 			model        = req.Model
 			usage        map[string]any
 			finishReason = FinishStop
+			finished     bool
 		)
 
 		for ev, sseErr := range httpclient.Events(res.Body) {
@@ -851,8 +853,12 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 				return
 			}
 			data := strings.TrimSpace(ev.Data)
-			if data == "" || data == "[DONE]" {
+			if data == "" {
 				continue
+			}
+			if data == "[DONE]" {
+				finished = true
+				break
 			}
 
 			var payload map[string]any
@@ -860,6 +866,11 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("invalid SSE JSON: %v", err), Err: err})
 				return
 			}
+			if payload["error"] != nil || stringField(payload, "type") == "error" {
+				yield(StreamChunk{}, classifyHTTPError(p.name, headers, 500, nil, []byte(data)))
+				return
+			}
+
 			if id := stringField(payload, "id"); id != "" {
 				responseID = id
 			}
@@ -877,6 +888,7 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 				}
 				if fr := stringField(ch, "finish_reason"); fr != "" {
 					finishReason = mapChatFinishReason(fr)
+					finished = true
 				}
 				delta := mapField(ch, "delta")
 				if content := chatContent(delta); content != "" {
@@ -925,6 +937,10 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 					}
 				}
 			}
+		}
+
+		if !finished {
+			return
 		}
 
 		for _, call := range calls {
