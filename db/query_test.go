@@ -420,6 +420,57 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 	})
 }
 
+func TestWhereJSONContainsUsesGINIndexOnPostgres(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.Postgres {
+			t.Skip("GIN indexes are PostgreSQL-specific")
+		}
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_json_gin", func(table *db.Blueprint) {
+			table.ID()
+			table.JSONB("options").Nullable()
+			table.Index("options").Algorithm("gin")
+		})
+		docs := db.Table("dbtest_json_gin").On(conn)
+		if err := docs.Insert(ctx,
+			db.Values{"options": `{"theme": "dark"}`},
+			db.Values{"options": `{"theme": "light"}`},
+			db.Values{"options": nil},
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		query := docs.WhereJSONContains("options", map[string]any{"theme": "dark"})
+		sql, args, err := query.ToSQL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan string
+		if err := db.Transaction(ctx, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+				return err
+			}
+			lines, err := db.Select[string](ctx, "explain "+sql, args...)
+			if err != nil {
+				return err
+			}
+			plan = strings.Join(lines, "\n")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan, "dbtest_json_gin_options_index") {
+			t.Errorf("expected GIN index scan in plan:\n%s", plan)
+		}
+		if n, err := query.Count(ctx); err != nil || n != 1 {
+			t.Errorf("WhereJSONContains counted %d (%v), want 1", n, err)
+		}
+		if n, err := docs.WhereJSONDoesntContain("options", map[string]any{"theme": "dark"}).Count(ctx); err != nil || n != 2 {
+			t.Errorf("WhereJSONDoesntContain counted %d (%v), want 2", n, err)
+		}
+	})
+}
+
 func TestWritingANullExpressionAtAJSONPathKeepsTheDocument(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
