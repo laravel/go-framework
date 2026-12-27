@@ -9,7 +9,7 @@ import (
 	"go.laravel.com/web"
 )
 
-// Build the API guard from the final web stack, including application replacements...
+// Build the API guard after the application has replaced any web middleware.
 func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 	if !m.StatefulAPI && !m.Tokens {
 		return nil, "", nil
@@ -20,6 +20,7 @@ func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 	}
 	var guard session
 	var encrypt, start, csrf web.Middleware
+	var reads web.Stack
 	for _, mw := range m.Web {
 		switch v := mw.(type) {
 		case session:
@@ -31,6 +32,8 @@ func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 			encrypt = mw
 		case middleware.StartSession, *middleware.StartSession:
 			start = mw
+		case middleware.PreventStaleDatabaseReads, *middleware.PreventStaleDatabaseReads:
+			reads.Append(mw)
 		case middleware.ValidateCSRFToken, *middleware.ValidateCSRFToken:
 			csrf = mw
 		}
@@ -44,7 +47,9 @@ func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 		if encrypt == nil || start == nil || csrf == nil {
 			return nil, "", errors.New("laravel: StatefulAPI needs EncryptCookies, StartSession, and ValidateCSRFToken in the web middleware group")
 		}
-		cookies = web.Stack{encrypt, start, csrf}
+		cookies = web.Stack{encrypt, start}
+		cookies.Append(reads...)
+		cookies.Append(csrf)
 	}
 	api, owner := guard.APIGuard(m.Tokens, cookies)
 	m.API.Prepend(api)
@@ -56,6 +61,7 @@ func (m *Middleware) configureAPI() (reflect.Type, string, error) {
 			return nil, "", errors.New("laravel: a token prefix may contain only ASCII letters, digits, and -._~+/")
 		}
 	}
+	m.bareAuth, _ = guard.APIGuard(true, nil)
 
 	return owner, m.TokenPrefix, nil
 }

@@ -6,6 +6,7 @@ package routepattern
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -58,6 +59,16 @@ func Parse(part string) (name, field string, kind Kind, err error) {
 	}
 
 	return name, field, kind, nil
+}
+
+// EscapeWildcard escapes each path segment of a wildcard value, preserving slashes.
+func EscapeWildcard(value string) string {
+	segments := strings.Split(value, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+
+	return strings.Join(segments, "/")
 }
 
 // IsHostLabel reports whether label is one non-empty label of a host name.

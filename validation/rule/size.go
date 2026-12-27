@@ -570,27 +570,22 @@ func keysOf(f validation.Field) ([]string, bool) {
 	return keys, true
 }
 
-func decimalOf(f validation.Field) (numeric.Decimal, bool) {
+func boundValue(f validation.Field) any {
 	if bound, ok := f.Bound(); ok {
-		dec, ok := bound.(numeric.Decimal)
-		return dec, ok
+		return bound
 	}
-	dec, ok := f.Value.(numeric.Decimal)
+
+	return f.Value
+}
+
+func decimalOf(f validation.Field) (numeric.Decimal, bool) {
+	dec, ok := boundValue(f).(numeric.Decimal)
 
 	return dec, ok
 }
 
 func bigIntOf(f validation.Field) (*big.Int, bool) {
-	if bound, ok := f.Bound(); ok {
-		switch v := bound.(type) {
-		case big.Int:
-			return &v, true
-		case *big.Int:
-			return v, v != nil
-		}
-		return nil, false
-	}
-	switch v := f.Value.(type) {
+	switch v := boundValue(f).(type) {
 	case big.Int:
 		return &v, true
 	case *big.Int:

@@ -29,8 +29,9 @@ import (
 	"go.laravel.com/web"
 )
 
-// Run builds an [App] from options and executes the command named on the
-// command line, as [App.Run] does. It is the standard entry point for main:
+// Run exports .env variables into the process environment, builds an [App]
+// from options, and executes the command named on the command line.
+// It is the standard entry point for main:
 //
 //	func main() {
 //		laravel.Run(bootstrap.Options())
@@ -42,15 +43,21 @@ import (
 // CLI usage). A command that returns a [*console.ExitError] exits with its
 // status code, and a command interrupted by a signal exits with status 130.
 func Run(options Options) {
-	app, err := New(options)
-	if err == nil {
-		err = app.Run(context.Background())
-		_ = app.Close()
-	}
-	if err == nil {
-		return
+	if err := config.ReadEnv(config.Root()).Export(); err != nil {
+		exitWithError(err)
 	}
 
+	app, err := New(options)
+	if err == nil {
+		err = app.runCommandLine(context.Background())
+		_ = app.Close()
+	}
+	if err != nil {
+		exitWithError(err)
+	}
+}
+
+func exitWithError(err error) {
 	code := 1
 	if exit, ok := errors.AsType[*console.ExitError](err); ok {
 		code, err = exit.Code, exit.Err
@@ -76,12 +83,16 @@ func Run(options Options) {
 // exports .env variables into the process environment, so call it from main
 // before starting other goroutines.
 func (a *App) Run(ctx context.Context) error {
-	slog.SetDefault(a.kernel.Logger)
-	ctx = db.TrackWrites(ctx)
-
 	if err := config.ReadEnv(a.root).Export(); err != nil {
 		return err
 	}
+
+	return a.runCommandLine(ctx)
+}
+
+func (a *App) runCommandLine(ctx context.Context) error {
+	slog.SetDefault(a.kernel.Logger)
+	ctx = db.TrackWrites(ctx)
 
 	return a.run(ctx, filepath.Base(os.Args[0]), os.Args[1:], console.New(os.Stdin, os.Stdout, os.Stderr))
 }
@@ -92,6 +103,27 @@ func (a *App) Run(ctx context.Context) error {
 // install signal handlers, so the command stops only when ctx is canceled.
 func (a *App) Call(ctx context.Context, c *console.Console, args ...string) error {
 	return a.call(ctx, filepath.Base(os.Args[0]), args, c, false)
+}
+
+// Call runs a command in the application that ctx carries and returns the
+// command's error. For example, a package's install command can run migrations:
+//
+//	return laravel.Call(ctx, c, "migrate", "--force")
+//
+// Call shares the console with the called command and restores the caller's
+// arguments, verbosity, and input afterward. Like [App.Call], it runs serve
+// when args is empty. It panics if ctx doesn't carry an application scope.
+func Call(ctx context.Context, c *console.Console, args ...string) error {
+	app := scope.Get[interface {
+		Call(ctx context.Context, c *console.Console, args ...string) error
+	}](ctx, "laravel.Call")
+
+	callerArgs, verbosity, input := c.Args, c.Verbosity, c.Input
+	defer func() {
+		c.Args, c.Verbosity, c.Input = callerArgs, verbosity, input
+	}()
+
+	return app.Call(ctx, c, args...)
 }
 
 func (a *App) run(ctx context.Context, program string, args []string, c *console.Console) error {
@@ -555,30 +587,29 @@ var optionalCommandMethods = []commandMethod{
 // or WithTicks without LongRunning.
 func checkCommandMethods(c Command, from string) error {
 	typ := reflect.TypeOf(c)
-	var ptr reflect.Type
-	if typ.Kind() != reflect.Pointer {
-		ptr = reflect.PointerTo(typ)
-	}
-
 	var errs []error
 	for _, want := range optionalCommandMethods {
 		if typ.Implements(want.iface) {
 			continue
 		}
-		if m, ok := typ.MethodByName(want.name); ok {
-			errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), typ, from, m.Type, want.signature))
+
+		receiver := typ
+		method, ok := receiver.MethodByName(want.name)
+		if !ok && typ.Kind() != reflect.Pointer {
+			receiver = reflect.PointerTo(typ)
+			method, ok = receiver.MethodByName(want.name)
+		}
+		if !ok {
 			continue
 		}
-		if ptr != nil {
-			if m, ok := ptr.MethodByName(want.name); ok {
-				if ptr.Implements(want.iface) {
-					errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has a pointer receiver, so Laravel would ignore it: register a *%s instead, or use a value receiver", want.name, c.Name(), typ, from, typ))
-				} else {
-					errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (*%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), typ, from, m.Type, want.signature))
-				}
-			}
+
+		if receiver != typ && receiver.Implements(want.iface) {
+			errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has a pointer receiver, so Laravel would ignore it: register a *%s instead, or use a value receiver", want.name, c.Name(), typ, from, typ))
+			continue
 		}
+		errs = append(errs, fmt.Errorf("laravel: the %s method of command %s (%s) from %s has signature %s, so Laravel would ignore it: declare it as %s", want.name, c.Name(), receiver, from, method.Type, want.signature))
 	}
+
 	if _, ok := c.(interface{ WithTicks() bool }); ok {
 		if _, ok := c.(interface{ LongRunning() bool }); !ok {
 			errs = append(errs, fmt.Errorf("laravel: command %s (%s) from %s defines WithTicks without LongRunning, so ticks would never run: declare LongRunning() bool returning true", c.Name(), typ, from))

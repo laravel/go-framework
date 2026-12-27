@@ -155,7 +155,7 @@ func HasListeners[E any](ctx context.Context) bool {
 		return false
 	}
 
-	return slices.ContainsFunc(d.of(reflect.TypeFor[E]()), func(l Listener) bool {
+	return slices.ContainsFunc(d.listenersFor(reflect.TypeFor[E]()), func(l Listener) bool {
 		return !l.builtIn
 	})
 }
@@ -268,7 +268,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, event any, deliver func(conte
 		})
 	}
 
-	listeners := d.of(reflect.TypeOf(event))
+	listeners := d.listenersFor(reflect.TypeOf(event))
 	if now {
 		return deliver(ctx, listeners, event)
 	}
@@ -308,7 +308,7 @@ func (d *Dispatcher) HasListeners(ctx context.Context, event any) bool {
 
 	f, ok := d.fake.Get()
 
-	return (ok && f.Records(event)) || len(d.of(reflect.TypeOf(event))) > 0
+	return (ok && f.Records(event)) || len(d.listenersFor(reflect.TypeOf(event))) > 0
 }
 
 func run(ctx context.Context, listeners []Listener, event any) error {
@@ -328,8 +328,7 @@ func run(ctx context.Context, listeners []Listener, event any) error {
 	return errors.Join(errs...)
 }
 
-// of returns the listeners of events of type t.
-func (d *Dispatcher) of(t reflect.Type) []Listener {
+func (d *Dispatcher) listenersFor(t reflect.Type) []Listener {
 	if cached, ok := d.byType.Load(t); ok {
 		return cached.([]Listener)
 	}

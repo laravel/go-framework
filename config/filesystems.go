@@ -22,8 +22,8 @@ type Filesystems struct {
 }
 
 // Disk configures where a named storage disk keeps its files. The supported
-// implementations are [LocalDisk], [S3Disk], [CloudDisk], and
-// [ReadThroughDisk].
+// implementations are [LocalDisk], [S3Disk], [CloudDisk], [ReadThroughDisk],
+// and [CustomDisk].
 type Disk interface {
 	disk()
 }
@@ -174,10 +174,21 @@ const (
 	PromoteNever
 )
 
+// CustomDisk stores files using a custom storage driver registered by name
+// through laravel.Registrar.StorageDriver or laravel.Options.StorageDrivers.
+type CustomDisk struct {
+	// Driver names the registered storage driver.
+	Driver string
+	// Settings holds optional per-disk configuration passed to the driver's
+	// factory function, such as a bucket name or credentials struct.
+	Settings any
+}
+
 func (LocalDisk) disk()       {}
 func (S3Disk) disk()          {}
 func (CloudDisk) disk()       {}
 func (ReadThroughDisk) disk() {}
+func (CustomDisk) disk()      {}
 
 func filesystemsFromEnv(env *Env) Filesystems {
 	disks := map[string]Disk{
@@ -196,23 +207,27 @@ func filesystemsFromEnv(env *Env) Filesystems {
 	}
 
 	filesystems := Filesystems{Default: env.String("FILESYSTEM_DISK", "local"), Disks: disks}
-	if described := env.String("LARAVEL_CLOUD_DISK_CONFIG", ""); described != "" {
+	described, ok := env.Lookup("LARAVEL_CLOUD_DISK_CONFIG")
+	if !ok {
+		return filesystems
+	}
+	buckets, err := cloudDisksFromJSON(described)
+	if err != nil {
 		// The description holds credentials, so the problem doesn't quote it.
-		buckets, err := cloudDisksFromJSON(described)
-		if err != nil {
-			env.record("LARAVEL_CLOUD_DISK_CONFIG", errors.New("config: LARAVEL_CLOUD_DISK_CONFIG isn't Laravel Cloud's JSON description of the environment's buckets"))
+		env.record("LARAVEL_CLOUD_DISK_CONFIG", errors.New("config: LARAVEL_CLOUD_DISK_CONFIG isn't Laravel Cloud's JSON description of the environment's buckets"))
+		return filesystems
+	}
+
+	for _, bucket := range buckets {
+		if bucket.IsDefault {
+			filesystems.Default = bucket.Disk
 		}
-		for _, bucket := range buckets {
-			if bucket.IsDefault {
-				filesystems.Default = bucket.Disk
-			}
-			disks[bucket.Disk] = CloudDisk{
-				Bucket:      bucket.Bucket,
-				Endpoint:    bucket.Endpoint,
-				Region:      bucket.Region,
-				Credentials: AWSCredentials{AccessKeyID: bucket.AccessKeyID, SecretAccessKey: bucket.AccessKeySecret},
-				URL:         bucket.URL,
-			}
+		disks[bucket.Disk] = CloudDisk{
+			Bucket:      bucket.Bucket,
+			Endpoint:    bucket.Endpoint,
+			Region:      bucket.Region,
+			Credentials: AWSCredentials{AccessKeyID: bucket.AccessKeyID, SecretAccessKey: bucket.AccessKeySecret},
+			URL:         bucket.URL,
 		}
 	}
 

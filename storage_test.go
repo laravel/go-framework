@@ -1,12 +1,19 @@
 package laravel_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -408,4 +415,249 @@ func TestFakeCloudBuckets(t *testing.T) {
 		t.Errorf("URL on a faked public bucket = %q, %v", link, err)
 	}
 	client.Get("/avatars/1.png").AssertOK().AssertSee("png")
+}
+
+type testMemDriver struct {
+	bucket     string
+	mu         sync.Mutex
+	files      map[string][]byte
+	rangeCalls int
+}
+
+func newTestMemDriver(bucket string) *testMemDriver {
+	return &testMemDriver{bucket: bucket, files: map[string][]byte{}}
+}
+
+func (d *testMemDriver) Open(_ context.Context, path string) (io.ReadCloser, storage.Metadata, error) {
+	d.mu.Lock()
+	data, ok := d.files[path]
+	d.mu.Unlock()
+	if !ok {
+		return nil, storage.Metadata{}, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	copied := slices.Clone(data)
+
+	return io.NopCloser(bytes.NewReader(copied)), storage.Metadata{
+		Size:         int64(len(copied)),
+		ContentType:  "text/plain; charset=utf-8",
+		LastModified: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+	}, nil
+}
+
+func (d *testMemDriver) Write(_ context.Context, path string, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.files[path] = data
+	d.mu.Unlock()
+
+	return nil
+}
+
+func (d *testMemDriver) Stat(_ context.Context, path string) (storage.Metadata, error) {
+	d.mu.Lock()
+	data, ok := d.files[path]
+	d.mu.Unlock()
+	if !ok {
+		return storage.Metadata{}, &fs.PathError{Op: "stat", Path: path, Err: fs.ErrNotExist}
+	}
+
+	return storage.Metadata{Size: int64(len(data)), ContentType: "text/plain; charset=utf-8"}, nil
+}
+
+func (d *testMemDriver) Delete(_ context.Context, path string) error {
+	d.mu.Lock()
+	delete(d.files, path)
+	d.mu.Unlock()
+
+	return nil
+}
+
+func (d *testMemDriver) List(_ context.Context, _ string, _ storage.EntryKind, _ bool) iter.Seq2[string, error] {
+	return func(func(string, error) bool) {}
+}
+
+func (d *testMemDriver) DeleteDirectory(_ context.Context, path string) error {
+	d.mu.Lock()
+	for k := range d.files {
+		if strings.HasPrefix(k, path+"/") {
+			delete(d.files, k)
+		}
+	}
+	d.mu.Unlock()
+
+	return nil
+}
+
+func (d *testMemDriver) URL(_ context.Context, path string) (string, error) {
+	return fmt.Sprintf("https://cdn.example.com/%s/%s", d.bucket, path), nil
+}
+
+type testRangeMemDriver struct {
+	*testMemDriver
+}
+
+func (d *testRangeMemDriver) OpenRange(_ context.Context, path string, start, end int64) (io.ReadCloser, error) {
+	d.mu.Lock()
+	d.rangeCalls++
+	data, ok := d.files[path]
+	d.mu.Unlock()
+	if !ok {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	stop := min(end+1, int64(len(data)))
+
+	return io.NopCloser(bytes.NewReader(slices.Clone(data[start:stop]))), nil
+}
+
+type customStoragePackage struct {
+	driver string
+	tag    string
+}
+
+func (p customStoragePackage) Register(app *laravel.Registrar) error {
+	app.StorageDriver(p.driver, func(settings any) (storage.Driver, error) {
+		bucket, _ := settings.(string)
+		return newTestMemDriver(p.tag + "-" + bucket), nil
+	})
+
+	return nil
+}
+
+func TestCustomStorageDriverInApplicationAndHTTPDownloads(t *testing.T) {
+	plain := newTestMemDriver("plain")
+	ranged := &testRangeMemDriver{testMemDriver: newTestMemDriver("ranged")}
+
+	client := laraveltest.New(t, laravel.Options{
+		Configure: func(cfg *config.Config, env *config.Env) {
+			cfg.Filesystems.Default = "plain"
+			cfg.Filesystems.Disks["plain"] = config.CustomDisk{Driver: "mem", Settings: "plain"}
+			cfg.Filesystems.Disks["ranged"] = config.CustomDisk{Driver: "mem", Settings: "ranged"}
+		},
+		Register: func(app *laravel.Registrar) error {
+			app.StorageDriver("mem", func(settings any) (storage.Driver, error) {
+				switch settings {
+				case "plain":
+					return plain, nil
+				case "ranged":
+					return ranged, nil
+				default:
+					return newTestMemDriver(fmt.Sprint(settings)), nil
+				}
+			})
+
+			return nil
+		},
+		Routes: laravel.Routes{
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Get("/download/{disk}/{name}", func(r *web.Request) *web.Response {
+					return web.DiskDownload(storage.Use(r.PathValue("disk")), r.PathValue("name"), "Report.txt")
+				})
+				route.Post("/upload", func(r *web.Request) *web.Response {
+					var form struct {
+						Avatar *web.Upload `json:"avatar"`
+					}
+					if err := r.BindInto(&form); err != nil {
+						return web.Fail(err)
+					}
+					path, err := form.Avatar.Store(r, storage.From(r), "avatars")
+					if err != nil {
+						return web.Fail(err)
+					}
+
+					return web.Text(path)
+				})
+			},
+		},
+	})
+
+	ctx := client.Context()
+	must(t, storage.Put(ctx, "report.txt", []byte("0123456789abcdef")))
+	must(t, storage.Use("ranged").Put(ctx, "report.txt", []byte("0123456789abcdef")))
+
+	// Full download, HEAD, 206 Partial Content, 416, and 404 on plain custom driver.
+	client.Get("/api/download/plain/report.txt").AssertOK().
+		AssertHeader("Content-Disposition", `attachment; filename="Report.txt"`).
+		AssertSee("0123456789abcdef")
+	client.Head("/api/download/plain/report.txt").AssertOK().
+		AssertHeader("Content-Length", "16")
+	client.WithHeader("Range", "bytes=10-15").Get("/api/download/plain/report.txt").
+		AssertStatus(http.StatusPartialContent).
+		AssertHeader("Content-Range", "bytes 10-15/16").
+		AssertSee("abcdef")
+	client.WithHeader("Range", "bytes=100-110").Get("/api/download/plain/report.txt").
+		AssertStatus(http.StatusRequestedRangeNotSatisfiable)
+	client.Get("/api/download/plain/missing.txt").AssertNotFound()
+
+	// Range request on RangeReader driver invokes OpenRange.
+	client.WithHeader("Range", "bytes=6-9").Get("/api/download/ranged/report.txt").
+		AssertStatus(http.StatusPartialContent).
+		AssertHeader("Content-Range", "bytes 6-9/16").
+		AssertSee("6789")
+	if ranged.rangeCalls != 1 {
+		t.Fatalf("rangeCalls = %d, want 1", ranged.rangeCalls)
+	}
+
+	// File uploads work on custom disks.
+	stored := client.Upload("/api/upload", nil, webtest.File{Field: "avatar", Name: "me.png", Content: png}).AssertOK().Body
+	client.Disk("plain").AssertContents(stored, string(png))
+
+	// On-demand storage.Build works with registered custom drivers.
+	built, err := storage.Build(ctx, config.CustomDisk{Driver: "mem", Settings: "adhoc"})
+	must(t, err)
+	if link, err := built.URL(ctx, "a.txt"); err != nil || link != "https://cdn.example.com/adhoc/a.txt" {
+		t.Fatalf("built.URL = %q, %v", link, err)
+	}
+}
+
+func TestCustomStorageDriverOverridesAndFaking(t *testing.T) {
+	// Options.Register overrides a package's StorageDriver, and Options.StorageDrivers overrides both.
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{customStoragePackage{driver: "gcs", tag: "pkg"}},
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Filesystems.Disks["gcs"] = config.CustomDisk{Driver: "gcs", Settings: "media"}
+		},
+		Register: func(app *laravel.Registrar) error {
+			app.StorageDriver("gcs", func(settings any) (storage.Driver, error) {
+				return newTestMemDriver("app-" + settings.(string)), nil
+			})
+
+			return nil
+		},
+		StorageDrivers: map[string]storage.DriverFactory{
+			"gcs": func(settings any) (storage.Driver, error) {
+				return newTestMemDriver("opt-" + settings.(string)), nil
+			},
+		},
+	})
+	if link, err := storage.Use("gcs").URL(client.Context(), "logo.png"); err != nil || link != "https://cdn.example.com/opt-media/logo.png" {
+		t.Fatalf("URL = %q, %v", link, err)
+	}
+
+	// laraveltest.FakeDisk replaces a CustomDisk without invoking its driver factory.
+	factoryCalled := false
+	faked := laraveltest.New(t, laravel.Options{
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Filesystems.Disks["gcs"] = config.CustomDisk{Driver: "gcs", Settings: "media"}
+		},
+		Register: func(app *laravel.Registrar) error {
+			app.StorageDriver("gcs", func(any) (storage.Driver, error) {
+				factoryCalled = true
+				return nil, errors.New("should not be called when faked")
+			})
+
+			return nil
+		},
+	}, laraveltest.FakeDisk("gcs"))
+	if factoryCalled {
+		t.Fatal("FakeDisk still invoked custom driver factory")
+	}
+	must(t, faked.Disk("gcs").Put(faked.Context(), "hello.txt", []byte("world")))
+	faked.Disk("gcs").AssertContents("hello.txt", "world")
+	if link, err := faked.Disk("gcs").URL(faked.Context(), "hello.txt"); err != nil || link != "http://localhost/gcs/hello.txt" {
+		t.Fatalf("faked custom disk URL = %q, %v", link, err)
+	}
+	faked.Get("/gcs/hello.txt").AssertOK().AssertSee("world")
 }

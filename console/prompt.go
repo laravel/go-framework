@@ -69,8 +69,9 @@ func Searchable() Option {
 }
 
 // Validate registers a validation callback run on each submitted answer (or on
-// each selected item in a menu). If check returns an error, the prompt displays
-// the error message and asks again. Type T must match the prompt's answer type.
+// each selected item in a menu). If check returns an error, the prompt asks
+// again or returns the error when running unattended. Type T must match the
+// prompt's answer type.
 func Validate[T any](check func(answer T) error) Option {
 	return func(p *prompt) { p.validators = append(p.validators, check) }
 }
@@ -81,9 +82,10 @@ func Validate[T any](check func(answer T) error) Option {
 // combine with [Validate] to enforce a fixed set of values.
 func Suggest(suggestions ...string) Option {
 	return SuggestFunc(func(input string) []string {
+		prefix := strings.ToLower(input)
 		var matches []string
 		for _, suggestion := range suggestions {
-			if strings.HasPrefix(strings.ToLower(suggestion), strings.ToLower(input)) {
+			if strings.HasPrefix(strings.ToLower(suggestion), prefix) {
 				matches = append(matches, suggestion)
 			}
 		}
@@ -122,20 +124,16 @@ type prompt struct {
 	validators []any
 	// fallback and checks are the default and the checks of a prompt
 	// whose answer is its text.
-	fallback *string
-	checks   []func(answer string) error
-	required bool
-	// hint shows under the question, and placeholder in the empty answer.
+	fallback          *string
+	checks            []func(answer string) error
+	required          bool
 	hint, placeholder string
 	searchable        bool
 	// parse turns an answer into its value, such as yes for y. Nil keeps
 	// the answer as it is.
-	parse func(answer string) (string, error)
-	// secret hides what's typed.
-	secret bool
-	// suggest returns the suggestions for what's typed so far, or is nil.
-	suggest func(input string) []string
-	// multiline accepts an answer of several lines.
+	parse     func(answer string) (string, error)
+	suggest   func(input string) []string
+	secret    bool
 	multiline bool
 }
 
@@ -163,8 +161,8 @@ type searchAnswerer interface {
 //	name, err := c.Ask(ctx, "What is the user's name?", console.Required())
 //
 // When [Console.Input] is nil, Ask returns the value set with [Default] or an
-// error if no default was provided. If ctx is canceled before an answer is
-// submitted, Ask returns ctx.Err().
+// error if the default is missing or fails validation. If ctx is canceled
+// before an answer is submitted, Ask returns ctx.Err().
 func (c *Console) Ask(ctx context.Context, question string, options ...Option) (string, error) {
 	p, err := newTextPrompt(question, options)
 	if err != nil {
@@ -365,7 +363,8 @@ func (c *Console) Select[T comparable](ctx context.Context, question string, ite
 	}
 
 	if file, ok := c.keyboard(); ok {
-		indexes, err := c.menu(ctx, file, p, menu.lines, false, max(at, 0), nil, menu.accept)
+		m := &picker{items: menu.lines, searchable: p.searchable, accept: menu.accept}
+		indexes, err := c.menu(ctx, file, p, m, at)
 		if err != nil {
 			return zero, err
 		}
@@ -376,19 +375,17 @@ func (c *Console) Select[T comparable](ctx context.Context, question string, ite
 		if at < 0 {
 			return zero, unanswered(question, "a default")
 		}
+		if err := menu.accept([]int{at}); err != nil {
+			return zero, unaccepted(question, err)
+		}
 
 		return items[at].Value, nil
 	}
 
 	picked := at
 	p.parse = func(answer string) (string, error) {
-		i := at
-		if answer != "" || at < 0 {
-			if i = menu.find(answer); i < 0 {
-				return "", notAccepted("Choose one of the options, by its name or its number.")
-			}
-		}
-		if err := menu.accept([]int{i}); err != nil {
+		i, err := menu.pick(answer, at)
+		if err != nil {
 			return "", err
 		}
 		picked = i
@@ -419,7 +416,7 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 	if err != nil {
 		return nil, err
 	}
-	defaults := slices.Clone(p.values)
+	defaults := p.values
 	if p.hasAnswer {
 		defaults = append(defaults, p.answer)
 	}
@@ -435,12 +432,7 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 		}
 		picked[i] = true
 	}
-	var starting []int
-	for i := range picked {
-		if picked[i] {
-			starting = append(starting, i)
-		}
-	}
+
 	values := func(indexes []int) []T {
 		result := make([]T, len(indexes))
 		for i, index := range indexes {
@@ -451,16 +443,22 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 	}
 
 	if file, ok := c.keyboard(); ok {
-		indexes, err := c.menu(ctx, file, p, menu.lines, true, 0, picked, menu.accept)
+		m := &picker{items: menu.lines, searchable: p.searchable, picked: picked, accept: menu.accept}
+		indexes, err := c.menu(ctx, file, p, m, 0)
 		if err != nil {
 			return nil, err
 		}
 
 		return values(indexes), nil
 	}
+
+	starting := pickedIndexes(picked)
 	if c.Input == nil {
 		if !p.hasValues && !p.hasAnswer {
 			return nil, unanswered(question, "defaults")
+		}
+		if err := menu.accept(starting); err != nil {
+			return nil, unaccepted(question, err)
 		}
 
 		return values(starting), nil
@@ -468,9 +466,9 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 
 	chosen := starting
 	p.parse = func(answer string) (string, error) {
-		named := slices.Clone(starting)
+		named := starting
 		if answer != "" {
-			named = nil
+			clear(picked)
 			for part := range strings.SplitSeq(answer, ",") {
 				if part = strings.TrimSpace(part); part == "" {
 					continue
@@ -479,11 +477,9 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 				if i < 0 {
 					return "", notAccepted("Choose from the options, by their names or numbers, separated by commas.")
 				}
-				if !slices.Contains(named, i) {
-					named = append(named, i)
-				}
+				picked[i] = true
 			}
-			slices.Sort(named)
+			named = pickedIndexes(picked)
 		}
 		if err := menu.accept(named); err != nil {
 			return "", err
@@ -493,11 +489,7 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 		return answer, nil
 	}
 	if len(starting) > 0 {
-		labels := make([]string, len(starting))
-		for i, index := range starting {
-			labels[i] = menu.lines[index].label
-		}
-		p.suffix = "[" + strings.Join(labels, ", ") + "]"
+		p.suffix = "[" + labels(menu.lines, starting) + "]"
 	}
 	c.listChoices(menu.lines)
 
@@ -552,37 +544,23 @@ func (c *Console) Search[T comparable](
 	}
 
 	if file, ok := c.keyboard(); ok {
-		var current []Item[T]
+		menu := &choices[T]{checks: checks}
 		runQuery := func(q string) ([]item, error) {
 			items, err := search(ctx, q)
 			if err != nil {
 				return nil, err
 			}
-			current = items
+			menu.items = items
 
 			return itemLines(items), nil
 		}
-		initial, err := runQuery("")
-		if err != nil {
-			return zero, err
-		}
-		accept := func(indexes []int) error {
-			for _, index := range indexes {
-				for _, check := range checks {
-					if err := check(current[index].Value); err != nil {
-						return err
-					}
-				}
-			}
-
-			return nil
-		}
-		index, err := c.searchMenu(ctx, file, p, initial, runQuery, accept)
+		m := &picker{searchable: true, query: runQuery, accept: menu.accept}
+		indexes, err := c.menu(ctx, file, p, m, 0)
 		if err != nil {
 			return zero, err
 		}
 
-		return current[index].Value, nil
+		return menu.items[indexes[0]].Value, nil
 	}
 	if c.Input == nil {
 		return zero, unanswered(question, "")
@@ -608,61 +586,36 @@ func (c *Console) Search[T comparable](
 		return items[i].Value, nil
 	}
 
-	return searchInput(c, ctx, p, search, checks)
+	return c.searchInput(ctx, p, search, checks)
 }
 
-func searchInput[T comparable](
-	c *Console,
+func (c *Console) searchInput[T comparable](
 	ctx context.Context,
 	p *prompt,
 	search func(ctx context.Context, query string) ([]Item[T], error),
 	checks []func(T) error,
 ) (T, error) {
 	var zero T
-	c.spaceAfterPrompt()
-	if p.hint != "" {
-		io.WriteString(c.stderr, terminal.Muted.Paint("  "+p.hint, c.colors.stderr)+"\n")
-	}
-	format := func(label string, tone terminal.Tone) string {
-		if c.marks {
-			return tone.Paint("›", c.colors.stderr) + " " + label
-		}
-
-		return label
-	}
-	warn := func(msg string) {
-		if c.marks {
-			io.WriteString(c.stderr, "  "+terminal.Warning.Paint("▲", c.colors.stderr)+" "+msg+"\n")
-		} else {
-			io.WriteString(c.stderr, "  "+msg+"\n")
-		}
-	}
+	c.beginPrompt(p.hint)
+	query := &prompt{question: p.question}
+	pick := &prompt{question: "Choose a result (or press Enter to search again):"}
 	tone := terminal.Accent
 
 	for {
-		io.WriteString(c.stderr, format(p.question, tone)+" ")
-		line, err := c.readLine(ctx, false)
-		switch {
-		case ctx.Err() != nil:
-			io.WriteString(c.stderr, "\n")
-			return zero, ctx.Err()
-		case err != nil && !errors.Is(err, io.EOF):
+		line, eof, err := c.readAnswer(ctx, query, tone)
+		if err != nil {
 			return zero, err
 		}
-		if errors.Is(err, io.EOF) {
-			io.WriteString(c.stderr, "\n")
-		}
-
-		items, searchErr := search(ctx, strings.TrimSpace(line))
-		if searchErr != nil {
-			return zero, searchErr
+		items, err := search(ctx, line)
+		if err != nil {
+			return zero, err
 		}
 		if len(items) == 0 {
-			if errors.Is(err, io.EOF) {
+			if eof {
 				return zero, fmt.Errorf("the prompt `%s` needs an answer: no results", p.question)
 			}
 			tone = terminal.Warning
-			warn("No results.")
+			c.promptWarning("No results.")
 			continue
 		}
 
@@ -670,50 +623,28 @@ func searchInput[T comparable](
 		c.listChoices(menu.lines)
 		pickTone := terminal.Accent
 		for {
-			io.WriteString(c.stderr, format("Choose a result (or press Enter to search again):", pickTone)+" ")
-			pick, pickErr := c.readLine(ctx, false)
-			switch {
-			case ctx.Err() != nil:
-				io.WriteString(c.stderr, "\n")
-				return zero, ctx.Err()
-			case pickErr != nil && !errors.Is(pickErr, io.EOF):
-				return zero, pickErr
+			answer, eof, err := c.readAnswer(ctx, pick, pickTone)
+			if err != nil {
+				return zero, err
 			}
-			if errors.Is(pickErr, io.EOF) {
-				io.WriteString(c.stderr, "\n")
-			}
-
-			answer := strings.TrimSpace(pick)
 			if answer == "" {
-				if errors.Is(pickErr, io.EOF) {
+				if eof {
 					return zero, fmt.Errorf("the prompt `%s` needs an answer: no option chosen", p.question)
 				}
 				tone = terminal.Accent
 				break
 			}
 
-			i := menu.find(answer)
-			if i < 0 {
-				if errors.Is(pickErr, io.EOF) {
-					return zero, fmt.Errorf("the prompt `%s` needs an answer: %w", p.question, notAccepted("Choose one of the options, by its name or its number."))
+			i, invalid := menu.pick(answer, -1)
+			if invalid != nil {
+				if eof {
+					return zero, unaccepted(p.question, invalid)
 				}
 				pickTone = terminal.Warning
-				warn("Choose one of the options, by its name or its number.")
+				c.promptWarning(invalid.Error())
 				continue
 			}
-			if invalid := menu.accept([]int{i}); invalid != nil {
-				if errors.Is(pickErr, io.EOF) {
-					return zero, fmt.Errorf("the prompt `%s` needs an answer: %w", p.question, invalid)
-				}
-				pickTone = terminal.Warning
-				warn(invalid.Error())
-				continue
-			}
-			if c.marks {
-				c.answered = true
-			} else {
-				io.WriteString(c.stderr, "\n")
-			}
+			c.promptAnswered()
 
 			return items[i].Value, nil
 		}
@@ -729,7 +660,6 @@ func itemLines[T comparable](items []Item[T]) []item {
 	return lines
 }
 
-// A choices is a menu's items and the checks that each pick must pass.
 type choices[T comparable] struct {
 	items    []Item[T]
 	lines    []item
@@ -751,7 +681,6 @@ func newMenu[T comparable](question string, items []Item[T], options []Option) (
 	return p, menu, nil
 }
 
-// index returns the index of the item whose value is value, or -1.
 func (m *choices[T]) index(value T) int {
 	return slices.IndexFunc(m.items, func(choice Item[T]) bool { return choice.Value == value })
 }
@@ -766,8 +695,18 @@ func (m *choices[T]) find(answer string) int {
 	return slices.IndexFunc(m.lines, func(line item) bool { return line.label == answer })
 }
 
-// accept returns the message to show when the items picked aren't
-// accepted.
+func (m *choices[T]) pick(answer string, fallback int) (int, error) {
+	i := fallback
+	if answer != "" || i < 0 {
+		i = m.find(answer)
+	}
+	if i < 0 {
+		return -1, notAccepted("Choose one of the options, by its name or its number.")
+	}
+
+	return i, m.accept([]int{i})
+}
+
 func (m *choices[T]) accept(indexes []int) error {
 	if m.required && len(indexes) == 0 {
 		return notAccepted("Choose at least one option.")
@@ -854,6 +793,10 @@ func unanswered(question, fallback string) error {
 	return fmt.Errorf("the prompt `%s` needs an answer, but nobody can give one: pass the value as an option, or give the prompt %s", question, fallback)
 }
 
+func unaccepted(question string, err error) error {
+	return fmt.Errorf("the prompt `%s` needs an answer: %w", question, err)
+}
+
 // checksOf returns the prompt's Validate checks, which take a T.
 func checksOf[T any](p *prompt) ([]func(T) error, error) {
 	checks := make([]func(T) error, len(p.validators))
@@ -872,9 +815,9 @@ func checksOf[T any](p *prompt) ([]func(T) error, error) {
 // doesn't accept it.
 func (p *prompt) check(answer string) (string, error) {
 	if answer == "" && p.fallback != nil {
-		return *p.fallback, nil
+		answer = *p.fallback
 	}
-	if answer == "" && p.required {
+	if p.required && strings.TrimSpace(answer) == "" {
 		return "", notAccepted("An answer is required.")
 	}
 	if p.parse != nil {
@@ -901,15 +844,18 @@ func (c *Console) keyboard() (*os.File, bool) {
 	return file, ok && c.marks
 }
 
-// ask asks until the answer is one the prompt accepts.
 func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 	switch input := c.Input.(type) {
 	case nil:
 		if p.fallback == nil {
 			return "", unanswered(p.question, "a default")
 		}
+		value, err := p.check("")
+		if err != nil {
+			return "", unaccepted(p.question, err)
+		}
 
-		return *p.fallback, nil
+		return value, nil
 	case answerer:
 		answer, err := input.Answer(p.question)
 		if err != nil {
@@ -927,65 +873,82 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 		return c.edit(ctx, file, p)
 	}
 
-	c.spaceAfterPrompt()
-	if p.hint != "" {
-		io.WriteString(c.stderr, terminal.Muted.Paint("  "+p.hint, c.colors.stderr)+"\n")
-	}
-	formatQuestion := func(tone terminal.Tone) string {
-		question := p.question
-		if p.suffix != "" {
-			question += " " + terminal.Muted.Paint(p.suffix, c.colors.stderr)
-		}
-		if c.marks {
-			question = tone.Paint("›", c.colors.stderr) + " " + question
-		}
-
-		return question
-	}
+	c.beginPrompt(p.hint)
 	tone := terminal.Accent
-
 	for {
-		io.WriteString(c.stderr, formatQuestion(tone)+" ")
-		line, err := c.readLine(ctx, p.secret)
-		for p.multiline && err == nil && strings.TrimSpace(line) != "" {
-			var next string
-			if next, err = c.readLine(ctx, false); strings.TrimSpace(next) != "" {
-				line += next
-			} else {
-				break
-			}
-		}
-		switch {
-		case ctx.Err() != nil:
-			io.WriteString(c.stderr, "\n")
-			return "", ctx.Err()
-		case err != nil && !errors.Is(err, io.EOF):
+		line, eof, err := c.readAnswer(ctx, p, tone)
+		if err != nil {
 			return "", err
 		}
-		if p.secret || errors.Is(err, io.EOF) {
-			// The terminal didn't echo the Enter key.
-			io.WriteString(c.stderr, "\n")
-		}
-
-		value, invalid := p.check(strings.TrimSpace(line))
+		value, invalid := p.check(line)
 		if invalid == nil {
-			if c.marks {
-				c.answered = true
-			} else {
-				io.WriteString(c.stderr, "\n")
-			}
+			c.promptAnswered()
 			return value, nil
 		}
-		if err != nil {
-			return "", fmt.Errorf("the prompt `%s` needs an answer: %w", p.question, invalid)
+		if eof {
+			return "", unaccepted(p.question, invalid)
 		}
 		tone = terminal.Warning
-		if c.marks {
-			io.WriteString(c.stderr, "  "+terminal.Warning.Paint("▲", c.colors.stderr)+" "+invalid.Error()+"\n")
-		} else {
-			io.WriteString(c.stderr, "  "+invalid.Error()+"\n")
-		}
+		c.promptWarning(invalid.Error())
 	}
+}
+
+func (c *Console) beginPrompt(hint string) {
+	c.spaceAfterPrompt()
+	if hint != "" {
+		io.WriteString(c.stderr, terminal.Muted.Paint("  "+hint, c.colors.stderr)+"\n")
+	}
+}
+
+func (c *Console) promptWarning(message string) {
+	if c.marks {
+		message = terminal.Warning.Paint("▲", c.colors.stderr) + " " + message
+	}
+	io.WriteString(c.stderr, "  "+message+"\n")
+}
+
+func (c *Console) promptAnswered() {
+	if c.marks {
+		c.answered = true
+	} else {
+		io.WriteString(c.stderr, "\n")
+	}
+}
+
+// The last line at EOF can still answer the question, but there's no retry.
+func (c *Console) readAnswer(ctx context.Context, p *prompt, tone terminal.Tone) (answer string, eof bool, err error) {
+	question := p.question
+	if p.suffix != "" {
+		question += " " + terminal.Muted.Paint(p.suffix, c.colors.stderr)
+	}
+	if c.marks {
+		question = tone.Paint("›", c.colors.stderr) + " " + question
+	}
+	io.WriteString(c.stderr, question+" ")
+
+	line, err := c.readLine(ctx, p.secret)
+	for p.multiline && err == nil && strings.TrimSpace(line) != "" {
+		var next string
+		next, err = c.readLine(ctx, false)
+		if strings.TrimSpace(next) == "" {
+			break
+		}
+		line += next
+	}
+	if ctx.Err() != nil {
+		io.WriteString(c.stderr, "\n")
+		return "", false, ctx.Err()
+	}
+	eof = errors.Is(err, io.EOF)
+	if err != nil && !eof {
+		return "", false, err
+	}
+	if p.secret || eof {
+		// The terminal didn't echo the Enter key.
+		io.WriteString(c.stderr, "\n")
+	}
+
+	return strings.TrimSpace(line), eof, nil
 }
 
 // readLine reads a line of Input, or returns early when ctx ends or the
@@ -1002,6 +965,18 @@ func (c *Console) readLine(ctx context.Context, secret bool) (string, error) {
 
 	file, isFile := c.Input.(*os.File)
 	if secret && isFile && term.IsTerminal(int(file.Fd())) {
+		// ReadPassword can't see input the previous prompt already read.
+		if c.pending != "" {
+			e := editor{selected: -1}
+			var line string
+			err := c.raw(ctx, file, func() {}, func(answer string, _ bool) { line = answer }, func(key string) (string, bool, error) {
+				answer, done := e.press(key, &prompt{})
+				return answer, done, nil
+			})
+
+			return line, err
+		}
+
 		fd := int(file.Fd())
 		state, err := term.GetState(fd)
 		if err != nil {

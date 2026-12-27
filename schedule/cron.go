@@ -44,10 +44,8 @@ func parseExpression(text string) (expression, error) {
 	var e expression
 	sets := [5]*uint64{&e.minute, &e.hour, &e.day, &e.month, &e.weekday}
 	for i, part := range parts {
-		if i == 2 {
-			var last bool
-			part, last = withoutLast(part)
-			e.lastDay = last
+		if i == dayField {
+			part, e.lastDay = withoutLast(part)
 			if part == "" {
 				continue
 			}
@@ -59,10 +57,10 @@ func parseExpression(text string) (expression, error) {
 		*sets[i] = set
 	}
 	// Sunday is 0 and 7.
-	if e.weekday&(1<<7) != 0 {
+	if has(e.weekday, 7) {
 		e.weekday |= 1
 	}
-	e.anyDay, e.anyWeekday = parts[2] == "*", parts[4] == "*"
+	e.anyDay, e.anyWeekday = parts[dayField] == "*", parts[weekdayField] == "*"
 
 	return e, nil
 }

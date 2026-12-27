@@ -2,13 +2,18 @@ package cache
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 )
+
+const maxKeyLength = 255
 
 // DatabaseStore stores cache entries and distributed locks in database tables
 // shared across application servers, implementing [PruningStore].
@@ -45,6 +50,7 @@ func NewDatabaseStore(conn *db.DB, table string, lockConn *db.DB, lockTable stri
 // Get returns the raw bytes stored under key, or nil if the key is missing or
 // has expired.
 func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
+	key = storageKey(key)
 	type cacheRow struct {
 		Value      string
 		Expiration time.Time
@@ -59,6 +65,7 @@ func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 
 // Put upserts value under key with an expiration of ttl from now.
 func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	key = storageKey(key)
 	now := scope.Now(ctx)
 	row := db.Values{"key": key, "value": string(value), "expiration": expiration(d.conn, now, ttl)}
 	if _, err := d.values(ctx).Upsert(ctx, []db.Values{row}, []string{"key"}, nil); err != nil {
@@ -73,6 +80,7 @@ func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl t
 // unexpired row matches old, or if old is nil and no unexpired row exists. It
 // reports whether the swap succeeded.
 func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
+	key = storageKey(key)
 	now := scope.Now(ctx)
 	expires := expiration(d.conn, now, ttl)
 	update := db.Values{"value": string(value), "expiration": expires}
@@ -110,6 +118,7 @@ func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, val
 // missing or expired, Increment returns 0, false, nil. If the stored value is
 // not an integer, Increment returns [ErrNotInteger].
 func (d *DatabaseStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
+	key = storageKey(key)
 	var total int64
 	var found bool
 	err := db.Transaction(d.conn.Within(ctx).Context(ctx), func(ctx context.Context) error {
@@ -133,7 +142,7 @@ func (d *DatabaseStore) Increment(ctx context.Context, key string, by int64) (in
 
 // Forget deletes the row for key from the cache table.
 func (d *DatabaseStore) Forget(ctx context.Context, key string) error {
-	_, err := d.values(ctx).Where("key", "=", key).Delete(ctx)
+	_, err := d.values(ctx).Where("key", "=", storageKey(key)).Delete(ctx)
 
 	return err
 }
@@ -149,16 +158,17 @@ func (d *DatabaseStore) Flush(ctx context.Context) error {
 // an existing row that has expired or is already held by owner. It reports
 // whether owner now holds the lock.
 func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	key := storageKey(name)
 	now := scope.Now(ctx)
 	expires := expiration(d.lockConn, now, ttl)
 
-	inserted, err := claimed(d.locks(ctx).InsertOrIgnore(ctx, db.Values{"key": name, "owner": owner, "expiration": expires}))
+	inserted, err := claimed(d.locks(ctx).InsertOrIgnore(ctx, db.Values{"key": key, "owner": owner, "expiration": expires}))
 	if err != nil || inserted {
 		return inserted, err
 	}
 
 	taken, err := claimed(d.locks(ctx).
-		Where("key", "=", name).
+		Where("key", "=", key).
 		WhereGroup(func(q *db.Query) *db.Query {
 			return q.Where("owner", "=", owner).OrWhere("expiration", "<=", now)
 		}).
@@ -185,7 +195,7 @@ func claimed(changed int64, err error) (bool, error) {
 // ReleaseLock deletes the unexpired lock row for name when held by owner, or
 // unconditionally when owner is empty. It reports whether a lock was deleted.
 func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
-	q := d.locks(ctx).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx))
+	q := d.locks(ctx).Where("key", "=", storageKey(name)).Where("expiration", ">", scope.Now(ctx))
 	if owner != "" {
 		q = q.Where("owner", "=", owner)
 	}
@@ -197,12 +207,23 @@ func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bo
 // LockOwner returns the current owner of the unexpired lock for name, or an
 // empty string if the lock is not held.
 func (d *DatabaseStore) LockOwner(ctx context.Context, name string) (string, error) {
-	owners, err := d.locks(ctx).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx)).Pluck[string](ctx, "owner")
+	owners, err := d.locks(ctx).Where("key", "=", storageKey(name)).Where("expiration", ">", scope.Now(ctx)).Pluck[string](ctx, "owner")
 	if err != nil || len(owners) == 0 {
 		return "", err
 	}
 
 	return owners[0], nil
+}
+
+// storageKey keeps keys within the VARCHAR(255) column limit by hashing longer
+// keys with SHA-256.
+func storageKey(key string) string {
+	if len(key) <= maxKeyLength || utf8.RuneCountInString(key) <= maxKeyLength {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // Prune deletes all expired rows from both the cache and lock tables.

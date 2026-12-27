@@ -75,16 +75,14 @@ func Events(body io.Reader) iter.Seq2[Event, error] {
 				continue
 			}
 
-			field, value, found := strings.Cut(line, ":")
-			if found && field == "" {
-				continue
-			}
+			field, value, _ := strings.Cut(line, ":")
 			value = strings.TrimPrefix(value, " ")
 			switch field {
 			case "event":
 				event.Name = value
 			case "data":
-				data.WriteString(value + "\n")
+				data.WriteString(value)
+				data.WriteByte('\n')
 			case "id":
 				if !strings.ContainsRune(value, 0) {
 					event.ID = value

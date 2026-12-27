@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"math"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/config"
@@ -51,14 +54,7 @@ func newAnthropicProvider(name string, cfg config.AIAnthropic, client *http.Clie
 func (p *anthropicProvider) Name() string { return p.name }
 
 func (p *anthropicProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
 func (p *anthropicProvider) endpoint() string {
@@ -125,12 +121,6 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 		}
 	}
 
-	if req.Temperature != nil && anthropicSupportsSampling(req.Model, req.Reasoning) {
-		body["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil && anthropicSupportsSampling(req.Model, req.Reasoning) {
-		body["top_p"] = *req.TopP
-	}
 	if len(req.StopSequences) > 0 {
 		body["stop_sequences"] = req.StopSequences
 	}
@@ -148,38 +138,39 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 		}
 	}
 
+	version := claudeVersion(req.Model)
 	outputConfig := map[string]any{}
 	if req.Reasoning != "" && req.Reasoning != ReasoningNone {
-		thinking, effort := encodeAnthropicReasoning(req.Model, req.Reasoning)
-		if thinking != nil {
-			if budget, ok := thinking["budget_tokens"].(int); ok && maxTokens <= budget {
-				body["max_tokens"] = budget + 1024
-			}
-			body["thinking"] = thinking
+		thinking, effort := encodeAnthropicReasoning(version, req.Reasoning)
+		body["thinking"] = thinking
+		if budget, ok := thinking["budget_tokens"].(int); ok && maxTokens <= budget {
+			body["max_tokens"] = budget + 1024
 		}
 		if effort != "" {
 			outputConfig["effort"] = effort
 		}
+	} else if version < 407 {
+		if req.Temperature != nil {
+			body["temperature"] = *req.Temperature
+		}
+		if req.TopP != nil {
+			body["top_p"] = *req.TopP
+		}
 	}
 
 	if req.OutputSchema != nil && len(req.OutputSchema.Raw) > 0 {
+		schema := cloneMap(req.OutputSchema.Raw)
+		normalizeStrictNode(schema)
 		outputConfig["format"] = map[string]any{
 			"type":   "json_schema",
-			"schema": stripAnthropicOutputSchemaConstraints(normalizeStrictSchema(req.OutputSchema.Raw)),
+			"schema": stripAnthropicOutputSchemaConstraints(schema),
 		}
 	}
 	if len(outputConfig) > 0 {
 		body["output_config"] = outputConfig
 	}
 
-	for k, v := range req.ProviderOptions {
-		if k != "anthropic" && k != "openai" && k != "gemini" {
-			body[k] = v
-		}
-	}
-	if sub, ok := req.ProviderOptions["anthropic"].(map[string]any); ok {
-		maps.Copy(body, sub)
-	}
+	req.applyOptions(body, "anthropic", p.name)
 
 	return body
 }
@@ -224,6 +215,7 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			model        = req.Model
 			usage        = map[string]any{}
 			finishReason = FinishStop
+			finished     bool
 			// A later fallback block changes these, so they are yielded once the message ends.
 			replay    []map[string]any
 			toolCalls []ToolCall
@@ -246,6 +238,11 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 			}
 
 			evType := stringField(payload, "type")
+			if evType == "message_stop" {
+				finished = true
+				break
+			}
+
 			switch evType {
 			case "error":
 				errObj := mapField(payload, "error")
@@ -362,6 +359,10 @@ func (p *anthropicProvider) StreamText(ctx context.Context, req TextRequest) ite
 				}
 				mergeAnthropicUsage(usage, mapField(payload, "usage"))
 			}
+		}
+
+		if !finished {
+			return
 		}
 
 		for _, block := range replay {
@@ -803,9 +804,23 @@ func encodeAnthropicToolChoice(choice ToolChoice) map[string]any {
 	}
 }
 
-func encodeAnthropicReasoning(model string, effort ReasoningEffort) (thinking map[string]any, outEffort string) {
-	adaptive := usesAdaptiveAnthropicThinking(model)
-	if adaptive {
+// Limit each version part to two digits so a release date can't become the minor version.
+var claudeVersionPattern = regexp.MustCompile(`(?i)\bclaude-(?:[a-z]+-)?(\d{1,2})(?:[-.](\d{1,2}))?\b`)
+
+// claudeVersion returns major*100 + minor, treating unversioned aliases as the latest model.
+func claudeVersion(model string) int {
+	parts := claudeVersionPattern.FindStringSubmatch(model)
+	if parts == nil {
+		return math.MaxInt
+	}
+
+	major, _ := strconv.Atoi(parts[1])
+	minor, _ := strconv.Atoi(parts[2])
+	return major*100 + minor
+}
+
+func encodeAnthropicReasoning(version int, effort ReasoningEffort) (thinking map[string]any, outEffort string) {
+	if version >= 406 {
 		level := string(effort)
 		if level == "minimal" {
 			level = "low"
@@ -824,30 +839,6 @@ func encodeAnthropicReasoning(model string, effort ReasoningEffort) (thinking ma
 		budget = 24576
 	}
 	return map[string]any{"type": "enabled", "budget_tokens": budget}, ""
-}
-
-func usesAdaptiveAnthropicThinking(model string) bool {
-	m := strings.ToLower(model)
-	return strings.Contains(m, "claude-5") ||
-		strings.Contains(m, "5-5") ||
-		strings.Contains(m, "5-2") ||
-		strings.Contains(m, "4-6") ||
-		strings.Contains(m, "4.6") ||
-		strings.Contains(m, "fable")
-}
-
-// anthropicSupportsSampling reports whether Anthropic accepts temperature/top_p
-// for the given model and reasoning mode. Claude 5.x deprecates sampling
-// parameters (returning 400), and thinking mode forbids custom temperature/top_p.
-func anthropicSupportsSampling(model string, reasoning ReasoningEffort) bool {
-	if reasoning != "" && reasoning != ReasoningNone {
-		return false
-	}
-	m := strings.ToLower(model)
-	if strings.Contains(m, "claude-5") || strings.Contains(m, "5-5") || strings.Contains(m, "5-2") || strings.Contains(m, "fable") {
-		return false
-	}
-	return true
 }
 
 func messagesHaveToolHistory(messages []Message) bool {

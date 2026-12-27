@@ -1,8 +1,5 @@
 package reverb
 
-// The server end to end: browsers on real WebSocket connections, and the
-// application through the signed HTTP API.
-
 import (
 	"bufio"
 	"bytes"
@@ -365,26 +362,15 @@ func (b *browser) subscribe(channel string, member any) map[string]any {
 	return b.receive()
 }
 
-// equalJSON fails the test unless got, decoded JSON, equals the JSON want.
 func equalJSON(t *testing.T, got any, want string) {
 	t.Helper()
 	var expected any
 	if err := json.Unmarshal([]byte(want), &expected); err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff(expected, normalize(got)); diff != "" {
+	if diff := cmp.Diff(expected, got); diff != "" {
 		t.Errorf("mismatch (-want +got):\n%s", diff)
 	}
-}
-
-// normalize turns maps decoded as map[string]any into plain values that
-// compare with cmp.
-func normalize(v any) any {
-	encoded, _ := json.Marshal(v)
-	var plain any
-	_ = json.Unmarshal(encoded, &plain)
-
-	return plain
 }
 
 func TestPublishesEventsToSubscribersExceptTheSender(t *testing.T) {
@@ -992,7 +978,7 @@ func TestALateLeaveFromAnEmptiedChannelKeepsItsReplacement(t *testing.T) {
 	// back.
 	a.leave(first.id, emptied)
 
-	a.publish("OrderShipped", []byte(`"OrderShipped"`), []byte(`"{}"`), []string{"orders"}, "")
+	a.publish(&event{Name: []byte(`"OrderShipped"`), Data: []byte(`"{}"`)}, []string{"orders"})
 	frames, _, _, _ := out.take()
 	if len(frames) != 3 || !bytes.Contains(frames[2], []byte("OrderShipped")) {
 		t.Errorf("the second connection received %q, want its handshake, subscription, and the event", frames)
@@ -1121,22 +1107,9 @@ func TestTheRateLimitWindowStartsWithItsFirstMessage(t *testing.T) {
 }
 
 func TestPublicChannelsDiscardChannelDataAndUnauthorizedRejectsBeforeParsing(t *testing.T) {
-	settings := config.ReverbApp{
-		ID:                       "app",
-		Key:                      "key",
-		Secret:                   "secret",
-		MaxMessageSize:           10_000,
-		MaxChannelsPerConnection: 1000,
-	}
-	a := newApp(settings, Log{})
-	s := &session{
-		app:      a,
-		id:       "1.1",
-		out:      newOutbox(nil, nil),
-		channels: map[string]membership{},
-	}
+	a := newApp(config.NewReverbApp("app", "key", secret), Log{})
+	s, _ := a.open(newOutbox(nil, nil))
 
-	// Public channel subscription with channel_data discards it completely.
 	pubRaw := `{"event":"pusher:subscribe","data":{"channel":"orders","channel_data":"{\"user_id\":\"attacker\",\"user_info\":\"big\"}"}}`
 	m, err := parse([]byte(pubRaw))
 	if err != 0 {
@@ -1153,7 +1126,6 @@ func TestPublicChannelsDiscardChannelDataAndUnauthorizedRejectsBeforeParsing(t *
 		t.Errorf("public subscriber retained member = %+v, want empty", mem.channel.subscribers[0].member)
 	}
 
-	// Unauthorized presence channel with malformed channel_data fails authorization first.
 	badAuth := `{"event":"pusher:subscribe","data":{"channel":"presence-room","auth":"key:bad","channel_data":"not-json"}}`
 	m, err = parse([]byte(badAuth))
 	if err != 0 {
@@ -1163,7 +1135,6 @@ func TestPublicChannelsDiscardChannelDataAndUnauthorizedRejectsBeforeParsing(t *
 		t.Errorf("unauthorized presence subscribe = %v, want %v", err, errUnauthorized)
 	}
 
-	// Non-scalar user_id in parsed channel_data is ignored.
 	parsed, ok := parseMember(`{"user_id":{"nested":"object"},"user_info":{"name":"Alice"}}`)
 	if !ok {
 		t.Fatal("parseMember failed on valid JSON object")

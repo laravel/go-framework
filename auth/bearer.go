@@ -21,7 +21,7 @@ func tokenDigest(prefix, secret string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// The checksum lets scanners discard false positives. Only the digest authenticates a token...
+// The checksum lets scanners discard false positives. Only the digest authenticates a token.
 func bearerToken(prefix string, id int64, secret string) string {
 	var digits [idLength]byte
 	n := scramble(uint64(id))
@@ -34,7 +34,7 @@ func bearerToken(prefix string, id int64, secret string) string {
 	return fmt.Sprintf("%s%s%08x", prefix, body, crc32.ChecksumIEEE([]byte(body)))
 }
 
-// Read from the right so changing the prefix doesn't invalidate issued tokens...
+// Read from the right so changing the prefix doesn't invalidate issued tokens.
 func parseBearer(value string) (id int64, digest string) {
 	start := len(value) - idLength - secretLength - checksumLength
 	if start < 0 {
@@ -66,7 +66,7 @@ func parseBearer(value string) (id int64, digest string) {
 	return id, tokenDigest(value[:start], body[idLength:])
 }
 
-// MurmurHash3's reversible finalizer keeps consecutive IDs from looking alike...
+// MurmurHash3's reversible finalizer keeps consecutive IDs from looking alike.
 func scramble(n uint64) uint64 {
 	n = (n ^ (n >> 33)) * 0xff51afd7ed558ccd
 	n = (n ^ (n >> 33)) * 0xc4ceb9fe1a85ec53

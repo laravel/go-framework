@@ -248,7 +248,7 @@ func (g *ProgressGroup) end(ending outcome, message string) {
 	g.b.mu.Unlock()
 
 	g.b.close()
-	g.b.c.ended(ending)(message)
+	g.b.c.endProgress(ending, message)
 }
 
 func (c *Console) lone(total int, message string) *Progress {
@@ -401,19 +401,18 @@ func (p *Progress) end(ending outcome, message string) {
 	if b.group == nil {
 		b.close()
 	}
-	b.c.ended(ending)(message)
+	b.c.endProgress(ending, message)
 }
 
-// ended returns the function that writes a display's last message.
-func (c *Console) ended(ending outcome) func(message string) {
+func (c *Console) endProgress(ending outcome, message string) {
 	switch ending {
 	case cancelled:
-		return c.Warn
+		c.Warn(message)
 	case failed:
-		return c.Error
+		c.Error(message)
+	default:
+		c.Success(message)
 	}
-
-	return c.Success
 }
 
 // draw replaces the board's rows. The caller holds b.mu.

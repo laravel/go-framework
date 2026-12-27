@@ -5,10 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sync/atomic"
 	"time"
-
-	"go.laravel.com/db"
 )
 
 // Chain represents a sequence of jobs that run one after another. Each step is
@@ -109,21 +106,9 @@ func (c *Chain) Dispatch(ctx context.Context) (JobID, error) {
 		return "", err
 	}
 
-	var pushed atomic.Bool
-	pushed.Store(true)
-	err = db.AfterCommit(ctx, func(ctx context.Context) error {
-		ok, sendErr := q.dispatchChain(ctx, built, "", q.delayAt(ctx))
-		if sendErr != nil {
-			return sendErr
-		}
-		pushed.Store(ok)
-		return nil
+	return dispatchAfterCommit(ctx, id, func(ctx context.Context) (bool, error) {
+		return q.dispatchChain(ctx, built, "", q.delayAt(ctx))
 	})
-	if err != nil || !pushed.Load() {
-		return "", err
-	}
-
-	return id, nil
 }
 
 // build encodes the chain on q, which is c.q bound to a queue.
@@ -134,7 +119,7 @@ func (c *Chain) build(q *Queue) (chain, error) {
 	}
 	built := chain{Jobs: links, Connection: q.connection, Queue: q.queue, Group: q.group}
 	for _, callback := range c.catch {
-		e, err := q.encodeCallback(callback)
+		e, err := q.encodeCallback(callback, "chain", "Catch")
 		if err != nil {
 			return chain{}, err
 		}

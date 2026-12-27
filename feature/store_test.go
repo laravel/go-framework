@@ -17,10 +17,6 @@ import (
 	"go.laravel.com/feature"
 )
 
-// eachStore runs test on a memory store, and on a database store on SQLite,
-// and on PostgreSQL and MySQL when LARAVEL_TEST_POSTGRES_URL and
-// LARAVEL_TEST_MYSQL_URL are set. The table is the one the guide's migration
-// creates.
 func eachStore(t *testing.T, test func(t *testing.T, store feature.Store)) {
 	t.Helper()
 
@@ -28,9 +24,6 @@ func eachStore(t *testing.T, test func(t *testing.T, store feature.Store)) {
 
 	for _, u := range databases(t) {
 		t.Run(u.name, func(t *testing.T) {
-			if u.url == "" {
-				t.Skip("no database URL is set")
-			}
 			_, store := databaseStore(t, u.url)
 			test(t, store)
 		})
@@ -45,10 +38,11 @@ func databases(t *testing.T) []struct{ name, url string } {
 	}
 }
 
-// databaseStore returns a database store in a fresh copy of the table the
-// guide's migration creates, with its connection.
 func databaseStore(t *testing.T, url string) (*db.DB, *feature.DatabaseStore) {
 	t.Helper()
+	if url == "" {
+		t.Skip("no database URL is set")
+	}
 
 	conn, err := db.Open(db.Config{URL: url}, postgres.Driver, mysql.Driver, sqlite.Driver)
 	if err != nil {
@@ -139,7 +133,7 @@ func TestStoresReadWriteAndDeleteByFeatureAndScope(t *testing.T) {
 		names, err := store.Names(ctx)
 		must(t, err)
 		slices.Sort(names)
-		if diff := cmp.Diff([]string{"billing_v2", "new_api"}, slices.Compact(names)); diff != "" {
+		if diff := cmp.Diff([]string{"billing_v2", "new_api"}, names); diff != "" {
 			t.Errorf("Names (-want +got):\n%s", diff)
 		}
 
@@ -147,7 +141,7 @@ func TestStoresReadWriteAndDeleteByFeatureAndScope(t *testing.T) {
 		must(t, store.Purge(ctx, "new_api"))
 		names, err = store.Names(ctx)
 		must(t, err)
-		if diff := cmp.Diff([]string{"billing_v2"}, slices.Compact(names)); diff != "" {
+		if diff := cmp.Diff([]string{"billing_v2"}, names); diff != "" {
 			t.Errorf("Names after Purge (-want +got):\n%s", diff)
 		}
 	})
@@ -156,7 +150,7 @@ func TestStoresReadWriteAndDeleteByFeatureAndScope(t *testing.T) {
 func get(t *testing.T, store feature.Store, features, scopes []string) map[feature.Pair]string {
 	t.Helper()
 
-	values, err := store.Get(context.Background(), features, scopes)
+	values, err := store.Get(t.Context(), features, scopes)
 	must(t, err)
 	got := map[feature.Pair]string{}
 	for pair, value := range values {
@@ -177,9 +171,6 @@ func must(t *testing.T, err error) {
 func TestDatabaseStoreWritesJoinTheCallersTransaction(t *testing.T) {
 	for _, u := range databases(t) {
 		t.Run(u.name, func(t *testing.T) {
-			if u.url == "" {
-				t.Skip("no database URL is set")
-			}
 			conn, store := databaseStore(t, u.url)
 			rolledBack := errors.New("rolled back")
 

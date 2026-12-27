@@ -69,12 +69,7 @@ return 0
 
 // Get returns the raw bytes stored under key, or nil if the key does not exist.
 func (s *CacheStore) Get(ctx context.Context, key string) ([]byte, error) {
-	value, err := s.values.Get(ctx, key).Bytes()
-	if errors.Is(err, goredis.Nil) {
-		return nil, nil
-	}
-
-	return value, err
+	return storedBytes(s.values.Get(ctx, key))
 }
 
 // Put stores value under key and expires it after ttl. Durations shorter than
@@ -101,14 +96,11 @@ func (s *CacheStore) GetMany(ctx context.Context, keys []string) ([][]byte, erro
 
 	values := make([][]byte, len(keys))
 	for i, command := range commands {
-		value, err := command.Bytes()
-		switch {
-		case errors.Is(err, goredis.Nil):
-		case err != nil:
+		value, err := storedBytes(command)
+		if err != nil {
 			return nil, err
-		default:
-			values[i] = value
 		}
+		values[i] = value
 	}
 
 	return values, nil

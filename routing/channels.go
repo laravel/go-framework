@@ -63,14 +63,13 @@ type channelRoute struct {
 // subscription with 403 Forbidden. Private panics if pattern is invalid or
 // already registered.
 func (c *Channels) Private[U any](pattern string, authorize func(r *web.Request, user *U) (bool, error)) {
-	c.add(broadcast.PrivateChannel, pattern, func(r *web.Request) (*broadcast.Member, bool, error) {
+	c.PrivateRequest(pattern, func(r *web.Request) (bool, error) {
 		user := r.User[U]()
 		if user == nil {
-			return nil, false, errUnauthenticated
+			return false, errUnauthenticated
 		}
-		allowed, err := authorize(r, user)
 
-		return nil, allowed, err
+		return authorize(r, user)
 	})
 }
 
@@ -89,14 +88,13 @@ func (c *Channels) Private[U any](pattern string, authorize func(r *web.Request,
 //
 // Error handling and panic conditions match [Channels.Private].
 func (c *Channels) Presence[U any](pattern string, join func(r *web.Request, user *U) (*broadcast.Member, error)) {
-	c.add(broadcast.PresenceChannel, pattern, func(r *web.Request) (*broadcast.Member, bool, error) {
+	c.PresenceRequest(pattern, func(r *web.Request) (*broadcast.Member, error) {
 		user := r.User[U]()
 		if user == nil {
-			return nil, false, errUnauthenticated
+			return nil, errUnauthenticated
 		}
-		member, err := join(r, user)
 
-		return member, member != nil, err
+		return join(r, user)
 	})
 }
 
@@ -184,14 +182,20 @@ func (c *Channels) authorize(r *web.Request) *web.Response {
 		SocketID    *string `json:"socket_id"`
 		ChannelName *string `json:"channel_name"`
 	}
-	var invalid *web.InputError
-	switch err := r.BindInto(&form); {
-	case errors.As(err, &invalid) && len(invalid.Fields.Messages("socket_id")) > 0, err == nil && form.SocketID == nil:
-		return requires("socket_id")
-	case errors.As(err, &invalid):
+	if err := r.BindInto(&form); err != nil {
+		invalid, ok := errors.AsType[*web.InputError](err)
+		if !ok {
+			return web.Fail(err)
+		}
+		if len(invalid.Fields.Messages("socket_id")) > 0 {
+			return requires("socket_id")
+		}
+
 		return requires("channel_name")
-	case err != nil:
-		return web.Fail(err)
+	}
+
+	if form.SocketID == nil {
+		return requires("socket_id")
 	}
 	socket := *form.SocketID
 	if err := broadcast.ValidateSocket(socket); err != nil {

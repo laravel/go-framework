@@ -333,22 +333,10 @@ func (e *eventListCommand) Flags(flags *flag.FlagSet) {
 // Run lists the application's events and their listeners. -vv shows the full
 // paths of event types and listeners.
 func (e *eventListCommand) Run(_ context.Context, c *console.Console) error {
-	type row struct {
-		Event      string `json:"event"`
-		Listener   string `json:"listener"`
-		AtDispatch bool   `json:"at_dispatch"`
-		Queued     bool   `json:"queued"`
-	}
-
-	rows := []row{}
-	for _, l := range e.app.listeners {
-		if strings.Contains(l.event, e.event) {
-			rows = append(rows, row{
-				Event:      l.event,
-				Listener:   l.listener,
-				AtDispatch: l.atDispatch,
-				Queued:     l.queued,
-			})
+	rows := []listedListener{}
+	for _, row := range e.app.listeners {
+		if strings.Contains(row.Event, e.event) {
+			rows = append(rows, row)
 		}
 	}
 

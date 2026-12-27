@@ -19,6 +19,8 @@ type Step struct {
 	ToolResults []ToolResult `json:"tool_results,omitzero"`
 	Citations   []Citation   `json:"citations,omitzero"`
 	Usage       Usage        `json:"usage"`
+	// ReplayBlocks preserves the provider's original blocks for later turns.
+	ReplayBlocks []ReplayBlock `json:"replay_blocks,omitzero"`
 	// RawUsage is the provider's own usage object, including details [Usage] has no field for, or nil
 	// if it reported none.
 	RawUsage     jsontext.Value `json:"raw_usage,omitzero"`
@@ -167,7 +169,6 @@ func StopStep() StepAction { return StepAction{stop: true} }
 type StepOutcome struct {
 	Step   Step
 	Action StepAction
-	raw    TextStep
 }
 
 // NextStep invokes the next layer in a [StepMiddleware] chain.

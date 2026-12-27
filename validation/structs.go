@@ -100,11 +100,7 @@ type schemaCacheKey struct {
 var checkedSchemas sync.Map // schemaCacheKey -> struct{}
 
 func (r *run) checkSchemaCached(t reflect.Type, skipOwn bool) {
-	var resolverType reflect.Type
-	if r.resolver != nil {
-		resolverType = reflect.TypeOf(r.resolver)
-	}
-	key := schemaCacheKey{root: t, skipOwn: skipOwn, resolverType: resolverType}
+	key := schemaCacheKey{root: t, skipOwn: skipOwn, resolverType: reflect.TypeOf(r.resolver)}
 	if _, ok := checkedSchemas.Load(key); ok {
 		return
 	}
@@ -188,7 +184,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 	}
 
 	switch v.Kind() {
-	case reflect.Slice:
+	case reflect.Slice, reflect.Array:
 		elemOpt := optional
 		if depth > 0 && r.defaultsFromTarget {
 			elemOpt = withDepth(optional, depth)
@@ -198,29 +194,19 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 			node, _ := lookupSegments(r.data, base)
 			keys = keysOf(node)
 		}
+		if v.Kind() == reflect.Array {
+			keys = arrayKeys(keys, v.Len())
+		} else if len(keys) != v.Len() {
+			keys = nil
+		}
 		for i := range v.Len() {
-			key := strconv.Itoa(i)
-			if len(keys) == v.Len() {
+			var key string
+			if keys != nil {
 				key = keys[i]
+			} else {
+				key = strconv.Itoa(i)
 			}
 			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), key), elemOpt, seen); err != nil {
-				return err
-			}
-		}
-	case reflect.Array:
-		elemOpt := optional
-		if depth > 0 && r.defaultsFromTarget {
-			elemOpt = withDepth(optional, depth)
-		}
-		var keys []string
-		if r.hasData {
-			node, _ := lookupSegments(r.data, base)
-			keys = arrayKeys(keysOf(node), v.Len())
-		} else {
-			keys = arrayKeys(nil, v.Len())
-		}
-		for i := range v.Len() {
-			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), keys[i]), elemOpt, seen); err != nil {
 				return err
 			}
 		}
@@ -264,18 +250,15 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 			}
 		}
 		for _, field := range meta.nestedRuleFields {
+			fieldOpt := optional
 			fv, err := v.FieldByIndexErr(field.Index)
 			if err != nil {
-				fieldOpt := optional
-				if len(base) > 0 {
-					fieldOpt = withDepth(optional, len(base))
+				fv = reflect.New(field.Type).Elem()
+				if depth > 0 {
+					fieldOpt = withDepth(optional, depth)
 				}
-				if err := r.gatherValue(reflect.New(field.Type).Elem(), append(slices.Clip(base), field.Name), fieldOpt, seen); err != nil {
-					return err
-				}
-				continue
 			}
-			if err := r.gatherValue(fv, append(slices.Clip(base), field.Name), optional, seen); err != nil {
+			if err := r.gatherValue(fv, append(slices.Clip(base), field.Name), fieldOpt, seen); err != nil {
 				return err
 			}
 		}

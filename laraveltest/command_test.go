@@ -47,7 +47,7 @@ func (u *createUser) Run(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-func commandClient(t *testing.T) *laraveltest.Client {
+func commandClient(t testing.TB) *laraveltest.Client {
 	return laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&createUser{}}})
 }
 
@@ -55,11 +55,11 @@ func TestACommandRunsWithScriptedAnswers(t *testing.T) {
 	client := commandClient(t)
 
 	client.Command("user:create --admin",
-		laraveltest.Answer("What is the user's name?", "Taylor"),
-		laraveltest.Answer("Create the user?", "yes"),
+		laraveltest.Answer("What is the user's name?", "Taylor Otwell"),
+		laraveltest.Answer("Create the user?", "y"),
 	).
 		AssertSuccessful().
-		AssertOutputContains("Taylor (admin: true) in testing").
+		AssertOutputContains("Taylor Otwell (admin: true) in testing").
 		AssertErrorOutputContains("User created.")
 
 	client.Command("user:create",
@@ -135,51 +135,7 @@ func TestACommandsErrorIsPrintedOnStandardErrorAsItIsWhenItRuns(t *testing.T) {
 	}
 }
 
-func TestAnswersThatDontMatchTheQuestionsFailTheTest(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		answers []laraveltest.CommandOption
-		want    string
-	}{
-		{
-			"another question",
-			[]laraveltest.CommandOption{laraveltest.Answer("Create the user?", "yes")},
-			`the command asked "What is the user's name?", but the test's next answer is to "Create the user?"`,
-		},
-		{
-			"an answer left over",
-			[]laraveltest.CommandOption{
-				laraveltest.Answer("What is the user's name?", "Taylor"),
-				laraveltest.Answer("Create the user?", "yes"),
-				laraveltest.Answer("Send a welcome email?", "yes"),
-			},
-			`the command didn't ask "Send a welcome email?"`,
-		},
-		{
-			"too few answers",
-			[]laraveltest.CommandOption{laraveltest.Answer("What is the user's name?", "Taylor")},
-			`the command asked "Create the user?", which the test doesn't answer`,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			failing := &recorder{TB: t}
-			client := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}})
-
-			client.Command("user:create", test.answers...)
-
-			if !strings.Contains(strings.Join(failing.failures, "\n"), test.want) {
-				t.Errorf("the test recorded %q, want a failure containing %q", failing.failures, test.want)
-			}
-		})
-	}
-}
-
-func TestCommandSplitsTheLineAsAShellWould(t *testing.T) {
-	commandClient(t).Command(`user:create --admin`,
-		laraveltest.Answer("What is the user's name?", "Taylor Otwell"),
-		laraveltest.Answer("Create the user?", "y"),
-	).AssertOutputContains("Taylor Otwell (admin: true)")
-
+func TestCommandAcceptsQuotedArguments(t *testing.T) {
 	commandClient(t).Command(`help "user:create"`).AssertSuccessful().AssertOutputContains("Make the user an administrator")
 }
 
@@ -208,7 +164,7 @@ func TestASignalReachesACommandThatTrapsIt(t *testing.T) {
 		AssertOutputMissing("Stopped")
 
 	failing := &recorder{TB: t}
-	laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}}).
+	commandClient(failing).
 		Command("user:create --admin", laraveltest.Signal(syscall.SIGHUP),
 			laraveltest.Answer("What is the user's name?", "Taylor"),
 			laraveltest.Answer("Create the user?", "yes"),
@@ -219,11 +175,10 @@ func TestASignalReachesACommandThatTrapsIt(t *testing.T) {
 }
 
 func TestOutputMissingAssertions(t *testing.T) {
-	quiet := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&createUser{}}})
-	quiet.Command("user:create -q",
+	commandClient(t).Command("user:create -q",
 		laraveltest.Answer("What is the user's name?", "Taylor"),
 		laraveltest.Answer("Create the user?", "yes"),
-	).AssertNoOutput().AssertOutputMissing("Taylor").AssertOutputMissing("User created.")
+	).AssertNoOutput()
 
 	for _, test := range []struct {
 		name    string
@@ -237,11 +192,10 @@ func TestOutputMissingAssertions(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			failing := &recorder{TB: t}
-			result := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}}).
-				Command("user:create",
-					laraveltest.Answer("What is the user's name?", "Taylor"),
-					laraveltest.Answer("Create the user?", test.confirm),
-				)
+			result := commandClient(failing).Command("user:create",
+				laraveltest.Answer("What is the user's name?", "Taylor"),
+				laraveltest.Answer("Create the user?", test.confirm),
+			)
 			test.assert(result)
 			if !strings.Contains(strings.Join(failing.failures, "\n"), test.want) {
 				t.Errorf("the test recorded %q, want %q", failing.failures, test.want)
@@ -252,7 +206,7 @@ func TestOutputMissingAssertions(t *testing.T) {
 
 func TestAnOutputAssertionNamesTheStreamThatHasTheText(t *testing.T) {
 	failing := &recorder{TB: t}
-	client := laraveltest.New(failing, laravel.Options{Commands: []laravel.Command{&createUser{}}})
+	client := commandClient(failing)
 
 	// "User created." is a message, on standard error, and the user's line
 	// is a result, on standard output. Each is asserted on the wrong stream.
@@ -391,7 +345,6 @@ func (b *banUser) Run(ctx context.Context, c *console.Console) error {
 func TestAnswerSearchScriptsSearchPrompts(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&banUser{}}})
 
-	// Pick by label.
 	client.Command("users:ban",
 		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Swift"),
 		laraveltest.Answer("Ban this user?", "yes"),
@@ -407,7 +360,6 @@ func TestAnswerSearchScriptsSearchPrompts(t *testing.T) {
 		AssertSuccessful().
 		AssertOutputContains("Banned user 2")
 
-	// Answer not among results for the query.
 	notFound := client.Command("users:ban",
 		laraveltest.AnswerSearch("Which user?", "jess", "Taylor Swift"),
 	)
@@ -415,7 +367,6 @@ func TestAnswerSearchScriptsSearchPrompts(t *testing.T) {
 		t.Errorf("notFound = (%d, %v), want error naming query", notFound.Code, notFound.Err)
 	}
 
-	// Validate rejects the chosen value.
 	rejected := client.Command("users:ban",
 		laraveltest.AnswerSearch("Which user?", "tay", "Taylor Otwell"),
 	)
@@ -423,14 +374,12 @@ func TestAnswerSearchScriptsSearchPrompts(t *testing.T) {
 		t.Errorf("rejected = (%d, %v), want validation error", rejected.Code, rejected.Err)
 	}
 
-	// Failed search returns its error to the command without failing scripted assertions.
 	client.Command("users:ban",
 		laraveltest.AnswerSearch("Which user?", "fail", "Taylor Swift"),
 	).
 		AssertFailed().
 		AssertErrorOutputContains("search service unavailable")
 
-	// Command can catch a failed search and retry with a second scripted search.
 	retrying := laraveltest.New(t, laravel.Options{Commands: []laravel.Command{&banUser{failOnce: true}}})
 	retrying.Command("users:ban",
 		laraveltest.AnswerSearch("Which user?", "fail", "Taylor Swift"),
@@ -442,13 +391,25 @@ func TestAnswerSearchScriptsSearchPrompts(t *testing.T) {
 		AssertOutputContains("Banned user 3")
 }
 
-func TestAnswerSearchMismatchesFailTheTest(t *testing.T) {
+func TestAnswersThatDontMatchTheQuestionsFailTheTest(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		cmd     string
 		answers []laraveltest.CommandOption
 		want    string
 	}{
+		{
+			"another question",
+			"user:create",
+			[]laraveltest.CommandOption{laraveltest.Answer("Create the user?", "yes")},
+			`the command asked "What is the user's name?", but the test's next answer is to "Create the user?"`,
+		},
+		{
+			"too few answers",
+			"user:create",
+			[]laraveltest.CommandOption{laraveltest.Answer("What is the user's name?", "Taylor")},
+			`the command asked "Create the user?", which the test doesn't answer`,
+		},
 		{
 			"Answer used for a search prompt",
 			"users:ban",

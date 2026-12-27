@@ -178,19 +178,10 @@ const upperHex = "0123456789ABCDEF"
 
 var unreservedTable = func() [256]bool {
 	var t [256]bool
-	for c := 'a'; c <= 'z'; c++ {
+	for _, c := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~" {
 		t[c] = true
 	}
-	for c := 'A'; c <= 'Z'; c++ {
-		t[c] = true
-	}
-	for c := '0'; c <= '9'; c++ {
-		t[c] = true
-	}
-	t['-'] = true
-	t['_'] = true
-	t['.'] = true
-	t['~'] = true
+
 	return t
 }()
 

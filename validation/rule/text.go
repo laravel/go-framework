@@ -110,23 +110,16 @@ func NotIn[T Scalar](values ...T) Check {
 }
 
 func (c Check) checkStringList(f validation.Field) bool {
-	if c.stringListOp == stringListIn {
-		if f.Empty() {
-			return false
-		}
-		if s, ok := f.Value.(string); ok {
-			return slices.Contains(c.stringList, s)
-		}
-		return everyItem(f, func(item validation.Field) bool {
-			return chosenString(c.stringList, item)
-		})
+	want := c.stringListOp == stringListIn
+	if want && f.Empty() {
+		return false
 	}
 	if s, ok := f.Value.(string); ok {
-		return !slices.Contains(c.stringList, s)
+		return slices.Contains(c.stringList, s) == want
 	}
 
 	return everyItem(f, func(item validation.Field) bool {
-		return !chosenString(c.stringList, item)
+		return chosenString(c.stringList, item) == want
 	})
 }
 
@@ -370,22 +363,14 @@ func scalarTargets[T Scalar](values []T) []scalarTarget {
 			continue
 		}
 
-		switch {
-		case v.Kind() == reflect.String:
+		switch v.Kind() {
+		case reflect.String:
 			out[i] = scalarTarget{text: v.String(), isString: true}
-		case v.Kind() == reflect.Bool:
+		case reflect.Bool:
 			b := v.Bool()
 			out[i] = scalarTarget{text: strconv.FormatBool(b), isBool: true, boolVal: b}
-		case v.CanInt():
-			n := v.Int()
-			out[i] = scalarTarget{text: strconv.FormatInt(n, 10), rat: new(big.Rat).SetInt64(n)}
-		case v.CanUint():
-			n := v.Uint()
-			out[i] = scalarTarget{text: strconv.FormatUint(n, 10), rat: new(big.Rat).SetInt(new(big.Int).SetUint64(n))}
 		default:
-			text := strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits())
-			rat, _ := scalar.ParseRat(strconv.FormatFloat(v.Float(), 'g', -1, v.Type().Bits()))
-			out[i] = scalarTarget{text: text, rat: rat}
+			out[i] = scalarTarget{text: scalar.NumberString(v), rat: boundRat(v)}
 		}
 	}
 
@@ -516,16 +501,7 @@ func equalFields(a, b validation.Field) bool {
 		}
 	}
 
-	av := a.Value
-	if ab, ok := a.Bound(); ok {
-		av = ab
-	}
-	bv := b.Value
-	if bb, ok := b.Bound(); ok {
-		bv = bb
-	}
-
-	return equalBoundValues(av, bv)
+	return equalBoundValues(boundValue(a), boundValue(b))
 }
 
 func fieldNumericRat(f validation.Field) (*big.Rat, bool) {

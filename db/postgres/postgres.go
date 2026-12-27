@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +30,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/dbpool"
+	"go.laravel.com/internal/queryarg"
 )
 
 // Driver is the [db.Driver] implementation for PostgreSQL databases.
@@ -232,6 +234,10 @@ func (c *replanning) ResetSession(ctx context.Context) error {
 }
 
 func (c *replanning) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
+	query, err := c.decimals(ctx, query, args)
+	if err != nil {
+		return nil, err
+	}
 	result, err := c.pgxConn.ExecContext(ctx, query, args)
 	if c.replan(err) {
 		return c.pgxConn.ExecContext(ctx, query, args)
@@ -241,12 +247,53 @@ func (c *replanning) ExecContext(ctx context.Context, query string, args []sqldr
 }
 
 func (c *replanning) QueryContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
+	query, err := c.decimals(ctx, query, args)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := c.pgxConn.QueryContext(ctx, query, args)
 	if c.replan(err) {
 		return c.pgxConn.QueryContext(ctx, query, args)
 	}
 
 	return rows, err
+}
+
+// PostgreSQL infers an integer parameter beside an integer column, even for
+// a fractional amount. Ask the server before casting: the same placeholder
+// beside a text column must stay text, including any trailing zeros.
+func (c *replanning) decimals(ctx context.Context, query string, args []sqldriver.NamedValue) (string, error) {
+	var desc *pgconn.StatementDescription
+	var sql strings.Builder
+	start := 0
+	for i, arg := range args {
+		amount, ok := arg.Value.(queryarg.Decimal)
+		if !ok {
+			continue
+		}
+		if desc == nil {
+			var err error
+			desc, err = c.Conn().Prepare(ctx, "", query)
+			if err != nil {
+				return "", err
+			}
+			if len(desc.ParamOIDs) != len(args) {
+				return "", fmt.Errorf("expected %d arguments, got %d", len(desc.ParamOIDs), len(args))
+			}
+		}
+		switch desc.ParamOIDs[i] {
+		case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID:
+			sql.WriteString(query[start:amount.End])
+			sql.WriteString("::numeric")
+			start = amount.End
+		}
+	}
+	if start == 0 {
+		return query, nil
+	}
+	sql.WriteString(query[start:])
+
+	return sql.String(), nil
 }
 
 func (c *replanning) replan(err error) bool {

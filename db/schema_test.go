@@ -450,6 +450,35 @@ func TestRenameAndDropTables(t *testing.T) {
 	})
 }
 
+func TestSQLiteRenameIndexPreservesTheDefinition(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	if _, err := conn.Exec(ctx, "create table users (email text, deleted_at text)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "create unique index active_email on users (email collate nocase desc) where deleted_at is null"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := conn.Schema().Alter(ctx, "users", func(table *db.Blueprint) {
+		table.RenameIndex("active_email", "live_email")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	desc, err := conn.SelectOne[bool](ctx, `select "desc" from pragma_index_xinfo('live_email') where name = 'email'`)
+	if err != nil || !desc {
+		t.Errorf("live_email should sort email in descending order: %t (%v)", desc, err)
+	}
+	if _, err := conn.Exec(ctx, "insert into users values ('a@example.org', null), ('a@example.org', '2026-01-01')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "insert into users values ('A@example.org', null)"); !db.IsUniqueViolation(err) {
+		t.Errorf("a second active email failed with %v, want a unique violation", err)
+	}
+}
+
 func TestSQLiteRebuildsKeepTheRowsThatReferToTheTable(t *testing.T) {
 	conn := open(t, "sqlite:"+t.TempDir()+"/rebuild.sqlite")
 	ctx := conn.Context(t.Context())
@@ -675,6 +704,26 @@ func TestWithoutForeignKeyConstraintsDeletesParentsBeforeChildren(t *testing.T) 
 	})
 }
 
+func TestColumnsDistinguishAMissingDefaultFromTheStringNULL(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		create(t, conn, "schematest_profiles", func(table *db.Blueprint) {
+			table.String("nickname").Nullable()
+			table.String("label").Default("NULL")
+		})
+
+		columns, err := conn.Schema().Columns(conn.Context(t.Context()), "schematest_profiles")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := columns[0].Default; got != nil {
+			t.Errorf("nickname's default is %q, want nil", *got)
+		}
+		if columns[1].Default == nil {
+			t.Error("label's default is nil, want the string NULL")
+		}
+	})
+}
+
 func TestSchemaInspectionReadsTablesColumnsIndexesAndForeignKeys(t *testing.T) {
 	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
 		ctx := conn.Context(t.Context())
@@ -805,6 +854,47 @@ func TestSchemaInspectionReadsTablesColumnsIndexesAndForeignKeys(t *testing.T) {
 		types, err := schema.Types(ctx)
 		if err != nil || !slices.Contains(types, db.TypeInfo{Name: "mood", Schema: "public", Kind: "enum"}) {
 			t.Errorf("Types = %+v (%v), want the mood enum", types, err)
+		}
+	})
+}
+
+func TestIndexInspectionOnlyMatchesCompleteColumnKeys(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
+		if conn.Dialect() == db.MariaDB {
+			t.Skip("MariaDB requires a generated column for expression indexes")
+		}
+
+		ctx := conn.Context(t.Context())
+		schema := conn.Schema()
+		create(t, conn, "members", func(table *db.Blueprint) {
+			table.Integer("org_id")
+			table.String("email")
+		})
+		if _, err := conn.Exec(ctx, "create unique index members_org_email on members (org_id, (lower(email)))"); err != nil {
+			t.Fatal(err)
+		}
+		if has, err := schema.HasUnique(ctx, "members", "org_id"); err != nil || has {
+			t.Errorf("HasUnique(org_id) = %t (%v), want false", has, err)
+		}
+
+		if _, err := conn.Exec(ctx, "create index members_email on members ((lower(email)))"); err != nil {
+			t.Fatal(err)
+		}
+		indexes, err := schema.Indexes(ctx, "members")
+		if err != nil || len(indexes) != 2 || len(indexes[0].Columns) != 0 || len(indexes[1].Columns) != 0 {
+			t.Errorf("Indexes = %+v (%v), want two expression indexes with no columns", indexes, err)
+		}
+		if has, err := schema.HasUnique(ctx, "members", "members_org_email"); err != nil || !has {
+			t.Errorf("HasUnique(members_org_email) = %t (%v), want true", has, err)
+		}
+
+		if conn.Dialect() == db.Postgres {
+			if _, err := conn.Exec(ctx, "create unique index members_covering on members (email) include (org_id)"); err != nil {
+				t.Fatal(err)
+			}
+			if has, err := schema.HasUnique(ctx, "members", "email"); err != nil || !has {
+				t.Errorf("HasUnique(email) = %t (%v), want true", has, err)
+			}
 		}
 	})
 }

@@ -102,18 +102,7 @@ func eachVectorDatabase(t *testing.T, embedder search.Embedder, test func(t *tes
 			continue
 		}
 		t.Run(u.name, func(t *testing.T) {
-			if u.url == "" {
-				t.Skip("no database URL is set")
-			}
-			conn, err := db.Open(db.Config{URL: u.url}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			createTables(t, conn)
-			createNotes(t, conn)
-			cfg := laraveltest.Config()
-			cfg.Database.URL = u.url
+			cfg, conn := setupDatabase(t, u.url, createTables, createNotes)
 			for _, c := range configure {
 				c(cfg)
 			}

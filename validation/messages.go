@@ -42,27 +42,17 @@ func replaceMessage(text, label string, hasLabel bool, indexVal, posVal string, 
 		bestLen := -1
 		var bestVal string
 
-		// Check built-in placeholders first; extra overrides on equal length.
-		if hasLabel {
-			if strings.HasPrefix(rest, "attribute") {
-				bestLen = 9
-				bestVal = label
-			} else if strings.HasPrefix(rest, "Attribute") {
-				bestLen = 9
-				bestVal = upperFirst(label)
-			} else if strings.HasPrefix(rest, "ATTRIBUTE") {
-				bestLen = 9
-				bestVal = strings.ToUpper(label)
-			}
-		}
-		if hasPos && bestLen < 8 {
-			if strings.HasPrefix(rest, "position") {
-				bestLen = 8
-				bestVal = posVal
-			} else if bestLen < 5 && strings.HasPrefix(rest, "index") {
-				bestLen = 5
-				bestVal = indexVal
-			}
+		switch {
+		case hasLabel && strings.HasPrefix(rest, "attribute"):
+			bestLen, bestVal = len("attribute"), label
+		case hasLabel && strings.HasPrefix(rest, "Attribute"):
+			bestLen, bestVal = len("Attribute"), upperFirst(label)
+		case hasLabel && strings.HasPrefix(rest, "ATTRIBUTE"):
+			bestLen, bestVal = len("ATTRIBUTE"), strings.ToUpper(label)
+		case hasPos && strings.HasPrefix(rest, "position"):
+			bestLen, bestVal = len("position"), posVal
+		case hasPos && strings.HasPrefix(rest, "index"):
+			bestLen, bestVal = len("index"), indexVal
 		}
 
 		for name, val := range extra {
@@ -72,17 +62,17 @@ func replaceMessage(text, label string, hasLabel bool, indexVal, posVal string, 
 			}
 		}
 
-		if bestLen >= 0 {
-			if b.Len() == 0 {
-				b.Grow(len(text) + 32)
-			}
-			b.WriteString(text[last:pos])
-			b.WriteString(bestVal)
-			i = pos + 1 + bestLen
-			last = i
-		} else {
-			i = pos + 1
+		i = pos + 1
+		if bestLen < 0 {
+			continue
 		}
+		if b.Len() == 0 {
+			b.Grow(len(text) + 32)
+		}
+		b.WriteString(text[last:pos])
+		b.WriteString(bestVal)
+		i += bestLen
+		last = i
 	}
 	if last == 0 {
 		return text
@@ -131,8 +121,6 @@ func (r *run) labelOf(path string, segments []string) string {
 	return r.translate(defaultLabel(path, segments))
 }
 
-// translate returns text in the language of the context that the run checks
-// its input in.
 func (r *run) translate(text string) string {
 	return translations.Text(r.ctx, text)
 }

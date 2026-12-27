@@ -79,6 +79,12 @@ func newLaravelCloudProvider(name string, cfg config.AILaravelCloud, client *htt
 	}
 }
 
+func (p *laravelCloudProvider) Name() string { return p.name }
+
+func (p *laravelCloudProvider) DefaultModel(model Model) string {
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
+}
+
 func (p *laravelCloudProvider) DefaultEmbeddingModel() string      { return p.cfg.EmbeddingModel }
 func (p *laravelCloudProvider) DefaultEmbeddingDimensions() int    { return p.cfg.EmbeddingDimensions }
 func (p *laravelCloudProvider) MaxEmbeddingBatchSize() int         { return 96 }
@@ -168,19 +174,6 @@ func (p *laravelCloudProvider) Classify(ctx context.Context, req ClassificationR
 		body["images"] = images
 	}
 	return sendClassificationRequest(ctx, p.client, p.name, endpoint, p.cfg.APIKey, p.cfg.Headers, req, body)
-}
-
-func (p *laravelCloudProvider) Name() string { return p.name }
-
-func (p *laravelCloudProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
 }
 
 func (p *laravelCloudProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {

@@ -7,6 +7,12 @@ import (
 	"go.laravel.com/web"
 )
 
+// Reuse the default transforms so requests without exceptions need no closures.
+var (
+	defaultTrim    = TrimStrings{}.trim
+	defaultConvert = ConvertEmptyStrings{}.convert
+)
+
 // TrimStrings trims leading and trailing whitespace from every string value in
 // the request input. Password fields (password, password_confirmation, and
 // current_password) at any nesting depth are never trimmed.
@@ -20,24 +26,26 @@ type TrimStrings struct {
 // Handle registers the string-trimming input transform on r and calls next.
 func (m TrimStrings) Handle(r *web.Request, next web.Next) *web.Response {
 	if len(m.Except) == 0 {
-		r.Transform(trim)
+		r.Transform(defaultTrim)
 	} else {
-		except := m.Except
-		r.Transform(func(key string, value any) any {
-			text, ok := value.(string)
-			if !ok {
-				return value
-			}
-			trimmed := strings.TrimSpace(text)
-			if trimmed == text || isPasswordField(key) || matchesAny(key, except) {
-				return value
-			}
-
-			return trimmed
-		})
+		r.Transform(m.trim)
 	}
 
 	return next(r)
+}
+
+func (m TrimStrings) trim(key string, value any) any {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+
+	trimmed := strings.TrimSpace(text)
+	if trimmed == text || isPasswordField(key) || matchesAny(key, m.Except) {
+		return value
+	}
+
+	return trimmed
 }
 
 // ConvertEmptyStrings converts empty string values in the request input to
@@ -52,40 +60,20 @@ type ConvertEmptyStrings struct {
 // Handle registers the empty-string input transform on r and calls next.
 func (m ConvertEmptyStrings) Handle(r *web.Request, next web.Next) *web.Response {
 	if len(m.Except) == 0 {
-		r.Transform(emptyToNil)
+		r.Transform(defaultConvert)
 	} else {
-		except := m.Except
-		r.Transform(func(key string, value any) any {
-			if value != "" || matchesAny(key, except) {
-				return value
-			}
-
-			return nil
-		})
+		r.Transform(m.convert)
 	}
 
 	return next(r)
 }
 
-func trim(key string, value any) any {
-	text, ok := value.(string)
-	if !ok {
-		return value
-	}
-	trimmed := strings.TrimSpace(text)
-	if trimmed == text || isPasswordField(key) {
+func (m ConvertEmptyStrings) convert(key string, value any) any {
+	if value != "" || matchesAny(key, m.Except) {
 		return value
 	}
 
-	return trimmed
-}
-
-func emptyToNil(_ string, value any) any {
-	if value == "" {
-		return nil
-	}
-
-	return value
+	return nil
 }
 
 func matchesAny(key string, patterns []string) bool {

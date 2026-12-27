@@ -1,10 +1,14 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+	"time"
 
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
@@ -15,7 +19,9 @@ const intendedKey = "url.intended"
 
 // Authenticate is a middleware that allows only authenticated users to reach
 // the handler. Guests fail with [ErrUnauthenticated], returning HTTP 401 for
-// JSON requests or redirecting browsers to the route named "login":
+// JSON requests and routes that accept personal access tokens (with a
+// WWW-Authenticate Bearer challenge), or redirecting browsers to the route
+// named "login":
 //
 //	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 //		route.Get("/dashboard", dashboard.Show)
@@ -62,13 +68,14 @@ type RequireVerifiedEmail struct{}
 // Handle verifies that the current user is signed in and has a verified email
 // address before calling next.
 func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response {
-	verified, loggedIn := currentOf(r.Context()).emailVerified()
+	g := currentOf(r.Context())
+	verified, loggedIn := g.emailVerified()
 	switch {
 	case !loggedIn:
-		return web.Fail(currentOf(r).unauthenticated())
+		return web.Fail(g.unauthenticated())
 	case verified:
 		return next(r)
-	case r.ExpectsJSON() || !urls.Has(r, "verification.notice"):
+	case g.acceptsTokens() || r.ExpectsJSON() || !urls.Has(r, "verification.notice"):
 		return web.Fail(&web.Error{Status: http.StatusForbidden, Message: "Your email address is not verified."})
 	}
 	rememberIntended(r)
@@ -76,10 +83,87 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 	return web.RedirectRoute("verification.notice")
 }
 
+const defaultPasswordConfirmationLifetime = 3 * time.Hour
+
+// RequirePassword is a middleware that requires the authenticated user to have
+// confirmed their password recently before accessing a sensitive route:
+//
+//	route.Get("/settings/security", security.Show).Middleware(auth.RequirePassword{})
+//	route.Delete("/account", account.Destroy).Middleware(auth.RequirePassword{Within: 15 * time.Minute})
+//
+// Guests fail with [ErrUnauthenticated]. Users whose confirmation is missing
+// or older than [RequirePassword.Within] (three hours by default) redirect to
+// the route named "password.confirm", while JSON requests or applications
+// without that route receive HTTP 423 Locked.
+//
+// For GET requests, RequirePassword saves the requested URL so
+// [RedirectIntended] returns there after confirmation. For non-GET requests,
+// it saves the request's Referer header when it is on the application's origin,
+// or clears any stale intended URL otherwise.
+type RequirePassword struct {
+	// Within is how long a password confirmation remains valid. A non-positive
+	// duration defaults to three hours.
+	Within time.Duration
+}
+
+// Handle checks that the user is signed in and confirmed their password within
+// [RequirePassword.Within] before calling next.
+func (m RequirePassword) Handle(r *web.Request, next web.Next) *web.Response {
+	if err := Authenticated(r); err != nil {
+		return web.Fail(err)
+	}
+	if !r.HasSession() {
+		return web.Fail(fmt.Errorf("auth: RequirePassword needs a session: use it on routes with StartSession and auth.Session"))
+	}
+
+	within := m.Within
+	if within <= 0 {
+		within = defaultPasswordConfirmationLifetime
+	}
+
+	if confirmedAt, ok := r.Session().Value[time.Time](passwordConfirmedAtKey); ok && !confirmedAt.IsZero() {
+		age := scope.Now(r).Sub(confirmedAt)
+		if age >= 0 && age < within {
+			return next(r)
+		}
+	}
+
+	if r.ExpectsJSON() || !urls.Has(r, passwordConfirmRoute) {
+		return web.Fail(&web.Error{Status: http.StatusLocked, Message: "Password confirmation required."})
+	}
+
+	if r.Method == http.MethodGet {
+		r.Session().Put(intendedKey, r.FullURL())
+	} else if form := sameOriginReferer(r); form != "" {
+		r.Session().Put(intendedKey, form)
+	} else {
+		r.Session().Forget(intendedKey)
+	}
+
+	return web.RedirectRoute(passwordConfirmRoute)
+}
+
+func sameOriginReferer(r *web.Request) string {
+	referer := r.Header.Get("Referer")
+	if referer == "" {
+		return ""
+	}
+	if strings.HasPrefix(referer, r.Root()+"/") {
+		return referer
+	}
+	if strings.HasPrefix(referer, "/") && !strings.HasPrefix(referer, "//") &&
+		!strings.HasPrefix(referer, `/\`) && !strings.ContainsAny(referer, "\t\r\n") {
+		return referer
+	}
+
+	return ""
+}
+
 // Via returns a [RequestGuard] middleware that authenticates each request by
 // calling user instead of reading a session, such as for bearer-token API
-// routes. Return nil, nil from user to reject the request with
-// [ErrUnauthenticated]:
+// routes. When user finds no one, the request fails with [ErrUnauthenticated].
+// Report that with an error that matches [ErrUserNotFound] or [sql.ErrNoRows],
+// such as the error of a model query, or with nil, nil:
 //
 //	route.Middleware(auth.Via(apiTokens)).Get("/me", users.Me)
 //
@@ -108,10 +192,10 @@ type RequestGuard[U Authenticatable] struct {
 	optional bool
 }
 
-// Or returns a copy of m that tries user when earlier request guards return
-// nil, nil. Guards run in the order they are chained, and the first non-nil
-// user wins. An error from an earlier guard stops the chain and fails the
-// request. Or panics if user is nil.
+// Or returns a copy of m that tries user when earlier request guards find no
+// user, as [Via] describes. Guards run in the order they are chained, and the
+// first user found wins. Any other error from an earlier guard stops the chain
+// and fails the request. Or panics if user is nil.
 func (m RequestGuard[U]) Or(user func(r *web.Request) (*U, error)) RequestGuard[U] {
 	if user == nil {
 		panic("auth: RequestGuard.Or requires a non-nil guard function")
@@ -195,7 +279,7 @@ func (m RequestGuard[U]) Handle(r *web.Request, next web.Next) *web.Response {
 
 func (m RequestGuard[U]) authenticate(r *web.Request) (*U, error) {
 	for _, guard := range m.guards {
-		user, err := guard(r)
+		user, err := Found(guard(r))
 		if err != nil || user != nil {
 			return user, err
 		}

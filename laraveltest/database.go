@@ -302,6 +302,8 @@ func seedingOf(t testing.TB, options laravel.Options, with []Option) *seeding {
 	return s
 }
 
+type passwordProvider func(context.Context, config.PasswordRequest) (string, error)
+
 // refresh gives the options a test database in a transaction, and reports
 // whether the seeders seeded the database once, rather than for this test.
 func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitConfig bool) (seededOnce bool) {
@@ -323,39 +325,46 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 
 	sqlite := strings.HasPrefix(databaseURL, "sqlite:")
-	var password func(ctx context.Context, req config.PasswordRequest) (string, error)
+	var password passwordProvider
 	if !sqlite {
-		if cfg.Database.Default != "" {
-			password = cfg.Database.Connections[cfg.Database.Default].Password
-		} else {
-			password = cfg.Database.Password
+		password = cfg.Database.Password
+		if name := cfg.Database.Default; name != "" {
+			password = cfg.Database.Connections[name].Password
 		}
-	}
-	switch {
-	case sqlite:
-		// An in-memory database lives as long as its pool, so the client's
-		// own pool migrates it below.
-	case given:
-		err = migrateOnce(databaseURL, password, &withPackages, schema)
-	default:
-		databaseURL, err = claimCopy(databaseURL, password, &withPackages, schema, seeds)
-		seededOnce = true
-	}
-	if err != nil {
-		t.Fatalf("laraveltest: preparing the test database: %v", err)
+
+		if given {
+			err = migrateOnce(databaseURL, password, &withPackages, schema, seeds)
+		} else {
+			databaseURL, err = claimCopy(databaseURL, password, &withPackages, schema, seeds)
+			seededOnce = true
+		}
+		if err != nil {
+			t.Fatalf("laraveltest: preparing the test database: %v", err)
+		}
 	}
 
 	useDatabase(options, databaseURL)
 
-	conn, err := db.Open(db.Config{URL: databaseURL, Password: password, Logger: options.Logger, Listener: options.QueryListener, StatementSavepoints: true}, options.Drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+	database := db.Config{URL: databaseURL, Password: password, Logger: options.Logger, Listener: options.QueryListener, StatementSavepoints: true}
+	var conn *db.DB
 	if sqlite {
-		if _, err := (db.Migrator{DB: conn, Migrations: migrations, Schema: schema}).Migrate(migrationContext(options.Config, conn)); err != nil {
+		// The migration application owns the pool that keeps the in-memory database alive.
+		app, err := seeds.migrationApp(database, options.Drivers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close() })
+		ctx := app.Context(context.Background())
+		conn = db.From(ctx)
+		if err := migrate(ctx, database, &withPackages, schema); err != nil {
 			t.Fatalf("laraveltest: migrating the test database: %v", err)
 		}
+	} else {
+		conn, err = db.Open(database, options.Drivers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
 	}
 
 	// The transaction outlives the test's context, which ends before the
@@ -502,40 +511,43 @@ func init() {
 
 // migrateOnce runs the pending migrations on the database at databaseURL
 // the first time a test of the binary needs it.
-func migrateOnce(databaseURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump) error {
+func migrateOnce(databaseURL string, password passwordProvider, options *laravel.Options, schema *db.SchemaDump, seeds *seeding) error {
 	return once(databaseURL, func(s *setup) {
-		conn, err := db.Open(db.Config{URL: databaseURL, Password: password}, options.Drivers...)
+		database := db.Config{URL: databaseURL, Password: password}
+		app, err := seeds.migrationApp(database, options.Drivers)
 		if err != nil {
 			s.err = err
 			return
 		}
-		defer conn.Close()
-		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}, databaseURL, password, options.Drivers)
+		defer app.Close()
+		s.err = migrate(app.Context(context.Background()), database, options, schema)
 	}).err
 }
 
-// migrationScope lets migrations run by laraveltest read config.From(ctx)
-// and db.From(ctx) before the full application is built.
-type migrationScope struct {
-	cfg *config.Config
-	db  *db.DB
-}
+func (s *seeding) migrationApp(database db.Config, drivers []db.Driver) (*laravel.App, error) {
+	conn, err := db.Open(database, drivers...)
+	if err != nil {
+		return nil, err
+	}
+	options := s.options
+	useDatabase(&options, database.URL)
+	options.DB = conn
 
-func (s migrationScope) Config() *config.Config { return s.cfg }
-func (s migrationScope) DB() *db.DB             { return s.db }
-
-func migrationContext(cfg *config.Config, conn *db.DB) context.Context {
-	return scope.With(context.Background(), migrationScope{cfg: cfg, db: conn})
+	return laravel.New(options)
 }
 
 // migrate runs the pending migrations, creating the database first when it
 // doesn't exist.
-func migrate(ctx context.Context, migrator db.Migrator, databaseURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), drivers []db.Driver) error {
+func migrate(ctx context.Context, database db.Config, options *laravel.Options, schema *db.SchemaDump) error {
+	ctx, finish := scope.WithFinish(ctx)
+	defer finish.Close(ctx)
+
+	migrator := db.Migrator{DB: db.From(ctx), Migrations: options.Migrations, Schema: schema}
 	_, err := migrator.Migrate(ctx)
 	if db.FailureOf(err) != db.MissingDatabase {
 		return err
 	}
-	if err := db.CreateDatabase(ctx, db.Config{URL: databaseURL, Password: password}, drivers...); err != nil {
+	if err := db.CreateDatabase(ctx, database, options.Drivers...); err != nil {
 		return err
 	}
 	_, err = migrator.Migrate(ctx)
@@ -550,7 +562,7 @@ const maxCopies = 64
 // claimCopy returns the URL of the copy of the test database at base that
 // this binary holds, claiming it the first time, and rebuilding it unless
 // this binary built it with the same schema dump.
-func claimCopy(base string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump, seeds *seeding) (string, error) {
+func claimCopy(base string, password passwordProvider, options *laravel.Options, schema *db.SchemaDump, seeds *seeding) (string, error) {
 	seeded := seeds.once.String()
 	s := once(base, func(s *setup) {
 		ctx := context.Background()
@@ -585,7 +597,7 @@ func claimCopy(base string, password func(ctx context.Context, req config.Passwo
 // first free copy, which it creates when every copy is held. It reports
 // whether the copy is current, which it is when the same binary built it
 // with the same seeders.
-func claim(ctx context.Context, base string, password func(ctx context.Context, req config.PasswordRequest) (string, error), want build, drivers []db.Driver) (copyURL string, holder *db.DB, current bool, err error) {
+func claim(ctx context.Context, base string, password passwordProvider, want build, drivers []db.Driver) (copyURL string, holder *db.DB, current bool, err error) {
 	for n := 1; n <= maxCopies; n++ {
 		copyURL := numbered(base, n)
 		holder, err := hold(ctx, copyURL, password, drivers)
@@ -641,7 +653,7 @@ func numbered(base string, n int) string {
 // hold takes the lock that marks a copy as claimed, on a connection that
 // stays open until the binary exits, when the server releases the lock. It
 // returns nil when another binary holds the copy.
-func hold(ctx context.Context, copyURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), drivers []db.Driver) (*db.DB, error) {
+func hold(ctx context.Context, copyURL string, password passwordProvider, drivers []db.Driver) (*db.DB, error) {
 	holder, err := db.Open(db.Config{URL: copyURL, Password: password, MaxConnections: 1, IdleTimeout: -1}, drivers...)
 	if err != nil {
 		return nil, err
@@ -722,18 +734,24 @@ func lastBuild(ctx context.Context, conn *db.DB) (build, error) {
 // rebuild drops every table of the copy, loads the schema dump, runs the
 // pending migrations and the SeedOnce seeders, and then records the build,
 // so a rebuild that fails partway runs again.
-func rebuild(ctx context.Context, copyURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump, seeds *seeding, built build) error {
-	conn, err := db.Open(db.Config{URL: copyURL, Password: password}, options.Drivers...)
+func rebuild(ctx context.Context, copyURL string, password passwordProvider, options *laravel.Options, schema *db.SchemaDump, seeds *seeding, built build) error {
+	app, err := seeds.migrationApp(db.Config{URL: copyURL, Password: password}, options.Drivers)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer app.Close()
+	ctx, finish := scope.WithFinish(app.Context(ctx))
+	defer finish.Close(ctx)
 
-	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}).Fresh(migrationContext(options.Config, conn)); err != nil {
+	conn := db.From(ctx)
+	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}).Fresh(ctx); err != nil {
 		return err
 	}
 	if seeds.once != nil {
-		if err := seedCopy(ctx, copyURL, seeds); err != nil {
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			return app.Seed(ctx, seeds.once.names...)
+		})
+		if err != nil {
 			return err
 		}
 	}
@@ -747,21 +765,4 @@ func rebuild(ctx context.Context, copyURL string, password func(ctx context.Cont
 	}
 
 	return db.Table(buildTable).On(conn).Insert(ctx, db.Values{"package": built.Package, "binary_sha256": built.Binary, "seeders": built.Seeders})
-}
-
-// seedCopy runs the SeedOnce seeders on the copy, with an application that
-// the test's options describe, and commits their rows.
-func seedCopy(ctx context.Context, copyURL string, seeds *seeding) error {
-	options := seeds.options
-	useDatabase(&options, copyURL)
-
-	app, err := laravel.New(options)
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-
-	return db.Transaction(app.Context(ctx), func(ctx context.Context) error {
-		return app.Seed(ctx, seeds.once.names...)
-	})
 }

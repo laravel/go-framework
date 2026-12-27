@@ -29,12 +29,7 @@ func NewSessionStore(client Client, prefix string, lifetime time.Duration) *Sess
 // Read loads the encoded session payload for id, or returns nil if no session
 // exists for that ID.
 func (s *SessionStore) Read(ctx context.Context, id string) ([]byte, error) {
-	payload, err := s.client.Get(ctx, s.prefix+id).Bytes()
-	if errors.Is(err, goredis.Nil) {
-		return nil, nil
-	}
-
-	return payload, err
+	return storedBytes(s.client.Get(ctx, s.prefix+id))
 }
 
 // Write stores payload under id and resets its expiration to the store's

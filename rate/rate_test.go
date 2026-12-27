@@ -35,7 +35,6 @@ func inBubble(t *testing.T, test func(t *testing.T, ctx context.Context)) {
 	})
 }
 
-// withCache returns a context whose application keeps its cache in store.
 func withCache(t *testing.T, store cache.Store) context.Context {
 	return scope.With(t.Context(), cacheScope{cache.New(store, "")})
 }
@@ -47,8 +46,7 @@ func burst(t *testing.T, ctx context.Context, key string, limit rate.Limit) (int
 
 	for allowed := 0; ; allowed++ {
 		_, err := rate.Attempt(ctx, key, limit)
-		var tooMany *rate.TooManyAttemptsError
-		if errors.As(err, &tooMany) {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 			return allowed, tooMany.RetryAfter
 		}
 		if err != nil {
@@ -74,7 +72,6 @@ func TestALimitAllowsABurstThenOneAttemptEachInterval(t *testing.T) {
 			t.Errorf("a second later, %d were allowed and the next waits %s, want 1 and 1s", allowed, wait)
 		}
 
-		// A quiet minute fills the bucket again.
 		time.Sleep(62 * time.Second)
 		if quota, err := rate.Check(ctx, "api", limit); quota.Remaining != 60 || err != nil {
 			t.Errorf("after a quiet minute %d remain (%v), want 60", quota.Remaining, err)
@@ -149,15 +146,13 @@ func TestCheckHitAndClearCountOnlySomeAttempts(t *testing.T) {
 			}
 		}
 
-		// Hit counts even past the limit.
 		for range 3 {
 			if err := rate.Hit(ctx, "login", limit); err != nil {
 				t.Fatal(err)
 			}
 		}
 		_, err := rate.Check(ctx, "login", limit)
-		var tooMany *rate.TooManyAttemptsError
-		if !errors.As(err, &tooMany) || tooMany.RetryAfter != time.Minute {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); !ok || tooMany.RetryAfter != time.Minute {
 			t.Errorf("after three hits Check returned %v, want a wait of 1m: the third hit is one interval past the two the limit allows", err)
 		}
 
@@ -182,8 +177,7 @@ func TestAnAttemptOverOneOfSeveralLimitsCountsAgainstNone(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = rate.Attempt(ctx, "export", perSecond, perMinute)
-		var tooMany *rate.TooManyAttemptsError
-		if !errors.As(err, &tooMany) || tooMany.Limit != 2 {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); !ok || tooMany.Limit != 2 {
 			t.Fatalf("the third attempt returned %v, want the minute's limit to refuse it", err)
 		}
 
@@ -215,38 +209,36 @@ func TestTooManyAttemptsSaysWhenToRetry(t *testing.T) {
 	})
 }
 
-// TestAttemptsThatRaceAllowExactlyTheLimit counts on every store, as
-// servers that share a database would.
 func TestAttemptsThatRaceAllowExactlyTheLimit(t *testing.T) {
-	stores := map[string]func(t *testing.T) cache.Store{
-		"memory":   func(*testing.T) cache.Store { return cache.NewMemoryStore() },
-		"sqlite":   func(t *testing.T) cache.Store { return databaseStore(t, "sqlite::memory:") },
-		"postgres": func(t *testing.T) cache.Store { return databaseStore(t, os.Getenv("LARAVEL_TEST_POSTGRES_URL")) },
-		"mysql":    func(t *testing.T) cache.Store { return databaseStore(t, os.Getenv("LARAVEL_TEST_MYSQL_URL")) },
+	test := func(t *testing.T, store cache.Store) {
+		ctx := withCache(t, store)
+		var allowed atomic.Int64
+		var wg sync.WaitGroup
+		for range 40 {
+			wg.Go(func() {
+				_, err := rate.Attempt(ctx, "signups", rate.PerMinute(15))
+				if err == nil {
+					allowed.Add(1)
+				} else if _, ok := errors.AsType[*rate.TooManyAttemptsError](err); !ok {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+
+		if allowed.Load() != 15 {
+			t.Errorf("%d attempts were allowed, want 15", allowed.Load())
+		}
 	}
-	for _, name := range []string{"memory", "sqlite", "postgres", "mysql"} {
-		t.Run(name, func(t *testing.T) {
-			ctx := withCache(t, stores[name](t))
 
-			var allowed atomic.Int64
-			var wg sync.WaitGroup
-			for range 40 {
-				wg.Go(func() {
-					_, err := rate.Attempt(ctx, "signups", rate.PerMinute(15))
-					var tooMany *rate.TooManyAttemptsError
-					switch {
-					case err == nil:
-						allowed.Add(1)
-					case !errors.As(err, &tooMany):
-						t.Error(err)
-					}
-				})
-			}
-			wg.Wait()
-
-			if allowed.Load() != 15 {
-				t.Errorf("%d attempts were allowed, want 15", allowed.Load())
-			}
+	t.Run("memory", func(t *testing.T) { test(t, cache.NewMemoryStore()) })
+	for _, u := range []struct{ name, url string }{
+		{"sqlite", "sqlite::memory:"},
+		{"postgres", os.Getenv("LARAVEL_TEST_POSTGRES_URL")},
+		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
+	} {
+		t.Run(u.name, func(t *testing.T) {
+			test(t, databaseStore(t, u.url))
 		})
 	}
 }

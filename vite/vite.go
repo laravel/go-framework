@@ -45,6 +45,9 @@ type Vite struct {
 	// BuildDir is the build output directory inside PublicDir, matching Vite's
 	// build.outDir option. Leave it empty when build files live directly in PublicDir.
 	BuildDir string
+	// AssetURL is the base URL before BuildDir, such as https://cdn.example.com.
+	// Leave it empty for root-relative URLs. The development server ignores it.
+	AssetURL string
 	// HotFile is the path to the file where the Vite development server writes its URL.
 	HotFile string
 	// Cache retains the first hot-file lookup and manifest read for the lifetime
@@ -119,19 +122,6 @@ func CSPNonce(ctx context.Context) string {
 	return nonce
 }
 
-// manifestPath returns the path of the build's manifest:
-// .vite/manifest.json in the build directory, or manifest.json there when
-// only that one exists.
-func (v *Vite) manifestPath() string {
-	build := filepath.Join(v.PublicDir, strings.Trim(v.BuildDir, "/"))
-	current, plugin := filepath.Join(build, ".vite", "manifest.json"), filepath.Join(build, "manifest.json")
-	if !exists(current) && exists(plugin) {
-		return plugin
-	}
-
-	return current
-}
-
 // HotURL returns the Vite development server's base URL and reports whether
 // the server is currently running.
 func (v *Vite) HotURL() (string, bool) {
@@ -166,7 +156,7 @@ func (v *Vite) Tags(ctx context.Context, entries ...string) (template.HTML, erro
 		tags := []string{script(url+"/@vite/client", "", nonce)}
 		for _, entry := range entries {
 			if isCSS(entry) {
-				tags = append(tags, stylesheet(url+"/"+entry, "", nonce))
+				tags = append(tags, v.stylesheet(url+"/"+entry, "", nonce))
 			} else {
 				tags = append(tags, script(url+"/"+entry, "", nonce))
 			}
@@ -181,13 +171,14 @@ func (v *Vite) Tags(ctx context.Context, entries ...string) (template.HTML, erro
 	}
 
 	var stylesheets, preloads, scripts []string
+	visited := map[string]bool{}
 	for _, entry := range entries {
 		c, ok := m.chunks[entry]
 		if !ok {
 			return "", fmt.Errorf("vite: %s isn't in the manifest %s: add it to the plugin's input and build again", entry, m.path)
 		}
 
-		collect(m.chunks, entry, map[string]bool{}, &stylesheets, &preloads)
+		m.collect(entry, visited, &stylesheets, &preloads)
 		if isCSS(c.File) {
 			stylesheets = appendUnique(stylesheets, c.File)
 		} else {
@@ -197,7 +188,7 @@ func (v *Vite) Tags(ctx context.Context, entries ...string) (template.HTML, erro
 
 	var tags []string
 	for _, file := range stylesheets {
-		tags = append(tags, stylesheet(v.asset(file), m.integrity[file], nonce))
+		tags = append(tags, v.stylesheet(v.asset(file), m.integrity[file], nonce))
 	}
 	for _, file := range preloads {
 		if !slices.Contains(scripts, file) {
@@ -214,21 +205,18 @@ func (v *Vite) Tags(ctx context.Context, entries ...string) (template.HTML, erro
 // collect gathers the files of the stylesheets and modules that key
 // imports. Imported stylesheets come first at every depth, so a chunk's own
 // styles win the cascade.
-func collect(chunks map[string]chunk, key string, visited map[string]bool, stylesheets, preloads *[]string) {
+func (m *manifest) collect(key string, visited map[string]bool, stylesheets, preloads *[]string) {
 	if visited[key] {
 		return
 	}
 	visited[key] = true
 
-	c, ok := chunks[key]
-	if !ok {
-		return
-	}
+	c := m.chunks[key]
 	for _, imported := range c.Imports {
-		if dependency, ok := chunks[imported]; ok {
+		if dependency, ok := m.chunks[imported]; ok {
 			*preloads = appendUnique(*preloads, dependency.File)
+			m.collect(imported, visited, stylesheets, preloads)
 		}
-		collect(chunks, imported, visited, stylesheets, preloads)
 	}
 	for _, css := range c.CSS {
 		*stylesheets = appendUnique(*stylesheets, css)
@@ -334,14 +322,26 @@ func (v *Vite) load() (*manifest, error) {
 	return v.loaded, nil
 }
 
+func (v *Vite) manifestPath() string {
+	build := filepath.Join(v.PublicDir, strings.Trim(v.BuildDir, "/"))
+	current := filepath.Join(build, ".vite", "manifest.json")
+	plugin := filepath.Join(build, "manifest.json")
+	if !exists(current) && exists(plugin) {
+		return plugin
+	}
+
+	return current
+}
+
 func (v *Vite) asset(file string) string {
+	base := strings.TrimRight(v.AssetURL, "/")
 	// An empty build directory must not make //file, which browsers read
 	// as a URL on another host.
 	if build := strings.Trim(v.BuildDir, "/"); build != "" {
-		return "/" + build + "/" + file
+		return base + "/" + build + "/" + file
 	}
 
-	return "/" + file
+	return base + "/" + file
 }
 
 func readHot(path string) (string, bool) {
@@ -360,9 +360,7 @@ func exists(path string) bool {
 }
 
 func isCSS(path string) bool {
-	return slices.ContainsFunc([]string{".css", ".scss", ".sass", ".less", ".styl", ".pcss"}, func(extension string) bool {
-		return strings.HasSuffix(path, extension)
-	})
+	return slices.Contains([]string{".css", ".scss", ".sass", ".less", ".styl", ".pcss"}, filepath.Ext(path))
 }
 
 func appendUnique(items []string, item string) []string {
@@ -377,8 +375,14 @@ func script(src, integrity, nonce string) string {
 	return `<script type="module" src="` + html.EscapeString(src) + `"` + attributes(integrity, nonce) + `></script>`
 }
 
-func stylesheet(href, integrity, nonce string) string {
-	return `<link rel="stylesheet" href="` + html.EscapeString(href) + `"` + attributes(integrity, nonce) + `>`
+func (v *Vite) stylesheet(href, integrity, nonce string) string {
+	attrs := attributes(integrity, nonce)
+	// Unlike modules, stylesheets need an explicit CORS request for cross-origin integrity checks.
+	if v.AssetURL != "" && integrity != "" {
+		attrs += ` crossorigin="anonymous"`
+	}
+
+	return `<link rel="stylesheet" href="` + html.EscapeString(href) + `"` + attrs + `>`
 }
 
 // attributes renders a tag's integrity and nonce attributes, leaving out

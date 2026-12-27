@@ -34,8 +34,8 @@ func TestNewReadsDotenvAndPrefersEnvTestingWithEnvOverrides(t *testing.T) {
 	if cfg.App.Key != key {
 		t.Errorf("App.Key = %q, want %q", cfg.App.Key, key)
 	}
-	if cfg.Hashing.Rounds != 12 {
-		t.Errorf("Hashing.Rounds = %d, want 12", cfg.Hashing.Rounds)
+	if cfg.Hashing.Bcrypt.Rounds != 12 {
+		t.Errorf("Hashing.Bcrypt.Rounds = %d, want 12", cfg.Hashing.Bcrypt.Rounds)
 	}
 	if cfg.Session.Driver != "cookie" {
 		t.Errorf("Session.Driver = %q, want cookie", cfg.Session.Driver)
@@ -60,8 +60,8 @@ func TestNewReadsDotenvAndPrefersEnvTestingWithEnvOverrides(t *testing.T) {
 		}),
 	)
 	cfg = config.From(layered.Context())
-	if cfg.Hashing.Rounds != 4 {
-		t.Errorf("Hashing.Rounds = %d, want 4", cfg.Hashing.Rounds)
+	if cfg.Hashing.Bcrypt.Rounds != 4 {
+		t.Errorf("Hashing.Bcrypt.Rounds = %d, want 4", cfg.Hashing.Bcrypt.Rounds)
 	}
 	if cfg.Session.Driver != "memory" {
 		t.Errorf("Session.Driver = %q, want memory", cfg.Session.Driver)
@@ -87,8 +87,8 @@ func TestNewReadsDotenvAndPrefersEnvTestingWithEnvOverrides(t *testing.T) {
 	if cfg.App.Key == "" || cfg.App.Key == key {
 		t.Errorf("App.Key = %q, want a fresh key distinct from .env's", cfg.App.Key)
 	}
-	if cfg.Hashing.Rounds != 4 {
-		t.Errorf("Hashing.Rounds = %d, want fallback 4", cfg.Hashing.Rounds)
+	if cfg.Hashing.Bcrypt.Rounds != 4 {
+		t.Errorf("Hashing.Bcrypt.Rounds = %d, want fallback 4", cfg.Hashing.Bcrypt.Rounds)
 	}
 	if got := servicesFrom(fromTesting.Context()).Alerts.URL; got != "https://hooks.example.com/testing" {
 		t.Errorf("Alerts.URL = %q, want https://hooks.example.com/testing", got)

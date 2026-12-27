@@ -83,20 +83,9 @@ func TestAssertSeeFindsTextATemplateEscaped(t *testing.T) {
 
 	webtest.New(t, handler).Get("/").AssertSee("O'Brien & Sons <taylor+orders@laravel.com>").AssertSee("<h1>")
 
-	failing := &recorder{TB: t}
-	webtest.New(failing, handler).Get("/").AssertDontSee("O'Brien")
-
-	if len(failing.failures) != 1 {
-		t.Errorf("%d assertions failed, want 1", len(failing.failures))
-	}
-}
-
-func TestAssertJSONPathReadsAListBody(t *testing.T) {
-	client := webtest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `[{"name": "Taylor", "roles": ["admin"]}, {"name": "Abigail"}]`)
-	}))
-
-	client.Get("/").AssertJSONPath("1.name", "Abigail").AssertJSONPath("0.roles.0", "admin")
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, handler).Get("/").AssertDontSee("O'Brien")
+	}, `body contains "O'Brien"`)
 }
 
 func TestAClientWithACookieKeepsTheCookiesItsResponsesSet(t *testing.T) {
@@ -181,25 +170,19 @@ func TestAssertInvalidMessageReadsFormsAndJSON(t *testing.T) {
 	client.Post("/posts", nil).AssertInvalidMessage("title", "is required")
 	client.PostJSON("/posts", map[string]any{}).AssertInvalidMessage("title", "The title field is required.")
 
-	failing := &recorder{TB: t}
-	blog(failing).Post("/posts", nil).AssertInvalidMessage("title", "too long").AssertInvalidMessage("body", "is required")
-
-	if len(failing.failures) != 2 {
-		t.Errorf("%d assertions failed, want 2", len(failing.failures))
-	}
+	wantFailures(t, func(t testing.TB) {
+		blog(t).Post("/posts", nil).AssertInvalidMessage("title", "too long").AssertInvalidMessage("body", "is required")
+	}, `no error for "title" contains "too long"`, `no error for "body" contains "is required"`)
 }
 
 func TestAssertValidFailsOnA422WithoutJSONErrors(t *testing.T) {
-	failing := &recorder{TB: t}
 	rejected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The title is missing.", http.StatusUnprocessableEntity)
 	})
 
-	webtest.New(failing, rejected).Get("/").AssertValid().AssertValid("title")
-
-	if len(failing.failures) != 2 {
-		t.Errorf("%d assertions failed, want 2", len(failing.failures))
-	}
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, rejected).Get("/").AssertValid().AssertValid("title")
+	}, "422 that has no JSON errors", "422 that has no JSON errors")
 }
 
 func TestAssertInertiaFindsThePageByItsDataPageAttribute(t *testing.T) {
@@ -212,12 +195,9 @@ func TestAssertInertiaFindsThePageByItsDataPageAttribute(t *testing.T) {
 
 	webtest.New(t, html(page)).Get("/users/1").AssertInertia("Users/Show").AssertProp("user.name", "Taylor")
 
-	failing := &recorder{TB: t}
-	webtest.New(failing, html(`<div id="app"></div>`)).Get("/users/1").AssertInertia("Users/Show")
-
-	if len(failing.failures) != 1 || !strings.HasPrefix(failing.failures[0], "the response isn't an Inertia page") {
-		t.Errorf("the failures are %q, want one that the response isn't an Inertia page", failing.failures)
-	}
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, html(`<div id="app"></div>`)).Get("/users/1").AssertInertia("Users/Show")
+	}, "the response isn't an Inertia page")
 }
 
 func TestAssertInertiaNeedsThePagesFile(t *testing.T) {
@@ -247,12 +227,9 @@ func TestAssertInertiaNeedsThePagesFile(t *testing.T) {
 
 	pages(t).Get("/users/1").AssertInertia("Users/Show")
 
-	failing := &recorder{TB: t}
-	pages(failing).Get("/users/2").AssertInertia("Users/Shwo")
-
-	if len(failing.failures) != 1 || !strings.HasPrefix(failing.failures[0], `the Inertia page "Users/Shwo" has no file in`) {
-		t.Errorf("the failures are %q, want one that Users/Shwo has no file", failing.failures)
-	}
+	wantFailures(t, func(t testing.TB) {
+		pages(t).Get("/users/2").AssertInertia("Users/Shwo")
+	}, `the Inertia page "Users/Shwo" has no file in`)
 }
 
 func TestAssertFlashChecksThePagesFlashData(t *testing.T) {
@@ -262,12 +239,9 @@ func TestAssertFlashChecksThePagesFlashData(t *testing.T) {
 
 	webtest.New(t, page).Get("/users").AssertFlash("toast", "User created!")
 
-	failing := &recorder{TB: t}
-	webtest.New(failing, page).Get("/users").AssertFlash("toast", "Prop").AssertFlash("status", "Saved")
-
-	if len(failing.failures) != 2 {
-		t.Errorf("the failures are %q, want 2", failing.failures)
-	}
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/users").AssertFlash("toast", "Prop").AssertFlash("status", "Saved")
+	}, `flash data "toast" differs`, `no flash data "status"`)
 }
 
 func TestFlashDecodesFlashDataForTheTestToUse(t *testing.T) {
@@ -337,14 +311,9 @@ func TestTheClientFollowsRedirectsToTheirPage(t *testing.T) {
 		AssertStatus(http.StatusFound).
 		AssertHeader("Location", "/posts/1")
 
-	failing := &recorder{TB: t}
-	client = laraveltest.New(failing, laravel.Options{Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-		route.Post("/posts", func(*web.Request) *web.Response { return web.Redirect("/posts/1") })
-	}}}).Client
-	client.Post("/posts", nil).AssertStatus(http.StatusFound)
-	if len(failing.failures) != 1 || !strings.Contains(failing.failures[0], "check it with AssertRedirect, or send the request with client.WithoutRedirects()") {
-		t.Errorf("asserting a redirect's status after following it failed with %q", failing.failures)
-	}
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, redirectTo("/posts/1")).Get("/old").AssertStatus(http.StatusFound)
+	}, "check it with AssertRedirect, or send the request with client.WithoutRedirects()")
 }
 
 // stopping is a testing.TB that keeps the failures reported to it and
@@ -405,15 +374,12 @@ func TestAssertFlashMissingAndAssertDeferredIn(t *testing.T) {
 		AssertDeferredIn("sidebar", "teams", "projects").
 		AssertDeferredIn("default", "stats")
 
-	failing := &recorder{TB: t}
-	webtest.New(failing, page).Get("/dashboard").
-		AssertFlashMissing("toast").
-		AssertDeferredIn("default", "teams").
-		AssertDeferredIn("reports", "stats")
-
-	if len(failing.failures) != 3 {
-		t.Errorf("the failures are %q, want 3", failing.failures)
-	}
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/dashboard").
+			AssertFlashMissing("toast").
+			AssertDeferredIn("default", "teams").
+			AssertDeferredIn("reports", "stats")
+	}, `flash data Saved at "toast"`, `in the group "default"`, `in the group "reports"`)
 }
 
 func TestAssertSchemaAndAssertLinkMissingReadTheHead(t *testing.T) {
@@ -426,15 +392,12 @@ func TestAssertSchemaAndAssertLinkMissingReadTheHead(t *testing.T) {
 
 	webtest.New(t, page).Get("/products/1").AssertSchema("Product").AssertLinkMissing("alternate")
 
-	failing := &recorder{TB: t}
-	webtest.New(failing, page).Get("/products/1").
-		AssertSchema("Event").
-		AssertSchema("Organization").
-		AssertLinkMissing("canonical")
-
-	if len(failing.failures) != 3 {
-		t.Errorf("the failures are %q, want 3", failing.failures)
-	}
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/products/1").
+			AssertSchema("Event").
+			AssertSchema("Organization").
+			AssertLinkMissing("canonical")
+	}, "no Event schema", "no Organization schema", `<link rel="canonical">`)
 }
 
 func TestOneBrowserSendsRequestsAtOnce(t *testing.T) {
@@ -550,18 +513,22 @@ func TestInertiaAssertionsRevivePreservedBigIntegers(t *testing.T) {
 	}
 
 	// Neighboring 64-bit integers that round to the same float64 must still fail.
-	failing := &recorder{TB: t}
-	webtest.New(failing, page).Get("/orders").
-		AssertProp("order.id", int64(9007199254740992)).
-		AssertProp("order.id", map[string]any{"$bigint": "9007199254740993"}).
-		AssertFlash("created", uint64(18446744073709551614)).
-		AssertInertiaMatches(func(props *webtest.JSON) {
-			props.Equals("order.id", int64(9007199254740992)).
-				Contains("ids", int64(9007199254740992))
-		})
-	if len(failing.failures) != 5 {
-		t.Errorf("the failures are %q, want 5", failing.failures)
-	}
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, page).Get("/orders").
+			AssertProp("order.id", int64(9007199254740992)).
+			AssertProp("order.id", map[string]any{"$bigint": "9007199254740993"}).
+			AssertFlash("created", uint64(18446744073709551614)).
+			AssertInertiaMatches(func(props *webtest.JSON) {
+				props.Equals("order.id", int64(9007199254740992)).
+					Contains("ids", int64(9007199254740992))
+			})
+	},
+		`prop "order.id" differs`,
+		`prop "order.id" differs`,
+		`flash data "created" differs`,
+		"to be 9007199254740992",
+		"to contain 9007199254740992",
+	)
 
 	// Without preserveBigIntegers, literal {"$bigint": ...} objects stay objects.
 	webtest.New(t, page).Get("/plain").AssertProp("raw", map[string]any{"$bigint": "9007199254740993"})

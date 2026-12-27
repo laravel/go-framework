@@ -28,6 +28,7 @@ import (
 	"go.laravel.com/search"
 	"go.laravel.com/session"
 	"go.laravel.com/slack"
+	"go.laravel.com/storage"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
 )
@@ -85,12 +86,13 @@ type Registrar struct {
 	schedules            []func(ctx context.Context, s *schedule.Schedule)
 	services             []any
 
-	cacheStores   map[string]cache.Store
-	sessionStores map[string]session.Store
-	featureStores map[string]feature.Store
-	logHandlers   []func(next slog.Handler) slog.Handler
-	viewFuncs     []func(ctx context.Context) template.FuncMap
-	errorHandlers []web.Errors
+	cacheStores    map[string]cache.Store
+	sessionStores  map[string]session.Store
+	featureStores  map[string]feature.Store
+	storageDrivers map[string]storage.DriverFactory
+	logHandlers    []func(next slog.Handler) slog.Handler
+	viewFuncs      []func(ctx context.Context) template.FuncMap
+	errorHandlers  []web.Errors
 
 	workflows      []any
 	workflowStores map[string]workflow.Store
@@ -440,22 +442,22 @@ func (r *Registrar) Jobs(jobs ...any) {
 // Passing nil or registering two services of the same type causes [New] to
 // return an error.
 func (r *Registrar) Services(services any) {
-	sameType := func(other any) bool { return reflect.TypeOf(other) == reflect.TypeOf(services) }
-	switch {
-	case services == nil:
+	if services == nil {
 		r.problems = append(r.problems, errors.New("Services is given nil: give it the package's own value, such as the one its constructor returns"))
-	case r.app:
-		if i := slices.IndexFunc(r.services, sameType); i >= 0 {
-			r.services[i] = services
-		} else {
-			r.services = append(r.services, services)
-		}
-	case slices.ContainsFunc(r.services[:r.ownServices], sameType):
-		r.problems = append(r.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", services))
-	case slices.ContainsFunc(r.services[r.ownServices:], sameType):
-		r.problems = append(r.problems, fmt.Errorf("registers %T in Services more than once: register each service type once", services))
-	default:
+		return
+	}
+
+	typ := reflect.TypeOf(services)
+	i := slices.IndexFunc(r.services, func(other any) bool { return reflect.TypeOf(other) == typ })
+	switch {
+	case i < 0:
 		r.services = append(r.services, services)
+	case r.app:
+		r.services[i] = services
+	case i < r.ownServices:
+		r.problems = append(r.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", services))
+	default:
+		r.problems = append(r.problems, fmt.Errorf("registers %T in Services more than once: register each service type once", services))
 	}
 }
 
@@ -535,6 +537,27 @@ func (r *Registrar) SessionStore(name string, store session.Store) {
 // [New] to return an error.
 func (r *Registrar) FeatureStore(name string, store feature.Store) {
 	r.featureStores = addStore(r, "feature", r.featureStores, name, store, "database", "memory")
+}
+
+// StorageDriver registers a named [storage.DriverFactory] that
+// [config.CustomDisk] entries and [storage.Build] can use. A driver with the
+// same name in [Options.StorageDrivers] or [Options.Register] replaces a
+// package's driver. Passing an empty name, a nil factory, or a name already
+// taken by another package causes [New] to return an error.
+func (r *Registrar) StorageDriver(name string, factory storage.DriverFactory) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the storage driver has no name: give it a name, such as gcs"))
+	case factory == nil:
+		r.problems = append(r.problems, fmt.Errorf("the storage driver %s is nil: give it a storage.DriverFactory function", name))
+	case !r.app && r.storageDrivers[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the storage driver %s is already taken by another package", name))
+	default:
+		if r.storageDrivers == nil {
+			r.storageDrivers = map[string]storage.DriverFactory{}
+		}
+		r.storageDrivers[name] = factory
+	}
 }
 
 // addStore adds store to stores under name, unless name is one of
@@ -619,13 +642,12 @@ func (r *Registrar) ViewFuncs(funcs func(ctx context.Context) template.FuncMap) 
 	}
 }
 
-// errors returns the application's error handling, after the packages'.
 func (r *Registrar) errors(own web.Errors) web.Errors {
-	all := append(slices.Clone(r.errorHandlers), own)
-	if len(all) == 1 {
+	if len(r.errorHandlers) == 0 {
 		return own
 	}
 
+	all := append(slices.Clip(r.errorHandlers), own)
 	combined := web.Errors{
 		Ignore: func(err error) bool {
 			return slices.ContainsFunc(all, func(e web.Errors) bool { return e.Ignore != nil && e.Ignore(err) })
@@ -640,10 +662,11 @@ func (r *Registrar) errors(own web.Errors) web.Errors {
 		// Render asks the application first, then packages in reverse order.
 		Render: func(req *web.Request, err error) *web.Response {
 			for _, e := range slices.Backward(all) {
-				if e.Render != nil {
-					if res := e.Render(req, err); res != nil {
-						return res
-					}
+				if e.Render == nil {
+					continue
+				}
+				if res := e.Render(req, err); res != nil {
+					return res
 				}
 			}
 
@@ -651,10 +674,11 @@ func (r *Registrar) errors(own web.Errors) web.Errors {
 		},
 		Respond: func(req *web.Request, res *web.Response, err error) *web.Response {
 			for _, e := range all {
-				if e.Respond != nil {
-					if adjusted := e.Respond(req, res, err); adjusted != nil {
-						res = adjusted
-					}
+				if e.Respond == nil {
+					continue
+				}
+				if adjusted := e.Respond(req, res, err); adjusted != nil {
+					res = adjusted
 				}
 			}
 

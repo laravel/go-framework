@@ -281,9 +281,7 @@ type Paginator interface {
 func Paginated(p Paginator) Head {
 	pageName := "page"
 	if named, ok := p.(interface{ PageName() string }); ok {
-		if name := named.PageName(); name != "" {
-			pageName = name
-		}
+		pageName = cmp.Or(named.PageName(), pageName)
 	}
 
 	h := Head{Canonical: CurrentURL(pageName)}
@@ -419,7 +417,9 @@ func mergeBy[T any](low, high []T, key func(T) string) []T {
 
 	merged := slices.Clone(low)
 	for _, item := range high {
-		if at := slices.IndexFunc(merged, func(existing T) bool { return key(existing) == key(item) }); at >= 0 {
+		id := key(item)
+		at := slices.IndexFunc(merged, func(existing T) bool { return key(existing) == id })
+		if at >= 0 {
 			merged[at] = item
 		} else {
 			merged = append(merged, item)

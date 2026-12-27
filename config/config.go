@@ -115,6 +115,8 @@ type App struct {
 	// URL is the application's base URL without a trailing slash, read from
 	// APP_URL.
 	URL string
+	// AssetURL is the base URL for built Vite assets, read from ASSET_URL.
+	AssetURL string
 	// Locale is the application's default language, such as en or pt_BR, read
 	// from APP_LOCALE. [go.laravel.com/lang.WithLocale] changes it for one
 	// request.
@@ -300,6 +302,7 @@ func Default() *Config {
 // to see any variables that failed to parse.
 func FromEnv(env *Env) *Config {
 	name := env.String("APP_NAME", "Laravel")
+	prefix := slug(name)
 	cloud := env.Bool("LARAVEL_CLOUD", false)
 
 	return &Config{
@@ -308,6 +311,7 @@ func FromEnv(env *Env) *Config {
 			Env:             Environment(env.String("APP_ENV", string(Production))),
 			Debug:           env.Bool("APP_DEBUG", false),
 			URL:             strings.TrimRight(env.String("APP_URL", "http://localhost"), "/"),
+			AssetURL:        env.String("ASSET_URL", ""),
 			Locale:          env.String("APP_LOCALE", "en"),
 			FallbackLocale:  env.String("APP_FALLBACK_LOCALE", "en"),
 			Key:             env.String("APP_KEY", ""),
@@ -326,7 +330,7 @@ func FromEnv(env *Env) *Config {
 			Lifetime:      time.Duration(env.Value("SESSION_LIFETIME", 120, parseCount)) * time.Minute,
 			ExpireOnClose: env.Bool("SESSION_EXPIRE_ON_CLOSE", false),
 			Encrypt:       env.Bool("SESSION_ENCRYPT", false),
-			Cookie:        env.String("SESSION_COOKIE", slug(name)+"_session"),
+			Cookie:        env.String("SESSION_COOKIE", prefix+"_session"),
 			Path:          env.String("SESSION_PATH", "/"),
 			Domain:        env.String("SESSION_DOMAIN", ""),
 			Secure:        env.Value("SESSION_SECURE_COOKIE", SecureAuto, parseSecure),
@@ -337,7 +341,7 @@ func FromEnv(env *Env) *Config {
 		Cache: Cache{
 			Store:          strings.ToLower(env.String("CACHE_STORE", "memory")),
 			Connection:     env.String("DB_CACHE_CONNECTION", ""),
-			Prefix:         env.String("CACHE_PREFIX", slug(name)+"_cache_"),
+			Prefix:         env.String("CACHE_PREFIX", prefix+"_cache_"),
 			Table:          env.String("DB_CACHE_TABLE", "cache"),
 			LockConnection: env.String("DB_CACHE_LOCK_CONNECTION", ""),
 			LockTable:      env.String("DB_CACHE_LOCK_TABLE", "cache_locks"),

@@ -292,7 +292,6 @@ func TestQueryIntoKeepsDefaults(t *testing.T) {
 	})
 
 	t.Run("preserves nested struct defaults when partially sent", func(t *testing.T) {
-		// ?range[max]=10 with Different(&r.Min) when Min defaults to 10 resets range.
 		cDiff := queryClient(t, func() nestedQuerySearch {
 			return nestedQuerySearch{Range: nestedQueryRangeDiff{Min: 10, Max: 20}, Limit: 5}
 		})
@@ -302,37 +301,26 @@ func TestQueryIntoKeepsDefaults(t *testing.T) {
 				"range": map[string]any{"min": 10, "max": 20},
 				"limit": 5,
 			}},
-			// ?range[max]=30&limit=10 with Different(&s.Range.Min) fails 400.
 			{query: "/?range[max]=30&limit=10", status: http.StatusBadRequest, path: "errors.limit", want: []string{"The limit field and range.min must be different."}},
 		})
 
-		// ?range[max]=25 with GTE(&r.Min) passes with Min=10, Max=25; ?range[max]=5 resets.
 		cGTE := queryClient(t, func() nestedQuerySearchGTE {
 			return nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
 		})
-
-		assertRequests(t, cGTE, []requestCase{
-			{query: "/?range[max]=25", status: http.StatusOK, want: map[string]any{
-				"range": map[string]any{"min": 10, "max": 25},
-			}},
-			{query: "/?range[max]=5", status: http.StatusOK, want: map[string]any{
-				"range": map[string]any{"min": 10, "max": 20},
-			}},
-		})
-
-		// Nested pointer-to-struct default is also preserved without mutating saved snapshot.
 		cPtr := queryClient(t, func() nestedQueryPtrSearch {
 			return nestedQueryPtrSearch{Range: &nestedQueryRangeGTE{Min: 10, Max: 20}}
 		})
 
-		assertRequests(t, cPtr, []requestCase{
+		cases := []requestCase{
 			{query: "/?range[max]=25", status: http.StatusOK, want: map[string]any{
 				"range": map[string]any{"min": 10, "max": 25},
 			}},
 			{query: "/?range[max]=5", status: http.StatusOK, want: map[string]any{
 				"range": map[string]any{"min": 10, "max": 20},
 			}},
-		})
+		}
+		assertRequests(t, cGTE, cases)
+		assertRequests(t, cPtr, cases)
 	})
 
 	t.Run("preserves defaults for nested embedded pointer struct", func(t *testing.T) {
@@ -354,34 +342,22 @@ func TestQueryIntoKeepsDefaults(t *testing.T) {
 			})
 		}).WithHeader("Accept", "application/json")
 
-		// Failing nested embedded pointer field drops filter and restores untouched defaults.
-		c.Get("/?filter[page]=999999").AssertOK().AssertJSON(map[string]any{
-			"page":     1,
-			"per_page": 20,
-			"sort":     "asc",
-		})
-		if origPaging.Page != 1 {
-			t.Fatalf("caller's shared *NestedEmbedPaging was mutated to Page=%d, want 1", origPaging.Page)
-		}
-
-		// Cross-field Different(&p.PerPage) sees preserved default PerPage=20 and drops filter.
-		c.Get("/?filter[page]=20").AssertOK().AssertJSON(map[string]any{
-			"page":     1,
-			"per_page": 20,
-			"sort":     "asc",
-		})
-		if origPaging.Page != 1 {
-			t.Fatalf("caller's shared *NestedEmbedPaging was mutated to Page=%d, want 1", origPaging.Page)
-		}
-
-		// Valid query updates page while keeping defaults and leaving caller's original pointer untouched.
-		c.Get("/?filter[page]=5").AssertOK().AssertJSON(map[string]any{
-			"page":     5,
-			"per_page": 20,
-			"sort":     "asc",
-		})
-		if origPaging.Page != 1 {
-			t.Fatalf("caller's shared *NestedEmbedPaging was mutated to Page=%d, want 1", origPaging.Page)
+		for _, tc := range []struct {
+			query string
+			page  int
+		}{
+			{"/?filter[page]=999999", 1},
+			{"/?filter[page]=20", 1}, // Page must differ from the default PerPage.
+			{"/?filter[page]=5", 5},
+		} {
+			c.Get(tc.query).AssertOK().AssertJSON(map[string]any{
+				"page":     tc.page,
+				"per_page": 20,
+				"sort":     "asc",
+			})
+			if origPaging.Page != 1 {
+				t.Fatalf("%s mutated the caller's page to %d, want 1", tc.query, origPaging.Page)
+			}
 		}
 	})
 
@@ -406,22 +382,6 @@ func TestQueryIntoKeepsDefaults(t *testing.T) {
 			})
 		}).WithHeader("Accept", "application/json")
 
-		// ?range[max]=50 collides with preserved default Min=50 via Different(&rg.Min) and reverts to default.
-		assertRequests(t, cVal, []requestCase{
-			{query: "/?range[max]=50", status: http.StatusOK, want: map[string]any{
-				"present": true,
-				"min":     50,
-				"max":     100,
-			}},
-			// ?range[max]=75 differs from preserved default Min=50 and succeeds.
-			{query: "/?range[max]=75", status: http.StatusOK, want: map[string]any{
-				"present": true,
-				"min":     50,
-				"max":     75,
-			}},
-		})
-
-		// Same behavior for Sometimes[*nestedQueryRangeDiff].
 		type ptrForm struct {
 			Range validation.Sometimes[*nestedQueryRangeDiff] `json:"range"`
 		}
@@ -443,7 +403,7 @@ func TestQueryIntoKeepsDefaults(t *testing.T) {
 			})
 		}).WithHeader("Accept", "application/json")
 
-		assertRequests(t, cPtr, []requestCase{
+		cases := []requestCase{
 			{query: "/?range[max]=50", status: http.StatusOK, want: map[string]any{
 				"present": true,
 				"min":     50,
@@ -454,7 +414,9 @@ func TestQueryIntoKeepsDefaults(t *testing.T) {
 				"min":     50,
 				"max":     75,
 			}},
-		})
+		}
+		assertRequests(t, cVal, cases)
+		assertRequests(t, cPtr, cases)
 		if origRange.Max != 100 {
 			t.Fatalf("caller's shared *nestedQueryRangeDiff was mutated to Max=%d, want 100", origRange.Max)
 		}

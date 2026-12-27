@@ -4,9 +4,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -19,11 +19,16 @@ import (
 var (
 	// ErrInvalidSignature reports that a URL's signature is missing, malformed,
 	// or does not match the URL.
-	ErrInvalidSignature = errors.New("urls: invalid signature")
+	ErrInvalidSignature error = linkError("urls: invalid signature")
 	// ErrExpired reports that a signed URL has a valid signature but is past
 	// its expiration time.
-	ErrExpired = errors.New("urls: signed URL has expired")
+	ErrExpired error = linkError("urls: signed URL has expired")
 )
+
+type linkError string
+
+func (e linkError) Error() string { return string(e) }
+func (linkError) StatusCode() int { return http.StatusForbidden }
 
 // SignedRoute builds a signed URL for the named route, accepting parameters
 // the same way as [Generator.Route]:
@@ -85,16 +90,14 @@ func (g *Generator) TemporarySignedURLUntil(path string, expires time.Time, quer
 	if err != nil {
 		return "", fmt.Errorf("urls: %w", err)
 	}
-	existing, err := url.ParseQuery(parsed.RawQuery)
+	values, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil {
 		return "", fmt.Errorf("urls: %w", err)
 	}
-	if err := reserved(existing); err != nil {
+	if err := reserved(values); err != nil {
 		return "", fmt.Errorf("urls: %w", err)
 	}
 
-	values := url.Values{}
-	maps.Copy(values, existing)
 	maps.Copy(values, query)
 	values.Set("expires", strconv.FormatInt(expires.Unix(), 10))
 

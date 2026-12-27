@@ -10,6 +10,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"go.laravel.com/internal/modelstate"
 )
 
 // merge renders a component's attributes with its defaults: the class and
@@ -126,7 +128,7 @@ func attrValue(name string, value any) (string, error) {
 // toJSON encodes value as JSON, for an attribute that a script reads, such
 // as Alpine's x-data.
 func toJSON(value any) (string, error) {
-	encoded, err := json.Marshal(value)
+	encoded, err := json.Marshal(value, modelstate.JSON)
 
 	return string(encoded), err
 }

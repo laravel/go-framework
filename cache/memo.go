@@ -19,8 +19,6 @@ type Memos struct {
 	values map[*Cache]map[string][]byte
 }
 
-// memoized is what a memoized cache reads from the application that a
-// context carries.
 type memoized interface {
 	CacheMemos() *Memos
 }
@@ -128,17 +126,13 @@ func (c *Cache) readMany(ctx context.Context, keys []string, check func(key stri
 	return raws, nil
 }
 
-// forgetMemo forgets what the unit of work that ctx carries remembers of
-// keys, so a write through any cache of the same root reaches the memo's
-// next read.
+// Writes through any view invalidate reads memoized under the same root.
 func (c *Cache) forgetMemo(ctx context.Context, keys ...string) {
 	if memos := memosIn(ctx); memos != nil {
 		memos.forget(c.root, keys)
 	}
 }
 
-// forgetMemos forgets every value the unit of work that ctx carries
-// remembers of c's root, after a flush.
 func (c *Cache) forgetMemos(ctx context.Context) {
 	if memos := memosIn(ctx); memos != nil {
 		memos.clear(c.root)

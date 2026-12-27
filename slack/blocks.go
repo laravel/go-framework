@@ -35,6 +35,14 @@ func plain(s string) *text {
 	return &text{Type: "plain_text", Text: s}
 }
 
+func optionalPlain(s string) *text {
+	if s == "" {
+		return nil
+	}
+
+	return plain(s)
+}
+
 func mrkdwn(m Markdown) *text {
 	return &text{Type: "mrkdwn", Text: string(m)}
 }
@@ -55,7 +63,7 @@ func (h Header) wire() any {
 	return struct {
 		Type string `json:"type"`
 		Text *text  `json:"text"`
-	}{"header", plain(h.Text)}
+	}{h.kind(), plain(h.Text)}
 }
 
 // Section displays [Markdown] text, up to ten two-column [Field] entries, and
@@ -92,7 +100,7 @@ func (s Section) wire() any {
 		Text      *text   `json:"text,omitzero"`
 		Fields    []*text `json:"fields,omitzero"`
 		Accessory any     `json:"accessory,omitzero"`
-	}{Type: "section"}
+	}{Type: s.kind()}
 	if s.Text != "" {
 		section.Text = mrkdwn(s.Text)
 	}
@@ -115,10 +123,10 @@ type Divider struct{}
 
 func (Divider) kind() string { return "divider" }
 
-func (Divider) wire() any {
+func (d Divider) wire() any {
 	return struct {
 		Type string `json:"type"`
-	}{"divider"}
+	}{d.kind()}
 }
 
 // Image displays an image from a public URL with alternative text for screen
@@ -142,15 +150,7 @@ func (i Image) wire() any {
 		ImageURL string `json:"image_url"`
 		AltText  string `json:"alt_text"`
 		Title    *text  `json:"title,omitzero"`
-	}{"image", i.URL, i.AltText, i.title()}
-}
-
-func (i Image) title() *text {
-	if i.Title == "" {
-		return nil
-	}
-
-	return plain(i.Title)
+	}{i.kind(), i.URL, i.AltText, optionalPlain(i.Title)}
 }
 
 func (i Image) element() any {
@@ -179,7 +179,7 @@ func (c Context) wire() any {
 	return struct {
 		Type     string `json:"type"`
 		Elements []any  `json:"elements"`
-	}{"context", elements}
+	}{c.kind(), elements}
 }
 
 // Actions groups interactive buttons and menus side by side in a row of up to
@@ -200,7 +200,7 @@ func (a Actions) wire() any {
 	return struct {
 		Type     string `json:"type"`
 		Elements []any  `json:"elements"`
-	}{"actions", elements}
+	}{a.kind(), elements}
 }
 
 // JSONBlock sends raw Slack Block Kit JSON for block types without a dedicated
@@ -326,10 +326,8 @@ func choices(kind, placeholder string, options []Option) any {
 		ActionID    string   `json:"action_id"`
 		Options     []option `json:"options"`
 		Placeholder *text    `json:"placeholder,omitzero"`
-	}{Type: kind}
-	if placeholder != "" {
-		menu.Placeholder = plain(placeholder)
-	}
+	}{Type: kind, Placeholder: optionalPlain(placeholder)}
+
 	name := ""
 	values := make([]string, len(options))
 	for i, o := range options {
@@ -373,19 +371,12 @@ func (s ConversationsSelect) element() any {
 	return picker("conversations_select", s.Placeholder, s.Action)
 }
 
-// picker is a menu of the workspace's users or conversations in Slack's
-// JSON.
 func picker(kind, placeholder string, action Action) any {
-	menu := struct {
+	return struct {
 		Type        string `json:"type"`
 		ActionID    string `json:"action_id"`
 		Placeholder *text  `json:"placeholder,omitzero"`
-	}{Type: kind, ActionID: encode(action).pickerID()}
-	if placeholder != "" {
-		menu.Placeholder = plain(placeholder)
-	}
-
-	return menu
+	}{Type: kind, ActionID: encode(action).pickerID(), Placeholder: optionalPlain(placeholder)}
 }
 
 // Confirm defines the confirmation dialog shown before a [Button] triggers its

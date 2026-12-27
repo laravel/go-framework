@@ -1150,6 +1150,17 @@ func TestAChainRunsInOrderAndStopsAtAFailure(t *testing.T) {
 	}
 }
 
+func TestAChainRejectsACallbackWithoutACatchMethod(t *testing.T) {
+	client := syncClient(t)
+	fake := queuetest.New(client)
+
+	_, err := queue.NewChain(noteJob{}).Catch(chainNotes{}, pollJob{}).Dispatch(client.Context())
+	if err == nil || !strings.Contains(err.Error(), "the chain's Catch callback laravel_test.pollJob has no Catch method") {
+		t.Errorf("Dispatch returned %v, want an error naming the callback and its missing Catch method", err)
+	}
+	fake.AssertNothingPushed()
+}
+
 // queuedGroups returns the message group and deduplication ID of each job
 // in the jobs table, as group/id, in the order the jobs were pushed.
 func queuedGroups(t *testing.T, conn *db.DB) []string {

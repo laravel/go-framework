@@ -433,14 +433,15 @@ func (ix *index) structField(column string) (reflect.StructField, bool) {
 // first.
 func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] {
 	dialect := db.From(ctx).Dialect()
-	q, blank := b.filtered(ix), strings.TrimSpace(b.terms) == ""
-	if !blank {
-		q = matching(q, ix, b.terms, dialect)
+	q := b.filtered(ix)
+	if strings.TrimSpace(b.terms) != "" {
+		var fullText db.FullText
+		q, fullText = matching(q, ix, b.terms, dialect)
+		if len(b.orders) == 0 && len(fullText.Columns) > 0 {
+			q = q.OrderByRelevance(fullText)
+		}
 	}
 
-	if columns := ix.fullText(); !blank && len(b.orders) == 0 && len(columns) > 0 && dialect != db.SQLite {
-		q = q.OrderByRelevance(db.FullText{Columns: columns, Terms: b.terms})
-	}
 	for _, o := range b.orders {
 		if o.Desc {
 			q = q.OrderByDesc(o.Column)
@@ -488,19 +489,17 @@ func indexedQuery[T any]() *model.Builder[T] {
 	return q
 }
 
-// matching returns q with the condition that one of the text fields
-// matches the terms as a whole: like '%terms%' for text, like 'terms%' for
-// prefix, and a full-text search of the fulltext fields together, which
-// SQLite matches with like instead. The terms' %, _, and \ match as typed.
-func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
+// matching returns the matching rows and the full-text search used to rank
+// them. SQLite uses LIKE for every field, so it has no columns to rank by.
+func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) (*model.Builder[T], db.FullText) {
 	escaped := queryarg.Literal(terms)
 	var likes []Field
-	var fullText []string
+	fullText := db.FullText{Terms: terms}
 	for _, f := range ix.Fields {
 		switch {
 		case f.Match == NoMatch, !ix.columns[f.Column]:
 		case f.Match == FullText && dialect != db.SQLite:
-			fullText = append(fullText, f.Column)
+			fullText.Columns = append(fullText.Columns, f.Column)
 		default:
 			likes = append(likes, f)
 		}
@@ -516,7 +515,7 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 
 		return q
 	}
-	if dialect == db.Postgres && len(fullText) > 0 && len(likes) > 0 {
+	if dialect == db.Postgres && len(fullText.Columns) > 0 && len(likes) > 0 {
 		// On PostgreSQL, ORing a full-text predicate with an unindexed like
 		// keeps the full-text index unused and runs to_tsvector on every row.
 		// Unioning the filtered keys lets each branch use its own indexes,
@@ -524,21 +523,23 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 		// terms.
 		keys := q.Reorder()
 		likeKeys := keys.WhereGroup(applyLikes).Select(ix.Key.Column)
-		fullTextKeys := keys.WhereFullText(db.FullText{Columns: fullText, Terms: terms}).Select(ix.Key.Column)
+		fullTextKeys := keys.WhereFullText(fullText).Select(ix.Key.Column)
 
-		return indexedQuery[T]().WhereIn(ix.Key.Column, likeKeys.Union(fullTextKeys))
+		return indexedQuery[T]().WhereIn(ix.Key.Column, likeKeys.Union(fullTextKeys)), fullText
 	}
 
-	return q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+	q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
 		q = applyLikes(q)
-		if len(fullText) > 0 {
+		if len(fullText.Columns) > 0 {
 			q = q.OrWhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-				return q.WhereFullText(db.FullText{Columns: fullText, Terms: terms})
+				return q.WhereFullText(fullText)
 			})
 		}
 
 		return q
 	})
+
+	return q, fullText
 }
 
 // like returns a condition that column matches a pattern, ignoring case,
@@ -553,18 +554,6 @@ func like(dialect db.Dialect, column string) string {
 	}
 
 	return column + " like ? escape ?"
-}
-
-// fullText returns the columns of the fields tagged fulltext.
-func (ix *index) fullText() []string {
-	var columns []string
-	for _, f := range ix.Fields {
-		if f.Match == FullText && ix.columns[f.Column] {
-			columns = append(columns, f.Column)
-		}
-	}
-
-	return columns
 }
 
 // maxHits is how many matches Get and Keys return without a limit, on an

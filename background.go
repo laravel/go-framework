@@ -57,12 +57,7 @@ func (a *App) runBackground(ctx context.Context, work func(ctx context.Context) 
 	err := db.AfterCommit(ctx, func(ctx context.Context) error {
 		a.background.start(ctx, func(ctx context.Context) {
 			// Work that the shutdown deadline cut off isn't the work's failure.
-			runSpan(ctx, telemetry.Child(ctx), "background", func(ctx context.Context) error {
-				ctx, finish := scope.WithFinish(ctx)
-				defer finish.Close(ctx)
-
-				return work(ctx)
-			}, report, func(ctx context.Context, _ error) bool {
+			runSpan(ctx, telemetry.Child(ctx), "background", work, report, func(ctx context.Context, _ error) bool {
 				return ctx.Err() != nil && errors.Is(context.Cause(ctx), web.ErrShutdown)
 			})
 		})
@@ -74,15 +69,20 @@ func (a *App) runBackground(ctx context.Context, work func(ctx context.Context) 
 	}
 }
 
-// runSpan runs work, in a span named name when tracer isn't nil, and
-// passes its error or recovered panic to report unless ignore reports true
-// for it.
+// Ticks and background work drain their finish callbacks inside the span
+// and the panic recovery boundary.
 func runSpan(ctx context.Context, tracer trace.Tracer, name string, work func(ctx context.Context) error, report func(ctx context.Context, err error), ignore func(ctx context.Context, err error) bool) {
 	var span trace.Span
 	if tracer != nil {
 		ctx, span = tracer.Start(ctx, name)
 	}
-	err := runRecovered(ctx, work)
+
+	err := runRecovered(ctx, func(ctx context.Context) error {
+		ctx, finish := scope.WithFinish(ctx)
+		defer finish.Close(ctx)
+
+		return work(ctx)
+	})
 	if err != nil && ignore(ctx, err) {
 		err = nil
 	}

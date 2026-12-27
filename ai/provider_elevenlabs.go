@@ -111,11 +111,7 @@ func (p *elevenLabsProvider) Transcribe(ctx context.Context, req TranscriptionRe
 	if req.Language != "" {
 		fields = append(fields, formField{key: "language_code", value: req.Language})
 	}
-	if req.Diarize {
-		fields = append(fields, formField{key: "diarize", value: "true"})
-	} else {
-		fields = append(fields, formField{key: "diarize", value: "false"})
-	}
+	fields = append(fields, formField{key: "diarize", value: strconv.FormatBool(req.Diarize)})
 	for k, v := range extra {
 		appendFormOption(&fields, k, v)
 	}
@@ -182,23 +178,20 @@ func splitElevenQueryOptions(opts map[string]any, queryKeys []string) (url.Value
 	query := url.Values{}
 	body := map[string]any{}
 	for k, v := range opts {
-		if slices.Contains(queryKeys, k) {
-			switch val := v.(type) {
-			case bool:
-				if val {
-					query.Set(k, "true")
-				} else {
-					query.Set(k, "false")
-				}
-			case string:
-				query.Set(k, val)
-			case float64:
-				query.Set(k, strconv.FormatFloat(val, 'f', -1, 64))
-			case int:
-				query.Set(k, strconv.Itoa(val))
-			}
-		} else {
+		if !slices.Contains(queryKeys, k) {
 			body[k] = v
+			continue
+		}
+
+		switch val := v.(type) {
+		case bool:
+			query.Set(k, strconv.FormatBool(val))
+		case string:
+			query.Set(k, val)
+		case float64:
+			query.Set(k, strconv.FormatFloat(val, 'f', -1, 64))
+		case int:
+			query.Set(k, strconv.Itoa(val))
 		}
 	}
 	return query, body
@@ -264,14 +257,4 @@ func mergeElevenLabsWords(words []any) []TranscriptionSegment {
 	}
 	flush()
 	return segments
-}
-
-func floatField(m map[string]any, key string) float64 {
-	if m == nil {
-		return 0
-	}
-	if v, ok := m[key].(float64); ok {
-		return v
-	}
-	return 0
 }

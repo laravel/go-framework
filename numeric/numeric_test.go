@@ -3,6 +3,7 @@ package numeric_test
 import (
 	"encoding/json/v2"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,12 @@ func TestArithmeticIsExact(t *testing.T) {
 		if c.got.String() != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, c.got, c.want)
 		}
+	}
+}
+
+func TestDecimalIsNotComparable(t *testing.T) {
+	if reflect.TypeFor[numeric.Decimal]().Comparable() {
+		t.Error("== must not compare decimals by pointer")
 	}
 }
 

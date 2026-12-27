@@ -19,9 +19,6 @@ type output struct {
 	writers [2]io.Writer
 	keep    bool
 
-	// writeMu orders the writes from the two pipes, so the writers receive
-	// them one at a time.
-	writeMu  sync.Mutex
 	buffers  [2]strings.Builder
 	writeErr error
 	idle     *time.Timer
@@ -33,24 +30,7 @@ type output struct {
 	closed  bool
 }
 
-// A stream is the writer that os/exec copies one of a process's pipes to.
-// It never fails, so the copy never stops and the process never blocks on
-// a full pipe.
-type stream struct {
-	output *output
-	kind   int
-}
-
-func (s stream) Write(p []byte) (int, error) {
-	s.output.push(s.kind, p)
-
-	return len(p), nil
-}
-
 func (o *output) push(kind int, p []byte) {
-	o.writeMu.Lock()
-	defer o.writeMu.Unlock()
-
 	if o.idle != nil {
 		o.idle.Reset(o.idleFor)
 	}
@@ -118,16 +98,11 @@ func (o *output) close() {
 	}
 }
 
-func (o *output) result(command string, exitCode int) *Result {
-	o.writeMu.Lock()
-	defer o.writeMu.Unlock()
-
-	return &Result{Command: command, ExitCode: exitCode, Output: o.buffers[stdout].String(), ErrorOutput: o.buffers[stderr].String()}
-}
-
-func (o *output) err() error {
-	o.writeMu.Lock()
-	defer o.writeMu.Unlock()
-
-	return o.writeErr
+func (o *output) result(command string, exitCode int) (*Result, error) {
+	return &Result{
+		Command:     command,
+		ExitCode:    exitCode,
+		Output:      o.buffers[stdout].String(),
+		ErrorOutput: o.buffers[stderr].String(),
+	}, o.writeErr
 }

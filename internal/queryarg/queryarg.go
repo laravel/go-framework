@@ -4,7 +4,16 @@ package queryarg
 import (
 	"fmt"
 	"strings"
+
+	"go.laravel.com/numeric"
 )
+
+// Decimal marks a decimal operand, as opposed to a value stored directly.
+// End is the byte offset after its numbered PostgreSQL placeholder.
+type Decimal struct {
+	numeric.Decimal
+	End int
+}
 
 // Distinct reports whether query, a *db.Query, returns only unique rows.
 // Package db sets it.

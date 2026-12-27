@@ -18,11 +18,12 @@ import (
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.FakeDisk("public"))
 //
 // Faked local disks keep their original mount path and visibility. Faked S3
-// disks become public and serve files at /<name>. Faked Laravel Cloud buckets
-// also mount at /<name>, with private buckets serving files only through
-// temporary URLs. FakeDisk replaces the disks after [laravel.Options.Configure]
-// runs, so it fakes disks that Configure adds, and it fails the test if any
-// named disk does not exist in the final config.Filesystems.Disks.
+// and custom disks become public and serve files at /<name>. Faked Laravel
+// Cloud buckets also mount at /<name>, with private buckets serving files only
+// through temporary URLs. FakeDisk replaces the disks after
+// [laravel.Options.Configure] runs, so it fakes disks that Configure adds, and
+// it fails the test if any named disk does not exist in the final
+// config.Filesystems.Disks.
 func FakeDisk(names ...string) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
 		t.Helper()
@@ -44,7 +45,7 @@ func FakeDisk(names ...string) Option {
 				switch disk := disk.(type) {
 				case config.LocalDisk:
 					fake.Mount, fake.Public = disk.Mount, disk.Public
-				case config.S3Disk:
+				case config.S3Disk, config.CustomDisk:
 					fake.Mount, fake.Public = "/"+name, true
 				case config.CloudDisk:
 					fake.Mount, fake.Public = "/"+name, disk.URL != ""

@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
+	"go.laravel.com/console"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -156,7 +157,17 @@ func (a *appScope) Process() *process.Runner {
 }
 
 func (a *appScope) Hasher() hash.Hasher {
-	return hash.Hasher{Rounds: a.app.kernel.Config.Hashing.Rounds}
+	return hasherFromConfig(a.app.kernel.Config.Hashing)
+}
+
+func hasherFromConfig(cfg config.Hashing) hash.Hasher {
+	return hash.Hasher{
+		Driver:  cfg.Driver,
+		Rounds:  cfg.Bcrypt.Rounds,
+		Memory:  cfg.Argon.Memory,
+		Time:    cfg.Argon.Time,
+		Threads: cfg.Argon.Threads,
+	}
 }
 
 func (a *appScope) Encrypter() (*crypt.Encrypter, error) {
@@ -216,6 +227,10 @@ func (a *appScope) Broadcast() *broadcast.Broadcaster {
 
 func (a *appScope) Notifier() *notification.Notifier {
 	return a.app.notifier
+}
+
+func (a *appScope) Call(ctx context.Context, c *console.Console, args ...string) error {
+	return a.app.Call(ctx, c, args...)
 }
 
 func (a *appScope) Background(ctx context.Context, work func(ctx context.Context) error) {

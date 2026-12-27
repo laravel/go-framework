@@ -54,9 +54,7 @@ func (r *Request) ParseInput() error {
 		return err
 	}
 
-	if len(body) > 0 {
-		in.applyTransforms(body, len(in.numberText) > 0)
-	}
+	applyTransforms(body, in.transformList(), in.numberText)
 	in.data = body
 
 	return nil
@@ -85,7 +83,7 @@ func (r *Request) queryData() (map[string]any, error) {
 			return nil, err
 		}
 		in.query = nested
-		in.applyTransforms(in.query, false)
+		applyTransforms(in.query, in.transformList(), nil)
 	}
 
 	return in.query, nil
@@ -109,39 +107,38 @@ func nest(values url.Values, limits Limits) (map[string]any, error) {
 	data := make(map[string]any, len(values))
 	var segBuf [8]string
 	hasNested := false
-	maxContainers := maxFormContainers(limits.Fields)
-	maxKeyBytes := maxJSONKeyBytes(limits.Body)
-	containers := 0
-	var keyBytes int64
+	form := nestedForm{
+		maxContainers: maxFormContainers(limits.Fields),
+		maxKeyBytes:   maxJSONKeyBytes(limits.Body),
+	}
 
 	for _, key := range slices.Sorted(maps.Keys(values)) {
-		if key == "" {
-			continue
-		}
 		vals := values[key]
-		if len(vals) == 0 {
+		if key == "" || len(vals) == 0 {
 			continue
 		}
+
 		open := strings.IndexByte(key, '[')
 		if open <= 0 || !strings.HasSuffix(key, "]") {
 			data[key] = vals[len(vals)-1]
 			continue
 		}
+
 		hasNested = true
 		path := segmentsInto(segBuf[:0], key, open)
 		if len(path) == 0 {
 			continue
 		}
+		root := path[0]
 		for _, value := range vals {
-			var err error
-			var next any
-			next, err = assign(data, path, value, &containers, maxContainers, &keyBytes, maxKeyBytes)
+			next, err := form.assign(data[root], path[1:], value)
 			if err != nil {
 				return nil, err
 			}
-			data = next.(map[string]any)
+			data[root] = next
 		}
 	}
+
 	if hasNested {
 		for key, value := range data {
 			data[key] = indexed(value)
@@ -177,9 +174,6 @@ func indexed(value any) any {
 	case map[string]any:
 		for key, item := range value {
 			value[key] = indexed(item)
-		}
-		if len(value) == 0 {
-			return value
 		}
 		if _, ok := value["0"]; !ok {
 			return value
@@ -235,7 +229,12 @@ func segmentsInto(dst []string, name string, open int) []string {
 	}
 }
 
-func assign(current any, path []string, value any, containers *int, maxContainers int, keyBytes *int64, maxKeyBytes int64) (any, error) {
+type nestedForm struct {
+	containers, maxContainers int
+	keyBytes, maxKeyBytes     int64
+}
+
+func (f *nestedForm) assign(current any, path []string, value string) (any, error) {
 	if len(path) == 0 {
 		return value, nil
 	}
@@ -243,11 +242,11 @@ func assign(current any, path []string, value any, containers *int, maxContainer
 	if path[0] == "" {
 		list, existed := current.([]any)
 		if !existed {
-			if err := chargeFormContainer(containers, maxContainers, keyBytes, maxKeyBytes, jsonArrayOverhead); err != nil {
+			if err := f.charge(jsonArrayOverhead); err != nil {
 				return nil, err
 			}
 		}
-		child, err := assign(nil, path[1:], value, containers, maxContainers, keyBytes, maxKeyBytes)
+		child, err := f.assign(nil, path[1:], value)
 		if err != nil {
 			return nil, err
 		}
@@ -257,12 +256,12 @@ func assign(current any, path []string, value any, containers *int, maxContainer
 
 	node, ok := current.(map[string]any)
 	if !ok {
-		if err := chargeFormContainer(containers, maxContainers, keyBytes, maxKeyBytes, jsonObjectOverhead); err != nil {
+		if err := f.charge(jsonObjectOverhead); err != nil {
 			return nil, err
 		}
 		node = map[string]any{}
 	}
-	child, err := assign(node[path[0]], path[1:], value, containers, maxContainers, keyBytes, maxKeyBytes)
+	child, err := f.assign(node[path[0]], path[1:], value)
 	if err != nil {
 		return nil, err
 	}
@@ -271,16 +270,15 @@ func assign(current any, path []string, value any, containers *int, maxContainer
 	return node, nil
 }
 
-func chargeFormContainer(containers *int, maxContainers int, keyBytes *int64, maxKeyBytes, overhead int64) error {
-	*containers++
-	if maxContainers >= 0 && *containers > maxContainers {
+func (f *nestedForm) charge(overhead int64) error {
+	f.containers++
+	if f.maxContainers >= 0 && f.containers > f.maxContainers {
 		return postTooLarge("the form's nested keys create too many containers (Limits.Fields)")
 	}
-	if maxKeyBytes >= 0 {
-		*keyBytes += overhead
-		if *keyBytes > maxKeyBytes {
-			return postTooLarge(fmt.Sprintf("the form's nested keys exceed their %s limit (Limits.Body)", size(maxKeyBytes)))
-		}
+
+	f.keyBytes += overhead
+	if f.maxKeyBytes >= 0 && f.keyBytes > f.maxKeyBytes {
+		return postTooLarge(fmt.Sprintf("the form's nested keys exceed their %s limit (Limits.Body)", size(f.maxKeyBytes)))
 	}
 
 	return nil
@@ -294,76 +292,70 @@ func (in *input) transformList() []func(key string, value any) any {
 	return in.inlineTransforms[:in.inlineCount]
 }
 
-func (in *input) applyTransforms(data map[string]any, trackNumbers bool) {
-	transforms := in.transformList()
+func applyTransforms(data map[string]any, transforms []func(string, any) any, numberText map[jsontext.Pointer]string) {
 	if len(data) == 0 || len(transforms) == 0 {
 		return
 	}
 	var pathBuf [64]byte
-	transformMap(data, pathBuf[:0], "", transforms, trackNumbers, in.numberText)
+	transformMap(data, pathBuf[:0], "", transforms, numberText)
 }
 
-func transformMap(data map[string]any, path []byte, ptr jsontext.Pointer, transforms []func(string, any) any, trackNumbers bool, numberText map[jsontext.Pointer]string) {
-	baseLen := len(path)
+func transformMap(data map[string]any, path []byte, ptr jsontext.Pointer, transforms []func(string, any) any, numberText map[jsontext.Pointer]string) {
 	for key, value := range data {
 		var childPtr jsontext.Pointer
-		if trackNumbers {
+		if len(numberText) > 0 {
 			childPtr = appendPointerToken(ptr, key)
 		}
-		childPath := path[:baseLen]
-		if baseLen > 0 {
+		childPath := path
+		if len(path) > 0 {
 			childPath = append(childPath, '.')
 		}
 		childPath = append(childPath, key...)
-		data[key] = transformValue(value, childPath, childPtr, transforms, trackNumbers, numberText)
+		data[key] = transformValue(value, childPath, childPtr, transforms, numberText)
 	}
 }
 
-func transformValue(value any, path []byte, ptr jsontext.Pointer, transforms []func(string, any) any, trackNumbers bool, numberText map[jsontext.Pointer]string) any {
+func transformValue(value any, path []byte, ptr jsontext.Pointer, transforms []func(string, any) any, numberText map[jsontext.Pointer]string) any {
 	switch value := value.(type) {
 	case map[string]any:
-		transformMap(value, path, ptr, transforms, trackNumbers, numberText)
+		transformMap(value, path, ptr, transforms, numberText)
 		return value
 	case []any:
-		baseLen := len(path)
 		for i, item := range value {
 			var childPtr jsontext.Pointer
-			if trackNumbers {
+			if len(numberText) > 0 {
 				childPtr = ptr + "/" + jsontext.Pointer(strconv.Itoa(i))
 			}
-			childPath := path[:baseLen]
-			if baseLen > 0 {
+			childPath := path
+			if len(path) > 0 {
 				childPath = append(childPath, '.')
 			}
 			childPath = strconv.AppendInt(childPath, int64(i), 10)
-			value[i] = transformValue(item, childPath, childPtr, transforms, trackNumbers, numberText)
+			value[i] = transformValue(item, childPath, childPtr, transforms, numberText)
 		}
 		return value
-	default:
-		key := string(path)
-		current := value
-		for i, transform := range transforms {
-			changed := transform(key, current)
-			if trackNumbers {
-				if _, tracked := numberText[ptr]; tracked {
-					before, wasNumber := current.(float64)
-					after, isNumber := changed.(float64)
-					if wasNumber && (!isNumber || math.Float64bits(before) != math.Float64bits(after)) {
-						delete(numberText, ptr)
-					}
-				}
-			}
-			current = changed
-			if i+1 < len(transforms) {
-				switch current.(type) {
-				case map[string]any, []any:
-					return transformValue(current, path, ptr, transforms[i+1:], trackNumbers, numberText)
-				}
+	}
+
+	key := string(path)
+	for i, transform := range transforms {
+		changed := transform(key, value)
+		if _, tracked := numberText[ptr]; tracked {
+			before, wasNumber := value.(float64)
+			after, isNumber := changed.(float64)
+			if wasNumber && (!isNumber || math.Float64bits(before) != math.Float64bits(after)) {
+				delete(numberText, ptr)
 			}
 		}
-
-		return current
+		value = changed
+		if i+1 < len(transforms) {
+			switch value.(type) {
+			case map[string]any, []any:
+				return transformValue(value, path, ptr, transforms[i+1:], numberText)
+			}
+		}
 	}
+
+	return value
 }
 
 func appendPointerToken(ptr jsontext.Pointer, token string) jsontext.Pointer {
@@ -385,20 +377,10 @@ func (r *Request) Transform(transform func(key string, value any) any) {
 		in.inlineTransforms[in.inlineCount] = transform
 		in.inlineCount++
 	} else {
-		cur := in.transformList()
-		next := make([]func(key string, value any) any, len(cur)+1)
-		copy(next, cur)
-		next[len(cur)] = transform
-		in.transforms = next
+		in.transforms = append(slices.Clip(in.transformList()), transform)
 	}
-	if len(in.query) > 0 || len(in.data) > 0 {
-		one := [1]func(string, any) any{transform}
-		var pathBuf [64]byte
-		if len(in.query) > 0 {
-			transformMap(in.query, pathBuf[:0], "", one[:], false, nil)
-		}
-		if len(in.data) > 0 {
-			transformMap(in.data, pathBuf[:0], "", one[:], len(in.numberText) > 0, in.numberText)
-		}
-	}
+
+	one := []func(string, any) any{transform}
+	applyTransforms(in.query, one, nil)
+	applyTransforms(in.data, one, in.numberText)
 }

@@ -30,6 +30,7 @@
     - [Broadcasting streams](#broadcasting-streams)
 - [Storing conversations](#storing-conversations)
     - [Managing conversations](#managing-conversations)
+    - [Attachments in stored conversations](#attachments-in-stored-conversations)
     - [Limiting loaded messages](#limiting-loaded-messages)
     - [Pruning old conversations](#pruning-old-conversations)
     - [Attaching metadata](#attaching-metadata)
@@ -881,6 +882,11 @@ err = ai.Conversations().Delete(r, convID, owner)
 
 The `owner` argument on `Find`, `Messages`, `RecentMessages`, and `Delete` is optional. Passing an `ai.Owner` enforces ownership and returns `*ai.ConversationNotFoundError` (`404 Not Found`) if another user owns the conversation; omitting it lets admin tools or background jobs look up or delete a conversation by ID alone.
 
+<a name="attachments-in-stored-conversations"></a>
+### Attachments in stored conversations
+
+When a message has [attachments](#attachments) from a storage disk or a local path, Laravel stores a reference to each file and reads it again on later turns, so keep the files for as long as the conversation may continue. If a file has been deleted, Laravel tells the model that the attachment is no longer available and continues the conversation. Uploaded files are saved in the database with the message, so for large uploads, [store the file](filesystem.md) first and attach it with `ai.FromStorage`.
+
 <a name="limiting-loaded-messages"></a>
 ### Limiting loaded messages
 
@@ -957,7 +963,7 @@ The `ai.CreateTables` migration creates two tables that you can also query direc
 <a name="structured-output"></a>
 ## Structured output
 
-When your application needs typed data instead of prose, call `.Output[T]()` on an agent definition or prompt. Laravel derives a JSON Schema from `T`'s struct tags, sends strict schema constraints to the provider, validates the raw JSON response against every constraint, and decodes it into `res.Output`:
+When your application needs typed data instead of prose, call `.Output[T]()` on an agent definition or prompt. Laravel derives a JSON Schema from `T`'s struct tags and sends it to the provider. Laravel validates the JSON response against the schema before decoding it into `res.Output`:
 
 ```go
 type TicketTriage struct {
@@ -1756,7 +1762,7 @@ OpenAI and ElevenLabs return MP3 audio (`audio/mpeg`) by default. Gemini returns
 <a name="storing-audio"></a>
 ### Storing audio
 
-Store generated audio on your application's [storage disks](filesystem.md) with `.Store(ctx, directory, opts...)` or `.StoreAs(ctx, directory, name, opts...)`. Pass `ai.Disk(...)` to write to a named disk such as `public` or `s3`. If `name` omits a file extension, Laravel appends `.mp3` or `.wav` from the audio's MIME type automatically (or inspect `audio.Extension()`):
+Store generated audio on your application's [storage disks](filesystem.md) with `.Store(ctx, directory, opts...)` or `.StoreAs(ctx, directory, name, opts...)`. Pass `ai.Disk(...)` to write to a named disk such as `public` or `s3`. If `name` omits a file extension, Laravel uses the audio's MIME type to choose one. You may check the extension with `audio.Extension()`:
 
 ```go
 audio, err := ai.Audio("Thanks for subscribing.").Female().Run(r)

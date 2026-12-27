@@ -222,7 +222,7 @@ type PendingImage struct {
 	model           string
 	timeout         time.Duration
 	headers         map[string]string
-	providerOptions map[string]map[string]any
+	providerOptions providerOptions
 }
 
 // Image starts an image generation or editing request for prompt.
@@ -241,12 +241,6 @@ func (p *PendingImage) clone() *PendingImage {
 		cp.mask = &m
 	}
 	cp.headers = maps.Clone(p.headers)
-	if p.providerOptions != nil {
-		cp.providerOptions = make(map[string]map[string]any, len(p.providerOptions))
-		for k, v := range p.providerOptions {
-			cp.providerOptions[k] = maps.Clone(v)
-		}
-	}
 	return &cp
 }
 
@@ -335,13 +329,7 @@ func (p *PendingImage) Header(key, value string) *PendingImage {
 // ProviderOption merges a provider-specific option into the request payload.
 func (p *PendingImage) ProviderOption(provider, key string, value any) *PendingImage {
 	cp := p.clone()
-	if cp.providerOptions == nil {
-		cp.providerOptions = map[string]map[string]any{}
-	}
-	if cp.providerOptions[provider] == nil {
-		cp.providerOptions[provider] = map[string]any{}
-	}
-	cp.providerOptions[provider][key] = value
+	cp.providerOptions = cp.providerOptions.with(provider, key, value)
 	return cp
 }
 
@@ -379,12 +367,6 @@ func (p *PendingImage) Run(ctx context.Context) (*ImageResponse, error) {
 			model = cand.provider.DefaultImageModel()
 		}
 
-		mergedHeaders := maps.Clone(cand.headers)
-		if mergedHeaders == nil {
-			mergedHeaders = map[string]string{}
-		}
-		maps.Copy(mergedHeaders, p.headers)
-
 		req := ImageRequest{
 			Model:           model,
 			Prompt:          p.prompt,
@@ -392,8 +374,8 @@ func (p *PendingImage) Run(ctx context.Context) (*ImageResponse, error) {
 			Quality:         p.quality,
 			Attachments:     resolvedAtts,
 			Mask:            resolvedMask,
-			ProviderOptions: mergeProviderOptions(p.providerOptions, cand.provider.Name()),
-			Headers:         mergedHeaders,
+			ProviderOptions: maps.Clone(p.providerOptions[cand.provider.Name()]),
+			Headers:         mergeHeaders(cand.headers, p.headers),
 			Timeout:         p.timeout,
 		}
 

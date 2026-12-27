@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -119,19 +118,21 @@ func (f *Fake) AssertBroadcasted[E any](match ...func(event E, b Broadcast) bool
 	f.t.Helper()
 	broadcasts := f.Broadcasted[E]()
 	if len(broadcasts) == 0 {
-		f.t.Errorf("%s wasn't broadcast; the broadcasts were: %s", eventType[E](), f.recorded())
+		f.t.Errorf("%s wasn't broadcast; the broadcasts were: %s", reflect.TypeFor[E](), f.recorded())
 		return
 	}
-	if slices.ContainsFunc(broadcasts, func(b Broadcast) bool {
-		return !slices.ContainsFunc(match, func(m func(E, Broadcast) bool) bool { return !m(b.Event.(E), b) })
-	}) {
-		return
+
+	for _, b := range broadcasts {
+		if matches(b, match) {
+			return
+		}
 	}
+
 	payloads := make([]string, len(broadcasts))
 	for i, b := range broadcasts {
 		payloads[i] = string(b.Data)
 	}
-	f.t.Errorf("no broadcast of %s matches; its payloads were: %s", eventType[E](), listed(payloads))
+	f.t.Errorf("no broadcast of %s matches; its payloads were: %s", reflect.TypeFor[E](), listed(payloads))
 }
 
 // AssertBroadcastedTimes fails the test unless events of type E were broadcast
@@ -139,7 +140,7 @@ func (f *Fake) AssertBroadcasted[E any](match ...func(event E, b Broadcast) bool
 func (f *Fake) AssertBroadcastedTimes[E any](times int) {
 	f.t.Helper()
 	if count := len(f.Broadcasted[E]()); count != times {
-		f.t.Errorf("%s was broadcast %d times, not %d; the broadcasts were: %s", eventType[E](), count, times, f.recorded())
+		f.t.Errorf("%s was broadcast %d times, not %d; the broadcasts were: %s", reflect.TypeFor[E](), count, times, f.recorded())
 	}
 }
 
@@ -147,7 +148,7 @@ func (f *Fake) AssertBroadcastedTimes[E any](times int) {
 func (f *Fake) AssertNotBroadcasted[E any]() {
 	f.t.Helper()
 	if count := len(f.Broadcasted[E]()); count > 0 {
-		f.t.Errorf("%s was broadcast %d times; the broadcasts were: %s", eventType[E](), count, f.recorded())
+		f.t.Errorf("%s was broadcast %d times; the broadcasts were: %s", reflect.TypeFor[E](), count, f.recorded())
 	}
 }
 
@@ -158,6 +159,16 @@ func (f *Fake) AssertNothingBroadcasted() {
 	if len(f.Broadcasts()) > 0 {
 		f.t.Errorf("nothing should have been broadcast, but these were: %s", f.recorded())
 	}
+}
+
+func matches[E any](b Broadcast, match []func(E, Broadcast) bool) bool {
+	for _, fn := range match {
+		if !fn(b.Event.(E), b) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (f *Fake) recorded() string {
@@ -179,8 +190,4 @@ func listed(lines []string) string {
 	}
 
 	return "\n\t" + strings.Join(lines, "\n\t")
-}
-
-func eventType[E any]() string {
-	return reflect.TypeFor[E]().String()
 }

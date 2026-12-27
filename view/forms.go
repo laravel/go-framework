@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"reflect"
 
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/internal/viewrequest"
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
@@ -47,19 +48,23 @@ func old(ctx context.Context, field string, fallback ...any) string {
 }
 
 // chosen reports whether value is the field's old input, or else current.
-func chosen(ctx context.Context, field string, value, current any) bool {
+func chosen(ctx context.Context, field string, value, current any, checkbox bool) bool {
 	choice, ok := oldInput(ctx, field)
 	if !ok {
-		if checked, isBool := current.(bool); isBool {
-			return checked
+		if state := indirect(reflect.ValueOf(current)); state.Kind() == reflect.Bool {
+			if option, ok := scalar.ParseBool(display(value)); ok {
+				return option == state.Bool()
+			}
+
+			return checkbox && state.Bool()
 		}
 		choice = current
 	}
 
-	want := display(value)
+	want := scalar.Text(value)
 	if items := reflect.ValueOf(choice); items.Kind() == reflect.Slice && items.Type().Elem().Kind() != reflect.Uint8 {
 		for i := range items.Len() {
-			if display(items.Index(i).Interface()) == want {
+			if scalar.Text(items.Index(i).Interface()) == want {
 				return true
 			}
 		}
@@ -67,7 +72,7 @@ func chosen(ctx context.Context, field string, value, current any) bool {
 		return false
 	}
 
-	return display(choice) == want
+	return scalar.Text(choice) == want
 }
 
 func oldInput(ctx context.Context, field string) (any, bool) {

@@ -3,7 +3,11 @@
 // logged-in user. It also checks the routes that auth's emails link to.
 package authguard
 
-import "context"
+import (
+	"context"
+	"reflect"
+	"sync"
+)
 
 // Guard is a request's authentication for users of one type, U.
 type Guard interface {
@@ -17,6 +21,25 @@ type key struct{}
 // StatefulAPI marks a session opened for an API request. The value reports
 // whether the built-in guard accepts bearer tokens on this route.
 type StatefulAPI struct{}
+
+var sessionMiddleware sync.Map
+
+// MarkSessionMiddleware records T and *T as middleware that open a session,
+// so bearer-token authentication skips routes that carry them.
+func MarkSessionMiddleware[T any]() {
+	sessionMiddleware.Store(reflect.TypeFor[T](), struct{}{})
+	sessionMiddleware.Store(reflect.TypeFor[*T](), struct{}{})
+}
+
+// StartsSession reports whether mw is a registered session middleware.
+func StartsSession(mw any) bool {
+	if mw == nil {
+		return false
+	}
+	_, ok := sessionMiddleware.Load(reflect.TypeOf(mw))
+
+	return ok
+}
 
 // With returns ctx carrying g, in place of any guard ctx carries.
 func With(ctx context.Context, g Guard) context.Context {

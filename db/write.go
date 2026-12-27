@@ -27,6 +27,11 @@ func (q *Query) Insert(ctx context.Context, rows ...Values) error {
 
 // InsertOrIgnore inserts rows while skipping any that violate a unique
 // constraint, returning the number of rows inserted.
+//
+// Only PostgreSQL limits this to unique violations. MySQL and MariaDB also
+// change values that don't fit their column, such as a string that's too long,
+// and skip rows that violate a foreign key. SQLite also skips rows with NULL in
+// a NOT NULL column. Use [Query.Insert] when invalid data must return an error.
 func (q *Query) InsertOrIgnore(ctx context.Context, rows ...Values) (int64, error) {
 	conn := q.conn(ctx)
 	switch conn.dialect {
@@ -49,7 +54,7 @@ func (q *Query) InsertGetID(ctx context.Context, values Values) (int64, error) {
 	}
 
 	if conn.dialect == Postgres {
-		rows, err := conn.rows(ctx, statementHold, conn.rebind(sql+" returning "+conn.quote("id")), args...)
+		rows, err := conn.rows(ctx, statementHold, conn.rebind(sql+" returning "+conn.quote("id"), args...), args...)
 		if err != nil {
 			return 0, err
 		}
@@ -58,7 +63,7 @@ func (q *Query) InsertGetID(ctx context.Context, values Values) (int64, error) {
 		return id, err
 	}
 
-	result, err := conn.ExecContext(ctx, conn.rebind(sql), args...)
+	result, err := conn.ExecContext(ctx, conn.rebind(sql, args...), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -110,7 +115,7 @@ func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, s
 	rows = resolveRows(rows)
 	set, _ = resolveValues(set)
 	sets := make([]upsertSet, 0, len(set))
-	for _, column := range slices.Sorted(maps.Keys(set)) {
+	for _, column := range updateColumns(set) {
 		sets = append(sets, upsertSet{column, set[column]})
 	}
 
@@ -428,10 +433,31 @@ func updateSource(conn *DB, from any) (Expr, error) {
 	case *Query:
 		return subquery(from, unqualified(from.alias()))(conn)
 	case Expr:
-		return from, from.err
+		return conn.raw(from)
 	}
 
 	return Expr{}, fmt.Errorf("db: UpdateFrom reads a table's name, a *db.Query, or a db.Raw expression, but it was given %T", from)
+}
+
+// MySQL and MariaDB evaluate assignments from left to right, so expressions
+// must read the old values before plain assignments overwrite them.
+func updateColumns(values Values) []string {
+	columns := make([]string, len(values))
+	first, last := 0, len(columns)
+	for column, value := range values {
+		switch value.(type) {
+		case Expr, *Query:
+			columns[first] = column
+			first++
+		default:
+			last--
+			columns[last] = column
+		}
+	}
+	slices.Sort(columns[:first])
+	slices.Sort(columns[first:])
+
+	return columns
 }
 
 // updateSQL returns the update statement that sets values on the matching
@@ -441,9 +467,8 @@ func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []
 	// Writes to the keys of one JSON column set the column once.
 	var writes map[string][]jsonWrite
 	var paths map[string]jsonPath
-	columns := make([]string, 0, len(values))
-	for column, value := range values {
-		columns = append(columns, column)
+	columns := updateColumns(values)
+	for _, column := range columns {
 		if !strings.Contains(column, "->") {
 			continue
 		}
@@ -457,12 +482,13 @@ func (q *Query) updateSQL(conn *DB, values Values, from *updateFrom) (string, []
 			paths = map[string]jsonPath{}
 		}
 		paths[column] = path
-		writes[path.column] = append(writes[path.column], jsonWrite{path.steps, value})
+		writes[path.column] = append(writes[path.column], jsonWrite{path.steps, values[column]})
 	}
 	for _, w := range writes {
-		slices.SortFunc(w, func(a, b jsonWrite) int { return strings.Compare(pathLiteral(a.steps), pathLiteral(b.steps)) })
+		slices.SortFunc(w, func(a, b jsonWrite) int {
+			return slices.CompareFunc(a.steps, b.steps, compareJSONSteps)
+		})
 	}
-	slices.Sort(columns)
 
 	d := conn.dialect
 	var sb strings.Builder
@@ -627,7 +653,7 @@ func (q *Query) writeSQL(conn *DB, statement string, args []any) (string, []any,
 
 // affected runs a statement and returns how many rows it affected.
 func affected(ctx context.Context, conn *DB, statement string, args []any) (int64, error) {
-	result, err := conn.ExecContext(ctx, conn.rebind(statement), args...)
+	result, err := conn.ExecContext(ctx, conn.rebind(statement, args...), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -877,7 +903,7 @@ func (q *Query) returning(ctx context.Context, conn *DB, verb, statement string,
 		}
 	}
 
-	rows, err := conn.rows(ctx, statementHold, conn.rebind(sb.String()), args...)
+	rows, err := conn.rows(ctx, statementHold, conn.rebind(sb.String(), args...), args...)
 	if err != nil {
 		return err
 	}

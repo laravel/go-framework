@@ -61,46 +61,38 @@ func PurgeWhenFinished() *PendingStart { return new(PendingStart).PurgeWhenFinis
 // [PendingStart.ClaimToken] does.
 func ClaimToken[S ~string](token S) *PendingStart { return new(PendingStart).ClaimToken(token) }
 
-func (p *PendingStart) copy() *PendingStart {
-	c := *p
-	c.attributes = maps.Clone(p.attributes)
-	c.tokens = slices.Clone(p.tokens)
-
-	return &c
-}
-
 // OnConnection returns a copy of p whose advance jobs use the queue connection
 // named name instead of the default connection.
 func (p *PendingStart) OnConnection(name string) *PendingStart {
-	c := p.copy()
+	c := *p
 	c.connection = name
 
-	return c
+	return &c
 }
 
 // OnQueue returns a copy of p whose advance jobs use the queue named name
 // instead of the workflow's or connection's default queue.
 func (p *PendingStart) OnQueue(name string) *PendingStart {
-	c := p.copy()
+	c := *p
 	c.queue = name
 
-	return c
+	return &c
 }
 
 // Delay returns a copy of p that delays the run's first advance by d.
 func (p *PendingStart) Delay(d time.Duration) *PendingStart {
-	c := p.copy()
+	c := *p
 	c.delay, c.at = d, time.Time{}
 
-	return c
+	return &c
 }
 
 // DelayUntil returns a copy of p that schedules the run's first advance at t.
 func (p *PendingStart) DelayUntil(t time.Time) *PendingStart {
-	c := p.copy()
+	c := *p
 	c.delay, c.at = 0, t
 
-	return c
+	return &c
 }
 
 // Attribute returns a copy of p with the label name set to value so
@@ -108,13 +100,11 @@ func (p *PendingStart) DelayUntil(t time.Time) *PendingStart {
 // later with [Run.SetAttribute]. Keep attribute values short and free of
 // secrets because they persist for the lifetime of the run.
 func (p *PendingStart) Attribute(name, value string) *PendingStart {
-	c := p.copy()
-	if c.attributes == nil {
-		c.attributes = map[string]string{}
-	}
+	c := *p
+	c.attributes = copyAttributes(p.attributes)
 	c.attributes[name] = value
 
-	return c
+	return &c
 }
 
 // ClaimToken returns a copy of p whose run owns token from its start, so the
@@ -129,10 +119,10 @@ func (p *PendingStart) Attribute(name, value string) *PendingStart {
 // Starting fails with a wrapped [*TokenOwnedError] if an unfinished run
 // already owns the token. Call ClaimToken once for each token.
 func (p *PendingStart) ClaimToken[S ~string](token S) *PendingStart {
-	c := p.copy()
-	c.tokens = append(c.tokens, string(token))
+	c := *p
+	c.tokens = slices.Concat(p.tokens, []string{string(token)})
 
-	return c
+	return &c
 }
 
 // PurgeWhenFinished returns a copy of p that deletes the run's input, context,
@@ -141,10 +131,10 @@ func (p *PendingStart) ClaimToken[S ~string](token S) *PendingStart {
 // timestamps for auditing, but a purged failed run cannot be retried. Use it
 // for workflows handling sensitive data that must not remain in storage.
 func (p *PendingStart) PurgeWhenFinished() *PendingStart {
-	c := p.copy()
+	c := *p
 	c.purge = true
 
-	return c
+	return &c
 }
 
 // Start saves a new run of workflow, enqueues its first advance, and returns

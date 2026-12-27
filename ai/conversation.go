@@ -19,6 +19,9 @@ import (
 const (
 	conversationsTable        = "agent_conversations"
 	conversationMessagesTable = "agent_conversation_messages"
+	// pruneChunk is how many conversations one prune statement deletes, within
+	// every database's limit on placeholders.
+	pruneChunk = 1000
 )
 
 // ConversationID uniquely identifies a persisted agent conversation.
@@ -148,8 +151,11 @@ func CreateTables(ctx context.Context) error {
 type pausedApprovalState struct {
 	Agent          string            `json:"agent"`
 	ConversationID ConversationID    `json:"conversation_id,omitzero"`
+	AssistantID    string            `json:"assistant_id,omitzero"`
 	Messages       []Message         `json:"messages"`
 	Pending        []PendingApproval `json:"pending"`
+	Children       []pausedAgent     `json:"children,omitzero"`
+	HasRunTools    bool              `json:"has_run_tools,omitzero"`
 	StepNumber     int               `json:"step_number"`
 	Steps          []Step            `json:"steps,omitzero"`
 	Usage          Usage             `json:"usage"`
@@ -338,23 +344,32 @@ func (ConversationStore) Delete(ctx context.Context, id ConversationID, owner ..
 // conversations.
 func PruneConversations(ctx context.Context, olderThan time.Duration) (int64, error) {
 	cutoff := scope.Now(ctx).Add(-olderThan)
-	rows, err := db.Table(conversationsTable).
-		Where("updated_at", "<", cutoff).
-		Get[Conversation](ctx)
-	if err != nil {
-		return 0, err
+	writer := db.Writer(ctx)
+	var deleted int64
+	for {
+		ids, err := db.Table(conversationsTable).
+			Where("updated_at", "<", cutoff).
+			OrderBy("updated_at").
+			Limit(pruneChunk).
+			Pluck[string](writer, "id")
+		if err != nil || len(ids) == 0 {
+			return deleted, err
+		}
+		var pageDeleted int64
+		err = db.Transaction(writer, func(ctx context.Context) error {
+			if _, err := db.Table(conversationMessagesTable).WhereIn("conversation_id", ids).Delete(ctx); err != nil {
+				return err
+			}
+			n, err := db.Table(conversationsTable).WhereIn("id", ids).Delete(ctx)
+			pageDeleted = n
+
+			return err
+		})
+		if err != nil {
+			return deleted, err
+		}
+		deleted += pageDeleted
 	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	ids := make([]any, len(rows))
-	for i, r := range rows {
-		ids[i] = string(r.ID)
-	}
-	if _, err := db.Table(conversationMessagesTable).WhereIn("conversation_id", ids).Delete(ctx); err != nil {
-		return 0, err
-	}
-	return db.Table(conversationsTable).WhereIn("id", ids).Delete(ctx)
 }
 
 func decodeStoredMessage(row ConversationMessage) (Message, error) {
@@ -372,9 +387,7 @@ func createConversationRow(ctx context.Context, id ConversationID, owner *Owner,
 	if title == "" {
 		title = "New conversation"
 	}
-	if len(title) > 120 {
-		title = title[:120]
-	}
+
 	var userID any
 	if owner != nil && owner.UserID != "" {
 		userID = owner.UserID
@@ -383,7 +396,7 @@ func createConversationRow(ctx context.Context, id ConversationID, owner *Owner,
 		"id":         string(id),
 		"user_id":    userID,
 		"agent":      agentName,
-		"title":      title,
+		"title":      str.Take(title, 120),
 		"created_at": now,
 		"updated_at": now,
 	})
@@ -398,7 +411,7 @@ func appendConversationMessages(
 	usage Usage,
 	meta map[string]any,
 	status MessageStatus,
-) error {
+) (string, error) {
 	if status == "" {
 		status = MessageStatusCompleted
 	}
@@ -423,8 +436,10 @@ func appendConversationMessages(
 		}
 	}
 
+	var assistantID string
 	for i, msg := range messages {
-		partsRaw := mustMarshalRaw(msg.Parts)
+		parts := persistedParts(ctx, msg.Parts)
+		partsRaw := mustMarshalRaw(parts)
 		var callsRaw, resultsRaw, attRaw, rowUsage any
 		if i == lastAssistantIdx && usage.TotalTokens() > 0 {
 			rowUsage = string(usageRaw)
@@ -436,7 +451,7 @@ func appendConversationMessages(
 			resultsRaw = string(mustMarshalRaw(results))
 		}
 		var atts []Attachment
-		for _, p := range msg.Parts {
+		for _, p := range parts {
 			if p.Kind == PartAttachment && p.Attachment != nil {
 				a := *p.Attachment
 				// Avoid duplicating huge inline base64 blobs into the attachments summary column.
@@ -454,8 +469,9 @@ func appendConversationMessages(
 		if i == lastAssistantIdx {
 			rowStatus = status
 		}
+		messageID := str.UUID7()
 		err := db.Table(conversationMessagesTable).Insert(ctx, db.Values{
-			"id":              str.UUID7(),
+			"id":              messageID,
 			"conversation_id": string(id),
 			"user_id":         userID,
 			"agent":           agentName,
@@ -472,31 +488,47 @@ func appendConversationMessages(
 			"updated_at":      ts,
 		})
 		if err != nil {
-			return err
+			return assistantID, err
+		}
+		if msg.Role == RoleAssistant {
+			assistantID = messageID
 		}
 	}
 
 	_, err := db.Table(conversationsTable).
 		WhereEq("id", string(id)).
 		Update(ctx, db.Values{"updated_at": now})
-	return err
+	return assistantID, err
 }
 
-func markLatestAssistantStatus(ctx context.Context, id ConversationID, status MessageStatus) error {
-	row, err := db.Table(conversationMessagesTable).
-		WhereEq("conversation_id", string(id)).
-		WhereEq("role", string(RoleAssistant)).
-		OrderByDesc("created_at").
-		OrderByDesc("id").
-		First[ConversationMessage](ctx)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return nil
+// persistedParts returns parts with each file read from a path or a storage
+// disk replaced by a reference to it, so stored messages don't hold its bytes.
+func persistedParts(ctx context.Context, parts []ContentPart) []ContentPart {
+	var out []ContentPart
+	for i, p := range parts {
+		if p.Kind == PartAttachment && p.Attachment != nil &&
+			(p.Attachment.sourceKind == AttachmentPath || p.Attachment.sourceKind == AttachmentStorage) {
+			if out == nil {
+				out = append([]ContentPart(nil), parts...)
+			}
+			a := p.Attachment.forPersistence(ctx)
+			out[i].Attachment = &a
 		}
-		return err
 	}
-	_, err = db.Table(conversationMessagesTable).
-		WhereEq("id", row.ID).
+	if out != nil {
+		return out
+	}
+	return parts
+}
+
+func markAssistantStatus(ctx context.Context, id ConversationID, assistantID string, status MessageStatus) error {
+	if assistantID == "" {
+		return nil
+	}
+
+	_, err := db.Table(conversationMessagesTable).
+		WhereEq("conversation_id", string(id)).
+		WhereEq("id", assistantID).
 		Update(ctx, db.Values{
 			"status":     string(status),
 			"updated_at": scope.Now(ctx),
@@ -504,34 +536,36 @@ func markLatestAssistantStatus(ctx context.Context, id ConversationID, status Me
 	return err
 }
 
-func saveConversationPendingState(ctx context.Context, id ConversationID, state *pausedApprovalState) error {
-	now := scope.Now(ctx)
-	var encoded any
-	if state != nil {
-		raw, err := json.Marshal(state)
-		if err != nil {
-			return err
-		}
-		encoded = string(raw)
+func saveConversationPendingState(ctx context.Context, id ConversationID, previous *string, state pausedApprovalState) error {
+	state.Messages = cloneMessages(state.Messages)
+	for i := range state.Messages {
+		state.Messages[i].Parts = persistedParts(ctx, state.Messages[i].Parts)
 	}
-	_, err := db.Table(conversationsTable).
-		WhereEq("id", string(id)).
-		Update(ctx, db.Values{
-			"pending_state": encoded,
-			"updated_at":    now,
-		})
-	return err
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return replaceConversationPendingState(ctx, id, previous, new(string(raw)))
 }
 
-func loadConversationPendingState(ctx context.Context, id ConversationID, owner *Owner) (pausedApprovalState, error) {
-	var owners []Owner
-	if owner != nil && owner.UserID != "" {
-		owners = []Owner{*owner}
+func replaceConversationPendingState(ctx context.Context, id ConversationID, previous, next *string) error {
+	q := db.Table(conversationsTable).WhereEq("id", string(id))
+	if previous == nil {
+		q = q.WhereNull("pending_state")
+	} else {
+		q = q.WhereEq("pending_state", *previous)
 	}
-	conv, err := (ConversationStore{}).Find(ctx, id, owners...)
+	n, err := q.Update(ctx, db.Values{"pending_state": next, "updated_at": scope.Now(ctx)})
 	if err != nil {
-		return pausedApprovalState{}, err
+		return err
 	}
+	if n == 0 {
+		return &ApprovalMismatchError{Message: "the pending tool approvals have changed"}
+	}
+	return nil
+}
+
+func (conv Conversation) pendingApproval(ctx context.Context) (pausedApprovalState, error) {
 	if conv.PendingState == nil || strings.TrimSpace(*conv.PendingState) == "" {
 		return pausedApprovalState{}, &ApprovalMismatchError{Message: "conversation has no pending tool approvals"}
 	}
@@ -541,6 +575,21 @@ func loadConversationPendingState(ctx context.Context, id ConversationID, owner 
 	}
 	if len(state.Pending) == 0 {
 		return pausedApprovalState{}, &ApprovalMismatchError{Message: "conversation has no pending tool approvals"}
+	}
+
+	// Older pauses didn't store the assistant ID. Only use an unambiguous match.
+	if state.AssistantID == "" {
+		ids, err := db.Table(conversationMessagesTable).
+			WhereEq("conversation_id", string(conv.ID)).
+			WhereEq("role", string(RoleAssistant)).
+			WhereEq("status", string(MessageStatusAwaitingApproval)).
+			Limit(2).Pluck[string](ctx, "id")
+		if err != nil {
+			return pausedApprovalState{}, err
+		}
+		if len(ids) == 1 {
+			state.AssistantID = ids[0]
+		}
 	}
 	return state, nil
 }
@@ -553,10 +602,8 @@ func defaultConversationTitle(prompt string) string {
 	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
-	if len(s) > 80 {
-		s = s[:80]
-	}
-	return s
+
+	return str.Take(s, 80)
 }
 
 func hasDatabaseScope(ctx context.Context) bool {

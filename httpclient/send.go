@@ -32,7 +32,7 @@ type sent struct {
 	stream   *http.Response
 }
 
-func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool) (result sent, err error) {
+func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool) (sent, error) {
 	if c.err != nil {
 		return sent{}, invalidError{c.err}
 	}
@@ -56,29 +56,25 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 	if c.totalTimeout > 0 {
 		deadline = time.Now().Add(c.totalTimeout)
 	}
+
 	for attempt := 1; ; attempt++ {
 		spanCtx, span := c.startSpan(ctx, method, u, attempt)
-		result, err = c.attempt(spanCtx, client, method, u, body, streaming, c.attemptTimeout(deadline))
-		// A streamed response's span lasts until its body is read or
-		// closed.
-		if idle, ok := streamed(result, err); ok && span != nil {
-			idle.span, idle.failed = span, recordOutcome(span, result, nil)
-		} else {
-			endSpan(span, result, err)
-		}
+		result, err := c.attempt(spanCtx, client, method, u, body, streaming, c.attemptTimeout(deadline))
+		finishAttemptSpan(span, result, err)
+
 		wait, again := c.retryWait(ctx, err, attempt, deadline)
 		if !again {
 			return result, err
 		}
-		// A fake answers at once, so a test doesn't wait for its retries,
-		// but the skipped wait still counts toward the total timeout, so a
-		// faked request stops retrying where a real one would.
+
+		// Skipped waits still count toward a faked request's total timeout.
 		if faked {
 			if !deadline.IsZero() {
 				deadline = deadline.Add(-wait)
 			}
 			continue
 		}
+
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -87,17 +83,6 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		case <-timer.C:
 		}
 	}
-}
-
-// streamed returns the body of a streamed response that an attempt
-// returned.
-func streamed(result sent, err error) (*idleBody, bool) {
-	if err != nil || result.stream == nil {
-		return nil, false
-	}
-	idle, ok := result.stream.Body.(*idleBody)
-
-	return idle, ok
 }
 
 // attemptTimeout returns how long an attempt that starts now may take: its
@@ -114,13 +99,14 @@ func (c *Client) attemptTimeout(deadline time.Time) time.Duration {
 	return min(left, c.timeout)
 }
 
-// retryWait returns how long to wait before trying a request again after
-// it failed with err on this attempt, and false when it isn't tried again.
-// A Retry-After header can lengthen the wait.
+// retryWait returns the delay before the next attempt and whether to retry.
 func (c *Client) retryWait(ctx context.Context, err error, attempt int, deadline time.Time) (time.Duration, bool) {
-	var connection *ConnectionError
+	if attempt >= c.retry.times || ctx.Err() != nil {
+		return 0, false
+	}
+
 	var status *StatusError
-	if attempt >= c.retry.times || ctx.Err() != nil || !errors.As(err, &connection) && !errors.As(err, &status) {
+	if !isError[*ConnectionError](err) && !errors.As(err, &status) {
 		return 0, false
 	}
 	if c.retryWhen != nil && !c.retryWhen(err, attempt) {

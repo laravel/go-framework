@@ -108,6 +108,8 @@ func TestPlaceholdersAreFilledInOnceAndFollowTheirCase(t *testing.T) {
 	expect(t, lang.Get(ctx, ":a and :b", "a", ":b", "b", "élan"), ":b and élan")
 	expect(t, lang.Get(ctx, ":B at 10:30, a ratio of 2:", "b", "élan"), "Élan at 10:30, a ratio of 2:")
 	expect(t, lang.Get(ctx, ":total of :limit", "total", 12000000.5, "limit", 7), "12000000.5 of 7")
+	expect(t, lang.Get(ctx, "Welcome back, :Name!", "name", new("sam")), "Welcome back, Sam!")
+	expect(t, lang.Get(ctx, "Notes: :notes", "notes", (*string)(nil)), "Notes: ")
 }
 
 func TestMisplacedPairsPanicWithTheFix(t *testing.T) {

@@ -29,22 +29,23 @@ import (
 type recorder struct {
 	testing.TB
 	failures []string
+	fatal    string
 }
 
 func (r *recorder) Errorf(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
 }
 
-// profile is a handler that shows a GitHub user's name.
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.fatal = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
 func profile(r *web.Request) *web.Response {
-	res, err := httpclient.Token("secret").EnsureSuccessful().Get(r, "https://api.github.com/users/"+r.URL.Query().Get("login"))
-	if err != nil {
-		return web.Fail(err)
-	}
 	type githubUser struct {
 		Name string `json:"name"`
 	}
-	user, err := res.JSON[githubUser]()
+	user, err := httpclient.Token("secret").GetJSON[githubUser](r, "https://api.github.com/users/"+r.URL.Query().Get("login"))
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -52,8 +53,6 @@ func profile(r *web.Request) *web.Response {
 	return web.Text(user.Name)
 }
 
-// syncProfile is a job that fetches a GitHub user with the application's
-// client.
 type syncProfile struct {
 	Login string
 }
@@ -401,20 +400,8 @@ func TestRetryAfterReadsADateAgainstTheApplicationsClock(t *testing.T) {
 	}
 }
 
-// fatalRecorder is a testing.TB whose Fatalf records the failure and
-// stops the goroutine, as a real test's does.
-type fatalRecorder struct {
-	testing.TB
-	fatal string
-}
-
-func (r *fatalRecorder) Fatalf(format string, args ...any) {
-	r.fatal = fmt.Sprintf(format, args...)
-	runtime.Goexit()
-}
-
 func TestASecondFakeFailsTheTestRatherThanReplacingTheFirst(t *testing.T) {
-	rec := &fatalRecorder{TB: t}
+	rec := &recorder{TB: t}
 	client := app(rec)
 	github := httpclienttest.New(client).Respond("api.github.com/*", httpclienttest.Text("github"))
 

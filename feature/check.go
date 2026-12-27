@@ -35,33 +35,25 @@ func (flag *Flag[S, V]) value(ctx context.Context, f *Features, scope S) (V, err
 // lookup decides the value without the store when it can, and otherwise
 // returns the key to read.
 func (flag *Flag[S, V]) lookup(ctx context.Context, f *Features, scope S) (V, string, bool) {
-	var zero V
-	guest := isGuest(scope) && !flag.guests
-	if fake, ok := f.shared.fake(flag.name).(*fake[S, V]); ok {
-		switch {
-		case fake.using == nil:
-			return fake.value, "", true
-		case guest:
-			return zero, "", true
-		}
-
-		return fake.using(scope), "", true
-	}
-	if guest {
+	fake, _ := f.shared.fake(flag.name).(*fake[S, V])
+	switch {
+	case fake != nil && fake.using == nil:
+		return fake.value, "", true
+	case !flag.guests && isGuest(scope):
+		var zero V
 		return zero, "", true
-	}
-	if flag.before != nil {
+	case fake != nil:
+		return fake.using(scope), "", true
+	case flag.before != nil:
 		if value, ok := flag.before(ctx, scope); ok {
 			return value, "", true
 		}
 	}
 
 	key := keyOf(scope)
-	if value, ok := f.memo.get[V](flag.name, key); ok {
-		return value, key, true
-	}
+	value, ok := f.memo.get[V](flag.name, key)
 
-	return zero, key, false
+	return value, key, ok
 }
 
 // settle returns the stored value when it decodes, or else runs the
@@ -83,24 +75,22 @@ func (flag *Flag[S, V]) settle(ctx context.Context, f *Features, scope S, key st
 		return value, err
 	}
 
-	replace := found
 	if !found {
 		earlier, err := f.shared.store.Add(ctx, flag.name, key, encoded)
 		if err != nil {
 			return value, err
 		}
-		if earlier != nil {
-			if won, ok := decode[V](earlier); ok {
-				return f.memo.publish(flag.name, key, won), nil
-			}
-			replace = true
+		if earlier == nil {
+			return f.memo.publish(flag.name, key, value), nil
+		}
+		if winner, ok := decode[V](earlier); ok {
+			return f.memo.publish(flag.name, key, winner), nil
 		}
 	}
-	if replace {
-		slog.WarnContext(ctx, fmt.Sprintf("the stored value of feature %s for %s no longer decodes as a %s, so it was decided again", flag.name, key, reflect.TypeFor[V]()))
-		if err := f.shared.store.Set(ctx, flag.name, key, encoded); err != nil {
-			return value, err
-		}
+
+	slog.WarnContext(ctx, fmt.Sprintf("the stored value of feature %s for %s no longer decodes as a %s, so it was decided again", flag.name, key, reflect.TypeFor[V]()))
+	if err := f.shared.store.Set(ctx, flag.name, key, encoded); err != nil {
+		return value, err
 	}
 
 	return f.memo.publish(flag.name, key, value), nil
@@ -156,9 +146,7 @@ func asScope[S Scope](scope any) S {
 }
 
 func (flag *Flag[S, V]) lookupAny(ctx context.Context, f *Features, scope any) (any, string, bool) {
-	value, key, decided := flag.lookup(ctx, f, asScope[S](scope))
-
-	return value, key, decided
+	return flag.lookup(ctx, f, asScope[S](scope))
 }
 
 func (flag *Flag[S, V]) settleAny(ctx context.Context, f *Features, scope any, key string, stored []byte, found bool) (any, error) {

@@ -42,14 +42,14 @@ type PersonalAccessToken struct {
 	LastUsedAt *time.Time `json:"last_used_at"`
 	ExpiresAt  *time.Time `json:"expires_at"`
 
-	// Never let an edited or decoded ID authorize a different deletion...
+	// Revocation uses the original ID even if the caller edits or decodes ID.
 	id    int64
 	owner string
 }
 
 // Can reports whether the token grants the named scope. It doesn't check expiration.
 func (t PersonalAccessToken) Can(name string) bool {
-	return slices.Contains(t.Scopes, "*") || slices.Contains(t.Scopes, name)
+	return hasScope(t.Scopes, name)
 }
 
 // Revoke deletes the original token. Revoking it again succeeds.

@@ -396,6 +396,9 @@ func filter(index *search.Index, f search.Filter) (string, error) {
 	field, _ := index.Field(column)
 	key := column == index.Key.Column
 	literal := func(v any) (string, error) {
+		if v == nil {
+			return "", fmt.Errorf("search: Typesense can't filter `%s` by nil; filter by an indexed boolean field instead", f.Column)
+		}
 		if s, ok := v.(string); ok || key {
 			return quote(cmp.Or(s, text(v)))
 		}

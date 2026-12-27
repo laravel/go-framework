@@ -30,7 +30,6 @@ import (
 
 	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/scope"
-	"go.laravel.com/queue"
 )
 
 // Recorder captures outgoing Slack posts and interaction responses during
@@ -110,12 +109,9 @@ func New(options Options) (*Bot, error) {
 			errs = append(errs, fmt.Errorf("slack: %s and %s are both named %s: give one an ActionName method", other, typ, name))
 			continue
 		}
-		if with, ok := action.(interface{ JobOptions() queue.Options }); ok {
-			opts := with.JobOptions()
-			if opts.Unique || opts.UniqueFor > 0 {
-				errs = append(errs, fmt.Errorf("slack: the action %s can't be unique: Slack sends each click with its own interaction", typ))
-				continue
-			}
+		if opts := actionOptions(action); opts.Unique || opts.UniqueFor > 0 {
+			errs = append(errs, fmt.Errorf("slack: the action %s can't be unique: Slack sends each click with its own interaction", typ))
+			continue
 		}
 		b.actions[name] = typ
 	}

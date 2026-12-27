@@ -27,22 +27,23 @@ func SanitizeSQL(query string, doubleQuoted bool) (string, bool) {
 	var out strings.Builder
 	out.Grow(len(query))
 	for i := 0; i < len(query); {
+		if isPrefixedString(query, i) {
+			i++
+		}
 		c := query[i]
 		switch {
-		case c == '-' && strings.HasPrefix(query[i:], "--"):
-			end := strings.IndexByte(query[i:], '\n')
-			if end < 0 {
-				end = len(query) - i
-			}
-			out.WriteString(query[i : i+end])
-			i += end
-		case c == '/' && strings.HasPrefix(query[i:], "/*"):
+		case strings.HasPrefix(query[i:], "--"):
+			comment, _, _ := strings.Cut(query[i:], "\n")
+			out.WriteString(comment)
+			i += len(comment)
+		case strings.HasPrefix(query[i:], "/*"):
 			end := strings.Index(query[i+2:], "*/")
 			if end < 0 {
 				return "", false
 			}
-			out.WriteString(query[i : i+2+end+2])
-			i += 2 + end + 2
+			end += i + len("/**/")
+			out.WriteString(query[i:end])
+			i = end
 		case c == '\'' || c == '"' && doubleQuoted:
 			end, ok := quoted(query, i, c)
 			if !ok {
@@ -55,21 +56,15 @@ func SanitizeSQL(query string, doubleQuoted bool) (string, bool) {
 			if end < 0 {
 				return "", false
 			}
-			out.WriteString(query[i : i+1+end+1])
-			i += 1 + end + 1
+			end += i + 2
+			out.WriteString(query[i:end])
+			i = end
 		case c == '$' && i+1 < len(query) && !isDigit(query[i+1]) && !identifierBefore(query, i):
 			end, ok := dollarQuoted(query, i)
 			if !ok {
 				out.WriteByte(c)
 				i++
 				continue
-			}
-			out.WriteByte('?')
-			i = end
-		case isPrefixedString(query, i):
-			end, ok := quoted(query, i+1, '\'')
-			if !ok {
-				return "", false
 			}
 			out.WriteByte('?')
 			i = end
@@ -149,7 +144,7 @@ func isPrefixedString(query string, i int) bool {
 // 42, 1.5e-3, 0x1F, or 0b101.
 func numberEnd(query string, start int) int {
 	i := start
-	if strings.HasPrefix(query[i:], "0x") || strings.HasPrefix(query[i:], "0X") || strings.HasPrefix(query[i:], "0b") || strings.HasPrefix(query[i:], "0B") {
+	if query[i] == '0' && i+1 < len(query) && strings.IndexByte("xXbB", query[i+1]) >= 0 {
 		i += 2
 		for i < len(query) && isIdentifier(query[i]) {
 			i++

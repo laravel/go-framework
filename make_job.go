@@ -21,8 +21,6 @@ import (
 	"go.laravel.com/str"
 )
 
-// jobsDir is where make:job writes jobs, relative to the application's base
-// path.
 const jobsDir = "jobs"
 
 type makeJobCommand struct{ app *App }
@@ -39,19 +37,12 @@ func (*makeJobCommand) Arguments() []Argument {
 }
 
 func (m *makeJobCommand) Run(_ context.Context, c *console.Console) error {
-	return m.app.makeJob(c, c.Args[0])
-}
-
-// makeJob writes a job to the jobs directory, or to the package that name
-// starts with, as in orders.Fulfill, and adds it to the All list in
-// jobs/jobs.go.
-func (a *App) makeJob(c *console.Console, name string) error {
-	pkgDir, typeName, file, err := parseJobName(name)
+	pkgDir, typeName, file, err := parseJobName(c.Args[0])
 	if err != nil {
 		return err
 	}
 
-	base := a.Config().App.BasePath
+	base := m.app.Config().App.BasePath
 	listDir := filepath.Join(base, jobsDir)
 	display := func(dir, file string) string { return filepath.ToSlash(filepath.Join(dir, file)) }
 
@@ -101,10 +92,7 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	return nil
 }
 
-var (
-	jobPackagePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`)
-	jobTypePattern    = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
-)
+var jobPackagePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`)
 
 // parseJobName reads make:job's NAME as the job's package directory, its
 // type, and its file's name without .go.
@@ -120,7 +108,7 @@ func parseJobName(name string) (pkgDir, typeName, file string, err error) {
 	if strings.ContainsAny(typeName, "-_ ") {
 		typeName = str.Studly(typeName)
 	}
-	if !jobTypePattern.MatchString(typeName) || token.IsKeyword(typeName) {
+	if !generatedTypePattern.MatchString(typeName) {
 		return "", "", "", fmt.Errorf("job name `%s` needs to start with a letter and have only letters, digits, dashes, and underscores", name)
 	}
 	file = str.Snake(typeName)
@@ -131,7 +119,6 @@ func parseJobName(name string) (pkgDir, typeName, file string, err error) {
 	return pkgDir, typeName, file, nil
 }
 
-// jobsFile is a new jobs.go, with %s for its first entry.
 const jobsFile = `// Package jobs holds the application's queued jobs.
 package jobs
 
@@ -142,7 +129,6 @@ var All = []any{
 }
 `
 
-// jobStub returns a new job's source.
 func jobStub(pkg, typeName string) []byte {
 	source := fmt.Sprintf(`package %s
 

@@ -127,10 +127,12 @@ type chain struct {
 }
 
 func (c chain) Retrieve(ctx context.Context) (Credentials, error) {
-	providers := []providerFunc{c.env.fromEnvironment, c.env.fromProfile, c.env.fromWebIdentity, c.env.fromContainer, c.env.fromInstance}
-	if c.platform {
-		providers = []providerFunc{c.env.fromWebIdentity, c.env.fromContainer, c.env.fromInstance}
+	var providers []providerFunc
+	if !c.platform {
+		providers = append(providers, c.env.fromEnvironment, c.env.fromProfile)
 	}
+	providers = append(providers, c.env.fromWebIdentity, c.env.fromContainer, c.env.fromInstance)
+
 	var tried []string
 	for _, provider := range providers {
 		credentials, err := provider(ctx)

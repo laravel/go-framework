@@ -320,7 +320,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		}
 		b := &buckets[i]
 		parentFailed := hasInvalidAncestor(failed, b.ptr) || hasInvalidAncestor(run.oversized, b.ptr)
-		messages, err := run.checkBucket(ctx, b, parentFailed)
+		messages, err := run.checkBucket(b, parentFailed)
 		if err != nil {
 			return nil, err
 		}
@@ -432,7 +432,7 @@ func (r *run) plan(in Input) []plannedBucket {
 
 // checkBucket runs every planned check on one field and returns its failure
 // messages, stopping after the first failure when any of its rules is Bail.
-func (r *run) checkBucket(ctx context.Context, b *plannedBucket, parentFailed bool) ([]string, error) {
+func (r *run) checkBucket(b *plannedBucket, parentFailed bool) ([]string, error) {
 	bail := slices.ContainsFunc(b.first.group.rules, isBail)
 	for i := 0; !bail && i < len(b.extra); i++ {
 		bail = slices.ContainsFunc(b.extra[i].group.rules, isBail)
@@ -457,7 +457,7 @@ func (r *run) checkBucket(ctx context.Context, b *plannedBucket, parentFailed bo
 			transform:    p.place.transform,
 			run:          r,
 		}
-		got, stopped, err := r.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
+		got, stopped, err := r.checkOne(field, p.group.rules, bail, p.leftOut)
 		messages = append(messages, got...)
 		return stopped, err
 	}
@@ -577,7 +577,6 @@ type omittedCheckState struct {
 }
 
 type run struct {
-	// ctx is the context of the check, whose language its messages are in.
 	ctx                      context.Context
 	groups                   []ruleGroupEntry
 	groupsByBase             map[jsontext.Pointer][]ruleGroupEntry
@@ -691,7 +690,7 @@ func (r *run) absent(segments []string, optional []int) bool {
 // checkOne runs rules on field and returns their failure messages, and
 // whether a failure stopped the remaining rules: any failure when bail is
 // set, or an implicit rule's failure.
-func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, leftOut bool) (messages []string, stopped bool, err error) {
+func (r *run) checkOne(field Field, rules []Rule, bail, leftOut bool) (messages []string, stopped bool, err error) {
 	blank := isBlank(field.Value)
 	defaultField := field
 	hasDefault := false
@@ -701,7 +700,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			defaultField.Present = true
 		}
 	}
-	hasQueryCheck := querycheck.From(ctx) != nil
+	hasQueryCheck := querycheck.From(r.ctx) != nil
 
 	for _, rule := range rules {
 		if isBail(rule) {
@@ -714,7 +713,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 				continue
 			}
 			if hasQueryCheck {
-				querycheck.RecordImplicit(ctx, field.Path)
+				querycheck.RecordImplicit(r.ctx, field.Path)
 			}
 		} else if blank {
 			// A blank field skips non-implicit rules unless the target holds
@@ -725,7 +724,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			}
 			oc := &omittedCheckState{}
 			r.omittedCheck = oc
-			err := rule.Validate(ctx, defaultField)
+			err := rule.Validate(r.ctx, defaultField)
 			r.omittedCheck = nil
 			if err == nil {
 				continue
@@ -738,7 +737,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 				continue
 			}
 			messages = r.appendMessages(messages, defaultField, failures)
-			querycheck.Record(ctx, field.Path, oc.submitted)
+			querycheck.Record(r.ctx, field.Path, oc.submitted)
 			if bail {
 				return messages, true, nil
 			}
@@ -750,7 +749,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			reads = new([]string)
 			r.ruleOtherReads = reads
 		}
-		err := rule.Validate(ctx, field)
+		err := rule.Validate(r.ctx, field)
 		r.ruleOtherReads = nil
 		if err == nil {
 			continue
@@ -760,7 +759,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
 		}
 		if hasQueryCheck {
-			querycheck.RecordDeps(ctx, field.Path, *reads)
+			querycheck.RecordDeps(r.ctx, field.Path, *reads)
 		}
 		messages = r.appendMessages(messages, field, failures)
 		if bail || implicit {
@@ -905,31 +904,23 @@ func (r *run) ordered(failed map[jsontext.Pointer][]string) Errors {
 		key  []part
 	}
 	entries := make([]entry, 0, len(failed))
-	if len(failed) == 1 {
-		for ptr := range failed {
-			entries = append(entries, entry{ptr: ptr, segs: segmentsOf(ptr)})
+	for ptr := range failed {
+		e := entry{ptr: ptr, segs: segmentsOf(ptr)}
+		if len(failed) > 1 {
+			place, _ := walkSegments(r.root, e.segs, true)
+			e.key = place.key
 		}
-	} else {
-		for ptr := range failed {
-			segs := segmentsOf(ptr)
-			place, _ := walkSegments(r.root, segs, true)
-			entries = append(entries, entry{ptr: ptr, segs: segs, key: place.key})
-		}
-		slices.SortFunc(entries, func(a, b entry) int {
-			return cmp.Or(compareKeys(a.key, b.key), strings.Compare(string(a.ptr), string(b.ptr)))
-		})
+		entries = append(entries, e)
 	}
+	slices.SortFunc(entries, func(a, b entry) int {
+		return cmp.Or(compareKeys(a.key, b.key), cmp.Compare(a.ptr, b.ptr))
+	})
 
 	fields := make(Errors, 0, len(entries))
 	seen := make(map[string]int, len(entries))
 	bytes := 0
 	for _, e := range entries {
-		var path string
-		if len(e.segs) == 1 {
-			path = e.segs[0]
-		} else {
-			path = strings.Join(e.segs, ".")
-		}
+		path := strings.Join(e.segs, ".")
 		idx, exists := seen[path]
 		if !exists && errorsFull(len(fields), bytes) {
 			break
@@ -943,8 +934,6 @@ func (r *run) ordered(failed map[jsontext.Pointer][]string) Errors {
 				exists = true
 				continue
 			}
-			// A field shows each message once, as in Laravel, even when two
-			// rules or two keys give it the same one.
 			if !slices.Contains(fields[idx].Messages, message) {
 				fields[idx].Messages = append(fields[idx].Messages, message)
 				bytes += len(message)

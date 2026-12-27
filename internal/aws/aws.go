@@ -48,21 +48,21 @@ func (s Static) Retrieve(context.Context) (Credentials, error) {
 // access key, as a client's configuration gives them, and a new
 // [DefaultChain] otherwise.
 func CredentialsFor(keys config.AWSCredentials) Provider {
-	if keys.AccessKeyID != "" && keys.SecretAccessKey != "" {
-		return Static{AccessKeyID: keys.AccessKeyID, SecretAccessKey: keys.SecretAccessKey, SessionToken: keys.SessionToken}
-	}
-
-	return DefaultChain()
+	return credentialsFor(keys, DefaultChain)
 }
 
 // PlatformCredentialsFor returns keys when they have an access key ID and a
 // secret access key, and a new [PlatformChain] otherwise.
 func PlatformCredentialsFor(keys config.AWSCredentials) Provider {
-	if keys.AccessKeyID != "" && keys.SecretAccessKey != "" {
-		return Static{AccessKeyID: keys.AccessKeyID, SecretAccessKey: keys.SecretAccessKey, SessionToken: keys.SessionToken}
+	return credentialsFor(keys, PlatformChain)
+}
+
+func credentialsFor(keys config.AWSCredentials, fallback func() Provider) Provider {
+	if keys.AccessKeyID == "" || keys.SecretAccessKey == "" {
+		return fallback()
 	}
 
-	return PlatformChain()
+	return Static{AccessKeyID: keys.AccessKeyID, SecretAccessKey: keys.SecretAccessKey, SessionToken: keys.SessionToken}
 }
 
 const (

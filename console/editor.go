@@ -8,7 +8,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
+	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -66,36 +69,35 @@ func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish fu
 	}
 	defer term.Restore(fd, state)
 
+	keys := keyReader{file: file, pending: c.pending}
+	c.pending = ""
 	draw()
 	for {
-		read, err := c.readKey(ctx, file)
+		key, err := keys.next(ctx, c.Signals)
 		switch {
 		case ctx.Err() != nil:
 			finish("", true)
 			return ctx.Err()
-		case errors.Is(err, interrupted):
+		case key == "\x03" || errors.Is(err, interrupted):
 			finish("", true)
 			return interrupted
 		case err != nil:
 			return err
 		}
 
-		for _, key := range splitKeys(read) {
-			if key == "\x03" {
-				finish("", true)
-				return interrupted
-			}
-			answer, done, err := press(key)
-			if err != nil {
-				finish("", true)
-				return err
-			}
-			if done {
-				finish(answer, false)
-				return nil
-			}
+		answer, done, err := press(key)
+		if err != nil {
+			finish("", true)
+			return err
 		}
-		draw()
+		if done {
+			c.pending = keys.pending
+			finish(answer, false)
+			return nil
+		}
+		if keyLength(keys.pending) == 0 {
+			draw()
+		}
 	}
 }
 
@@ -152,32 +154,89 @@ func (e *editor) press(key string, p *prompt) (string, bool) {
 	return "", false
 }
 
-// splitKeys splits what one read returned into the keys pressed: an escape
-// sequence such as \x1b[A, a lone Escape, a control key, or a run of
-// printable text, as a paste or fast typing sends.
-func splitKeys(read string) []string {
-	var keys []string
-	for read != "" {
-		n := len(read)
-		switch r := read[0]; {
-		case r == '\x1b' && len(read) > 2 && read[1] == '[':
-			n = 2 + strings.IndexFunc(read[2:], func(r rune) bool { return unicode.IsLetter(r) || r == '~' }) + 1
-			if n < 3 {
-				n = len(read)
+type keyReader struct {
+	file    *os.File
+	pending string
+	reading chan keyRead
+}
+
+type keyRead struct {
+	text string
+	err  error
+}
+
+func (k *keyReader) next(ctx context.Context, signals <-chan os.Signal) (string, error) {
+	for {
+		if n := keyLength(k.pending); n > 0 {
+			key := k.pending[:n]
+			k.pending = k.pending[n:]
+			return key, nil
+		}
+		if k.reading == nil {
+			k.reading = make(chan keyRead, 1)
+			go func() {
+				var buf [1024]byte
+				n, err := k.file.Read(buf[:])
+				k.reading <- keyRead{string(buf[:n]), err}
+			}()
+		}
+
+		// Escape is also a key on its own. If the sequence doesn't
+		// arrive in time, keep the same read for the next key.
+		var escape <-chan time.Time
+		if strings.HasPrefix(k.pending, "\x1b") {
+			escape = time.After(50 * time.Millisecond)
+		}
+		select {
+		case r := <-k.reading:
+			if r.err != nil {
+				return "", r.err
 			}
-		case r == '\x1b' && len(read) >= 3 && read[1] == 'O':
-			n = 3
-		case r < 0x20 || r == 0x7f:
-			n = 1
-		default:
-			if end := strings.IndexFunc(read, func(r rune) bool { return r < 0x20 || r == 0x7f }); end > 0 {
-				n = end
+			k.reading = nil
+			k.pending += r.text
+		case <-escape:
+			k.pending = k.pending[1:]
+			return "\x1b", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case sig := <-signals:
+			if sig == os.Interrupt || sig == syscall.SIGTERM {
+				return "", interrupted
 			}
 		}
-		keys, read = append(keys, read[:n]), read[n:]
+	}
+}
+
+// keyLength counts the bytes in one control key, escape sequence, or run
+// of pasted text. Zero means the first key needs more bytes.
+func keyLength(text string) int {
+	if text == "" || text == "\x1b" {
+		return 0
+	}
+	if strings.HasPrefix(text, "\x1b[") || strings.HasPrefix(text, "\x1bO") {
+		// Bound an unfinished sequence while waiting for its final byte.
+		const maxSequence = 64
+		for i := 2; i < len(text); i++ {
+			if i >= maxSequence || text[i] < 0x20 || text[i] > 0x7e {
+				return 1
+			}
+			if text[i] >= 0x40 {
+				return i + 1
+			}
+		}
+		return 0
 	}
 
-	return keys
+	for i, r := range text {
+		if r < 0x20 || r == 0x7f {
+			return max(1, i)
+		}
+		if r == utf8.RuneError && !utf8.FullRuneInString(text[i:]) {
+			return i
+		}
+	}
+
+	return len(text)
 }
 
 // suggest finds the suggestions for the answer so far.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
 )
 
@@ -27,14 +28,19 @@ type group struct {
 	Items []any
 }
 
-// elements returns a list's items and their type. A nil list has no items.
-func elements(list any) (reflect.Type, []reflect.Value, error) {
+func listValue(list any) (reflect.Value, error) {
 	v := indirect(reflect.ValueOf(list))
-	if !v.IsValid() {
-		return nil, nil, nil
+	if v.IsValid() && v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		return reflect.Value{}, fmt.Errorf("a list is needed, not %T", list)
 	}
-	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
-		return nil, nil, fmt.Errorf("a list is needed, not %T", list)
+
+	return v, nil
+}
+
+func elements(list any) (reflect.Type, []reflect.Value, error) {
+	v, err := listValue(list)
+	if err != nil || !v.IsValid() {
+		return nil, nil, err
 	}
 
 	items := make([]reflect.Value, v.Len())
@@ -149,28 +155,28 @@ func join(separator string, list any) (string, error) {
 	_, items, err := elements(list)
 	texts := make([]string, len(items))
 	for i, item := range items {
-		texts[i] = display(item.Interface())
+		texts[i] = scalar.Text(item.Interface())
 	}
 
 	return strings.Join(texts, separator), err
 }
 
 func first(list any) (any, error) {
-	_, items, err := elements(list)
-	if err != nil || len(items) == 0 {
+	items, err := listValue(list)
+	if err != nil || !items.IsValid() || items.Len() == 0 {
 		return nil, err
 	}
 
-	return items[0].Interface(), nil
+	return items.Index(0).Interface(), nil
 }
 
 func last(list any) (any, error) {
-	_, items, err := elements(list)
-	if err != nil || len(items) == 0 {
+	items, err := listValue(list)
+	if err != nil || !items.IsValid() || items.Len() == 0 {
 		return nil, err
 	}
 
-	return items[len(items)-1].Interface(), nil
+	return items.Index(items.Len() - 1).Interface(), nil
 }
 
 // sortList returns a list sorted by its items, or by a field of each, which
@@ -222,10 +228,11 @@ func unique(list any) (any, error) {
 	seen := map[any]bool{}
 	var kept []reflect.Value
 	for _, item := range items {
-		if !item.Comparable() {
+		key := keyOf(item)
+		if key != nil && !reflect.ValueOf(key).Comparable() {
 			return nil, fmt.Errorf("%s values can't be compared, so unique can't find duplicates", item.Type())
 		}
-		if key := keyOf(item); !seen[key] {
+		if !seen[key] {
 			seen[key] = true
 			kept = append(kept, item)
 		}
@@ -266,10 +273,10 @@ func groupBy(path string, list any) ([]group, error) {
 			return nil, err
 		}
 		v = indirect(v)
-		if v.IsValid() && !v.Comparable() {
+		key := keyOf(v)
+		if key != nil && !reflect.ValueOf(key).Comparable() {
 			return nil, fmt.Errorf("%s values can't be compared, so groupBy can't group by %s", v.Type(), path)
 		}
-		key := keyOf(v)
 		i, ok := index[key]
 		if !ok {
 			i = len(groups)
@@ -473,11 +480,17 @@ func exact(v reflect.Value) (numeric.Decimal, bool) {
 // numeric.Decimal is equal by its number, whatever its scale, so 8.25 and
 // 8.250 are one value.
 func keyOf(v reflect.Value) any {
-	if d := indirect(v); d.IsValid() && d.Type() == decimalType {
-		return decimalKey(trimZeros(d.Interface().(numeric.Decimal).String()))
+	value := indirect(v)
+	switch {
+	case !value.IsValid():
+		return nil
+	case value.Type() == decimalType:
+		return decimalKey(trimZeros(value.Interface().(numeric.Decimal).String()))
+	case value.Comparable():
+		return value.Interface()
 	}
 
-	return interfaceOf(v)
+	return v.Interface()
 }
 
 type decimalKey string

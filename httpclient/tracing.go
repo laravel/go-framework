@@ -70,10 +70,11 @@ func (c *Client) spanURL(u *url.URL) string {
 	return redacted.String()
 }
 
-// recordOutcome records an attempt's HTTP status on span, and returns what
-// fails the span: a 4xx or 5xx response, or the error of an attempt that got
-// none.
-func recordOutcome(span trace.Span, result sent, err error) error {
+func finishAttemptSpan(span trace.Span, result sent, err error) {
+	if span == nil {
+		return
+	}
+
 	status := 0
 	if res := result.response; res != nil {
 		status = res.Status
@@ -84,16 +85,17 @@ func recordOutcome(span trace.Span, result sent, err error) error {
 		span.SetAttributes(attribute.Int("http.response.status_code", status))
 	}
 	if status >= 400 {
-		return statusFailure(status)
+		err = statusFailure(status)
 	}
 
-	return err
-}
-
-func endSpan(span trace.Span, result sent, err error) {
-	if span != nil {
-		telemetry.End(span, recordOutcome(span, result, err))
+	// A streamed response owns the span until the body ends or closes.
+	if result.stream != nil {
+		if body, ok := result.stream.Body.(*idleBody); ok {
+			body.span, body.failed = span, err
+			return
+		}
 	}
+	telemetry.End(span, err)
 }
 
 func statusFailure(status int) telemetry.Failure {

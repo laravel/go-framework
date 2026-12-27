@@ -32,6 +32,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/search"
 	"go.laravel.com/session"
+	"go.laravel.com/storage"
 	"go.laravel.com/view"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
@@ -324,6 +325,20 @@ func TestPackageMistakesStopTheApplication(t *testing.T) {
 			registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", session.NewMemoryStore(time.Hour)) }),
 			registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", session.NewMemoryStore(time.Hour)) }),
 		}, "the session store vault is already taken by another package"},
+		{"empty storage driver name", []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.StorageDriver("", func(any) (storage.Driver, error) { return nil, nil })
+		})}, "the storage driver has no name"},
+		{"nil storage driver factory", []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.StorageDriver("gcs", nil)
+		})}, "the storage driver gcs is nil"},
+		{"shared storage driver name", []laravel.Package{
+			registerFunc(func(app *laravel.Registrar) {
+				app.StorageDriver("gcs", func(any) (storage.Driver, error) { return nil, nil })
+			}),
+			registerFunc(func(app *laravel.Registrar) {
+				app.StorageDriver("gcs", func(any) (storage.Driver, error) { return nil, nil })
+			}),
+		}, "the storage driver gcs is already taken by another package"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Packages: test.packages})
@@ -835,6 +850,40 @@ func (c packageCommandWithAliases) Aliases() []string { return c.aliases }
 func (c packageCommandWithAliases) Run(_ context.Context, out *console.Console) error {
 	out.Line(c.message)
 	return nil
+}
+
+type installPackage struct{}
+
+func (installPackage) Name() string        { return "pkg:install" }
+func (installPackage) Description() string { return "Install a package for a team" }
+func (installPackage) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "TEAM", Required: true}}
+}
+
+func (installPackage) Run(ctx context.Context, c *console.Console) error {
+	if err := laravel.Call(ctx, c, "pkg:run", "-v", "-n"); err != nil {
+		return err
+	}
+
+	owner, err := c.Ask(ctx, "Who owns the team?")
+	if err != nil {
+		return err
+	}
+	c.VeryVerbosef("Installed for %s (%s).", c.Args[0], owner)
+
+	return nil
+}
+
+func TestAPackageCommandCallsAnApplicationCommand(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Commands(installPackage{}) })},
+		Commands: []laravel.Command{packageCommandWithAliases{&packageTestCommand{}, nil, "Setup complete."}},
+	})
+
+	client.Command("pkg:install Sales -vv", laraveltest.Answer("Who owns the team?", "Avery")).
+		AssertSuccessful().
+		AssertOutputContains("Setup complete.").
+		AssertErrorOutputContains("Installed for Sales (Avery).")
 }
 
 func TestReplacingAPackageCommandCanKeepItsAlias(t *testing.T) {

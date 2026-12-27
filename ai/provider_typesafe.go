@@ -233,19 +233,15 @@ func parseChoiceAnswer(provider, key string, raw map[string]any) (ChoiceAnswer, 
 	}
 
 	probs := map[string]float64{}
-	if pObj := mapField(raw, "probabilities"); pObj != nil {
-		for k, v := range pObj {
-			if f, ok := v.(float64); ok {
-				probs[k] = f
-			}
+	for k, v := range mapField(raw, "probabilities") {
+		if f, ok := v.(float64); ok {
+			probs[k] = f
 		}
 	}
 
 	prob, ok := probs[choice]
 	if !ok {
-		if f, exists := raw["probability"].(float64); exists {
-			prob = f
-		}
+		prob = floatField(raw, "probability")
 	}
 	conf := prob
 	if f, exists := raw["confidence"].(float64); exists {
@@ -378,13 +374,4 @@ func firstFloat64Field(m map[string]any, keys ...string) (float64, bool) {
 		}
 	}
 	return 0, false
-}
-
-func firstUint64Field(m map[string]any, keys ...string) uint64 {
-	for _, k := range keys {
-		if v := uint64Field(m, k); v > 0 {
-			return v
-		}
-	}
-	return 0
 }

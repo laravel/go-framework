@@ -94,3 +94,58 @@ func TestPasswordFieldsRejectWhatBcryptCantHash(t *testing.T) {
 		AssertInvalidMessage("password", "The password field must not be greater than 72 bytes.")
 	client.PostJSON("/api/sign-up", map[string]string{"password": strings.Repeat("あ", 24)}).AssertNoContent()
 }
+
+type argonSignUp struct {
+	Password string `json:"password"`
+}
+
+func (f *argonSignUp) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Password, rule.Required, hash.Password))
+}
+
+func TestArgonApplicationsHashWithConfiguredDriverAndAllowLongPasswords(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Hashing.Driver = hash.Argon2id
+
+	var hashed string
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg,
+		Routes: laravel.Routes{API: func(route *routing.Router, cfg *config.Config) {
+			route.Post("/sign-up", func(r *web.Request) *web.Response {
+				form, err := r.Validate[argonSignUp]()
+				if err != nil {
+					return web.Fail(err)
+				}
+				var hashErr error
+				hashed, hashErr = hash.Make(r, form.Password)
+				if hashErr != nil {
+					return web.Fail(hashErr)
+				}
+
+				return web.NoContent()
+			})
+		}},
+	})
+
+	longPassword := strings.Repeat("a", 100)
+	client.PostJSON("/api/sign-up", map[string]string{"password": longPassword}).AssertNoContent()
+	if !strings.HasPrefix(hashed, "$argon2id$v=19$m=1024,t=1,p=1$") {
+		t.Errorf("got hash %q, want argon2id with testing defaults", hashed)
+	}
+	if !hash.Check(longPassword, hashed) {
+		t.Error("long password failed Check")
+	}
+	if hash.NeedsRehash(client.Context(), hashed) {
+		t.Error("fresh argon2id hash reported NeedsRehash")
+	}
+}
+
+func TestInvalidHashingConfigStopsApplicationStartup(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Hashing.Argon.Memory = 8
+	cfg.Hashing.Argon.Threads = 2
+
+	if _, err := laravel.New(laravel.Options{Config: cfg}); err == nil {
+		t.Fatal("laravel.New accepted invalid argon memory/threads combination")
+	}
+}

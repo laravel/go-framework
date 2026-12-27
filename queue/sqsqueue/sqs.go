@@ -21,8 +21,8 @@
 // delayed job to a FIFO queue returns an error.
 //
 // SQS limits message bodies to 1 MiB. When overflow is enabled in
-// [config.SQS], larger payloads are stored in [Options.Cache] for 14 days and
-// the SQS message carries only the cache key.
+// [config.SQS], the driver keeps larger payloads in [Options.Cache] until
+// 14 days after the job is due. The SQS message carries only the cache key.
 package sqsqueue
 
 import (
@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -304,7 +305,7 @@ func (d *Driver) message(ctx context.Context, url string, e envelope, delay time
 		return message{}, err
 	}
 	if len(body) > maxMessage || d.cfg.OverflowAlways {
-		if body, err = d.overflow(ctx, e, len(body)); err != nil {
+		if body, err = d.overflow(ctx, e, delay, len(body)); err != nil {
 			return message{}, err
 		}
 	}
@@ -320,7 +321,7 @@ func (d *Driver) message(ctx context.Context, url string, e envelope, delay time
 
 // overflow puts the envelope's payload in the cache, and returns the
 // envelope that holds its key.
-func (d *Driver) overflow(ctx context.Context, e envelope, size int) ([]byte, error) {
+func (d *Driver) overflow(ctx context.Context, e envelope, delay time.Duration, size int) ([]byte, error) {
 	if e.Cached {
 		return json.Marshal(e)
 	}
@@ -331,7 +332,8 @@ func (d *Driver) overflow(ctx context.Context, e envelope, size int) ([]byte, er
 		return nil, errors.New("sqsqueue: the job is too large for SQS, and the driver has no cache to keep it in")
 	}
 	key := overflowPrefix + rand.Text()
-	if err := d.options.Cache.Put(ctx, key, *e.Payload, overflowTTL); err != nil {
+	ttl := min(max(delay, 0), math.MaxInt64-overflowTTL) + overflowTTL
+	if err := d.options.Cache.Put(ctx, key, *e.Payload, ttl); err != nil {
 		return nil, err
 	}
 	e.Payload, e.Cached = &key, true

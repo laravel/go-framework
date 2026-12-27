@@ -22,6 +22,31 @@ import (
 	"go.laravel.com/web"
 )
 
+func TestViewsPrintFloatsInDigitsAndPassNumbersToFunctions(t *testing.T) {
+	const page = `{{$total := sum "Total" .Orders | round 2}}` +
+		`{{$total}}|{{$total | money}}|{{.Rate}}|{{selected "budget" 1000000 .Budget}}` +
+		`<script>total={{$total}}</script>`
+	client := laraveltest.New(t, laravel.Options{
+		Views: fstest.MapFS{"orders.html": {Data: []byte(page)}},
+		ViewFuncs: func(context.Context) template.FuncMap {
+			return template.FuncMap{"money": func(n float64) string { return fmt.Sprintf("$%.2f", n) }}
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(*web.Request) *web.Response {
+				return web.View("orders", map[string]any{
+					"Orders": []order{{Total: 1250000.25}, {Total: 3000000}},
+					"Rate":   float32(0.00001),
+					"Budget": 1000000.0,
+				})
+			})
+		}},
+	})
+
+	client.Get("/orders").AssertOK().
+		AssertSeeHTML(`4250000.25|$4250000.25|0.00001|true`).
+		AssertSeeHTML(`<script>total= 4250000.25 </script>`)
+}
+
 func TestAViewDoesntBorrowTheBlocksOfAViewItOnlyNames(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
 		Views: fstest.MapFS{
@@ -58,6 +83,37 @@ func TestNestedLayoutsOverrideTheirParentBlocks(t *testing.T) {
 	want := `<title>Admin</title><main><nav>Admin</nav><p>Users</p></main>`
 	if err != nil || string(html) != want {
 		t.Errorf("admin.users rendered %q, %v, want %q", html, err, want)
+	}
+}
+
+func TestFormChoicesMatchBooleanValues(t *testing.T) {
+	type enabled bool
+	const form = `{{if checked "weekly" 1 .}}checked {{end}}` +
+		`{{if selected "weekly" "" .}}unset{{end}}` +
+		`{{if selected "weekly" true .}}yes{{end}}` +
+		`{{if selected "weekly" false .}}no{{end}}`
+
+	for _, test := range []struct {
+		current any
+		want    string
+	}{
+		{new(true), "checked yes"},
+		{new(false), "no"},
+		{(*bool)(nil), "unset"},
+		{enabled(true), "checked yes"},
+		{true, "checked yes"},
+		{false, "no"},
+	} {
+		client := laraveltest.New(t, laravel.Options{
+			Views: fstest.MapFS{"form.html": {Data: []byte(form)}},
+			Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/form", func(*web.Request) *web.Response { return web.View("form", test.current) })
+			}},
+		})
+
+		if got := client.Get("/form").AssertOK().Body; got != test.want {
+			t.Errorf("%T rendered %q, want %q", test.current, got, test.want)
+		}
 	}
 }
 
@@ -232,27 +288,24 @@ func TestViewFuncsContextSurvivesDatabaseQueriesAfterRender(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	visit := func(path, want string) {
+		t.Helper()
+		var cancel context.CancelFunc
+		client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
+			ctx, cancel = context.WithCancel(ctx)
+			return ctx
+		}).Get(path).AssertOK().AssertSee(want)
+		cancel()
+	}
+
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
-				var cancel context.CancelFunc
-				client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
-					ctx, cancel = context.WithCancel(ctx)
-					return ctx
-				}).Get("/items/1").AssertOK().AssertSee("edit")
-				cancel()
-
-				var cancel2 context.CancelFunc
-				client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
-					ctx, cancel2 = context.WithCancel(ctx)
-					return ctx
-				}).Get("/items/2").AssertOK().AssertSee("view")
-				cancel2()
+				visit("/items/1", "edit")
+				visit("/items/2", "view")
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

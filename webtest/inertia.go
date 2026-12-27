@@ -118,6 +118,19 @@ func (res *Response) AssertProp(path string, want any) *Response {
 	return res
 }
 
+// AssertPropMissing fails the test if the Inertia page has a prop at dot path
+// (such as a deferred prop on the initial visit), and returns res for
+// chaining.
+func (res *Response) AssertPropMissing(path string) *Response {
+	res.t.Helper()
+
+	if page, ok := res.page(); ok {
+		res.assertMissingAt("prop", page.Props, path)
+	}
+
+	return res
+}
+
 // AssertPropCount fails the test unless the Inertia prop at dot path is an
 // array or object with exactly n items, and returns res for chaining.
 func (res *Response) AssertPropCount(path string, n int) *Response {
@@ -256,19 +269,6 @@ func (res *Response) decodeAt(kind string, values map[string]any, path string, d
 	}
 }
 
-// AssertPropMissing fails the test if the Inertia page has a prop at dot path
-// (such as a deferred prop on the initial visit), and returns res for
-// chaining.
-func (res *Response) AssertPropMissing(path string) *Response {
-	res.t.Helper()
-
-	if page, ok := res.page(); ok {
-		res.assertMissingAt("prop", page.Props, path)
-	}
-
-	return res
-}
-
 // AssertDeferred fails the test unless every prop in props is listed in the
 // Inertia page's deferred props (configured with inertia.Defer), and returns
 // res for chaining.
@@ -326,7 +326,7 @@ func notIn(props, deferred []string) []string {
 func (res *Response) ReloadOnly(props ...string) *Response {
 	res.t.Helper()
 
-	return res.reload("X-Inertia-Partial-Data", props)
+	return res.reload(res.mustPage(), "X-Inertia-Partial-Data", props)
 }
 
 // ReloadExcept sends an Inertia partial reload request excluding props (via
@@ -335,7 +335,7 @@ func (res *Response) ReloadOnly(props ...string) *Response {
 func (res *Response) ReloadExcept(props ...string) *Response {
 	res.t.Helper()
 
-	return res.reload("X-Inertia-Partial-Except", props)
+	return res.reload(res.mustPage(), "X-Inertia-Partial-Except", props)
 }
 
 // Reload sends a full Inertia visit to the current page's URL and returns the
@@ -347,7 +347,7 @@ func (res *Response) ReloadExcept(props ...string) *Response {
 func (res *Response) Reload() *Response {
 	res.t.Helper()
 
-	return res.reload("", nil)
+	return res.reload(res.mustPage(), "", nil)
 }
 
 // LoadDeferredProps sends an Inertia partial reload request for every deferred
@@ -360,7 +360,8 @@ func (res *Response) Reload() *Response {
 func (res *Response) LoadDeferredProps() *Response {
 	res.t.Helper()
 
-	return res.LoadDeferredGroups(slices.Sorted(maps.Keys(res.mustPage().DeferredProps))...)
+	page := res.mustPage()
+	return res.loadDeferred(page, slices.Sorted(maps.Keys(page.DeferredProps)))
 }
 
 // LoadDeferredGroups sends an Inertia partial reload request for the props in
@@ -373,7 +374,12 @@ func (res *Response) LoadDeferredProps() *Response {
 func (res *Response) LoadDeferredGroups(groups ...string) *Response {
 	res.t.Helper()
 
-	page := res.mustPage()
+	return res.loadDeferred(res.mustPage(), groups)
+}
+
+func (res *Response) loadDeferred(page *inertiaPage, groups []string) *Response {
+	res.t.Helper()
+
 	var props []string
 	for _, group := range groups {
 		deferred, ok := page.DeferredProps[group]
@@ -384,7 +390,7 @@ func (res *Response) LoadDeferredGroups(groups ...string) *Response {
 		props = append(props, deferred...)
 	}
 
-	return res.reload("X-Inertia-Partial-Data", props)
+	return res.reload(page, "X-Inertia-Partial-Data", props)
 }
 
 // mustPage returns the Inertia page the response carries, and stops the test
@@ -402,10 +408,9 @@ func (res *Response) mustPage() *inertiaPage {
 
 // reload visits the response's Inertia page again. With a header and
 // props, it's the partial reload that asks for the props by that header.
-func (res *Response) reload(header string, props []string) *Response {
+func (res *Response) reload(page *inertiaPage, header string, props []string) *Response {
 	res.t.Helper()
 
-	page := res.mustPage()
 	target, err := res.url.Parse(page.URL)
 	if err != nil {
 		res.fail("the Inertia page's URL isn't a URL: %v", err)

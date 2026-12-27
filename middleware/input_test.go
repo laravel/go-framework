@@ -226,7 +226,6 @@ func TestTrimStringsLeavesNestedPasswordsUntrimmed(t *testing.T) {
 		},
 	}
 
-	// URL-encoded form with bracketed nested passwords.
 	client.Post("/nested", url.Values{
 		"user[name]":                  {"  Taylor  "},
 		"user[password]":              {"  secret  "},
@@ -237,7 +236,6 @@ func TestTrimStringsLeavesNestedPasswordsUntrimmed(t *testing.T) {
 		"users[0][password]":          {"  alice-pw  "},
 	}).AssertJSON(want)
 
-	// JSON payload with nested passwords.
 	client.PostJSON("/nested", map[string]any{
 		"user": map[string]any{
 			"name":                  "  Taylor  ",

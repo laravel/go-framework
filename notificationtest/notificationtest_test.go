@@ -63,17 +63,6 @@ func app(t testing.TB) *laraveltest.Client {
 	})
 }
 
-func TestTheNotificationFakeKeepsEmailFromTheMailFake(t *testing.T) {
-	client := app(t)
-	emails := mailtest.New(client)
-	notifications := notificationtest.New(client)
-
-	client.Post("/api/users/1/pay", nil).AssertNoContent()
-
-	notifications.AssertSentTimes[invoicePaid](1)
-	emails.AssertNothingSent()
-}
-
 func TestWithoutTheNotificationFakeEmailReachesTheMailFake(t *testing.T) {
 	client := app(t)
 	emails := mailtest.New(client)
@@ -85,8 +74,9 @@ func TestWithoutTheNotificationFakeEmailReachesTheMailFake(t *testing.T) {
 	})
 }
 
-func TestTheFakeRecordsWhatAHandlerSent(t *testing.T) {
+func TestTheNotificationFakeRecordsWhatAHandlerSentWithoutSendingMail(t *testing.T) {
 	client := app(t)
+	emails := mailtest.New(client)
 	notifications := notificationtest.New(client)
 
 	client.Post("/api/users/1/pay", nil).AssertNoContent()
@@ -101,10 +91,9 @@ func TestTheFakeRecordsWhatAHandlerSent(t *testing.T) {
 	notifications.AssertNotSentTo[invoicePaid](users["2"])
 	notifications.AssertSentTimes[invoicePaid](1)
 	notifications.AssertNotSent[invoiceOverdue]()
+	emails.AssertNothingSent()
 }
 
-// recorder is a testing.TB that keeps the failures reported to it, to test
-// the assertions that fail.
 type recorder struct {
 	testing.TB
 	failures []string

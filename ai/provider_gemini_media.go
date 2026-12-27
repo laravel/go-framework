@@ -48,22 +48,12 @@ func (p *geminiProvider) DefaultTranscriptionModel() string {
 	return "gemini-3.5-transcribe"
 }
 
-func (p *geminiProvider) v1betaBase() string {
-	base := trimTrailingSlash(p.cfg.BaseURL)
-	if !strings.HasSuffix(base, "/v1beta") {
-		base += "/v1beta"
-	}
-	return base
-}
-
 func (p *geminiProvider) apiKeyHeaders(reqHeaders map[string]string) (map[string]string, error) {
 	if p.cfg.APIKey == "" {
 		return nil, fmt.Errorf("ai: provider %q has no GEMINI_API_KEY configured", p.name)
 	}
 	return mergeHeaders(p.cfg.Headers, reqHeaders, map[string]string{"x-goog-api-key": p.cfg.APIKey}), nil
 }
-
-// --- Gemini Embeddings ---
 
 func (p *geminiProvider) Embed(ctx context.Context, req EmbeddingRequest) (*EmbeddingProviderResponse, error) {
 	headers, err := p.apiKeyHeaders(req.Headers)
@@ -273,8 +263,6 @@ func parseGeminiEmbeddingValues(provider string, obj map[string]any) (Embedding,
 	return decodeEmbeddingJSONValue(provider, obj["values"])
 }
 
-// --- Gemini Classification ---
-
 func (p *geminiProvider) Classify(ctx context.Context, req ClassificationRequest) (*ClassificationProviderResponse, error) {
 	headers, err := p.apiKeyHeaders(req.Headers)
 	if err != nil {
@@ -329,8 +317,6 @@ func encodeGeminiDecisionInput(provider string, in ClassificationInput) (any, er
 	}
 	return parts, nil
 }
-
-// --- Gemini Images, Audio, Transcriptions ---
 
 func (p *geminiProvider) sendInteraction(ctx context.Context, body map[string]any, reqHeaders map[string]string, timeout time.Duration) (map[string]any, error) {
 	headers, err := p.apiKeyHeaders(reqHeaders)
@@ -603,15 +589,7 @@ func (p *geminiProvider) Transcribe(ctx context.Context, req TranscriptionReques
 }
 
 func encodeGeminiInteractionMedia(provider string, att Attachment) (map[string]any, error) {
-	kind := "document"
-	switch {
-	case att.IsImage():
-		kind = "image"
-	case strings.HasPrefix(att.MediaType, "audio/"):
-		kind = "audio"
-	case strings.HasPrefix(att.MediaType, "video/"):
-		kind = "video"
-	}
+	kind := geminiAttachmentType(att)
 	if att.Data != "" {
 		return map[string]any{
 			"type":      kind,

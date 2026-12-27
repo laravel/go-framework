@@ -152,8 +152,13 @@ func (s *SchemaBuilder) Columns(ctx context.Context, table string) ([]ColumnInfo
 			from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
 			where a.attrelid = to_regclass(?) and a.attnum > 0 and not a.attisdropped order by a.attnum`, s.db.quote(table))
 	case MySQL:
+		defaultValue := "column_default"
+		if s.db.dialect == MariaDB {
+			defaultValue = "nullif(column_default, 'NULL')"
+		}
+
 		return s.db.Select[ColumnInfo](ctx, "select column_name as `name`, column_type as `type`, (is_nullable = 'YES') as `nullable`, "+
-			"column_default as `default`, (extra like '%auto_increment%') as `auto_increment`, column_comment as `comment` "+
+			defaultValue+" as `default`, (extra like '%auto_increment%') as `auto_increment`, column_comment as `comment` "+
 			"from information_schema.columns where table_schema = database() and table_name = ? order by ordinal_position", table)
 	default:
 		return s.db.Select[ColumnInfo](ctx, `select name, type, ("notnull" = 0) as nullable, dflt_value as "default",
@@ -177,16 +182,19 @@ func (s *SchemaBuilder) Indexes(ctx context.Context, table string) ([]IndexInfo,
 	case Postgres:
 		rows, err = s.db.Select[indexRow](ctx, `select ic.relname as name, coalesce((select string_agg(a.attname, ',' order by k.position)
 			from unnest(i.indkey::int2[]) with ordinality as k(attnum, position)
-			join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum), '') as columns,
+			join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+			where i.indexprs is null and k.position <= i.indnkeyatts), '') as columns,
 			i.indisunique as unique, i.indisprimary as primary
 			from pg_index i join pg_class ic on ic.oid = i.indexrelid where i.indrelid = to_regclass(?) order by ic.relname`, s.db.quote(table))
 	case MySQL:
-		rows, err = s.db.Select[indexRow](ctx, "select index_name as `name`, group_concat(column_name order by seq_in_index separator ',') as `columns`, "+
+		rows, err = s.db.Select[indexRow](ctx, "select index_name as `name`, case when count(column_name) = count(*) "+
+			"then group_concat(column_name order by seq_in_index separator ',') else '' end as `columns`, "+
 			"(min(non_unique) = 0) as `unique`, (index_name = 'PRIMARY') as `primary` from information_schema.statistics "+
 			"where table_schema = database() and table_name = ? group by index_name order by index_name", table)
 	default:
-		rows, err = s.db.Select[indexRow](ctx, `select l.name as name, coalesce((select group_concat(name, ',') from
-			(select name from pragma_index_info(l.name) order by seqno)), '') as columns, l."unique" as "unique", (l.origin = 'pk') as "primary"
+		rows, err = s.db.Select[indexRow](ctx, `select l.name as name, (select case when count(name) = count(*)
+			then group_concat(name, ',') else '' end from (select name from pragma_index_info(l.name) order by seqno)) as columns,
+			l."unique" as "unique", (l.origin = 'pk') as "primary"
 			from pragma_index_list(?) l order by l.name`, table)
 	}
 	if err != nil {

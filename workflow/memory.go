@@ -107,10 +107,7 @@ func (s *MemoryStore) finish(id RunID) {
 }
 
 func clone(record RunRecord) RunRecord {
-	record.Attributes = maps.Clone(record.Attributes)
-	if record.Attributes == nil {
-		record.Attributes = map[string]string{}
-	}
+	record.Attributes = copyAttributes(record.Attributes)
 
 	return record
 }
@@ -136,7 +133,7 @@ func (s *MemoryStore) Create(_ context.Context, run NewRun) (RunID, error) {
 	for _, token := range run.Tokens {
 		s.owners[token] = owner{run: run.ID}
 	}
-	s.runs[run.ID] = &kept{run: clone(NewRecord(run)), uniqueHolder: run.Unique}
+	s.runs[run.ID] = &kept{run: NewRecord(run), uniqueHolder: run.Unique}
 	s.order = append(s.order, run.ID)
 	slices.Sort(s.order)
 

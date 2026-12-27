@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -41,21 +42,10 @@ func newOpenAIProvider(name string, cfg config.AIOpenAI, client *http.Client) *o
 	return &openAIProvider{name: name, cfg: cfg, client: client, extraHeaders: maps.Clone(cfg.Headers)}
 }
 
-func newXAIProvider(name string, cfg config.AIXAI, client *http.Client) *xaiProvider {
-	return newXAIWrapper(name, cfg, client)
-}
-
 func (p *openAIProvider) Name() string { return p.name }
 
 func (p *openAIProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
 func (p *openAIProvider) endpoint() string {
@@ -123,7 +113,7 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 	}
 
 	if len(req.Tools) > 0 {
-		tools := encodeResponsesTools(req.Tools)
+		tools := encodeResponsesTools(p.name, req.Tools)
 		if len(tools) > 0 {
 			body["tools"] = tools
 		}
@@ -137,24 +127,18 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 		if name == "" {
 			name = "output"
 		}
+		schema, strict := normalizeStrictSchema(req.OutputSchema.Raw)
 		body["text"] = map[string]any{
 			"format": map[string]any{
 				"type":   "json_schema",
 				"name":   name,
-				"schema": normalizeStrictSchema(req.OutputSchema.Raw),
-				"strict": true,
+				"schema": schema,
+				"strict": strict,
 			},
 		}
 	}
 
-	for k, v := range req.ProviderOptions {
-		if k != "anthropic" && k != "openai" && k != "gemini" {
-			body[k] = v
-		}
-	}
-	if sub, ok := req.ProviderOptions["openai"].(map[string]any); ok {
-		maps.Copy(body, sub)
-	}
+	req.applyOptions(body, "openai", p.name)
 
 	return body
 }
@@ -200,6 +184,7 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 			responseID   string
 			model        = req.Model
 			hasToolCalls bool
+			refused      bool
 		)
 
 		for ev, sseErr := range httpclient.Events(res.Body) {
@@ -234,7 +219,8 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 					}
 				}
 
-			case "response.output_text.delta":
+			case "response.output_text.delta", "response.refusal.delta":
+				refused = refused || evType == "response.refusal.delta"
 				if delta := stringField(payload, "delta"); delta != "" {
 					if !yield(StreamChunk{Kind: ChunkTextDelta, Delta: delta}, nil) {
 						return
@@ -333,7 +319,7 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				}
 				yield(StreamChunk{
 					Kind:         ChunkFinish,
-					FinishReason: mapResponsesFinishReason(rObj, hasToolCalls),
+					FinishReason: mapResponsesFinishReason(rObj, hasToolCalls, refused),
 					ResponseID:   responseID,
 					Model:        model,
 				}, nil)
@@ -357,6 +343,7 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 	}
 
 	var textBuf, reasonBuf strings.Builder
+	var refused bool
 	for _, itemRaw := range sliceField(parsed, "output") {
 		item, ok := itemRaw.(map[string]any)
 		if !ok {
@@ -369,7 +356,11 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 				if !ok {
 					continue
 				}
-				if stringField(part, "type") == "output_text" {
+				switch stringField(part, "type") {
+				case "refusal":
+					refused = true
+					textBuf.WriteString(stringField(part, "refusal"))
+				case "output_text":
 					textBuf.WriteString(stringField(part, "text"))
 					for _, annRaw := range sliceField(part, "annotations") {
 						if ann, ok := annRaw.(map[string]any); ok && stringField(ann, "type") == "url_citation" {
@@ -408,7 +399,7 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 
 	step.Text = textBuf.String()
 	step.Reasoning = reasonBuf.String()
-	step.FinishReason = mapResponsesFinishReason(parsed, len(step.ToolCalls) > 0)
+	step.FinishReason = mapResponsesFinishReason(parsed, len(step.ToolCalls) > 0, refused)
 	return step
 }
 
@@ -431,21 +422,17 @@ func parseResponsesUsage(u map[string]any) Usage {
 	}
 }
 
-func mapResponsesFinishReason(parsed map[string]any, hasToolCalls bool) FinishReason {
+func mapResponsesFinishReason(parsed map[string]any, hasToolCalls, refused bool) FinishReason {
 	status := stringField(parsed, "status")
-	if status == "incomplete" && stringField(mapField(parsed, "incomplete_details"), "reason") != "content_filter" {
+	switch {
+	case status == "incomplete" && stringField(mapField(parsed, "incomplete_details"), "reason") != "content_filter":
 		return FinishLength
-	}
-	if hasToolCalls {
+	case hasToolCalls:
 		return FinishToolCalls
-	}
-	switch status {
-	case "completed":
-		return FinishStop
-	case "incomplete":
-		return FinishContentFilter
-	case "failed":
+	case status == "failed":
 		return FinishError
+	case status == "incomplete" || refused:
+		return FinishContentFilter
 	default:
 		return FinishStop
 	}
@@ -535,7 +522,7 @@ func encodeResponsesAttachment(att Attachment) map[string]any {
 	}
 }
 
-func encodeResponsesTools(tools []ToolSpec) []map[string]any {
+func encodeResponsesTools(provider string, tools []ToolSpec) []map[string]any {
 	var out []map[string]any
 	for _, t := range tools {
 		switch t.Kind {
@@ -544,17 +531,33 @@ func encodeResponsesTools(tools []ToolSpec) []map[string]any {
 			if len(schema) == 0 {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
 			}
+			schema, strict := normalizeStrictSchema(schema)
 			out = append(out, map[string]any{
 				"type":        "function",
 				"name":        t.Name,
 				"description": t.Description,
-				"parameters":  normalizeStrictSchema(schema),
-				"strict":      true,
+				"parameters":  schema,
+				"strict":      strict,
 			})
 		case ToolKindWebSearch:
 			m := map[string]any{"type": "web_search"}
 			if loc, ok := t.Config["user_location"]; ok {
 				m["user_location"] = loc
+			}
+
+			filters := map[string]any{}
+			if domains, ok := t.Config["allowed_domains"]; ok {
+				filters["allowed_domains"] = domains
+			}
+			if domains, ok := t.Config["blocked_domains"]; ok {
+				key := "blocked_domains"
+				if provider == "xai" {
+					key = "excluded_domains"
+				}
+				filters[key] = domains
+			}
+			if len(filters) > 0 {
+				m["filters"] = filters
 			}
 			out = append(out, m)
 		case ToolKindCodeExecution:
@@ -624,14 +627,7 @@ func newOpenAICompatibleProvider(name string, cfg config.AIOpenAICompatible, cli
 func (p *openAICompatibleProvider) Name() string { return p.name }
 
 func (p *openAICompatibleProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
 func (p *openAICompatibleProvider) endpoint() string {
@@ -648,7 +644,7 @@ func (p *openAICompatibleProvider) headers(req TextRequest) map[string]string {
 	return h
 }
 
-func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[string]any {
+func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) (map[string]any, error) {
 	var msgs []map[string]any
 	if req.Instructions != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": req.Instructions})
@@ -676,16 +672,14 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 							parts = append(parts, map[string]any{"type": "text", "text": part.Text})
 						}
 					case PartAttachment:
-						if part.Attachment != nil && part.Attachment.IsImage() {
-							url := part.Attachment.URL
-							if part.Attachment.Kind == AttachmentBase64 {
-								url = fmt.Sprintf("data:%s;base64,%s", part.Attachment.MediaType, part.Attachment.Data)
-							}
-							parts = append(parts, map[string]any{
-								"type":      "image_url",
-								"image_url": map[string]any{"url": url},
-							})
+						if part.Attachment == nil {
+							continue
 						}
+						content, err := p.encodeAttachment(*part.Attachment)
+						if err != nil {
+							return nil, err
+						}
+						parts = append(parts, content)
 					}
 				}
 				msgs = append(msgs, map[string]any{"role": "user", "content": parts})
@@ -785,26 +779,74 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) map[s
 		if name == "" {
 			name = "output"
 		}
+		schema, strict := normalizeStrictSchema(req.OutputSchema.Raw)
 		body["response_format"] = map[string]any{
 			"type": "json_schema",
 			"json_schema": map[string]any{
 				"name":   name,
-				"schema": normalizeStrictSchema(req.OutputSchema.Raw),
-				"strict": true,
+				"schema": schema,
+				"strict": strict,
 			},
 		}
 	}
-	return body
+
+	req.applyOptions(body, p.name)
+
+	return body, nil
+}
+
+func (p *openAICompatibleProvider) encodeAttachment(att Attachment) (map[string]any, error) {
+	if att.IsImage() {
+		url := att.URL
+		if att.Kind == AttachmentBase64 {
+			url = fmt.Sprintf("data:%s;base64,%s", att.MediaType, att.Data)
+		}
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}}, nil
+	}
+	if att.Kind == AttachmentURL {
+		return nil, &UnsupportedAttachmentError{
+			Provider: p.name,
+			Message:  "only images can be attached by URL; attach the file contents instead",
+		}
+	}
+
+	if subtype, ok := strings.CutPrefix(mimeTypeEssence(att.MediaType), "audio/"); ok {
+		format := extensionForMime(att.MediaType)
+		if format == "bin" {
+			format = subtype
+		}
+		return map[string]any{
+			"type":        "input_audio",
+			"input_audio": map[string]any{"data": att.Data, "format": format},
+		}, nil
+	}
+
+	return map[string]any{
+		"type": "file",
+		"file": map[string]any{
+			"filename":  cmp.Or(att.Filename, "attachment"),
+			"file_data": fmt.Sprintf("data:%s;base64,%s", att.MediaType, att.Data),
+		},
+	}, nil
 }
 
 func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {
-	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), p.buildBody(req, false), req.Timeout)
+	body, err := p.buildBody(req, false)
+	if err != nil {
+		return TextStep{}, err
+	}
+
+	headers := p.headers(req)
+	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(), headers, body, req.Timeout)
 	if err != nil {
 		return TextStep{}, err
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return TextStep{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("decoding response: %v", err), Err: err}
+	}
+	if err := p.responseError(headers, parsed); err != nil {
+		return TextStep{}, err
 	}
 
 	step := TextStep{
@@ -821,9 +863,11 @@ func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextReq
 
 	if choices := sliceField(parsed, "choices"); len(choices) > 0 {
 		if ch, ok := choices[0].(map[string]any); ok {
-			step.FinishReason = mapChatFinishReason(stringField(ch, "finish_reason"))
-			if msg := mapField(ch, "message"); msg != nil {
-				step.Text = chatContent(msg)
+			msg := mapField(ch, "message")
+			text, refused := chatContent(msg)
+			step.Text = text
+			step.FinishReason = mapChatFinishReason(stringField(ch, "finish_reason"), refused)
+			if msg != nil {
 				step.Reasoning = stringField(msg, "reasoning_content")
 				for _, tcRaw := range sliceField(msg, "tool_calls") {
 					if tc, ok := tcRaw.(map[string]any); ok {
@@ -847,7 +891,14 @@ func (p *openAICompatibleProvider) GenerateText(ctx context.Context, req TextReq
 
 func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error] {
 	return func(yield func(StreamChunk, error) bool) {
-		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), p.headers(req), p.buildBody(req, true), req.Timeout)
+		body, err := p.buildBody(req, true)
+		if err != nil {
+			yield(StreamChunk{}, err)
+			return
+		}
+
+		headers := p.headers(req)
+		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(), headers, body, req.Timeout)
 		if err != nil {
 			yield(StreamChunk{}, err)
 			return
@@ -860,7 +911,9 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 			responseID   string
 			model        = req.Model
 			usage        map[string]any
-			finishReason = FinishStop
+			finishReason = "stop"
+			refused      bool
+			finished     bool
 		)
 
 		for ev, sseErr := range httpclient.Events(res.Body) {
@@ -869,8 +922,12 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 				return
 			}
 			data := strings.TrimSpace(ev.Data)
-			if data == "" || data == "[DONE]" {
+			if data == "" {
 				continue
+			}
+			if data == "[DONE]" {
+				finished = true
+				break
 			}
 
 			var payload map[string]any
@@ -878,6 +935,11 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 				yield(StreamChunk{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("invalid SSE JSON: %v", err), Err: err})
 				return
 			}
+			if err := p.responseError(headers, payload); err != nil {
+				yield(StreamChunk{}, err)
+				return
+			}
+
 			if id := stringField(payload, "id"); id != "" {
 				responseID = id
 			}
@@ -894,10 +956,13 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 					continue
 				}
 				if fr := stringField(ch, "finish_reason"); fr != "" {
-					finishReason = mapChatFinishReason(fr)
+					finishReason = fr
+					finished = true
 				}
 				delta := mapField(ch, "delta")
-				if content := chatContent(delta); content != "" {
+				content, isRefusal := chatContent(delta)
+				refused = refused || isRefusal
+				if content != "" {
 					if !yield(StreamChunk{Kind: ChunkTextDelta, Delta: content}, nil) {
 						return
 					}
@@ -945,6 +1010,10 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 			}
 		}
 
+		if !finished {
+			return
+		}
+
 		for _, call := range calls {
 			args := strings.TrimSpace(call.args.String())
 			if args == "" {
@@ -962,11 +1031,33 @@ func (p *openAICompatibleProvider) StreamText(ctx context.Context, req TextReque
 		}
 		yield(StreamChunk{
 			Kind:         ChunkFinish,
-			FinishReason: finishReason,
+			FinishReason: mapChatFinishReason(finishReason, refused),
 			ResponseID:   responseID,
 			Model:        model,
 		}, nil)
 	}
+}
+
+func (p *openAICompatibleProvider) responseError(headers map[string]string, payload map[string]any) error {
+	classify := func(body map[string]any) error {
+		status := int(floatField(mapField(body, "error"), "code"))
+		if status < 400 || status > 599 {
+			status = http.StatusInternalServerError
+		}
+
+		return classifyHTTPError(p.name, headers, status, nil, mustMarshalRaw(body))
+	}
+
+	if payload["error"] != nil || stringField(payload, "type") == "error" {
+		return classify(payload)
+	}
+	for _, raw := range sliceField(payload, "choices") {
+		if choice, ok := raw.(map[string]any); ok && choice["error"] != nil {
+			return classify(choice)
+		}
+	}
+
+	return nil
 }
 
 type partialToolCall struct {
@@ -1015,25 +1106,27 @@ func parseChatCompletionsUsage(u map[string]any) Usage {
 	}
 }
 
-// chatContent reads content as text. Some endpoints, such as Cloudflare Workers
-// AI, send numeric text as a JSON number.
-func chatContent(message map[string]any) string {
-	if number, ok := message["content"].(float64); ok {
-		return strconv.FormatFloat(number, 'f', -1, 64)
+func chatContent(message map[string]any) (text string, refused bool) {
+	if refusal := stringField(message, "refusal"); refusal != "" {
+		return refusal, true
 	}
-	return stringField(message, "content")
+	// Some endpoints, such as Cloudflare Workers AI, send numeric text as a JSON number.
+	if number, ok := message["content"].(float64); ok {
+		return strconv.FormatFloat(number, 'f', -1, 64), false
+	}
+	return stringField(message, "content"), false
 }
 
-func mapChatFinishReason(r string) FinishReason {
-	switch r {
-	case "stop":
-		return FinishStop
-	case "tool_calls", "function_call":
+func mapChatFinishReason(r string, refused bool) FinishReason {
+	switch {
+	case r == "tool_calls" || r == "function_call":
 		return FinishToolCalls
-	case "length":
+	case r == "length":
 		return FinishLength
-	case "content_filter":
+	case r == "content_filter" || refused:
 		return FinishContentFilter
+	case r == "stop":
+		return FinishStop
 	default:
 		return FinishOther
 	}

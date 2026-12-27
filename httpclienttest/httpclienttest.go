@@ -100,9 +100,10 @@ func New(client interface{ Context() context.Context }) *Fake {
 //		Respond("example.com/health", httpclienttest.Status(503)).
 //		Respond("*", httpclienttest.Text("Hello World"))
 func (f *Fake) Respond(urlPattern string, answer Answer) *Fake {
+	p := pattern{match: compile(urlPattern), answer: answer}
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.patterns = append(f.patterns, pattern{match: compile(urlPattern), answer: answer})
+	f.patterns = append(f.patterns, p)
+	f.mu.Unlock()
 
 	return f
 }
@@ -112,8 +113,8 @@ func (f *Fake) Respond(urlPattern string, answer Answer) *Fake {
 // empty 200 OK response, and returns f for chaining.
 func (f *Fake) PreventStrayRequests() *Fake {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.prevent = true
+	f.mu.Unlock()
 
 	return f
 }
@@ -122,11 +123,14 @@ func (f *Fake) PreventStrayRequests() *Fake {
 // urlPatterns to reach the real network, such as a local test server, and
 // returns f for chaining.
 func (f *Fake) AllowStrayRequests(urlPatterns ...string) *Fake {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, p := range urlPatterns {
-		f.allowed = append(f.allowed, compile(p))
+	allowed := make([]*regexp.Regexp, len(urlPatterns))
+	for i, p := range urlPatterns {
+		allowed[i] = compile(p)
 	}
+
+	f.mu.Lock()
+	f.allowed = append(f.allowed, allowed...)
+	f.mu.Unlock()
 
 	return f
 }
@@ -134,40 +138,40 @@ func (f *Fake) AllowStrayRequests(urlPatterns ...string) *Fake {
 // Transport wraps next in an [http.RoundTripper] that intercepts requests with
 // f and forwards only requests permitted by [Fake.AllowStrayRequests] to next.
 func (f *Fake) Transport(next http.RoundTripper) http.RoundTripper {
-	return roundTripper(func(req *http.Request) (*http.Response, error) {
-		return f.roundTrip(req, next)
-	})
+	return &transport{fake: f, next: next}
 }
 
-type roundTripper func(req *http.Request) (*http.Response, error)
-
-func (rt roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return rt(req)
+type transport struct {
+	fake *Fake
+	next http.RoundTripper
 }
 
-func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Response, error) {
+func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	sent, err := snapshot(req)
 	if err != nil {
 		closeBody(req)
 		return nil, err
 	}
 
+	// Patterns are append-only, so each request can match its snapshot without the lock.
+	f := t.fake
 	f.mu.Lock()
+	patterns, allowed, prevent := f.patterns, f.allowed, f.prevent
+	f.mu.Unlock()
+
+	matches := matchURL(sent.URL)
 	var answer Answer
-	for _, p := range f.patterns {
-		if matches(p.match, sent.URL) {
+	for _, p := range patterns {
+		if matches(p.match) {
 			answer = p.answer
 			break
 		}
 	}
-	allowed := slices.ContainsFunc(f.allowed, func(p *regexp.Regexp) bool { return matches(p, sent.URL) })
-	prevent := f.prevent
-	f.mu.Unlock()
-
-	if answer == nil && allowed {
+	if answer == nil && slices.ContainsFunc(allowed, matches) {
 		f.sent.Add(Record{Request: sent})
-		return next.RoundTrip(req)
+		return t.next.RoundTrip(req)
 	}
+
 	// A transport closes the body of each request it answers, which stops a multipart form's writer.
 	closeBody(req)
 	switch {
@@ -177,7 +181,6 @@ func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Respo
 		answer = Status(http.StatusOK)
 	}
 
-	// The answer may call back into the fake, so it runs without the lock.
 	response, err := answer.answer(sent)
 	if err != nil {
 		f.sent.Add(Record{Request: sent})
@@ -201,6 +204,34 @@ func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Respo
 func closeBody(req *http.Request) {
 	if req.Body != nil {
 		req.Body.Close()
+	}
+}
+
+func compile(urlPattern string) *regexp.Regexp {
+	parts := strings.Split(strings.TrimLeft(urlPattern, "*"), "*")
+	for i, part := range parts {
+		parts[i] = regexp.QuoteMeta(part)
+	}
+
+	return regexp.MustCompile("^.*" + strings.Join(parts, ".*") + "$")
+}
+
+// matchURL checks patterns against the raw and decoded URL, with or without a trailing slash.
+func matchURL(rawURL string) func(*regexp.Regexp) bool {
+	urls := []string{rawURL}
+	if decoded, err := url.PathUnescape(rawURL); err == nil && decoded != rawURL {
+		urls = append(urls, decoded)
+	}
+
+	return func(pattern *regexp.Regexp) bool {
+		for _, u := range urls {
+			trimmed, slash := strings.CutSuffix(u, "/")
+			if pattern.MatchString(u) || slash && pattern.MatchString(trimmed) {
+				return true
+			}
+		}
+
+		return false
 	}
 }
 
@@ -277,34 +308,6 @@ func describe(sent []*Request) string {
 	}
 
 	return strings.Join(lines, "\n")
-}
-
-// compile returns a pattern that matches anywhere in a URL, where *
-// matches anything.
-func compile(urlPattern string) *regexp.Regexp {
-	parts := strings.Split(strings.TrimLeft(urlPattern, "*"), "*")
-	for i, part := range parts {
-		parts[i] = regexp.QuoteMeta(part)
-	}
-
-	return regexp.MustCompile("^.*" + strings.Join(parts, ".*") + "$")
-}
-
-// matches reports whether pattern matches rawURL, as sent or with its
-// escapes decoded, with or without a trailing slash.
-func matches(pattern *regexp.Regexp, rawURL string) bool {
-	urls := []string{rawURL}
-	if decoded, err := url.PathUnescape(rawURL); err == nil && decoded != rawURL {
-		urls = append(urls, decoded)
-	}
-	for _, u := range urls {
-		trimmed, slash := strings.CutSuffix(u, "/")
-		if pattern.MatchString(u) || slash && pattern.MatchString(trimmed) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // Request is a snapshot of an outgoing HTTP request as sent by the

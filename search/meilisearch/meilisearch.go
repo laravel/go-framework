@@ -107,8 +107,13 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // Search returns the keys of the documents that match request, best match
 // first, or in request's order.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
+	filter, err := filters(request.Filters)
+	if err != nil {
+		return search.Hits{}, err
+	}
+
 	body := map[string]any{"q": request.Terms}
-	if filter := filters(request.Filters); filter != "" {
+	if filter != "" {
 		body["filter"] = filter
 	}
 	if len(request.Orders) > 0 {
@@ -420,21 +425,31 @@ func (e *Engine) delete(ctx context.Context, route string) error {
 
 // filters returns the Meilisearch filter expression that keeps the
 // documents passing every filter, or "" without any.
-func filters(filters []search.Filter) string {
+func filters(filters []search.Filter) (string, error) {
 	conditions := make([]string, len(filters))
 	for i, f := range filters {
-		if f.Op == search.In || f.Op == search.NotIn {
+		switch {
+		case f.Op == search.In || f.Op == search.NotIn:
 			list := make([]string, len(f.Values))
 			for j, v := range f.Values {
+				if v == nil {
+					return "", fmt.Errorf("search: Meilisearch can't filter `%s` with a list containing nil; use WhereEq or WhereNe to check for nil", f.Column)
+				}
 				list[j] = literal(v)
 			}
 			conditions[i] = fmt.Sprintf("%s %s [%s]", f.Column, strings.ToUpper(f.Op.String()), strings.Join(list, ", "))
-			continue
+		case f.Value != nil:
+			conditions[i] = f.Column + f.Op.String() + literal(f.Value)
+		case f.Op == search.Equal:
+			conditions[i] = f.Column + " IS NULL"
+		case f.Op == search.NotEqual:
+			conditions[i] = f.Column + " IS NOT NULL"
+		default:
+			return "", fmt.Errorf("search: Meilisearch can't compare `%s` to nil with %s; use WhereEq or WhereNe to check for nil", f.Column, f.Op)
 		}
-		conditions[i] = f.Column + f.Op.String() + literal(f.Value)
 	}
 
-	return strings.Join(conditions, " AND ")
+	return strings.Join(conditions, " AND "), nil
 }
 
 var stringEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)

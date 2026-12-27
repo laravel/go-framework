@@ -352,6 +352,42 @@ func TestViewsLoadTheViteBuild(t *testing.T) {
 	}
 }
 
+func TestViewsLoadBuiltAssetsFromTheCDN(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("public/build", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+		"app.js": {"file":"app-1.js", "css":["app-2.css"], "imports":["vendor"]},
+		"app.css": {"file":"app-2.css", "integrity":"sha384-css"},
+		"vendor": {"file":"vendor-3.js"},
+		"logo.svg": {"file":"logo-4.svg"}
+	}`
+	if err := os.WriteFile("public/build/manifest.json", []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	client := laraveltest.New(t, laravel.Options{
+		Views: fstest.MapFS{"home.html": {Data: []byte(`{{vite "app.js"}}<img src="{{viteAsset "logo.svg"}}">`)}},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/", func(*web.Request) *web.Response { return web.View("home", nil) })
+		}},
+	}, laraveltest.Env(map[string]string{"ASSET_URL": "https://cdn.example.com/shop/", "APP_DEBUG": "true"}))
+
+	client.Get("/").AssertOK().
+		AssertSee(`href="https://cdn.example.com/shop/build/app-2.css"`).
+		AssertSee(`crossorigin="anonymous"`).
+		AssertSee(`href="https://cdn.example.com/shop/build/vendor-3.js"`).
+		AssertSee(`src="https://cdn.example.com/shop/build/app-1.js"`).
+		AssertSee(`src="https://cdn.example.com/shop/build/logo-4.svg"`)
+
+	if err := os.WriteFile("public/hot", []byte("http://localhost:5173"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client.Get("/").AssertOK().AssertDontSee("cdn.example.com").
+		AssertSee(`src="http://localhost:5173/app.js"`).AssertSee(`src="http://localhost:5173/logo.svg"`)
+}
+
 func TestViewsGiveTheirScriptsTheRequestsNonce(t *testing.T) {
 	dir := t.TempDir()
 	manifest := filepath.Join(dir, "public", "build", "manifest.json")

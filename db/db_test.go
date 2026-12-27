@@ -59,12 +59,7 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 				t.Skip("no database URL is set")
 			}
 
-			conn, err := db.Open(db.Config{URL: u.url}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-
+			conn := open(t, u.url)
 			ctx := conn.Context(t.Context())
 			for _, statement := range schema(conn.Dialect()) {
 				if _, err := conn.Exec(ctx, statement); err != nil {
@@ -348,6 +343,32 @@ func TestLimitPerLimitsEachGroupOfRows(t *testing.T) {
 		}
 		if len(second) != 1 || second[0].Title != "Hello" {
 			t.Errorf("the posts after each group's first are %+v, want Hello", second)
+		}
+	})
+}
+
+func TestLimitPerCountsEachDistinctPostOnce(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		// Each post matches itself and every later post, so Hello comes up twice before Popular.
+		posts := db.Table("dbtest_posts as p").On(conn).
+			Join("dbtest_posts as later", "later.id", ">=", "p.id").
+			Distinct().Limit(2).LimitPer("p.user_id")
+
+		for _, query := range []*db.Query{
+			posts.OrderBy("p.id"),
+			posts.Select("p.*").OrderBy("later.id").OrderBy("p.id"),
+		} {
+			rows, err := query.Get[post](ctx)
+			if err != nil || len(rows) != 2 || rows[0].Title != "Hello" || rows[1].Title != "Popular" {
+				t.Errorf("Get returned %+v (%v), want Hello and Popular", rows, err)
+			}
+			if count, err := query.Limit(10).Count(ctx); err != nil || count != 3 {
+				t.Errorf("Count returned %d (%v), want 3", count, err)
+			}
+			if votes, err := query.Sum[int64](ctx, "p.votes"); err != nil || votes != 111 {
+				t.Errorf("Sum returned %d (%v), want 111", votes, err)
+			}
 		}
 	})
 }
@@ -1190,12 +1211,7 @@ func TestWhereInMatchesInEveryPostgresQueryMode(t *testing.T) {
 
 	for _, mode := range []string{"cache_statement", "cache_describe", "describe_exec", "exec", "simple_protocol"} {
 		t.Run(mode, func(t *testing.T) {
-			conn, err := db.Open(db.Config{URL: url + separator + "default_query_exec_mode=" + mode}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-
+			conn := open(t, url+separator+"default_query_exec_mode="+mode)
 			ctx := conn.Context(t.Context())
 			if err := conn.Schema().DropIfExists(ctx, "dbtest_modes"); err != nil {
 				t.Fatal(err)
@@ -1716,6 +1732,53 @@ func TestOnlyTheOutermostTransactionRetriesADeadlock(t *testing.T) {
 	})
 }
 
+func TestAHandledDeadlockInASavepointFailsTheWholeTransaction(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
+			t.Skip("MySQL and MariaDB roll back the whole transaction on a deadlock")
+		}
+		ctx := conn.Context(t.Context())
+		vote := func(ctx context.Context, id int) error {
+			_, err := db.Exec(ctx, "update dbtest_posts set votes = votes + 1 where id = ?", id)
+			return err
+		}
+
+		var ready sync.WaitGroup
+		results := make(chan error, 2)
+		ready.Add(2)
+		for _, posts := range [][2]int{{1, 2}, {2, 1}} {
+			go func() {
+				locked := sync.OnceFunc(ready.Done)
+				defer locked()
+				results <- db.Transaction(ctx, func(tx context.Context) error {
+					if err := vote(tx, posts[0]); err != nil {
+						return err
+					}
+					locked()
+					ready.Wait()
+
+					err := db.Transaction(tx, func(inner context.Context) error {
+						return vote(inner, posts[1])
+					})
+					if db.FailureOf(err) != db.Deadlock {
+						return err
+					}
+					if err := vote(tx, 3); db.FailureOf(err) != db.Deadlock {
+						t.Errorf("a write after the deadlock returned %v, want the deadlock", err)
+					}
+
+					return nil
+				})
+			}()
+		}
+
+		first, second := <-results, <-results
+		if first != nil && second != nil || db.FailureOf(errors.Join(first, second)) != db.Deadlock {
+			t.Errorf("transactions returned %v and %v, want one commit and one deadlock", first, second)
+		}
+	})
+}
+
 func TestSkipLockedClaimsRowsThatNoOtherTransactionLocked(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		if conn.Dialect() == db.SQLite {
@@ -1826,12 +1889,7 @@ func TestToSQLWritesEachDialect(t *testing.T) {
 }
 
 func TestPagesShareAStatementOnPostgres(t *testing.T) {
-	conn, err := db.Open(db.Config{URL: "postgres://postgres@127.0.0.1/app"}, drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
+	conn := open(t, "postgres://postgres@127.0.0.1/app")
 	users := db.Table("users").On(conn).Select("id").Where("votes", ">", 100)
 	cases := []struct {
 		query *db.Query
@@ -2529,20 +2587,8 @@ func TestDatabaseSQLMethodsTakeTurnsInATransaction(t *testing.T) {
 			if err := db.From(ctx).QueryRowContext(ctx, "select count(*) from dbtest_posts").Scan(&count); err != nil || count != 3 {
 				return fmt.Errorf("QueryRowContext counted %d posts, %w", count, err)
 			}
-			rows, err := db.From(ctx).QueryContext(ctx, "select title from dbtest_posts order by id")
-			if err != nil {
+			if err := checkPostTitles(db.From(ctx).QueryContext(ctx, "select title from dbtest_posts order by id")); err != nil {
 				return err
-			}
-			var titles []string
-			for rows.Next() {
-				var title string
-				if err := rows.Scan(&title); err != nil {
-					return err
-				}
-				titles = append(titles, title)
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(titles) != 3 {
-				return fmt.Errorf("QueryContext read %q, %w", titles, err)
 			}
 		}
 
@@ -2554,20 +2600,7 @@ func TestDatabaseSQLMethodsTakeTurnsInATransaction(t *testing.T) {
 		defer cancel()
 
 		err := db.Transaction(ctx, func(ctx context.Context) error {
-			var wg sync.WaitGroup
-			errs := make(chan error, 8)
-			for range 8 {
-				wg.Go(func() { errs <- read(db.Concurrent(ctx)) })
-			}
-			wg.Wait()
-			close(errs)
-
-			var failures []error
-			for err := range errs {
-				failures = append(failures, err)
-			}
-
-			return errors.Join(failures...)
+			return runConcurrentQueries(ctx, read)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -2605,20 +2638,8 @@ func TestPreparedStatementsTakeTurnsInATransaction(t *testing.T) {
 					if err := title.QueryRowContext(ctx, 0).Scan(&first); err != nil || first == "" {
 						return fmt.Errorf("QueryRowContext read %q, %w", first, err)
 					}
-					rows, err := title.QueryContext(ctx, 0)
-					if err != nil {
+					if err := checkPostTitles(title.QueryContext(ctx, 0)); err != nil {
 						return err
-					}
-					var titles []string
-					for rows.Next() {
-						var title string
-						if err := rows.Scan(&title); err != nil {
-							return err
-						}
-						titles = append(titles, title)
-					}
-					if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(titles) != 3 {
-						return fmt.Errorf("QueryContext read %q, %w", titles, err)
 					}
 					posts, err := db.Table("dbtest_posts").Get[Post](ctx)
 					if err != nil {
@@ -2632,19 +2653,7 @@ func TestPreparedStatementsTakeTurnsInATransaction(t *testing.T) {
 				return nil
 			}
 
-			var wg sync.WaitGroup
-			errs := make(chan error, 8)
-			for range 8 {
-				wg.Go(func() { errs <- read(db.Concurrent(ctx)) })
-			}
-			wg.Wait()
-			close(errs)
-
-			var failures []error
-			for err := range errs {
-				failures = append(failures, err)
-			}
-			if err := errors.Join(failures...); err != nil {
+			if err := runConcurrentQueries(ctx, read); err != nil {
 				return err
 			}
 
@@ -2659,6 +2668,40 @@ func TestPreparedStatementsTakeTurnsInATransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func runConcurrentQueries(ctx context.Context, run func(context.Context) error) error {
+	var wg sync.WaitGroup
+	var errs [8]error
+	for i := range errs {
+		wg.Go(func() { errs[i] = run(db.Concurrent(ctx)) })
+	}
+	wg.Wait()
+
+	return errors.Join(errs[:]...)
+}
+
+func checkPostTitles(rows *sql.Rows, err error) error {
+	if err != nil {
+		return err
+	}
+
+	var titles []string
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		titles = append(titles, title)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if !slices.Equal(titles, []string{"Hello", "Popular", "Draft"}) {
+		return fmt.Errorf("QueryContext read %q, want the three post titles in ID order", titles)
+	}
+
+	return nil
 }
 
 func TestWorkThatWouldWaitForItselfInATransactionFails(t *testing.T) {
@@ -3087,7 +3130,6 @@ func TestConnectionInitRunsOnEveryNewConnection(t *testing.T) {
 				t.Errorf("%s init query = %q, %v; want %q", c.name, got, err, c.want)
 			}
 
-			// A failing Init statement fails connection acquisition cleanly.
 			bad, err := db.Open(db.Config{URL: c.url, Init: []string{"select * from dbtest_nonexistent_init_table"}}, drivers...)
 			if err != nil {
 				t.Fatal(err)
@@ -3195,7 +3237,6 @@ func TestIntoMethodsValidateDestinationBeforeRunningSQL(t *testing.T) {
 		var nilRow *row
 		var nilList *[]row
 
-		// Slice-pointer methods
 		expectPanic("GetInto non-pointer", "db: scanning rows needs a pointer to a slice", func() {
 			_ = db.Table("dbtest_dest_check").GetInto(ctx, list)
 		})
@@ -3209,7 +3250,6 @@ func TestIntoMethodsValidateDestinationBeforeRunningSQL(t *testing.T) {
 			_ = conn.SelectSets(ctx, []any{&list, list}, "select id, name from dbtest_dest_check")
 		})
 
-		// Row-pointer methods (no raw reflect panics)
 		expectPanic("FirstInto non-pointer", "db: scanning a row needs a pointer", func() {
 			_ = db.Table("dbtest_dest_check").FirstInto(ctx, single)
 		})

@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// The messages a connection sends to the server, parsed once as they arrive.
-
 type messageKind uint8
 
 const (
@@ -29,7 +27,6 @@ const (
 	msgClientEvent
 )
 
-// A message is one message from a connection.
 type message struct {
 	kind    messageKind
 	channel string
@@ -115,18 +112,19 @@ func parsePusher(event string, data jsontext.Value) (message, pusherError) {
 		return message{kind: msgUnsubscribe, channel: channel}, 0
 	}
 
-	m := message{kind: msgSubscribe, channel: channel}
 	auth, _, authOK := optionalString(fields.Auth)
 	channelData, hasData, dataOK := optionalString(fields.ChannelData)
 	if !authOK || !dataOK {
 		return message{}, errInvalidMessage
 	}
-	m.auth = auth
-	if hasData {
-		m.channelData, m.hasChannelData = channelData, true
-	}
 
-	return m, 0
+	return message{
+		kind:           msgSubscribe,
+		channel:        channel,
+		auth:           auth,
+		channelData:    channelData,
+		hasChannelData: hasData,
+	}, 0
 }
 
 // parseMember reads the user_id and user_info of a subscription's

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	laravel "go.laravel.com"
@@ -28,7 +30,9 @@ import (
 	"go.laravel.com/event"
 	"go.laravel.com/eventtest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
 	"go.laravel.com/routing"
+	"go.laravel.com/view"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 )
@@ -363,6 +367,61 @@ func TestAFakeRecordsTheBroadcastsOfARequest(t *testing.T) {
 	}
 
 	client.WithHeader("X-Socket-ID", "not-a-socket").PostJSON("/api/ship", nil).AssertStatus(http.StatusBadRequest)
+}
+
+type broadcastPost struct {
+	model.Model
+	ID       int64        `json:"id"`
+	EditorID *int64       `json:"-"`
+	Editor   *channelUser `json:"editor,omitzero" model:"belongs_to"`
+}
+
+type PostsUpdated struct {
+	Posts []broadcastPost `json:"posts"`
+}
+
+func (PostsUpdated) BroadcastOn() []broadcast.Channel {
+	return []broadcast.Channel{broadcast.Public("posts")}
+}
+
+func (e PostsUpdated) BroadcastProps() any { return e }
+
+func TestViewsAndBroadcastsDistinguishUnloadedAndMissingRelationships(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Config: reverbConfig(),
+		Views:  fstest.MapFS{"posts.html": {Data: []byte(`{{json .}}`)}},
+	})
+	ctx := client.Context()
+	posts := []broadcastPost{{ID: 1}, {ID: 2}}
+	if err := model.Load(ctx, &posts[1], "editor"); err != nil {
+		t.Fatal(err)
+	}
+
+	const want = `[{"id":1},{"id":2,"editor":null}]`
+	page, err := view.Render(ctx, "posts", posts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := html.UnescapeString(string(page)); got != want {
+		t.Errorf("json rendered %s, want %s", got, want)
+	}
+
+	b := broadcast.From(ctx)
+	grant, err := b.Authorize("123.456", broadcast.Presence("posts"), &broadcast.Member{ID: "1", Info: posts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := grant.ChannelData; got != `{"user_id":"1","user_info":`+want+`}` {
+		t.Errorf("presence channel data = %s", got)
+	}
+
+	broadcasts := broadcasttest.New(client)
+	if err := b.Event(ctx, PostsUpdated{Posts: posts}); err != nil {
+		t.Fatal(err)
+	}
+	broadcasts.AssertBroadcasted(func(_ PostsUpdated, message broadcasttest.Broadcast) bool {
+		return string(message.Data) == `{"posts":`+want+`,"__inertia":{"props":{"posts":`+want+`}}}`
+	})
 }
 
 func TestTheDefaultBroadcastConnectionMustWork(t *testing.T) {

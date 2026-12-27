@@ -127,7 +127,7 @@ func VerifyEmail[U MustVerifyEmail](r *web.Request) (*U, error) {
 	if err := verifier.MarkEmailAsVerified(ctx, user); err != nil {
 		return nil, err
 	}
-	fresh, err := a.users.Find(ctx, (*user).AuthIdentifier())
+	fresh, err := Found(a.users.Find(ctx, (*user).AuthIdentifier()))
 	if err != nil {
 		return nil, err
 	}

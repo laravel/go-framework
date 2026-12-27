@@ -42,11 +42,15 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 		// comes first.
 		api.Fallback(notFound)
 	}
+	bare := router
+	if m.bareAuth != nil {
+		bare = router.Middleware(m.bareAuth)
+	}
 	for _, routes := range packages.bare {
-		routes(router, cfg)
+		routes(bare, cfg)
 	}
 	if options.Routes.Bare != nil {
-		options.Routes.Bare(router, cfg)
+		options.Routes.Bare(bare, cfg)
 	}
 
 	channelRoutes := slices.Clone(packages.channels)

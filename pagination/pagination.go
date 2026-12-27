@@ -65,12 +65,10 @@ type Page struct {
 // within what a database takes, for any page size under two billion.
 const maxPage = math.MaxUint32
 
-// number returns the page number, from 1 to maxPage.
 func (p Page) number() int {
 	return min(max(p.Number, 1), maxPage)
 }
 
-// size returns the page size, at least 1.
 func (p Page) size() int {
 	return max(p.Size, 1)
 }
@@ -193,17 +191,21 @@ func (l links) with(values url.Values) links {
 	return l
 }
 
-// pages are the page numbers of a paginator.
 type pages struct {
-	current int
-	size    int
-	links   links
-	// previousLabel and nextLabel are the text of the previous and next links.
+	current                  int
+	size                     int
+	links                    links
 	previousLabel, nextLabel string
 }
 
 func newPages(page Page) pages {
-	return pages{current: page.number(), size: page.size(), links: newLinks(page, cmp.Or(page.Name, "page")), previousLabel: cmp.Or(page.PreviousLabel, "Previous"), nextLabel: cmp.Or(page.NextLabel, "Next")}
+	return pages{
+		current:       page.number(),
+		size:          page.size(),
+		links:         newLinks(page, cmp.Or(page.Name, "page")),
+		previousLabel: cmp.Or(page.PreviousLabel, "Previous"),
+		nextLabel:     cmp.Or(page.NextLabel, "Next"),
+	}
 }
 
 func (p pages) url(page int) string {
@@ -370,10 +372,7 @@ func deref(s *string) string {
 // existing query parameters, such as search terms or sort options, in generated
 // page URLs.
 func (p *Paginator[T]) WithQueryString() *Paginator[T] {
-	c := *p
-	c.pages.links = p.pages.links.with(p.pages.links.request)
-
-	return &c
+	return p.Appends(p.pages.links.request)
 }
 
 // Appends returns a copy of the paginator with values added to generated page
@@ -625,10 +624,7 @@ func (p *SimplePaginator[T]) NextPageURL() string {
 // WithQueryString returns a copy of the paginator that preserves the request's
 // existing query parameters in generated page URLs.
 func (p *SimplePaginator[T]) WithQueryString() *SimplePaginator[T] {
-	c := *p
-	c.pages.links = p.pages.links.with(p.pages.links.request)
-
-	return &c
+	return p.Appends(p.pages.links.request)
 }
 
 // Appends returns a copy of the paginator with values added to generated page

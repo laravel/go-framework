@@ -37,6 +37,7 @@ type Sent struct {
 	// [Notifier.Queue] rather than delivered immediately with [Notifier.Send].
 	Queued bool
 
+	locale     string
 	deliveries []delivery
 }
 

@@ -110,6 +110,7 @@ type Disk struct {
 // disks are an application's disks, which every [Disk] it returns shares.
 type disks struct {
 	named    map[string]driver
+	drivers  map[string]DriverFactory
 	basePath string
 	logger   *slog.Logger
 }
@@ -129,18 +130,21 @@ func From(ctx context.Context) *Disk {
 
 // New initializes all disks declared in cfg and returns the default [*Disk],
 // from which [Disk.Disk] reaches every other configured disk. Relative local
-// disk roots resolve against basePath, and logger receives non-fatal errors
-// logged during read-through promotion. Local disks can generate URLs once
-// [Disk.WithURLs] attaches a generator, which [From] does automatically.
+// disk roots resolve against basePath, logger receives non-fatal errors logged
+// during read-through promotion, and drivers supplies any custom storage
+// driver factories referenced by [config.CustomDisk] entries or [Disk.Build].
+// Local disks can generate URLs once [Disk.WithURLs] attaches a generator,
+// which [From] does automatically.
 //
 // New validates every disk in cfg and returns a combined error if any
 // configuration is invalid.
-func New(cfg config.Filesystems, basePath string, logger *slog.Logger) (*Disk, error) {
-	set := &disks{named: map[string]driver{}, basePath: basePath, logger: logger}
+func New(cfg config.Filesystems, basePath string, logger *slog.Logger, drivers map[string]DriverFactory) (*Disk, error) {
+	set := &disks{named: map[string]driver{}, drivers: maps.Clone(drivers), basePath: basePath, logger: logger}
 	var problems []error
 
+	names := slices.Sorted(maps.Keys(cfg.Disks))
 	mounts := map[string]string{}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
+	for _, name := range names {
 		local, ok := cfg.Disks[name].(config.LocalDisk)
 		if !ok || local.Mount == "" {
 			continue
@@ -154,7 +158,7 @@ func New(cfg config.Filesystems, basePath string, logger *slog.Logger) (*Disk, e
 		mounts[local.Mount] = name
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
+	for _, name := range names {
 		if _, err := set.resolve(cfg.Disks, name, nil); err != nil {
 			problems = append(problems, fmt.Errorf("storage: %w", err))
 		}
@@ -221,6 +225,23 @@ func (set *disks) open(disk config.Disk, named func(name string) (driver, error)
 		}
 
 		return &readThrough{primary: primary, fallback: fallback, promotion: disk.Promotion, logger: set.logger}, nil
+	case config.CustomDisk:
+		if disk.Driver == "" {
+			return nil, errors.New("a custom disk needs a Driver name")
+		}
+		factory := set.drivers[disk.Driver]
+		if factory == nil {
+			return nil, fmt.Errorf("there's no storage driver named %q: register it with laravel.Registrar.StorageDriver or laravel.Options.StorageDrivers", disk.Driver)
+		}
+		opened, err := factory(disk.Settings)
+		if err != nil {
+			return nil, err
+		}
+		if opened == nil {
+			return nil, fmt.Errorf("the %s storage driver returned a nil Driver", disk.Driver)
+		}
+
+		return &custom{driver: opened}, nil
 	}
 
 	return nil, fmt.Errorf("%T isn't a kind of disk", disk)
@@ -254,11 +275,14 @@ func (d *Disk) Disk(name string) *Disk {
 
 // Build constructs an on-demand [*Disk] from disk without adding it to
 // [config.Filesystems], such as for a directory passed to a console command. A
-// [config.ReadThroughDisk] may reference the application's configured disks.
-// Built disks are not served over HTTP, so Build returns an error if a local
-// disk specifies a Mount. Built disks do not support [Disk.URL] or
+// [config.ReadThroughDisk] may reference the application's configured disks,
+// and a [config.CustomDisk] uses the application's registered storage drivers.
+// Built local disks are not served over HTTP, so Build returns an error if a
+// local disk specifies a Mount, and they do not support [Disk.URL] or
 // [Disk.TemporaryURL], though handlers can still serve their files with
-// web.DiskDownload. Build returns an error if called on a lazy disk from [Use].
+// web.DiskDownload. Built S3, Laravel Cloud, and custom disks generate URLs
+// when their driver supports them. Build returns an error if called on a lazy
+// disk from [Use].
 func (d *Disk) Build(disk config.Disk) (*Disk, error) {
 	if d.driver == nil {
 		return nil, errUnresolved
@@ -568,6 +592,13 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 		// S3 reads a + in a path as a space, so the key is escaped as the
 		// requests the disk signs escape it.
 		return store.publicURL() + "/" + aws.Escape(path, true), nil
+	case *custom:
+		urls, ok := store.driver.(URLGenerator)
+		if !ok {
+			return "", fmt.Errorf("storage: the %s disk has no public URLs: %w", d.label(), errors.ErrUnsupported)
+		}
+
+		return urls.URL(ctx, path)
 	case unavailable:
 		return "", store.err
 	}
@@ -722,6 +753,25 @@ func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime tim
 		return SignedRequest{URL: link, Method: method, Header: header}, err
 	case *s3:
 		return store.presign(ctx, method, path, lifetime, query, header)
+	case *custom:
+		if method == http.MethodPut {
+			signer, ok := store.driver.(TemporaryUploadURLGenerator)
+			if !ok {
+				return SignedRequest{}, fmt.Errorf("storage: the %s disk can't have temporary upload URLs: %w", d.label(), errors.ErrUnsupported)
+			}
+
+			return signer.TemporaryUploadURL(ctx, path, lifetime, header.Get("Content-Type"))
+		}
+		signer, ok := store.driver.(TemporaryURLGenerator)
+		if !ok {
+			return SignedRequest{}, fmt.Errorf("storage: the %s disk can't have temporary URLs: %w", d.label(), errors.ErrUnsupported)
+		}
+		link, err := signer.TemporaryURL(ctx, path, lifetime, TemporaryURLOptions{
+			ContentDisposition: query.Get("response-content-disposition"),
+			ContentType:        query.Get("response-content-type"),
+		})
+
+		return SignedRequest{URL: link, Method: method}, err
 	case unavailable:
 		return SignedRequest{}, store.err
 	}

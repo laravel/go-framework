@@ -12,10 +12,6 @@ import (
 	"go.laravel.com/queue"
 )
 
-// newBroadcaster returns the broadcaster config.Broadcasting describes. The
-// default connection must work when the application starts. Another
-// connection that can't fails each broadcast through it. Queued broadcasts
-// go to the application's queue.
 func newBroadcaster(cfg *config.Config, logger *slog.Logger, app *App) (*broadcast.Broadcaster, error) {
 	settings := cfg.Broadcasting
 	connections := map[string]broadcast.Connection{}
@@ -43,6 +39,7 @@ func newBroadcaster(cfg *config.Config, logger *slog.Logger, app *App) (*broadca
 	if !ok {
 		return nil, fmt.Errorf("laravel: BROADCAST_CONNECTION is set to %q, which isn't a broadcast connection: use reverb, log, or discard, or add it to config.Broadcasting.Connections", connectionName)
 	}
+	// Only the default connection needs valid Reverb credentials at startup.
 	if reverb, ok := def.(*broadcast.Reverb); ok {
 		if err := reverb.Validate(); err != nil {
 			return nil, fmt.Errorf("laravel: BROADCAST_CONNECTION is set to %s: %w", connectionName, err)
@@ -62,11 +59,7 @@ func (a *App) queueBroadcast(ctx context.Context, message broadcast.QueuedMessag
 	return a.dispatchDelivery(ctx, message.QueueConnection, message.Queue, 0, deliverBroadcast{Message: message.Message})
 }
 
-// deliverBroadcast is the job that publishes a queued broadcast. It holds
-// the channels, name, payload, and socket that the dispatch prepared, so
-// every try publishes the same message, with the worker's credentials. A
-// refusal that can't change, such as a 401 for a wrong secret, fails the
-// job without another try.
+// Every attempt publishes the original message with the worker's credentials.
 type deliverBroadcast struct {
 	Message broadcast.Message `json:"message"`
 }

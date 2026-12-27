@@ -172,7 +172,7 @@ Make the email field read-only, with `autocomplete="username"`, so a password ma
 <a name="logging-the-user-in-after-a-reset"></a>
 ### Logging the user in after a reset
 
-`ResetPassword` doesn't log the user in. To log them in instead of sending them to the login page, pass the user that `ResetPassword` returns to `auth.Login`:
+`ResetPassword` doesn't log the user in. To log them in instead of sending them to the login page, pass the user that `ResetPassword` returns to `auth.LoginWithTwoFactor` so users who have enabled [two-factor authentication](two-factor-authentication.md) still need to enter a code:
 
 ```go
 func ResetPassword(r *web.Request) *web.Response {
@@ -186,7 +186,7 @@ func ResetPassword(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if err := auth.Login(r, user, false); err != nil {
+	if err := auth.LoginWithTwoFactor(r, user, false); err != nil {
 		return web.Fail(err)
 	}
 
@@ -197,18 +197,20 @@ func ResetPassword(r *web.Request) *web.Response {
 <a name="checking-a-link-before-showing-the-form"></a>
 ### Checking a link before showing the form
 
-A user may open an expired or already-used link. To notify them before they enter a new password, call `auth.ValidateResetToken` in the reset page's handler. It returns the matching user, or `nil`, without consuming the reset token:
+A user may open an expired or already-used link. To notify them before they enter a new password, call `auth.ValidateResetToken` in the reset page's handler. It returns the matching user without consuming the token. If the link is invalid, check for `auth.ErrInvalidResetToken` with `errors.Is`:
 
 ```go
+import "errors"
+
 func ShowResetPassword(r *web.Request) *web.Response {
 	token, email := r.PathValue("token"), r.URL.Query().Get("email")
 
-	user, err := auth.ValidateResetToken[models.User](r, email, token)
+	_, err := auth.ValidateResetToken[models.User](r, email, token)
+	if errors.Is(err, auth.ErrInvalidResetToken) {
+		return inertia.Render("auth/ResetLinkExpired")
+	}
 	if err != nil {
 		return web.Fail(err)
-	}
-	if user == nil {
-		return inertia.Render("auth/ResetLinkExpired")
 	}
 
 	return inertia.Render("auth/ResetPassword", inertia.Props{"token": token, "email": email})

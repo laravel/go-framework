@@ -207,6 +207,10 @@ type Options struct {
 	// Memcached store. SESSION_DRIVER can select them, and a store using a
 	// built-in driver name such as file replaces the built-in driver.
 	SessionStores map[string]session.Store
+	// StorageDrivers registers custom storage drivers by name for
+	// [config.CustomDisk] entries and [storage.Build]. A driver registered here
+	// replaces a package's driver of the same name.
+	StorageDrivers map[string]storage.DriverFactory
 	// Migrations lists the application's database migrations (typically
 	// defined in database/migrations) that the migrate commands run alongside
 	// package migrations.
@@ -487,13 +491,20 @@ func New(options Options) (*App, error) {
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
 	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
 	redisConnections := redis.New(cfg.Redis)
-	cacheStores := merged(packages.cacheStores, options.CacheStores)
-	appCache, cacheErr := cacheStore(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, options.Cache)
-	namedCache := namedCaches(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, appCache)
+	stores := cacheStores{
+		cfg:      cfg,
+		conn:     cacheConn,
+		lockConn: cacheLockConn,
+		redis:    redisConnections,
+		packages: merged(packages.cacheStores, options.CacheStores),
+	}
+	appCache, cacheErr := stores.defaultCache(options.Cache)
+	namedCache := stores.namedCaches(appCache)
+
 	m, sessionsErr := newMiddleware(cfg, conn, connections, redisConnections, merged(packages.sessionStores, options.SessionStores), packages.middleware, options.Middleware)
 	featureConn, featureConnErr := storeConnection(conn, connections, "DB_FEATURE_CONNECTION", cfg.Features.Connection)
 	appFeatures, featuresErr := newFeatures(cfg, featureConn, slices.Concat(packages.features, options.Features), packages.featureStores, options.FeatureStore)
-	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger)
+	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger, merged(packages.storageDrivers, options.StorageDrivers))
 	if conn == nil {
 		conn = db.Unavailable(errNoDatabase)
 	}
@@ -589,10 +600,12 @@ func New(options Options) (*App, error) {
 	}
 	ticks := slices.Concat(packages.ticks, options.Ticks)
 	ticksErr := checkTicks(ticks)
+	hashErr := hasherFromConfig(cfg.Hashing).Validate()
 	users, usersErr := usersByType(options.Users)
 	socialProviders, socialErr := socialDrivers(packages.socialProviders, options.SocialProviders)
 	err := errors.Join(
 		ticksErr,
+		hashErr,
 		usersErr,
 		socialErr,
 		searchErr,
@@ -610,6 +623,7 @@ func New(options Options) (*App, error) {
 		routesErr,
 		hiddenByHealth(router, health),
 		authguard.CheckPages(router.Lookup),
+		checkMiddlewarePages(m, len(packages.web) > 0 || options.Routes.Web != nil, router.Lookup),
 		commandsErr,
 		featureConnErr,
 		featuresErr,
@@ -642,6 +656,7 @@ func New(options Options) (*App, error) {
 
 	stop := make(chan struct{})
 	assets := vite.New(cmp.Or(public, "public"))
+	assets.AssetURL = cfg.App.AssetURL
 	assets.Cache = !cfg.App.Debug
 
 	if cfg.App.Env == config.Local && cfg.Inertia.DevTools {
@@ -1056,8 +1071,9 @@ type Middleware struct {
 	Web web.Stack
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
-	// Tokens enables personal access tokens on API routes for the user type
-	// registered with [go.laravel.com/auth.Session] on web routes.
+	// Tokens enables personal access tokens on API routes and on bare routes
+	// without a session, for the user type registered with
+	// [go.laravel.com/auth.Session] on web routes.
 	Tokens bool
 	// TokenPrefix identifies new tokens to secret scanners. It may contain
 	// ASCII letters, digits, and -._~+/. Changing it leaves existing tokens
@@ -1066,6 +1082,8 @@ type Middleware struct {
 	// StatefulAPI lets API routes use the web session and CSRF protection
 	// when a browser sends its cookies without an Authorization header.
 	StatefulAPI bool
+	// bareAuth authenticates bearer tokens on bare routes when Tokens is true.
+	bareAuth web.Middleware
 	// Reverb runs on every request to reverb:start, including WebSocket
 	// upgrades, the publishing API, and /up. It starts empty.
 	Reverb web.Stack
@@ -1230,6 +1248,29 @@ func sessionStore(cfg *config.Config, conn *db.DB, connections map[string]*db.DB
 	default:
 		return nil, fmt.Errorf("laravel: SESSION_DRIVER is set to %q, which isn't a session driver: use %s, or replace the StartSession middleware with one that has your store", driver, storeNames([]string{"cookie", "file", "database", "redis", "memory"}, packages))
 	}
+}
+
+// checkMiddlewarePages lets middleware (such as auth.Session for
+// TwoFactorAuthenticatable users) verify required named routes at startup.
+// Middleware in m.Web is checked only when web routes are mounted, so
+// token-only APIs can keep auth.Session in m.Web to configure API tokens
+// without registering browser challenge routes.
+func checkMiddlewarePages(m *Middleware, hasWebRoutes bool, lookup func(name string) (urls.NamedRoute, bool)) error {
+	type pageChecker interface {
+		CheckPages(lookup func(name string) (urls.NamedRoute, bool)) error
+	}
+	stack := m.Global
+	if hasWebRoutes {
+		stack = slices.Concat(m.Global, m.Web)
+	}
+	var problems []error
+	for _, mw := range stack {
+		if checker, ok := mw.(pageChecker); ok {
+			problems = append(problems, checker.CheckPages(lookup))
+		}
+	}
+
+	return errors.Join(problems...)
 }
 
 // keepsCookieSessions reports whether the middleware still has a

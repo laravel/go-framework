@@ -751,6 +751,15 @@ func TestPreventStaleDatabaseReadsAcrossRequests(t *testing.T) {
 	client.Post("/posts?edit=savepoint", nil).AssertOK().AssertExactJSON(want("Committed"))
 }
 
+type replicaUsers struct {
+	auth.ModelUsers[appTestUser]
+}
+
+func (replicaUsers) Find(ctx context.Context, id string) (*appTestUser, error) {
+	user, err := model.Find[appTestUser](ctx, id)
+	return auth.Found(&user, err)
+}
+
 func TestPreventStaleDatabaseReadsRunsBeforeSessionAuthentication(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "writer.sqlite")
@@ -766,9 +775,11 @@ func TestPreventStaleDatabaseReadsRunsBeforeSessionAuthentication(t *testing.T) 
 
 	client := laraveltest.New(t, laravel.Options{
 		Config: cfg, Drivers: []db.Driver{sqlite.Driver},
+		Users: []laravel.UserProvider{laravel.Users[appTestUser](replicaUsers{})},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
 			m.Web.Append(auth.Session[appTestUser]{})
 			m.Web.Append(middleware.PreventStaleDatabaseReads{})
+			m.StatefulAPI = true
 		},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Post("/register", func(r *web.Request) *web.Response {
@@ -789,10 +800,15 @@ func TestPreventStaleDatabaseReadsRunsBeforeSessionAuthentication(t *testing.T) 
 
 				return web.Text("Guest")
 			})
+		}, API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/me", func(r *web.Request) *web.Response {
+				return web.JSON(r.User[appTestUser]())
+			}).Middleware(auth.Authenticate{})
 		}},
 	}).Freeze()
 
 	client.Post("/register", nil).AssertOK().AssertSee("new@example.com")
+	client.Get("/api/me").AssertOK().AssertSee("new@example.com")
 }
 
 func TestTheSessionLotteryDecidesWhenExpiredSessionsAreRemoved(t *testing.T) {
@@ -896,12 +912,12 @@ func throttledRoutes(route *routing.Router, _ *config.Config) {
 		route.Get("/messages", ok)
 		route.Get("/comments", ok)
 	})
-	route.Middleware(middleware.Throttle{Limit: minute, Bucket: "uploads"}).Get("/uploads", ok)
-	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(10), Bucket: "signups", Global: true}).Get("/signups", ok)
-	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(10), And: []rate.Limit{rate.PerHour(2)}}).Get("/exports", ok)
+	route.Middleware(middleware.ThrottlePerMinute(3).WithBucket("uploads")).Get("/uploads", ok)
+	route.Middleware(middleware.ThrottlePerHour(10).WithBucket("signups").Globally()).Get("/signups", ok)
+	route.Middleware(middleware.ThrottlePerSecond(10).WithLimits(rate.PerHour(2))).Get("/exports", ok)
 	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(3), Bucket: "reports"}).Get("/reports/free", ok)
 	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(30), Bucket: "reports"}).Get("/reports/pro", ok)
-	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(5), By: "team:42"}).Get("/team", ok)
+	route.Middleware(middleware.ThrottlePer(5, time.Minute).WithKey("team:42")).Get("/team", ok)
 	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(10)}).Get("/invites", func(r *web.Request) *web.Response {
 		if _, err := rate.Attempt(r, "invites", rate.PerHour(1)); err != nil {
 			return web.Fail(err)

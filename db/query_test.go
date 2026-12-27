@@ -420,6 +420,57 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 	})
 }
 
+func TestWhereJSONContainsUsesGINIndexOnPostgres(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.Postgres {
+			t.Skip("GIN indexes are PostgreSQL-specific")
+		}
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_json_gin", func(table *db.Blueprint) {
+			table.ID()
+			table.JSONB("options").Nullable()
+			table.Index("options").Algorithm("gin")
+		})
+		docs := db.Table("dbtest_json_gin").On(conn)
+		if err := docs.Insert(ctx,
+			db.Values{"options": `{"theme": "dark"}`},
+			db.Values{"options": `{"theme": "light"}`},
+			db.Values{"options": nil},
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		query := docs.WhereJSONContains("options", map[string]any{"theme": "dark"})
+		sql, args, err := query.ToSQL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan string
+		if err := db.Transaction(ctx, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+				return err
+			}
+			lines, err := db.Select[string](ctx, "explain "+sql, args...)
+			if err != nil {
+				return err
+			}
+			plan = strings.Join(lines, "\n")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan, "dbtest_json_gin_options_index") {
+			t.Errorf("expected GIN index scan in plan:\n%s", plan)
+		}
+		if n, err := query.Count(ctx); err != nil || n != 1 {
+			t.Errorf("WhereJSONContains counted %d (%v), want 1", n, err)
+		}
+		if n, err := docs.WhereJSONDoesntContain("options", map[string]any{"theme": "dark"}).Count(ctx); err != nil || n != 2 {
+			t.Errorf("WhereJSONDoesntContain counted %d (%v), want 2", n, err)
+		}
+	})
+}
+
 func TestWritingANullExpressionAtAJSONPathKeepsTheDocument(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -547,6 +598,12 @@ func TestJSONPathWritesCreateMissingAndNullParents(t *testing.T) {
 			{"a missing array", `{"theme":"dark"}`, db.Values{"options->tags[0]": "go"}, `{"theme":"dark","tags":["go"]}`},
 			{"an array in a null column", nil, db.Values{"options->tags[0]": "go"}, `{"tags":["go"]}`},
 			{"a missing element", `{"items":[{"sku":"a"}]}`, db.Values{"options->items[1]->qty": 2}, `{"items":[{"sku":"a"},{"qty":2}]}`},
+			{
+				"two consecutive elements at indexes 9 and 10",
+				`{"days":[0,1,2,3,4,5,6,7,8]}`,
+				db.Values{"options->days[9]": 9, "options->days[10]": 10},
+				`{"days":[0,1,2,3,4,5,6,7,8,9,10]}`,
+			},
 			{
 				"parents that hold values",
 				`{"mail":{"push":true,"rate":1.5},"items":[{"sku":"a"}]}`,
@@ -1300,6 +1357,46 @@ func TestCountReadsNoColumnsItDoesntNeed(t *testing.T) {
 	})
 }
 
+func TestAggregatesIgnoreAnOrderThatDoesntChangeTheirRows(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn).OrderByDesc("votes")
+		grouped := posts.Select("user_id").GroupBy("user_id")
+		union := posts.Select("user_id").Distinct().Union(db.Table("dbtest_posts").On(conn).Select("user_id"))
+
+		for name, query := range map[string]*db.Query{
+			"grouped":                  posts.GroupBy("user_id"),
+			"grouped with a select":    grouped,
+			"having":                   grouped.Having("count(*)", ">", 1),
+			"distinct":                 posts.Select("user_id").Distinct(),
+			"ordered by a bound value": grouped.Reorder().OrderByRaw("votes + ?", 1),
+			"union":                    union,
+		} {
+			if count, err := query.Count(ctx); err != nil || count != 1 {
+				t.Errorf("%s: Count = %d (%v), want 1", name, count, err)
+			}
+		}
+		for name, fn := range map[string]func(*db.Query, context.Context, string) (int64, error){
+			"Sum": (*db.Query).Sum[int64],
+			"Min": (*db.Query).Min[int64],
+			"Max": (*db.Query).Max[int64],
+		} {
+			if got, err := fn(grouped, ctx, "user_id"); err != nil || got != 1 {
+				t.Errorf("%s of the groups = %d (%v), want 1", name, got, err)
+			}
+		}
+
+		// The order still decides which rows a limit or an offset keeps.
+		votes := posts.Select("votes").Distinct()
+		if sum, err := votes.Limit(1).Sum[int64](ctx, "votes"); err != nil || sum != 500 {
+			t.Errorf("Sum of the most votes = %d (%v), want 500", sum, err)
+		}
+		if sum, err := votes.Offset(1).Sum[int64](ctx, "votes"); err != nil || sum != 111 {
+			t.Errorf("Sum after the most votes = %d (%v), want 111", sum, err)
+		}
+	})
+}
+
 func TestAggregatesOfASubqueryNameColumnsWithATable(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1372,6 +1469,39 @@ func TestPluckAndValueReadOneColumnOfAUnion(t *testing.T) {
 		_, err = posts.Where("votes", "<", 0).Union(posts.Where("votes", ">", 1000)).Value[string](ctx, "title")
 		if !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("Value of an empty union: %v, want no rows", err)
+		}
+	})
+}
+
+func TestUpdateExpressionsReadThePreviousValue(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_teams", func(table *db.Blueprint) {
+			table.ID()
+			table.String("plan")
+			table.String("previous_plan").Nullable()
+		})
+		teams := db.Table("dbtest_teams")
+		if err := teams.Insert(ctx, db.Values{"id": 1, "plan": "free"}); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := teams.Update(ctx, db.Values{"plan": "pro", "previous_plan": db.Raw("plan")}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := teams.Value[string](ctx, "previous_plan"); err != nil || got != "free" {
+			t.Errorf("Update copied %q (%v), want free", got, err)
+		}
+
+		_, err := teams.UpsertSet(ctx, []db.Values{{"id": 1, "plan": "business"}}, []string{"id"}, db.Values{
+			"plan":          "business",
+			"previous_plan": db.Raw("dbtest_teams.plan"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := teams.Value[string](ctx, "previous_plan"); err != nil || got != "pro" {
+			t.Errorf("UpsertSet copied %q (%v), want pro", got, err)
 		}
 	})
 }
@@ -1538,6 +1668,73 @@ func TestIncrementTakesIntegersFloatsAndDecimals(t *testing.T) {
 		}
 		if !got.Balance.Equal(numeric.MustParse("5.30")) || got.Score != 1.75 || got.Logins != 3 {
 			t.Errorf("read %v, %v, %v, want 5.30, 1.75, 3", got.Balance, got.Score, got.Logins)
+		}
+	})
+}
+
+func TestDecimalOperandsInCalculationsAndComparisons(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_lines", func(table *db.Blueprint) {
+			table.ID()
+			table.Integer("quantity")
+			table.Decimal("total", 18, 2)
+			table.Text("label")
+		})
+		lines := db.Table("dbtest_lines")
+		amount := numeric.MustParse
+		price := amount("19.50")
+		insert(t, conn, "dbtest_lines", db.Values{"quantity": 3, "total": 0, "label": price})
+		insert(t, conn, "dbtest_lines", db.Values{"quantity": 1, "total": 0, "label": "other"})
+
+		if _, err := lines.Update(ctx, db.Values{"total": db.Raw("quantity * ?", &price)}); err != nil {
+			t.Error(err)
+		}
+		if got, err := lines.WhereBetween("quantity", amount("2.5"), amount("3.5")).Value[numeric.Decimal](ctx, "total"); err != nil || !got.Equal(amount("58.50")) {
+			t.Errorf("three items cost %s (%v), want 58.50", got, err)
+		}
+		if got, err := lines.WhereEq("label", price).WhereRaw("label = ?", price).Value[string](ctx, "label"); err != nil || got != "19.50" {
+			t.Errorf("label = %q (%v), want 19.50", got, err)
+		}
+
+		groups := lines.Select("quantity").GroupBy("quantity")
+		totals := db.TableSub(groups.SelectRaw("sum(quantity) as units"), "totals")
+		for name, query := range map[string]*db.Query{
+			"column":   lines.WhereGt("quantity", amount("2.5")),
+			"sum":      groups.Having("sum(quantity)", ">=", amount("2.5")),
+			"subquery": totals.WhereGt("units", amount("2.5")),
+		} {
+			if got, err := query.Pluck[int](ctx, "quantity"); err != nil || !slices.Equal(got, []int{3}) {
+				t.Errorf("%s matched %v (%v), want [3]", name, got, err)
+			}
+		}
+		if n, err := lines.WhereRaw("quantity * ? < ?", price, amount("20")).Delete(ctx); err != nil || n != 1 {
+			t.Errorf("deleted %d lines (%v), want 1", n, err)
+		}
+	})
+}
+
+func TestDecimalAmountsKeepEveryCent(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() == db.SQLite {
+			t.Skip("SQLite stores fractions as floats")
+		}
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_balances", func(table *db.Blueprint) {
+			table.ID()
+			table.Decimal("balance", 18, 2)
+		})
+		accounts := db.Table("dbtest_balances")
+		start := numeric.MustParse("100000000000000.01")
+		insert(t, conn, "dbtest_balances", db.Values{"balance": start})
+		if _, err := accounts.Increment(ctx, "balance", numeric.MustParse("0.01")); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := accounts.Value[numeric.Decimal](ctx, "balance"); err != nil || !got.Equal(numeric.MustParse("100000000000000.02")) {
+			t.Errorf("balance = %s (%v), want 100000000000000.02", got, err)
+		}
+		if found, err := accounts.WhereBetween("balance", start, start).Exists(ctx); err != nil || found {
+			t.Errorf("balance still in original range: %v (%v)", found, err)
 		}
 	})
 }

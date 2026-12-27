@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"go.laravel.com/db"
-	"go.laravel.com/db/mysql"
-	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/internal/scope"
 )
@@ -25,12 +23,7 @@ func TestObserveTransactionOutsideTransactionReturnsFalse(t *testing.T) {
 		t.Fatalf("ObserveTransaction(t.Context()) = (%v, %t), want (nil, false)", obs, ok)
 	}
 
-	conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
+	conn := open(t, "sqlite::memory:")
 	ctx := conn.Context(t.Context())
 	if obs, ok := db.ObserveTransaction(ctx); ok || obs != nil {
 		t.Fatalf("ObserveTransaction(pool ctx) = (%v, %t), want (nil, false)", obs, ok)
@@ -405,92 +398,62 @@ func TestObserveTransactionReturnsConnectionToPoolBeforeWaking(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("commit", func(t *testing.T) {
-		var outcome db.TransactionOutcome
-		var count int
-		var waitErr error
-		var wg sync.WaitGroup
+	for _, tc := range []struct {
+		name    string
+		err     error
+		outcome db.TransactionOutcome
+		count   int
+	}{
+		{"commit", nil, db.TransactionCommitted, 1},
+		{"rollback", errors.New("abort"), db.TransactionRolledBack, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var outcome db.TransactionOutcome
+			var count int
+			var waitErr error
+			var wg sync.WaitGroup
 
-		err := db.Transaction(ctx, func(ctx context.Context) error {
-			if _, err := db.Exec(ctx, "insert into items (name) values (?)", "committed"); err != nil {
-				return err
-			}
-			obs, ok := db.ObserveTransaction(ctx)
-			if !ok {
-				t.Fatal("ObserveTransaction = false")
-			}
-			outside := db.Outside(ctx)
-			wg.Go(func() {
-				outcome, waitErr = obs.Wait(t.Context())
-				if waitErr != nil {
-					return
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if _, err := db.Exec(ctx, "insert into items (name) values (?)", tc.name); err != nil {
+					return err
 				}
-				queryCtx, cancel := context.WithTimeout(outside, 2*time.Second)
-				defer cancel()
-				count, waitErr = db.SelectOne[int](queryCtx, "select count(*) from items where name = ?", "committed")
-			})
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		wg.Wait()
-		if waitErr != nil {
-			t.Fatalf("waking goroutine failed: %v", waitErr)
-		}
-		if outcome != db.TransactionCommitted || count != 1 {
-			t.Errorf("got (outcome=%v, count=%d), want (committed, 1)", outcome, count)
-		}
-	})
-
-	t.Run("rollback", func(t *testing.T) {
-		var outcome db.TransactionOutcome
-		var count int
-		var waitErr error
-		var wg sync.WaitGroup
-
-		_ = db.Transaction(ctx, func(ctx context.Context) error {
-			if _, err := db.Exec(ctx, "insert into items (name) values (?)", "rolled-back"); err != nil {
-				return err
-			}
-			obs, ok := db.ObserveTransaction(ctx)
-			if !ok {
-				t.Fatal("ObserveTransaction = false")
-			}
-			outside := db.Outside(ctx)
-			wg.Go(func() {
-				outcome, waitErr = obs.Wait(t.Context())
-				if waitErr != nil {
-					return
+				obs, ok := db.ObserveTransaction(ctx)
+				if !ok {
+					t.Fatal("ObserveTransaction = false")
 				}
-				queryCtx, cancel := context.WithTimeout(outside, 2*time.Second)
-				defer cancel()
-				count, waitErr = db.SelectOne[int](queryCtx, "select count(*) from items where name = ?", "rolled-back")
+				outside := db.Outside(ctx)
+				wg.Go(func() {
+					outcome, waitErr = obs.Wait(t.Context())
+					if waitErr != nil {
+						return
+					}
+					queryCtx, cancel := context.WithTimeout(outside, 2*time.Second)
+					defer cancel()
+					count, waitErr = db.SelectOne[int](queryCtx, "select count(*) from items where name = ?", tc.name)
+				})
+				return tc.err
 			})
-			return errors.New("abort")
+			wg.Wait()
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("Transaction returned %v, want %v", err, tc.err)
+			}
+			if waitErr != nil {
+				t.Fatalf("waking goroutine failed: %v", waitErr)
+			}
+			if outcome != tc.outcome || count != tc.count {
+				t.Errorf("got (outcome=%v, count=%d), want (%v, %d)", outcome, count, tc.outcome, tc.count)
+			}
 		})
-		wg.Wait()
-		if waitErr != nil {
-			t.Fatalf("waking goroutine failed: %v", waitErr)
-		}
-		if outcome != db.TransactionRolledBack || count != 0 {
-			t.Errorf("got (outcome=%v, count=%d), want (rolled back, 0)", outcome, count)
-		}
-	})
+	}
 }
 
 func TestObserveTransactionRetriesRecordEachAttemptSeparately(t *testing.T) {
-	conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
+	conn := open(t, "sqlite::memory:")
 	ctx := conn.Context(t.Context())
 	var observers []*db.TransactionObserver
 	attempts := 0
 
-	err = db.TransactionWithAttempts(ctx, 2, func(ctx context.Context) error {
+	err := db.TransactionWithAttempts(ctx, 2, func(ctx context.Context) error {
 		attempts++
 		obs, ok := db.ObserveTransaction(ctx)
 		if !ok {
@@ -518,12 +481,7 @@ func TestObserveTransactionRetriesRecordEachAttemptSeparately(t *testing.T) {
 
 func TestObserveTransactionCommitFailures(t *testing.T) {
 	t.Run("sqlite deferred foreign key violation resolves rolled back", func(t *testing.T) {
-		conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-
+		conn := open(t, "sqlite::memory:")
 		ctx := conn.Context(t.Context())
 		if _, err := conn.Exec(ctx, "create table parents (id integer primary key)"); err != nil {
 			t.Fatal(err)
@@ -533,7 +491,7 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 		}
 
 		var obs *db.TransactionObserver
-		err = db.Transaction(ctx, func(ctx context.Context) error {
+		err := db.Transaction(ctx, func(ctx context.Context) error {
 			obs, _ = db.ObserveTransaction(ctx)
 			_, err := db.Exec(ctx, "insert into children (parent_id) values (?)", 999)
 			return err
@@ -547,12 +505,7 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 	})
 
 	t.Run("sqlite insert or rollback resolves rolled back", func(t *testing.T) {
-		conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-
+		conn := open(t, "sqlite::memory:")
 		ctx := conn.Context(t.Context())
 		if _, err := conn.Exec(ctx, "create table uniq (id integer primary key, code text unique)"); err != nil {
 			t.Fatal(err)
@@ -578,12 +531,7 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 	})
 
 	t.Run("canceled begin context resolves rolled back", func(t *testing.T) {
-		conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-
+		conn := open(t, "sqlite::memory:")
 		beginCtx, cancel := context.WithCancel(t.Context())
 		tx, err := conn.Begin(beginCtx)
 		if err != nil {
@@ -594,15 +542,13 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 
 		// Wait until database/sql's background rollback finishes so Commit sees sql.ErrTxDone.
 		deadline := time.Now().Add(2 * time.Second)
-		var commitErr error
 		for time.Now().Before(deadline) {
 			if _, err := tx.Exec(t.Context(), "select 1"); err != nil {
 				break
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		commitErr = tx.Commit(t.Context())
-		if commitErr == nil {
+		if err := tx.Commit(t.Context()); err == nil {
 			t.Fatal("expected Commit to fail after beginCtx cancel")
 		}
 		if outcome, ok := obs.Outcome(); !ok || outcome != db.TransactionRolledBack {
@@ -643,12 +589,7 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 			t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
 		}
 
-		conn, err := db.Open(db.Config{URL: rawURL}, postgres.Driver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-
+		conn := open(t, rawURL)
 		ctx := conn.Context(t.Context())
 		_, _ = conn.Exec(ctx, "drop table if exists obs_children")
 		_, _ = conn.Exec(ctx, "drop table if exists obs_parents")
@@ -663,9 +604,8 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 			_, _ = conn.Exec(context.Background(), "drop table if exists obs_parents")
 		})
 
-		// Deferred FK violation on COMMIT -> RolledBack.
 		var deferredObs *db.TransactionObserver
-		err = db.Transaction(ctx, func(ctx context.Context) error {
+		err := db.Transaction(ctx, func(ctx context.Context) error {
 			deferredObs, _ = db.ObserveTransaction(ctx)
 			_, err := db.Exec(ctx, "insert into obs_children (id, parent_id) values (?, ?)", 1, 999)
 			return err
@@ -677,7 +617,6 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 			t.Errorf("deferred FK outcome = (%v, %t), want (rolled back, true)", outcome, ok)
 		}
 
-		// Aborted tx committed manually -> pgx.ErrTxCommitRollback -> RolledBack.
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -693,7 +632,6 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 			t.Errorf("aborted tx Commit outcome = (%v, %t), want (rolled back, true)", outcome, ok)
 		}
 
-		// Terminated backend before COMMIT -> LostConnection -> Unknown.
 		txKill, err := conn.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -720,12 +658,7 @@ func TestObserveTransactionCommitFailures(t *testing.T) {
 			t.Skip("LARAVEL_TEST_MYSQL_URL isn't set")
 		}
 
-		conn, err := db.Open(db.Config{URL: rawURL}, mysql.Driver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-
+		conn := open(t, rawURL)
 		ctx := conn.Context(t.Context())
 		tx, err := conn.Begin(ctx)
 		if err != nil {

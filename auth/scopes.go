@@ -2,21 +2,12 @@ package auth
 
 import (
 	"context"
+	"net/http"
 	"slices"
 
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/web"
 )
-
-func (g *guard[U]) credential() (*PersonalAccessToken, []string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.accessToken, g.testScopes
-}
-
-func (g *guard[U]) WithScopes(names []string) authguard.Guard {
-	return &guard[U]{user: g.currentUser(), acting: true, testScopes: names}
-}
 
 // CurrentToken returns a copy of the token that authenticated the request.
 // It returns nil for sessions, custom guards, test identities, and guests.
@@ -62,15 +53,37 @@ func grants(g current, name string) bool {
 	if token != nil {
 		return token.Can(name)
 	}
-	return scopes == nil || slices.Contains(scopes, "*") || slices.Contains(scopes, name)
+
+	return scopes == nil || hasScope(scopes, name)
+}
+
+func hasScope(scopes []string, name string) bool {
+	return slices.Contains(scopes, "*") || slices.Contains(scopes, name)
+}
+
+func (g *guard[U]) credential() (*PersonalAccessToken, []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.accessToken, g.testScopes
+}
+
+func (g *guard[U]) WithScopes(names []string) authguard.Guard {
+	return &guard[U]{user: g.currentUser(), acting: true, testScopes: names}
 }
 
 // RequireScopes returns middleware that requires authentication and every listed scope.
+// On routes that accept personal access tokens, unauthenticated requests receive
+// HTTP 401 and tokens missing a scope receive HTTP 403, each with a
+// WWW-Authenticate Bearer challenge naming the required scopes.
 func RequireScopes(names ...string) web.Middleware {
 	return requireScopes{names: slices.Clone(names)}
 }
 
 // RequireAnyScope returns middleware that requires authentication and at least one listed scope.
+// On routes that accept personal access tokens, unauthenticated requests receive
+// HTTP 401 and tokens missing every scope receive HTTP 403, each with a
+// WWW-Authenticate Bearer challenge naming the accepted scopes.
 func RequireAnyScope(names ...string) web.Middleware {
 	return requireScopes{names: slices.Clone(names), any: true}
 }
@@ -81,13 +94,31 @@ type requireScopes struct {
 }
 
 func (m requireScopes) Handle(r *web.Request, next web.Next) *web.Response {
-	if err := Authenticated(r); err != nil {
-		return web.Fail(err)
+	g := currentOf(r.Context())
+	if g.userID() == "" {
+		return web.Fail(g.unauthenticated(m.names...))
 	}
-	if !m.allows(currentOf(r)) {
+	if !m.allows(g) {
+		if g.acceptsTokens() {
+			return web.Fail(scopeDenial{
+				Denial:    &Denial{Status: http.StatusForbidden, Message: "Invalid scope provided."},
+				challenge: bearerHeader("insufficient_scope", m.names),
+			})
+		}
 		return web.Fail(Deny("Invalid scope provided."))
 	}
 	return next(r)
+}
+
+type scopeDenial struct {
+	*Denial
+	challenge string
+}
+
+func (e scopeDenial) Unwrap() error { return e.Denial }
+
+func (e scopeDenial) Header() http.Header {
+	return http.Header{"Www-Authenticate": {e.challenge}}
 }
 
 func (m requireScopes) allows(g current) bool {

@@ -7,16 +7,8 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// application is what package cache reads from the application that a
-// context carries.
-type application interface {
-	Cache() *Cache
-}
-
-// from returns the cache of the application that ctx carries. function
-// names the exported function that needed it, for the panic.
 func from(ctx context.Context, function string) *Cache {
-	return scope.Get[application](ctx, function).Cache()
+	return scope.Get[interface{ Cache() *Cache }](ctx, function).Cache()
 }
 
 // From returns the default [*Cache] configured by CACHE_STORE on the
@@ -25,7 +17,6 @@ func From(ctx context.Context) *Cache {
 	return from(ctx, "cache.From")
 }
 
-// named resolves the named cache store from the application in ctx.
 func named(ctx context.Context, name string) *Cache {
 	stores := scope.Get[interface {
 		NamedCache(name string) (*Cache, error)

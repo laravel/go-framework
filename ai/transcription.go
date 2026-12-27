@@ -81,7 +81,7 @@ type PendingTranscription struct {
 	model           string
 	timeout         time.Duration
 	headers         map[string]string
-	providerOptions map[string]map[string]any
+	providerOptions providerOptions
 }
 
 // Transcribe starts a speech-to-text request for an audio [Attachment].
@@ -100,12 +100,6 @@ func TranscribeUpload(upload *web.Upload) *PendingTranscription {
 func (p *PendingTranscription) clone() *PendingTranscription {
 	cp := *p
 	cp.headers = maps.Clone(p.headers)
-	if p.providerOptions != nil {
-		cp.providerOptions = make(map[string]map[string]any, len(p.providerOptions))
-		for k, v := range p.providerOptions {
-			cp.providerOptions[k] = maps.Clone(v)
-		}
-	}
 	return &cp
 }
 
@@ -163,13 +157,7 @@ func (p *PendingTranscription) Header(key, value string) *PendingTranscription {
 // ProviderOption merges a provider-specific option into the request payload.
 func (p *PendingTranscription) ProviderOption(provider, key string, value any) *PendingTranscription {
 	cp := p.clone()
-	if cp.providerOptions == nil {
-		cp.providerOptions = map[string]map[string]any{}
-	}
-	if cp.providerOptions[provider] == nil {
-		cp.providerOptions[provider] = map[string]any{}
-	}
-	cp.providerOptions[provider][key] = value
+	cp.providerOptions = cp.providerOptions.with(provider, key, value)
 	return cp
 }
 
@@ -201,19 +189,13 @@ func (p *PendingTranscription) Run(ctx context.Context) (*TranscriptionResponse,
 			model = "gpt-4o-transcribe-diarize"
 		}
 
-		mergedHeaders := maps.Clone(cand.headers)
-		if mergedHeaders == nil {
-			mergedHeaders = map[string]string{}
-		}
-		maps.Copy(mergedHeaders, p.headers)
-
 		req := TranscriptionRequest{
 			Model:           model,
 			Audio:           audio,
 			Language:        p.language,
 			Diarize:         p.diarize,
-			ProviderOptions: mergeProviderOptions(p.providerOptions, cand.provider.Name()),
-			Headers:         mergedHeaders,
+			ProviderOptions: maps.Clone(p.providerOptions[cand.provider.Name()]),
+			Headers:         mergeHeaders(cand.headers, p.headers),
 			Timeout:         p.timeout,
 		}
 

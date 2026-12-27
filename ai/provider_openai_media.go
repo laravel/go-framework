@@ -23,7 +23,7 @@ type xaiProvider struct {
 	client *http.Client
 }
 
-func newXAIWrapper(name string, cfg config.AIXAI, client *http.Client) *xaiProvider {
+func newXAIProvider(name string, cfg config.AIXAI, client *http.Client) *xaiProvider {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.x.ai/v1"
 	}
@@ -162,8 +162,6 @@ func xaiImageURL(att Attachment) (string, error) {
 	return "", fmt.Errorf("ai: xAI image attachment was not resolved before sending")
 }
 
-// --- OpenAI Embeddings, Images, Audio, Transcriptions ---
-
 func (p *openAIProvider) DefaultEmbeddingModel() string {
 	if p.cfg.EmbeddingModel != "" {
 		return p.cfg.EmbeddingModel
@@ -272,8 +270,6 @@ func (p *openAIProvider) Transcribe(ctx context.Context, req TranscriptionReques
 	return transcribeOpenAI(ctx, p.client, p.name, p.cfg.BaseURL, headers, req)
 }
 
-// --- OpenAI-compatible provider media & embeddings ---
-
 func (p *openAICompatibleProvider) DefaultEmbeddingModel() string {
 	if p.cfg.EmbeddingModel != "" {
 		return p.cfg.EmbeddingModel
@@ -351,8 +347,6 @@ func (p *openAICompatibleProvider) GenerateAudio(ctx context.Context, req AudioR
 func (p *openAICompatibleProvider) Transcribe(ctx context.Context, req TranscriptionRequest) (*TranscriptionProviderResponse, error) {
 	return transcribeOpenAI(ctx, p.client, p.name, p.cfg.BaseURL, p.compatHeaders(req.Headers), req)
 }
-
-// --- Shared OpenAI-format helpers ---
 
 func requireTextEmbeddingInputs(provider string, inputs []EmbeddingInput) ([]string, error) {
 	texts := make([]string, 0, len(inputs))

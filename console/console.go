@@ -107,6 +107,8 @@ type Console struct {
 	marks bool
 	// lines reads Input a line at a time.
 	lines *bufio.Reader
+	// pending holds terminal input read ahead of the current key or prompt.
+	pending string
 	// board is the display that's redrawing in place, if any.
 	board atomic.Pointer[board]
 	// answered reports whether a prompt was just answered on a terminal, so

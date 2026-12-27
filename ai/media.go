@@ -61,10 +61,13 @@ func storeMedia(ctx context.Context, data []byte, mimeType, directory, name stri
 	return target, nil
 }
 
-func extensionForMime(mimeType string) string {
+func mimeTypeEssence(mimeType string) string {
 	base, _, _ := strings.Cut(mimeType, ";")
-	base = strings.ToLower(strings.TrimSpace(base))
-	switch base {
+	return strings.ToLower(strings.TrimSpace(base))
+}
+
+func extensionForMime(mimeType string) string {
+	switch mimeTypeEssence(mimeType) {
 	case "image/jpeg", "image/jpg":
 		return "jpg"
 	case "image/png":
@@ -83,8 +86,14 @@ func extensionForMime(mimeType string) string {
 		return "ogg"
 	case "audio/flac":
 		return "flac"
+	case "audio/aac":
+		return "aac"
 	case "audio/mp4", "audio/m4a", "audio/x-m4a":
 		return "m4a"
+	case "audio/webm", "video/webm":
+		return "webm"
+	case "video/mp4":
+		return "mp4"
 	case "audio/ulaw":
 		return "ulaw"
 	case "audio/alaw":
@@ -92,10 +101,7 @@ func extensionForMime(mimeType string) string {
 	case "audio/mpeg", "audio/mp3":
 		return "mp3"
 	default:
-		if strings.HasPrefix(base, "audio/") {
-			return "mp3"
-		}
-		return "png"
+		return "bin"
 	}
 }
 
@@ -175,11 +181,7 @@ func appendFormOption(fields *[]formField, key string, value any) {
 	case string:
 		*fields = append(*fields, formField{key: key, value: v})
 	case bool:
-		if v {
-			*fields = append(*fields, formField{key: key, value: "true"})
-		} else {
-			*fields = append(*fields, formField{key: key, value: "false"})
-		}
+		*fields = append(*fields, formField{key: key, value: strconv.FormatBool(v)})
 	case float64:
 		*fields = append(*fields, formField{key: key, value: strconv.FormatFloat(v, 'f', -1, 64)})
 	case int:
@@ -220,8 +222,8 @@ func buildMultipartBody(fields []formField, files []multipartFile) ([]byte, stri
 			name = "file." + extensionForMime(f.mimeType)
 		}
 		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, escapeQuotes(f.field), escapeQuotes(path.Base(name))))
-		if f.mimeType != "" {
-			h.Set("Content-Type", f.mimeType)
+		if mime := mimeTypeEssence(f.mimeType); mime != "" {
+			h.Set("Content-Type", mime)
 		} else {
 			h.Set("Content-Type", "application/octet-stream")
 		}

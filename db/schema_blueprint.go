@@ -657,13 +657,11 @@ func (b *Blueprint) DropConstrainedForeignID(column string) {
 // finish adds the indexes that column modifiers asked for, after the
 // blueprint's own commands, and reports a foreign key without a table.
 func (b *Blueprint) finish() error {
-	var columns []*Column
 	for _, command := range b.commands {
-		if command.kind == addColumn || command.kind == changeColumn {
-			columns = append(columns, command.column)
+		if command.kind != addColumn && command.kind != changeColumn {
+			continue
 		}
-	}
-	for _, c := range columns {
+		c := command.column
 		switch {
 		case c.primary:
 			b.Primary(c.name)

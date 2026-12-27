@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"net/http"
 	"os"
@@ -144,6 +145,48 @@ func TestStructuredOutputValidationAndRepair(t *testing.T) {
 	}
 }
 
+func TestRememberedStructuredOutputRepair(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	lookup := ai.Function("lookup", "Look up the invoice", func(context.Context, struct{}) (string, error) {
+		return "Acme, $42.50", nil
+	})
+	call := aitest.Call("lookup", struct{}{})
+	rejected := aitest.Text(`{"vendor":"Acme","total":-5,"currency":"USD"}`)
+	accepted := aitest.Structured(invoiceExtract{Vendor: "Acme", Total: 42.5, Currency: "USD"}).
+		WithReasoning("The total is positive.")
+	aitest.New(client).PreventStrayPrompts().Respond(call, rejected, accepted)
+
+	res, err := ai.Structured[invoiceExtract]("Extract invoice").Tools(lookup).Remember().Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Steps) != 3 || res.Steps[1].Text != rejected.Text || res.Steps[2].Text != accepted.Text {
+		t.Fatalf("expected the tool call and both attempts, got %+v", res.Steps)
+	}
+	if len(res.Messages) != 4 || res.Messages[3].Text() != accepted.Text || res.Messages[3].Reasoning() != accepted.Reasoning {
+		t.Errorf("expected only the accepted answer after the tool result, got %+v", res.Messages)
+	}
+
+	rows, err := db.Table("agent_conversation_messages").
+		WhereEq("role", "assistant").OrderBy("created_at").Get[ai.ConversationMessage](ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[1].Content != accepted.Text || rows[1].Usage == nil {
+		t.Fatalf("expected the tool call and the accepted answer with usage, got %+v", rows)
+	}
+
+	var usage ai.Usage
+	if err := json.Unmarshal([]byte(*rows[1].Usage), &usage); err != nil {
+		t.Fatal(err)
+	}
+	answerUsage := rejected.Usage.Add(accepted.Usage)
+	if usage != answerUsage || res.Usage != call.Usage.Add(answerUsage) {
+		t.Fatalf("stored answer usage = %+v, run usage = %+v", usage, res.Usage)
+	}
+}
+
 func TestOutputMethodPreservesToolsOnAgentAndPending(t *testing.T) {
 	client := newTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
@@ -204,11 +247,11 @@ func TestToolLoopConcurrencyRepairPanicAndDBTransaction(t *testing.T) {
 		panic("unexpected crash")
 	})
 
-	// Test running tool inside a rolled-back DB transaction (context propagates tx!).
 	fake.Respond(
 		aitest.Call("save_note", map[string]any{"body": "inside tx"}),
 		aitest.Text("Saved."),
 	)
+	rollback := errors.New("rollback intentionally")
 	txErr := db.Transaction(client.Context(), func(txCtx context.Context) error {
 		res, err := ai.Prompt("Save a note").Tools(saveNote).Run(txCtx)
 		if err != nil {
@@ -217,23 +260,20 @@ func TestToolLoopConcurrencyRepairPanicAndDBTransaction(t *testing.T) {
 		if res.Text != "Saved." {
 			return fmt.Errorf("unexpected text %q", res.Text)
 		}
-		// Inside the tx, the row is visible.
 		count, err := db.Table("ai_notes").Count(txCtx)
 		if err != nil || count != 1 {
 			return fmt.Errorf("tx count = %d, err = %v", count, err)
 		}
-		return errors.New("rollback intentionally")
+		return rollback
 	})
-	if txErr == nil {
-		t.Fatal("expected rollback error")
+	if !errors.Is(txErr, rollback) {
+		t.Fatalf("expected intentional rollback, got %v", txErr)
 	}
-	// After rollback, row must NOT exist — proves tool ran inside caller's transaction!
 	count, err := db.Table("ai_notes").Count(client.Context())
 	if err != nil || count != 0 {
 		t.Fatalf("after rollback count = %d (err=%v), want 0", count, err)
 	}
 
-	// Test panic recovery + RepairToolCall fixing unknown tool name.
 	fake.Respond(
 		aitest.Call("sav_note", map[string]any{"body": "repaired"}).Call("boom", nil),
 		aitest.Text("Recovered and saved."),
@@ -400,13 +440,11 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 	agent := ai.Agent("billing").
 		Tools(refund).
 		RepairToolCall(func(_ context.Context, rc ai.ToolRepairContext) (*ai.ToolCall, error) {
-			// Repair bad JSON into a high-value refund ($250) -> MUST recheck approval after repair!
 			fixed := rc.Call
 			fixed.Arguments = jsontext.Value(`{"order_id":"ord_9","amount":250}`)
 			return &fixed, nil
 		})
 
-	// Model emits two tool calls: one invalid JSON repaired to $250 (needs approval), one $150 (needs approval).
 	fake.Respond(
 		aitest.Reply{}.
 			CallWithID("c1", "refund", `{"order_id":"ord_9","amount":"bad"}`).
@@ -424,7 +462,6 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 		t.Fatalf("tool ran before approval! executed=%+v", executed)
 	}
 
-	// Safety tightening #2: supplying only c1 (missing c2) MUST fail preflight with 409 and ZERO tool executions!
 	_, err = agent.ContinueWith(paused.ApprovalToken, ai.Approve("c1")).Run(client.Context())
 	var mismatch *ai.ApprovalMismatchError
 	if !errors.As(err, &mismatch) || mismatch.StatusCode() != 409 {
@@ -434,8 +471,6 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 		t.Fatalf("partial tool executed despite preflight failure! executed=%+v", executed)
 	}
 
-	// Now approve c1 with modified amount ($50) and deny c2, then model makes a second refund call
-	// while AlwaysApprove skips approval on the subsequent step!
 	fake.Respond(
 		aitest.Call("refund", map[string]any{"order_id": "ord_11", "amount": 500}),
 		aitest.Text("All handled."),
@@ -451,6 +486,49 @@ func TestApprovalsPreflightRecheckAfterRepairAndResume(t *testing.T) {
 	}
 	if len(executed) != 2 || executed[0].Amount != 250 || executed[1].Amount != 500 {
 		t.Fatalf("expected c1 ($250) and auto-approved ord_11 ($500), got %+v", executed)
+	}
+}
+
+func TestFailedRunsPreserveCompletedAndPendingReplies(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	alice := ai.OwnerFor("alice")
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	agent := ai.Agent("billing").Tools(refund)
+	aitest.New(client).PreventStrayPrompts().Respond(
+		aitest.Text("Your order hasn't shipped."),
+		aitest.Overloaded(),
+		aitest.Reply{}.CallWithID("call_1", "refund", nil),
+	)
+
+	first, err := agent.Prompt("Where is my order?").ForUser(alice).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent.Prompt("When will it ship?").Continue(first.ConversationID, alice).Run(ctx)
+	var overloaded *ai.OverloadedError
+	if !errors.As(err, &overloaded) {
+		t.Fatalf("Continue: got %v, want *ai.OverloadedError", err)
+	}
+
+	if _, err := agent.Prompt("Refund it").Continue(first.ConversationID, alice).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent.Resume(first.ConversationID, ai.Approve("unknown"), alice).Run(ctx)
+	var mismatch *ai.ApprovalMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Resume: got %v, want *ai.ApprovalMismatchError", err)
+	}
+
+	statuses, err := db.Table("agent_conversation_messages").
+		WhereEq("role", string(ai.RoleAssistant)).
+		OrderBy("created_at").OrderBy("id").
+		Pluck[ai.MessageStatus](ctx, "status")
+	want := []ai.MessageStatus{ai.MessageStatusCompleted, ai.MessageStatusAwaitingApproval}
+	if err != nil || !slices.Equal(statuses, want) {
+		t.Fatalf("assistant statuses = %v, err = %v, want %v", statuses, err, want)
 	}
 }
 
@@ -529,6 +607,125 @@ func TestConversationPersistenceOwnershipAndResume(t *testing.T) {
 	}
 }
 
+func TestPruningStepMessagesPreservesConversationHistory(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(aitest.Text("Shipped"), aitest.Text("Tomorrow"))
+
+	first, err := ai.Prompt("Where is my order?").ForUser(owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := ai.Prompt("When will it arrive?").
+		Continue(first.ConversationID, owner).
+		PrepareStep(func(_ context.Context, step *ai.PendingStep) error {
+			step.Messages = ai.PruneMessages(step.Messages, ai.PruneOptions{KeepLastMessages: 1})
+			return nil
+		}).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent := fake.Requests()[1].Request.Messages; len(sent) != 1 || sent[0].Text() != "When will it arrive?" {
+		t.Fatalf("provider received %v, want only the second question", sent)
+	}
+
+	saved, err := ai.Conversations().Messages(ctx, first.ConversationID, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 4 || saved[3].Role != ai.RoleAssistant || saved[3].Text() != second.Text {
+		t.Fatalf("stored %v, want both turns ending with %q", saved, second.Text)
+	}
+}
+
+func TestConversationTitlesAreLimitedByCharacter(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	aitest.New(client).PreventStrayPrompts().Respond(aitest.Text("OK"), aitest.Text("OK"))
+
+	derived := strings.Repeat("界", 80)
+	custom := "A" + strings.Repeat("界", 119)
+	for _, tc := range []struct {
+		prompt ai.Pending[string]
+		want   string
+	}{
+		{ai.Prompt(derived + "!"), derived},
+		{ai.Prompt("Hello").ConversationTitle(custom + "!"), custom},
+	} {
+		res, err := tc.prompt.ForUser(owner).Run(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conversation, err := ai.Conversations().Find(ctx, res.ConversationID, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if conversation.Title != tc.want {
+			t.Errorf("title = %q, want %q", conversation.Title, tc.want)
+		}
+	}
+}
+
+func TestPruneConversationsHandlesMoreExpiredRowsThanSQLVariableLimit(t *testing.T) {
+	const expired = 32767
+
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	now := time.Now().UTC()
+	old := now.Add(-40 * 24 * time.Hour)
+
+	if _, err := db.Exec(ctx,
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
+		 INSERT INTO agent_conversations (id, agent, title, created_at, updated_at)
+		 SELECT printf('expired-%05d', n), 'bot', 'Old', ?, ? FROM seq`,
+		expired, old, old,
+	); err != nil {
+		t.Fatalf("seed expired conversations: %v", err)
+	}
+
+	if err := db.Table("agent_conversations").Insert(ctx, db.Values{
+		"id":         "recent-1",
+		"agent":      "bot",
+		"title":      "Recent",
+		"created_at": now,
+		"updated_at": now,
+	}); err != nil {
+		t.Fatalf("seed recent conversation: %v", err)
+	}
+
+	if _, err := db.Exec(ctx,
+		`INSERT INTO agent_conversation_messages (id, conversation_id, agent, role, status, content, parts, created_at, updated_at)
+		 VALUES ('msg-1', 'expired-00001', 'bot', 'user', 'completed', 'hi', '[]', ?, ?),
+		        ('msg-2', 'expired-32767', 'bot', 'user', 'completed', 'hi', '[]', ?, ?),
+		        ('msg-3', 'recent-1', 'bot', 'user', 'completed', 'hi', '[]', ?, ?)`,
+		old, old, old, old, now, now,
+	); err != nil {
+		t.Fatalf("seed messages: %v", err)
+	}
+
+	deleted, err := ai.PruneConversations(ctx, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("PruneConversations: %v", err)
+	}
+	if deleted != expired {
+		t.Fatalf("PruneConversations = %d, want %d", deleted, expired)
+	}
+
+	remainingConvs, err := db.Table("agent_conversations").Count(ctx)
+	if err != nil || remainingConvs != 1 {
+		t.Fatalf("remaining conversations = %d, err = %v, want 1", remainingConvs, err)
+	}
+	remainingMsgs, err := db.Table("agent_conversation_messages").Count(ctx)
+	if err != nil || remainingMsgs != 1 {
+		t.Fatalf("remaining messages = %d, err = %v, want 1", remainingMsgs, err)
+	}
+}
+
 func TestNewMessageDeniesToolCallsWaitingForApproval(t *testing.T) {
 	client := newDBTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
@@ -579,11 +776,171 @@ func TestNewMessageDeniesToolCallsWaitingForApproval(t *testing.T) {
 	}
 }
 
+func TestApprovalKeepsOtherResultsInTheSameStep(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	emails := 0
+	email := ai.Function("email", "Email the customer", func(context.Context, struct{}) (string, error) {
+		emails++
+		return "sent", nil
+	})
+	refund := ai.Function("refund", "Refund the order", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.Agent("billing").Tools(email, refund)
+	aitest.New(client).Respond(
+		aitest.Reply{}.CallWithID("a", "email", nil).CallWithID("b", "refund", nil).CallWithID("c", "email", `[]`),
+		aitest.Text("Done."),
+	)
+	paused, err := billing.Prompt("Email the customer and refund the order").ForUser(owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emails != 1 || len(paused.ToolResults) != 2 || !paused.ToolResults[1].IsError {
+		t.Fatalf("before approval: emails=%d, results=%+v", emails, paused.ToolResults)
+	}
+	if _, err := billing.Resume(paused.ConversationID, ai.Approve("b"), owner).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := ai.Conversations().Messages(ctx, paused.ConversationID, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answered []string
+	for _, msg := range messages {
+		for _, result := range msg.ToolResults() {
+			answered = append(answered, result.CallID)
+		}
+	}
+	if emails != 1 || !slices.Equal(answered, []string{"a", "c", "b"}) {
+		t.Fatalf("after approval: emails=%d, answered=%v", emails, answered)
+	}
+}
+
+func TestAgentToolPausesAndResumesWithItsParent(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	owner := ai.OwnerFor("alice")
+	type result struct {
+		Refunded bool `json:"refunded"`
+	}
+	refunds := 0
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		refunds++
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.AgentOf[result]("billing").Tools(refund)
+	support := ai.Agent("support").Tools(ai.AgentTool("billing", "Handle refunds", billing))
+	fake := aitest.New(client).PreventStrayPrompts()
+	aitest.ForAgent(fake, support, aitest.Reply{}.CallWithID("delegate", "billing", `{"prompt":"Refund both orders"}`), aitest.Text("Done."))
+	aitest.ForAgent(fake, billing, aitest.Call("refund", nil), aitest.Call("refund", nil), aitest.Text(`{"refunded":true}`))
+	paused, err := support.Prompt("Refund both orders").ForUser(owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !paused.AwaitingApproval() || len(paused.PendingApprovals) != 1 || paused.PendingApprovals[0].ToolName != "refund" || len(paused.ToolResults) != 0 || refunds != 0 {
+		t.Fatalf("first pause: approvals=%v, results=%v, refunds=%d", paused.PendingApprovals, paused.ToolResults, refunds)
+	}
+	second, err := support.Resume(paused.ConversationID, ai.Approve(paused.PendingApprovals[0].CallID), owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.AwaitingApproval() || len(second.PendingApprovals) != 1 || refunds != 1 {
+		t.Fatalf("second pause: approvals=%v, refunds=%d", second.PendingApprovals, refunds)
+	}
+	done, err := support.Resume(paused.ConversationID, ai.Deny(second.PendingApprovals[0].CallID, "Duplicate"), owner).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refunds != 1 || len(done.ToolResults) != 1 || done.ToolResults[0].CallID != "delegate" || string(done.ToolResults[0].Output) != `{"refunded":true}` {
+		t.Fatalf("refunds=%d, parent results=%+v", refunds, done.ToolResults)
+	}
+}
+
+func TestResumeClaimsApprovalAndSavesTheResultAfterDisconnect(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	alice := ai.OwnerFor("alice")
+	refunds := 0
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		refunds++
+		cancel()
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.Agent("billing").Tools(refund)
+	aitest.New(client).Respond(aitest.Reply{}.CallWithID("c1", "refund", nil), aitest.Text("Done."))
+	paused, err := billing.Prompt("Refund order 42").ForUser(alice).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resume := billing.Resume(paused.ConversationID, ai.Approve("c1"), alice)
+	var mismatch *ai.ApprovalMismatchError
+	_, err = resume.OnToolStart(func(context.Context, ai.ToolCall) error {
+		if _, err := resume.Run(ctx); !errors.As(err, &mismatch) {
+			t.Errorf("overlapping approval: got %v, want 409", err)
+		}
+		return nil
+	}).Run(request)
+	if !errors.Is(err, ai.ErrCancelled) {
+		t.Fatalf("disconnected request: got %v, want cancellation", err)
+	}
+	if _, err := resume.Run(ctx); !errors.As(err, &mismatch) || refunds != 1 {
+		t.Fatalf("retry: got %v and %d refunds, want 409 and one refund", err, refunds)
+	}
+	messages, err := ai.Conversations().Messages(ctx, paused.ConversationID, alice)
+	if err != nil || len(messages) != 3 {
+		t.Fatalf("expected user, assistant and tool messages, got %d: %v", len(messages), err)
+	}
+	if results := messages[2].ToolResults(); len(results) != 1 || results[0].CallID != "c1" || string(results[0].Output) != `"refunded"` {
+		t.Fatalf("stored refund: %+v", results)
+	}
+}
+
+func TestResumeThatLosesTheClaimLeavesTheWinnersReplyAlone(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	alice := ai.OwnerFor("alice")
+	refunds := 0
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		refunds++
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.Agent("billing").Tools(refund)
+	aitest.New(client).Respond(aitest.Reply{}.CallWithID("c1", "refund", nil), aitest.Text("Done."))
+	paused, err := billing.Prompt("Refund order 42").ForUser(alice).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The winner runs after the loser has read the approval, but before it claims it.
+	resume := billing.Resume(paused.ConversationID, ai.Approve("c1"), alice)
+	_, err = resume.OnStart(func(context.Context, ai.StartInfo) error {
+		_, err := resume.Run(ctx)
+		return err
+	}).Run(ctx)
+	var mismatch *ai.ApprovalMismatchError
+	if !errors.As(err, &mismatch) || refunds != 1 {
+		t.Fatalf("got %v and %d refunds, want *ai.ApprovalMismatchError and one refund", err, refunds)
+	}
+
+	statuses, err := db.Table("agent_conversation_messages").
+		WhereEq("role", string(ai.RoleAssistant)).
+		OrderBy("created_at").OrderBy("id").
+		Pluck[ai.MessageStatus](ctx, "status")
+	want := []ai.MessageStatus{ai.MessageStatusCompleted, ai.MessageStatusCompleted}
+	if err != nil || !slices.Equal(statuses, want) {
+		t.Fatalf("assistant statuses = %v, err = %v, want %v", statuses, err, want)
+	}
+}
+
 func TestFailoverStopsAfterToolExecution(t *testing.T) {
 	client := newTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
 
-	// Step 1: anthropic rate-limited -> fails over to openai cleanly.
 	fake.ForProvider("anthropic", aitest.RateLimited())
 	fake.ForProvider("openai", aitest.Text("Served by OpenAI"))
 
@@ -597,7 +954,6 @@ func TestFailoverStopsAfterToolExecution(t *testing.T) {
 		t.Fatalf("got provider=%q text=%q", res.Provider, res.Text)
 	}
 
-	// Safety tightening #1: once a local tool executes on step 1, step 2 MUST NOT fail over to openai!
 	stepTool := ai.Function("charge", "Charge card", func(_ context.Context, _ struct{}) (string, error) {
 		return "charged", nil
 	})
@@ -636,11 +992,9 @@ func TestStreamingProtocolsProgressAndBroadcast(t *testing.T) {
 	fake := aitest.New(client).PreventStrayPrompts()
 	bc := broadcasttest.New(client)
 
-	// Lazy stream: creating the stream must NOT call the model yet.
 	lazy := ai.Prompt("Lazy test").Stream(client.Context())
 	fake.AssertNothingPrompted()
 
-	// Tool progress + OnFinish + Text streaming.
 	slow := ai.Function("analyze", "Analyze data", func(ctx context.Context, _ struct{}) (string, error) {
 		if err := ai.Progress(ctx, map[string]any{"percent": 50}); err != nil {
 			return "", err
@@ -882,6 +1236,201 @@ func TestAttachmentsAndEvents(t *testing.T) {
 	}
 }
 
+func TestConversationPersistenceKeepsStorageAndPathAttachmentReferences(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APP_BASE_PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "doc.txt"), []byte("hello attachment"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	client := newDBTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(
+		aitest.Text("Read attachments."),
+		aitest.Text("Summarized."),
+	)
+
+	if err := storage.From(client.Context()).Put(client.Context(), "invoices/2026-04.pdf", []byte("%PDF-1.4")); err != nil {
+		t.Fatalf("storage Put: %v", err)
+	}
+
+	alice := ai.OwnerFor("user-alice")
+	turn1, err := ai.Prompt("Inspect these").
+		ForUser(alice).
+		Attach(
+			ai.FromStorage("invoices/2026-04.pdf"),
+			ai.FromPath("doc.txt"),
+			ai.FromBytes([]byte("inline"), "text/plain").Name("note.txt"),
+		).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	assertResolved := func(label string, msg ai.Message) {
+		t.Helper()
+		var count int
+		for _, part := range msg.Parts {
+			if part.Kind == ai.PartAttachment && part.Attachment != nil {
+				if part.Attachment.Kind != ai.AttachmentBase64 || part.Attachment.Data == "" {
+					t.Fatalf("%s: expected resolved base64 attachment, got %+v", label, part.Attachment)
+				}
+				count++
+			}
+		}
+		if count != 3 {
+			t.Fatalf("%s: resolved attachments = %d, want 3", label, count)
+		}
+	}
+
+	assertResolved("turn 1", fake.Requests()[0].Request.Messages[0])
+
+	stored, err := ai.Conversations().Messages(client.Context(), turn1.ConversationID, alice)
+	if err != nil {
+		t.Fatalf("stored messages: %v", err)
+	}
+	var atts []*ai.Attachment
+	for _, part := range stored[0].Parts {
+		if part.Kind == ai.PartAttachment && part.Attachment != nil {
+			atts = append(atts, part.Attachment)
+		}
+	}
+	if len(atts) != 3 {
+		t.Fatalf("stored attachments = %d, want 3", len(atts))
+	}
+	if atts[0].Kind != ai.AttachmentStorage || atts[0].Disk != "local" || atts[0].Path != "invoices/2026-04.pdf" || atts[0].Data != "" {
+		t.Fatalf("stored storage attachment = %+v, want kind=storage on the local disk with empty data", atts[0])
+	}
+	if atts[1].Kind != ai.AttachmentPath || atts[1].Path != "doc.txt" || atts[1].Data != "" {
+		t.Fatalf("stored path attachment = %+v, want kind=path with empty data", atts[1])
+	}
+	if atts[2].Kind != ai.AttachmentBase64 || atts[2].Data == "" {
+		t.Fatalf("stored inline attachment = %+v, want kind=base64 with data", atts[2])
+	}
+
+	if _, err := ai.Prompt("Summarize them").
+		Continue(turn1.ConversationID, alice).
+		Run(client.Context()); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+
+	assertResolved("turn 2", fake.Requests()[1].Request.Messages[0])
+}
+
+func TestResumedConversationReplacesMissingFilesWithANote(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APP_BASE_PATH", dir)
+	terms := filepath.Join(dir, "terms.txt")
+	if err := os.WriteFile(terms, []byte("terms"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	fake := aitest.New(client).PreventStrayPrompts()
+	fake.Respond(aitest.Text("One."), aitest.Text("Two."), aitest.Text("Three."))
+	for _, path := range []string{"invoice.pdf", "kept.pdf"} {
+		if err := storage.Put(ctx, path, []byte("contents")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	alice := ai.OwnerFor("alice")
+	first, err := ai.Prompt("Inspect these.").
+		ForUser(alice).
+		Attach(ai.FromStorage("invoice.pdf"), ai.FromPath("terms.txt"), ai.FromStorage("kept.pdf")).
+		Run(ctx)
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	if err := storage.Delete(ctx, "invoice.pdf"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(terms); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ai.Prompt("Follow up").Continue(first.ConversationID, alice).Run(ctx); err != nil {
+		t.Fatalf("turn 2 with missing files: %v", err)
+	}
+
+	attachments := func(msg ai.Message) []string {
+		var names []string
+		for _, part := range msg.Parts {
+			if part.Kind == ai.PartAttachment {
+				names = append(names, part.Attachment.Filename)
+			}
+		}
+		return names
+	}
+	history := fake.Requests()[1].Request.Messages[0]
+	want := "Inspect these.[The attachment `invoice.pdf` is no longer available.][The attachment `terms.txt` is no longer available.]"
+	if got := history.Text(); got != want {
+		t.Fatalf("history text = %q, want %q", got, want)
+	}
+	if got := attachments(history); !slices.Equal(got, []string{"kept.pdf"}) {
+		t.Fatalf("history attachments = %q, want only kept.pdf", got)
+	}
+
+	// The stored reference is unchanged, so a restored file is sent again.
+	if err := storage.Put(ctx, "invoice.pdf", []byte("contents")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ai.Prompt("And now?").Continue(first.ConversationID, alice).Run(ctx); err != nil {
+		t.Fatalf("turn 3: %v", err)
+	}
+	if got := attachments(fake.Requests()[2].Request.Messages[0]); !slices.Equal(got, []string{"invoice.pdf", "kept.pdf"}) {
+		t.Fatalf("history attachments after restoring = %q", got)
+	}
+
+	// A missing file on the new prompt still fails.
+	for _, attachment := range []ai.Attachment{ai.FromStorage("missing.pdf"), ai.FromPath("missing.pdf")} {
+		_, err := ai.Prompt("Read this.").Continue(first.ConversationID, alice).Attach(attachment).Run(ctx)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing %s attachment on a new prompt: err = %v, want fs.ErrNotExist", attachment.Kind, err)
+		}
+	}
+}
+
+func TestPausedConversationStoresAttachmentReferences(t *testing.T) {
+	t.Setenv("APP_BASE_PATH", t.TempDir())
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	fake := aitest.New(client).PreventStrayPrompts()
+	if err := storage.Put(ctx, "invoice.pdf", []byte("contents")); err != nil {
+		t.Fatal(err)
+	}
+
+	refund := ai.Function("issue_refund", "Refund", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	agent := ai.Agent("billing").Tools(refund)
+	alice := ai.OwnerFor("alice")
+
+	fake.Respond(aitest.Reply{}.CallWithID("c_1", "issue_refund", nil), aitest.Text("Done."))
+	paused, err := agent.Prompt("Refund this.").ForUser(alice).Attach(ai.FromStorage("invoice.pdf")).Run(ctx)
+	if err != nil || !paused.AwaitingApproval() {
+		t.Fatalf("pause failed: err=%v", err)
+	}
+
+	conversation, err := ai.Conversations().Find(ctx, paused.ConversationID, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := *conversation.PendingState
+	if strings.Contains(state, "Y29udGVudHM=") || !strings.Contains(state, `"disk":"local"`) {
+		t.Fatalf("pending state should reference the file instead of holding its contents: %s", state)
+	}
+
+	if _, err := agent.Resume(paused.ConversationID, ai.Approve("c_1"), alice).Run(ctx); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	resumed := fake.Requests()[1].Request.Messages[0].Parts[1].Attachment
+	if resumed == nil || resumed.Data != "Y29udGVudHM=" {
+		t.Fatalf("resumed attachment = %+v, want its contents", resumed)
+	}
+}
+
 type workflowApprovalDecision struct {
 	Approved bool   `json:"approved"`
 	Reason   string `json:"reason,omitempty"`
@@ -1019,13 +1568,12 @@ func TestApprovalTokenSealedAgainstTamperingAndConversationIsolation(t *testing.
 	}).NeedsApproval()
 	agent := ai.Agent("billing").Tools(refund)
 
-	// 1. Stateless pause produces a sealed ApprovalToken; tampering must fail with 409.
 	fake.Respond(aitest.Reply{}.CallWithID("c_1", "issue_refund", map[string]any{"amount": 150}))
 	paused, err := agent.Prompt("Refund 150").Run(client.Context())
 	if err != nil || !paused.AwaitingApproval() {
 		t.Fatalf("pause failed: err=%v", err)
 	}
-	if strings.Contains(paused.ApprovalToken.Data, "150") || strings.Contains(paused.ApprovalToken.Data, "issue_refund") {
+	if strings.Contains(paused.ApprovalToken.Data, `"amount":150`) || strings.Contains(paused.ApprovalToken.Data, "issue_refund") {
 		t.Fatalf("ApprovalToken should be encrypted, not plain JSON: %q", paused.ApprovalToken.Data)
 	}
 
@@ -1036,7 +1584,6 @@ func TestApprovalTokenSealedAgainstTamperingAndConversationIsolation(t *testing.
 		t.Fatalf("tampered token err=%v ran=%v, want 409 ApprovalMismatchError and ran=false", err, ran)
 	}
 
-	// 2. Stored conversation pause rejects ContinueWith so conversation state never diverges.
 	alice := ai.OwnerFor("alice")
 	fake.Respond(aitest.Reply{}.CallWithID("c_2", "issue_refund", map[string]any{"amount": 200}))
 	convPaused, err := agent.Prompt("Refund 200").ForUser(alice).Run(client.Context())
@@ -1205,22 +1752,11 @@ func TestPromptFailedEventAndResolvedPromptingModelAndConversationHelper(t *test
 	}
 }
 
-func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "windowing.sqlite")
-	t.Setenv("DATABASE_URL", "sqlite://"+dbPath)
-	migs := []db.Migration{{Name: "2026_01_01_000000_create_ai_tables", Run: ai.CreateTables}}
-	client := laraveltest.New(t, laravel.Options{
-		Drivers:    []db.Driver{sqlite.Driver},
-		Migrations: migs,
-	})
-	if _, err := (db.Migrator{DB: db.From(client.Context()), Migrations: migs}).Migrate(client.Context()); err != nil {
-		t.Fatal(err)
-	}
+func TestConversationWindowingPerStepPersistenceHooksAndRepair(t *testing.T) {
+	client := newDBTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
 	alice := ai.OwnerFor("alice")
 
-	// 1. Per-step persistence: if step 2 fails, user prompt + step 1 assistant/tool messages
-	// are still persisted in the database, and the latest assistant row is marked failed.
 	type lookupIn struct {
 		ID string `json:"id"`
 	}
@@ -1280,9 +1816,7 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 		t.Fatalf("assistant row status = %q, want %q", rows[1].Status, ai.MessageStatusFailed)
 	}
 
-	// 2. Conversation windowing + orphan leading tool-result trimming:
-	// Requesting MaxConversationMessages(1) lands on the trailing RoleTool row,
-	// which must be trimmed so the provider never receives an orphaned leading tool message.
+	// The one-message window starts with a tool result whose call fell outside the window.
 	fake.Respond(aitest.Text("Fresh turn."))
 	_, err = agent.Prompt("Next question").
 		Continue(convID, alice).
@@ -1291,13 +1825,12 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 	if err != nil {
 		t.Fatalf("windowed resume failed: %v", err)
 	}
-	lastReq := fake.Requests()[len(fake.Requests())-1].Request
+	requests := fake.Requests()
+	lastReq := requests[len(requests)-1].Request
 	if len(lastReq.Messages) != 1 || lastReq.Messages[0].Role != ai.RoleUser {
 		t.Fatalf("expected orphan tool message trimmed leaving only new user prompt, got %+v", lastReq.Messages)
 	}
 
-	// 3. RepairUnknownTools(false) fails immediately with *ai.NoSuchToolError,
-	// while RepairUnknownTools(true) feeds the available tools list back to the model.
 	fake.Respond(aitest.Call("nonexistent_tool", nil))
 	_, err = ai.Prompt("Call bad tool").Tools(lookup).Run(client.Context())
 	var noSuch *ai.NoSuchToolError
@@ -1317,7 +1850,8 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 	if err != nil || repairedRes.Text != "Fixed." {
 		t.Fatalf("RepairUnknownTools(true) failed: res=%+v err=%v", repairedRes, err)
 	}
-	step2Msgs := fake.Requests()[len(fake.Requests())-2].Request.Messages
+	requests = fake.Requests()
+	step2Msgs := requests[len(requests)-2].Request.Messages
 	foundAvailable := false
 	for _, m := range step2Msgs {
 		if m.Role == ai.RoleTool && strings.Contains(string(m.ToolResults()[0].Output), "available tools: lookup") {
@@ -1327,15 +1861,19 @@ func TestConversationWindowingPerStepPersistenceHooksRepairAndAITestHelpers(t *t
 	if !foundAvailable {
 		t.Fatalf("expected repair tool result listing available tools, got %+v", step2Msgs)
 	}
+}
 
-	// 4. aitest.FakeEmbedding / FakeEmbeddingFor and ClassificationReply shortcuts.
+func TestFakeEmbeddingDimensionsAndSeed(t *testing.T) {
 	v1 := aitest.FakeEmbedding(8)
 	v2 := aitest.FakeEmbeddingFor("doc-1", 8)
 	v3 := aitest.FakeEmbeddingFor("doc-1", 8)
 	if len(v1) != 8 || !slices.Equal(v2, v3) {
 		t.Fatalf("FakeEmbedding helpers inconsistent: len=%d equal=%v", len(v1), slices.Equal(v2, v3))
 	}
+}
 
+func TestClassificationReplyShortcuts(t *testing.T) {
+	client := newTestClient(t)
 	clsFake := aitest.FakeClassification(client).PreventStray()
 	clsFake.Respond(
 		aitest.NewClassificationReply().Decide(0.91),
@@ -1421,5 +1959,61 @@ func TestToolWithSchemaUpdatesValidation(t *testing.T) {
 	}
 	if dynCalled || len(res2.ToolResults) != 1 || !res2.ToolResults[0].IsError {
 		t.Fatalf("DynamicTool.WithSchema should have rejected short code: called=%v results=%+v", dynCalled, res2.ToolResults)
+	}
+}
+
+func TestStepMiddlewareFilteredToolsAreNotExecuted(t *testing.T) {
+	client := newTestClient(t)
+	fake := aitest.New(client).PreventStrayPrompts()
+
+	var refundCalls int
+	lookup := ai.Dynamic("lookup_order", "Look up an order", ai.NoInput, func(_ context.Context, _ jsontext.Value) (any, error) {
+		return "Order #42", nil
+	})
+	refund := ai.Dynamic("refund_order", "Refund an order", ai.NoInput, func(_ context.Context, _ jsontext.Value) (any, error) {
+		refundCalls++
+		return "Refunded", nil
+	}).NeedsApproval()
+
+	dropRefund := ai.Middleware{
+		Step: func(ctx context.Context, ps *ai.PendingStep, next ai.NextStep) (ai.StepOutcome, error) {
+			ps.Tools = []ai.Tool{lookup}
+			return next(ctx, ps)
+		},
+	}
+
+	fake.Respond(aitest.Call("refund_order", nil))
+	_, err := ai.Prompt("Where is order #42?").
+		Tools(lookup, refund).
+		Use(dropRefund).
+		Run(client.Context())
+	var noSuch *ai.NoSuchToolError
+	if !errors.As(err, &noSuch) || noSuch.Name != "refund_order" {
+		t.Fatalf("expected *ai.NoSuchToolError for refund_order, got %v", err)
+	}
+	if refundCalls != 0 {
+		t.Fatalf("refund_order should not have run, got %d calls", refundCalls)
+	}
+
+	fake.Respond(
+		aitest.Call("refund_order", nil),
+		aitest.Text("Cannot refund on this step."),
+	)
+	res, err := ai.Prompt("Where is order #42?").
+		Tools(lookup, refund).
+		Use(dropRefund).
+		RepairUnknownTools(true).
+		Run(client.Context())
+	if err != nil {
+		t.Fatalf("RepairUnknownTools(true) failed: %v", err)
+	}
+	if refundCalls != 0 || res.Text != "Cannot refund on this step." {
+		t.Fatalf("unexpected recovery result: calls=%d text=%q", refundCalls, res.Text)
+	}
+	if len(res.Steps) == 0 || len(res.Steps[0].ToolResults) != 1 || !res.Steps[0].ToolResults[0].IsError {
+		t.Fatalf("expected failed tool result on step 1, got %+v", res.Steps)
+	}
+	if got := string(res.Steps[0].ToolResults[0].Output); !strings.Contains(got, "available tools: lookup_order") {
+		t.Fatalf("expected available tools to list only lookup_order, got %s", got)
 	}
 }

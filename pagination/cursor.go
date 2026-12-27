@@ -69,7 +69,6 @@ func ParseCursor(text string) (Cursor, error) {
 	return c, nil
 }
 
-// decodeValue returns the value that encodeValue wrote.
 func decodeValue(field jsontext.Value) (any, bool) {
 	switch field.Kind() {
 	case 't', 'f':
@@ -239,10 +238,7 @@ func (p *CursorPaginator[T]) url(c Cursor) *string {
 // WithQueryString returns a copy of the paginator that preserves the request's
 // existing query parameters in generated page URLs.
 func (p *CursorPaginator[T]) WithQueryString() *CursorPaginator[T] {
-	c := *p
-	c.links = p.links.with(p.links.request)
-
-	return &c
+	return p.Appends(p.links.request)
 }
 
 // Appends returns a copy of the paginator with values added to generated page

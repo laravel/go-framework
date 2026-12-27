@@ -34,7 +34,7 @@ func (d *DatabaseStore) Read(ctx context.Context, id string) ([]byte, error) {
 		Payload      string
 		LastActivity time.Time
 	}
-	rows, err := d.query().Select("payload", "last_activity").Where("id", "=", id).Get[sessionRow](ctx)
+	rows, err := d.query().Select("payload", "last_activity").WhereEq("id", id).Get[sessionRow](ctx)
 	if err != nil || len(rows) == 0 || rows[0].LastActivity.Before(d.idleSince(ctx)) {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (d *DatabaseStore) Write(ctx context.Context, id string, payload []byte, wr
 		"user_id":       nullable(write.UserID),
 	}
 	if write.Existing {
-		_, err := d.query().Where("id", "=", id).Update(ctx, row)
+		_, err := d.query().WhereEq("id", id).Update(ctx, row)
 		return err
 	}
 
@@ -64,18 +64,9 @@ func (d *DatabaseStore) Write(ctx context.Context, id string, payload []byte, wr
 	return err
 }
 
-// nullable returns nil for an empty value, which the column stores as null.
-func nullable(value string) any {
-	if value == "" {
-		return nil
-	}
-
-	return value
-}
-
 // Destroy deletes the session row for id.
 func (d *DatabaseStore) Destroy(ctx context.Context, id string) error {
-	_, err := d.query().Where("id", "=", id).Delete(ctx)
+	_, err := d.query().WhereEq("id", id).Delete(ctx)
 
 	return err
 }
@@ -83,7 +74,7 @@ func (d *DatabaseStore) Destroy(ctx context.Context, id string) error {
 // DestroyOthers deletes every session row belonging to userID except the
 // session with ID except.
 func (d *DatabaseStore) DestroyOthers(ctx context.Context, userID, except string) error {
-	_, err := d.query().Where("user_id", "=", userID).Where("id", "<>", except).Delete(ctx)
+	_, err := d.query().WhereEq("user_id", userID).Where("id", "<>", except).Delete(ctx)
 
 	return err
 }
@@ -93,7 +84,7 @@ func (d *DatabaseStore) DestroyOthers(ctx context.Context, userID, except string
 func (d *DatabaseStore) CollectGarbage(ctx context.Context) error {
 	// Run garbage collection with its own write tracker so sweeping expired
 	// sessions doesn't pin the current request's reads to the primary.
-	_, err := d.query().Where("last_activity", "<", d.idleSince(ctx)).Delete(db.TrackWrites(ctx))
+	_, err := d.query().WhereLt("last_activity", d.idleSince(ctx)).Delete(db.TrackWrites(ctx))
 
 	return err
 }
@@ -106,4 +97,12 @@ func (d *DatabaseStore) query() *db.Query {
 // it has expired.
 func (d *DatabaseStore) idleSince(ctx context.Context) time.Time {
 	return scope.Now(ctx).Add(-d.lifetime)
+}
+
+func nullable(value string) any {
+	if value == "" {
+		return nil
+	}
+
+	return value
 }

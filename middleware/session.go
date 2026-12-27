@@ -28,6 +28,10 @@ type StartSession struct {
 	Store session.Store
 }
 
+func init() {
+	authguard.MarkSessionMiddleware[StartSession]()
+}
+
 // Handle loads the session from the cookie or Store, attaches it to r, calls
 // next, ages flash data, saves the session, and attaches the session cookie to
 // the response.

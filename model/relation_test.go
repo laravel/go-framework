@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,9 +17,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/event"
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
@@ -860,6 +857,100 @@ func TestFilteredRelationshipsHoldTheRowsTheirScopeKeeps(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"go"}, names(b.hello.Tags, tagName)); diff != "" {
 			t.Errorf("Hello's tags after syncing its pinned tags differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestScopedBelongsToManyWritesOnlyMatchingJoinRows(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+		if _, err := conn.Exec(ctx, "drop table article_tag"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "create table article_tag (article_id bigint not null, tag_id bigint not null, pinned boolean not null default false, note varchar(255) null, unique (article_id, tag_id, pinned))"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Table("article_tag").Insert(ctx,
+			db.Values{"article_id": b.hello.ID, "tag_id": b.rust.ID, "pinned": true},
+			db.Values{"article_id": b.hello.ID, "tag_id": b.rust.ID, "pinned": false},
+			db.Values{"article_id": b.hello.ID, "tag_id": b.golang.ID, "pinned": false},
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		type row struct {
+			TagID  int64
+			Pinned bool
+			Note   *string
+		}
+		rows := func() []row {
+			t.Helper()
+			got, err := db.Table("article_tag").
+				Select("tag_id", "pinned", "note").
+				Where("article_id", "=", b.hello.ID).
+				OrderBy("tag_id").
+				OrderBy("pinned").
+				Get[row](ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+
+		detached, err := model.DetachFrom(ctx, &b.hello, "pinned_tags", b.rust.ID, b.golang.ID)
+		if err != nil || detached != 1 {
+			t.Fatalf("DetachFrom deleted %d rows (%v), want 1", detached, err)
+		}
+		wantUnpinned := []row{
+			{TagID: b.golang.ID, Pinned: false},
+			{TagID: b.rust.ID, Pinned: false},
+		}
+		if diff := cmp.Diff(wantUnpinned, rows()); diff != "" {
+			t.Fatalf("after DetachFrom, join rows differ (-want +got):\n%s", diff)
+		}
+
+		attachPinned := func() {
+			t.Helper()
+			if err := db.Table("article_tag").Insert(ctx, db.Values{
+				"article_id": b.hello.ID,
+				"tag_id":     b.rust.ID,
+				"pinned":     true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		attachPinned()
+		changes, err := model.Sync(ctx, &b.hello, "pinned_tags", []int64{})
+		if err != nil || !slices.Equal(changes.Detached, []int64{b.rust.ID}) {
+			t.Fatalf("Sync changed %+v (%v), want detached=[%d]", changes, err, b.rust.ID)
+		}
+		if diff := cmp.Diff(wantUnpinned, rows()); diff != "" {
+			t.Fatalf("after Sync, join rows differ (-want +got):\n%s", diff)
+		}
+
+		attachPinned()
+		changes, err = model.Toggle(ctx, &b.hello, "pinned_tags", []int64{b.rust.ID})
+		if err != nil || !slices.Equal(changes.Detached, []int64{b.rust.ID}) {
+			t.Fatalf("Toggle changed %+v (%v), want detached=[%d]", changes, err, b.rust.ID)
+		}
+		if diff := cmp.Diff(wantUnpinned, rows()); diff != "" {
+			t.Fatalf("after Toggle, join rows differ (-want +got):\n%s", diff)
+		}
+
+		attachPinned()
+		if err := model.UpdateJoinRow(ctx, &b.hello, b.rust.ID, db.Values{"note": "top"}, "pinned_tags"); err != nil {
+			t.Fatalf("UpdateJoinRow: %v", err)
+		}
+		top := "top"
+		wantUpdated := []row{
+			{TagID: b.golang.ID, Pinned: false},
+			{TagID: b.rust.ID, Pinned: false},
+			{TagID: b.rust.ID, Pinned: true, Note: &top},
+		}
+		if diff := cmp.Diff(wantUpdated, rows()); diff != "" {
+			t.Fatalf("after UpdateJoinRow, join rows differ (-want +got):\n%s", diff)
 		}
 	})
 }
@@ -1725,11 +1816,7 @@ func TestJoinRowWritesSetTheirColumns(t *testing.T) {
 func TestEagerLoadingRunsOneQueryPerRelationship(t *testing.T) {
 	var queries atomic.Int64
 	logger := slog.New(countingHandler{&queries})
-	conn, err := db.Open(db.Config{URL: "sqlite::memory:", Logger: logger}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+	conn := openSQLite(t, db.Config{URL: "sqlite::memory:", Logger: logger})
 	related(t, conn)
 
 	queries.Store(0)
@@ -1912,15 +1999,8 @@ func TestLoadedRelationshipsBelongToEachModelCopy(t *testing.T) {
 }
 
 func TestIsDistinguishesConnectionsButNotTransactions(t *testing.T) {
-	open := func() *db.DB {
-		conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		return conn
-	}
-	primary, archive := open(), open()
+	primary := openSQLite(t, db.Config{URL: "sqlite::memory:"})
+	archive := openSQLite(t, db.Config{URL: "sqlite::memory:"})
 	b := related(t, primary)
 	related(t, archive)
 	ctx := primary.Context(t.Context())
@@ -1951,11 +2031,8 @@ func TestIsDistinguishesConnectionsButNotTransactions(t *testing.T) {
 
 func TestLoadMissingLoadsOnlyWhatModelsDontHold(t *testing.T) {
 	var queries atomic.Int64
-	conn, err := db.Open(db.Config{URL: "sqlite::memory:", Logger: slog.New(countingHandler{&queries})}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+	logger := slog.New(countingHandler{&queries})
+	conn := openSQLite(t, db.Config{URL: "sqlite::memory:", Logger: logger})
 	b := related(t, conn)
 	ctx := conn.Context(t.Context())
 
@@ -3478,22 +3555,7 @@ func TestRelationshipAggregateQueryShapes(t *testing.T) {
 }
 
 func TestManyToManyWritesReadLinksFromTheWriter(t *testing.T) {
-	dir := t.TempDir()
-	writerURL := "sqlite://" + filepath.Join(dir, "writer.sqlite")
-	replicaURL := "sqlite://" + filepath.Join(dir, "replica.sqlite")
-
-	writer, err := db.Open(db.Config{URL: writerURL}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = writer.Close() })
-
-	replica, err := db.Open(db.Config{URL: replicaURL}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = replica.Close() })
-
+	writer, replica, cfg := replicaPair(t)
 	b := related(t, writer)
 	related(t, replica)
 
@@ -3518,22 +3580,12 @@ func TestManyToManyWritesReadLinksFromTheWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	replicated, err := db.Open(db.Config{
-		URL:       writerURL,
-		ReadHosts: []string{replicaURL},
-		Sticky:    config.StickyAfterWrites,
-	}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = replicated.Close() })
-
 	// Each call gets a fresh request scope so reads start on the replica.
+	replicated := openSQLite(t, cfg)
 	freshRequest := func() context.Context {
 		return db.TrackWrites(replicated.Context(t.Context()))
 	}
 
-	// Ordinary relation reads keep routing to the replica.
 	pinned, err := model.Related[Tag](&b.hello, "pinned_tags").Get(freshRequest())
 	if err != nil || !slices.Equal(names(pinned, tagName), []string{"go"}) {
 		t.Fatalf("ordinary pinned_tags read = %v (%v), want replica's [go]", names(pinned, tagName), err)

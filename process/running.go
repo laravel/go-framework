@@ -18,11 +18,6 @@ import (
 	"go.laravel.com/internal/cause"
 )
 
-// drain is how long a run waits for the pipes to close once the process
-// has exited, for programs it left running in the background that hold
-// them open.
-const drain = 100 * time.Millisecond
-
 var (
 	errTimedOut = errors.New("process: timed out")
 	errIdle     = errors.New("process: idle")
@@ -176,11 +171,11 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 	out := &output{quietly: r.quietly, writers: [2]io.Writer{r.stdout, r.stderr}, keep: waitable}
 	running := &Running{cmd: cmd, output: out, ensureSuccessful: r.ensureSuccessful, done: make(chan struct{})}
 	if fake, ok := r.fake.Get(); ok {
-		return running, replay(fake, running, cmd)
+		return running, running.replay(fake)
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
-	process := r.execCmd(ctx, cmd, out)
+	process := execCmd(ctx, cmd)
 	var killed atomic.Bool
 	process.Cancel = func() error {
 		err := kill(process)
@@ -204,14 +199,15 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 	}
 
 	started := time.Now()
-	if err := process.Start(); err != nil {
+	pipes, err := startPiped(process)
+	if err != nil {
 		stopTimers()
 		cancel(nil)
 		return nil, startError(cmd, err)
 	}
 
 	go func() {
-		waitErr := process.Wait()
+		waitErr := pipes.wait(process, out)
 		stopTimers()
 		stopped := cause.Of(ctx)
 		cancel(nil)
@@ -227,38 +223,35 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 
 // replay finishes a faked process with the fake's answer. A process that a
 // fake can't start, or doesn't answer, fails to start.
-func replay(fake Fake, running *Running, cmd *Command) error {
-	defer close(running.done)
-	defer running.output.close()
+func (r *Running) replay(fake Fake) error {
+	defer close(r.done)
+	defer r.output.close()
 
-	res, err := fake.Run(cmd)
+	written, err := fake.Run(r.cmd)
 	var timedOut *TimeoutError
 	if err != nil && !errors.As(err, &timedOut) {
 		return err
 	}
-	written := res
 	if timedOut != nil {
 		written = timedOut.Result
 	}
-	running.output.replay(written.Output, written.ErrorOutput)
+	r.output.replay(written.Output, written.ErrorOutput)
 
-	result := running.output.result(cmd.String(), written.ExitCode)
+	result, writeErr := r.output.result(r.cmd.String(), written.ExitCode)
 	switch {
 	case timedOut != nil:
 		result.ExitCode = -1
-		running.err = &TimeoutError{Result: result, Timeout: timedOut.Timeout, Idle: timedOut.Idle}
-	case running.output.err() != nil:
-		running.err = writeError(cmd, running.output.err())
+		r.err = &TimeoutError{Result: result, Timeout: timedOut.Timeout, Idle: timedOut.Idle}
+	case writeErr != nil:
+		r.err = writeError(r.cmd, writeErr)
 	default:
-		running.result = result
+		r.result = result
 	}
 
 	return nil
 }
 
-// execCmd returns the os/exec command that runs cmd, which writes its output
-// to out.
-func (r *Runner) execCmd(ctx context.Context, cmd *Command, out *output) *exec.Cmd {
+func execCmd(ctx context.Context, cmd *Command) *exec.Cmd {
 	var process *exec.Cmd
 	if cmd.Script != "" {
 		process = shell(ctx, cmd.Script)
@@ -270,10 +263,8 @@ func (r *Runner) execCmd(ctx context.Context, cmd *Command, out *output) *exec.C
 	process.Env = environment(cmd)
 	if cmd.Input != "" {
 		process.Stdin = strings.NewReader(cmd.Input)
+		process.WaitDelay = drain
 	}
-	process.Stdout = stream{output: out, kind: stdout}
-	process.Stderr = stream{output: out, kind: stderr}
-	process.WaitDelay = drain
 
 	return process
 }
@@ -301,7 +292,7 @@ func finish(cmd *Command, out *output, state *os.ProcessState, waitErr error, ki
 		return nil, fmt.Errorf("process: can't wait for `%s`: %w", cmd, waitErr)
 	}
 
-	result := out.result(cmd.String(), state.ExitCode())
+	result, writeErr := out.result(cmd.String(), state.ExitCode())
 	if killed {
 		result.ExitCode = -1
 		switch {
@@ -314,8 +305,8 @@ func finish(cmd *Command, out *output, state *os.ProcessState, waitErr error, ki
 			return nil, ended(cmd, stopped)
 		}
 	}
-	if err := out.err(); err != nil {
-		return nil, writeError(cmd, err)
+	if writeErr != nil {
+		return nil, writeError(cmd, writeErr)
 	}
 
 	return result, nil

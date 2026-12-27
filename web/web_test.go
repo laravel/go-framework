@@ -1511,45 +1511,28 @@ func TestDeeplyNestedBracketKeysAreDropped(t *testing.T) {
 	allowedKey := "ok" + strings.Repeat("[a]", 64)
 	deepKey := "deep" + strings.Repeat("[a]", 65)
 	emptyDeepKey := "empty" + strings.Repeat("[]", 65)
-
-	// Form body keeps keys up to 64 bracket levels and drops deeper ones.
-	c.Post("/", url.Values{
+	fields := url.Values{
 		allowedKey:   {"1"},
 		deepKey:      {"1"},
 		emptyDeepKey: {"1"},
 		"name":       {" Taylor "},
-	}).AssertOK().AssertJSON(map[string]any{
+	}
+	want := map[string]any{
 		"ok":         true,
 		"deep":       false,
 		"empty_deep": false,
 		"name":       "Taylor",
 		"file_ok":    false,
 		"file_deep":  false,
-	})
+	}
+	c.Post("/", fields).AssertOK().AssertJSON(want)
+	c.Get("/?" + fields.Encode()).AssertOK().AssertJSON(want)
 
-	// Query string applies the same nesting cap.
-	c.Get("/?" + url.Values{allowedKey: {"1"}, deepKey: {"1"}, "name": {" Taylor "}}.Encode()).
-		AssertOK().AssertJSON(map[string]any{
-		"ok":         true,
-		"deep":       false,
-		"empty_deep": false,
-		"name":       "Taylor",
-		"file_ok":    false,
-		"file_deep":  false,
-	})
-
-	// Multipart text and file fields apply the same nesting cap.
-	c.Upload("/", url.Values{allowedKey: {"1"}, deepKey: {"1"}, "name": {" Taylor "}},
+	want["file_ok"] = true
+	c.Upload("/", fields,
 		webtest.File{Field: "file_ok" + strings.Repeat("[a]", 64), Name: "ok.txt", Content: []byte("ok")},
 		webtest.File{Field: "file_deep" + strings.Repeat("[a]", 65), Name: "deep.txt", Content: []byte("deep")},
-	).AssertOK().AssertJSON(map[string]any{
-		"ok":         true,
-		"deep":       false,
-		"empty_deep": false,
-		"name":       "Taylor",
-		"file_ok":    true,
-		"file_deep":  false,
-	})
+	).AssertOK().AssertJSON(want)
 }
 
 func TestJSONAndQueryInputLimits(t *testing.T) {

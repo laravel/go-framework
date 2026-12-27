@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+
+	"go.laravel.com/internal/encrypted"
 )
 
 // Encrypted wraps a model field whose database column is stored encrypted with
@@ -15,9 +17,9 @@ import (
 // the field as a pointer when the column is nullable so that nil maps to NULL:
 //
 //	type User struct {
-//		ID            int64                     `json:"id"`
-//		GitHubToken   *crypt.Encrypted[string]  `json:"-" db:"github_token"`
-//		RecoveryCodes crypt.Encrypted[[]string] `json:"-"`
+//		ID               int64                     `json:"id"`
+//		GitHubToken      *crypt.Encrypted[string]  `json:"-" db:"github_token"`
+//		EmergencyNumbers crypt.Encrypted[[]string] `json:"-"`
 //	}
 //
 // The db package encrypts Encrypted values when binding query parameters and
@@ -47,6 +49,14 @@ func NewEncrypted[T any](v T) Encrypted[T] {
 // Encrypt encrypts [Encrypted.Value] with encrypter's current key and returns
 // the ciphertext string stored in the database column.
 func (e Encrypted[T]) Encrypt(encrypter *Encrypter) (string, error) {
+	if codec, ok := encrypted.Lookup(reflect.TypeFor[T]()); ok {
+		plaintext, err := codec.Marshal(e.Value)
+		if err != nil {
+			return "", fmt.Errorf("crypt: couldn't serialize the data for encryption: %w", err)
+		}
+
+		return encrypter.encrypt(plaintext), nil
+	}
 	if value := reflect.ValueOf(&e.Value).Elem(); value.Kind() == reflect.String {
 		return encrypter.EncryptString(value.String()), nil
 	}
@@ -65,7 +75,11 @@ func (e *Encrypted[T]) Decrypt(encrypter *Encrypter, payload string) error {
 	}
 
 	var value T
-	if target := reflect.ValueOf(&value).Elem(); target.Kind() == reflect.String {
+	if codec, ok := encrypted.Lookup(reflect.TypeFor[T]()); ok {
+		if err := codec.Unmarshal(plaintext, payload, &value); err != nil {
+			return fmt.Errorf("crypt: the value decrypted, but it isn't the JSON of a %s: %w", reflect.TypeFor[T](), err)
+		}
+	} else if target := reflect.ValueOf(&value).Elem(); target.Kind() == reflect.String {
 		target.SetString(string(plaintext))
 	} else if err := json.Unmarshal(plaintext, &value); err != nil {
 		return fmt.Errorf("crypt: the value decrypted, but it isn't the JSON of a %s: %w", reflect.TypeFor[T](), err)

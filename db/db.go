@@ -702,14 +702,25 @@ func (d *DB) execHeld(ctx context.Context, release func(), query string, args ..
 	d.guard(ctx)
 	result, err := d.tx.ExecContext(ctx, query, args...)
 	d.recordWrite(ctx, query, err)
-	release()
 
-	return result, d.finish(ctx, query, start, err)
+	return result, d.finishHeld(ctx, query, start, err, release)
 }
 
-// hold takes the transaction's level as kind, and fails as a query does when
-// the transaction has ended while it waited.
 func (d *DB) hold(ctx context.Context, kind holdKind) (func(), error) {
+	release, err := d.holdLevel(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	if failed := d.tx.failed; failed != nil {
+		release()
+		return nil, failed
+	}
+
+	return release, nil
+}
+
+// Commit and Rollback still need the level to clean up a failed transaction.
+func (d *DB) holdLevel(ctx context.Context, kind holdKind) (func(), error) {
 	release, err := d.tx.level.take(ctx, kind)
 	if err != nil {
 		return nil, err
@@ -776,8 +787,7 @@ func (d *DB) rows(ctx context.Context, kind holdKind, query string, args ...any)
 	d.guard(ctx)
 	sqlRows, err := d.tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		release()
-		return nil, d.finish(ctx, query, start, err)
+		return nil, d.finishHeld(ctx, query, start, err, release)
 	}
 	d.recordWrite(ctx, query, nil)
 
@@ -815,17 +825,13 @@ func (r *rows) Close() error { return r.closeWith(nil) }
 func (r *rows) closeWith(failed error) error {
 	rowErr := cmp.Or(r.Rows.Err(), failed)
 	err := r.Rows.Close()
-	if r.release != nil {
-		r.release()
-		r.release = nil
-	}
 	if !r.finished {
 		r.finished = true
 		ctx := r.ctx
 		if !r.hasRows && querylog.IsQuietWhenEmpty(ctx) {
 			ctx = querylog.Quiet(ctx)
 		}
-		_ = r.db.finish(ctx, r.sql, r.start, cmp.Or(rowErr, err))
+		_ = r.db.finishHeld(ctx, r.sql, r.start, cmp.Or(rowErr, err), r.release)
 	}
 
 	return err
@@ -868,7 +874,15 @@ func (d *DB) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error
 
 // finish logs, traces, and listens to a query, and wraps its error.
 func (d *DB) finish(ctx context.Context, query string, start time.Time, err error) error {
+	return d.finishHeld(ctx, query, start, err, nil)
+}
+
+func (d *DB) finishHeld(ctx context.Context, query string, start time.Time, err error, release func()) error {
 	wrapped := d.wrap(query, err)
+	if release != nil {
+		d.recordFailure(wrapped)
+		release()
+	}
 	spanCtx, span := d.startSpan(ctx, query, start)
 	if err == nil {
 		d.listen(ctx, query, start)

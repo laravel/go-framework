@@ -38,9 +38,8 @@ func IsYesterday(ctx context.Context, t time.Time) bool {
 	return daysFromToday(ctx, t) == -1
 }
 
-// daysFromToday returns how many calendar dates t is after today in t's location.
 func daysFromToday(ctx context.Context, t time.Time) int {
-	return datesBetween(Now(ctx).In(t.Location()), t)
+	return TodayIn(ctx, t.Location()).DaysUntil(Of(t))
 }
 
 // IsWeekend reports whether t falls on a Saturday or Sunday in t's location.
@@ -56,7 +55,7 @@ func IsWeekday(t time.Time) bool {
 // IsSameDay reports whether a and b fall on the same calendar date in a's
 // location.
 func IsSameDay(a, b time.Time) bool {
-	return datesBetween(a, b.In(a.Location())) == 0
+	return Of(a).DaysUntil(Of(b.In(a.Location()))) == 0
 }
 
 // IsBetween reports whether t is between start and end, inclusive of both
@@ -138,7 +137,7 @@ func AddYears(t time.Time, years int) time.Time {
 // use b.Sub(a) instead.
 func DiffInDays(a, b time.Time) int {
 	b = b.In(a.Location())
-	days := datesBetween(a, b)
+	days := Of(a).DaysUntil(Of(b))
 	switch {
 	case days > 0 && clock(b) < clock(a):
 		days--
@@ -169,12 +168,6 @@ func DiffInMonths(a, b time.Time) int {
 	}
 
 	return months
-}
-
-// datesBetween returns how many dates b's date is after a's, each in its
-// own location.
-func datesBetween(a, b time.Time) int {
-	return int((Of(b).In(time.UTC).Unix() - Of(a).In(time.UTC).Unix()) / (24 * 60 * 60))
 }
 
 // clock returns the time of day on t's wall clock.

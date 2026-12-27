@@ -167,10 +167,8 @@ func TestRefreshDatabaseRollsBackEachClientsWrites(t *testing.T) {
 			AssertDatabaseMissing("laraveltest_flights", db.Values{"name": "JFK"}).
 			AssertDatabaseCount("laraveltest_flights", 1)
 
-		// Another client has a transaction of its own, which doesn't see
-		// the first one's row.
 		second := laraveltest.New(t, flights(databaseURL), laraveltest.RefreshDatabase)
-		second.AssertDatabaseCount("laraveltest_flights", 0).AssertDatabaseEmpty("laraveltest_flights")
+		second.AssertDatabaseEmpty("laraveltest_flights")
 		second.PostJSON("/api/flights", map[string]any{"name": "JFK"}).AssertNoContent()
 		first.AssertDatabaseMissing("laraveltest_flights", db.Values{"name": "JFK"})
 	})
@@ -678,40 +676,30 @@ func TestTickRunsATickInTheClientsTransaction(t *testing.T) {
 	})
 }
 
-func TestRefreshDatabaseMigrationsCanReadConfigFromContext(t *testing.T) {
-	var appName string
-	cfg := config.Default()
-	cfg.Database.URL = "sqlite::memory:"
-	options := laravel.Options{
-		Config:  cfg,
-		Drivers: []db.Driver{sqlite.Driver},
-		Migrations: []db.Migration{
-			{
-				Name: "001_read_config",
-				Run: func(ctx context.Context) error {
-					appName = config.From(ctx).App.Name
-					return nil
-				},
-			},
-		},
-	}
-	laraveltest.New(t, options, laraveltest.RefreshDatabase)
-	if appName == "" {
-		t.Error("migration did not receive config from ctx")
-	}
+func TestRefreshDatabaseMigrationsRunInTheApplicationContext(t *testing.T) {
+	type services struct{ flights *db.DB }
+	options := flights("sqlite::memory:")
+	options.Config.App.Name = "Airline"
+	options.Services = laravel.BuildServices(func(_ *config.Env, app *laravel.App) services {
+		return services{db.From(app.Context(t.Context()))}
+	})
+	options.Migrations = append(options.Migrations, db.Migration{Name: "2026_11_19_120000_book_flight", Run: func(ctx context.Context) error {
+		conn := laravel.ServicesOf[*services](ctx).flights
+		laravel.OnFinish(ctx, func(ctx context.Context) error {
+			return db.Table("laraveltest_flights").On(conn).Insert(ctx, db.Values{"name": config.From(ctx).App.Name})
+		})
+
+		return nil
+	}})
+
+	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "Airline"})
 }
 
 // dumped is the flights application with a schema dump that squashes the
 // flights migration and records a booked flight, for each dialect.
 func dumped(databaseURL string) laravel.Options {
 	options := flights(databaseURL)
-	dump := func(id string) *fstest.MapFile {
-		return &fstest.MapFile{Data: []byte("" +
-			"create table laraveltest_flights (id " + id + ", name varchar(255) not null unique, status varchar(255) null);\n" +
-			"insert into laraveltest_flights (name) values ('SFO');\n" +
-			"create table migrations (id " + id + ", migration varchar(255) not null, batch integer not null);\n" +
-			"insert into migrations (migration, batch) values ('" + migrations[0].Name + "', 1);\n")}
-	}
 	id := "integer primary key autoincrement"
 	switch scheme, _, _ := strings.Cut(cmp.Or(databaseURL, os.Getenv("DATABASE_URL")), ":"); scheme {
 	case "postgres":
@@ -719,17 +707,27 @@ func dumped(databaseURL string) laravel.Options {
 	case "mysql":
 		id = "bigint auto_increment primary key"
 	}
-	// The default connection has no DB_CONNECTION name, so it's default.
-	options.Schema = fstest.MapFS{"default-schema.sql": dump(id)}
+	options.Schema = fstest.MapFS{"default-schema.sql": flightsDump(id)}
 
 	return options
 }
 
-func TestRefreshDatabaseLoadsTheSchemaDumpThenMigrates(t *testing.T) {
-	client := laraveltest.New(t, dumped("sqlite::memory:"), laraveltest.RefreshDatabase)
+func flightsDump(id string) *fstest.MapFile {
+	return &fstest.MapFile{Data: []byte(
+		"create table laraveltest_flights (id " + id + ", name varchar(255) not null unique, status varchar(255) null);\n" +
+			"insert into laraveltest_flights (name) values ('SFO');\n" +
+			"create table migrations (id " + id + ", migration varchar(255) not null, batch integer not null);\n" +
+			"insert into migrations (migration, batch) values ('" + migrations[0].Name + "', 1);\n")}
+}
+
+func assertDumpMigrated(client *laraveltest.Client) {
 	client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "SFO"}).AssertDatabaseEmpty("laraveltest_events")
 	client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertNoContent()
 	client.AssertDatabaseCount("laraveltest_flights", 2)
+}
+
+func TestRefreshDatabaseLoadsTheSchemaDumpThenMigrates(t *testing.T) {
+	assertDumpMigrated(laraveltest.New(t, dumped("sqlite::memory:"), laraveltest.RefreshDatabase))
 
 	servers(t, "laraveltest_dumped", func(t *testing.T, databaseURL, name string) {
 		t.Setenv("DATABASE_URL", databaseURL)
@@ -760,10 +758,7 @@ func TestRefreshDatabaseLoadsTheSchemaDumpThenMigrates(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		client := laraveltest.New(t, dumped(""), laraveltest.RefreshDatabase)
-		client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "SFO"}).AssertDatabaseEmpty("laraveltest_events")
-		client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertNoContent()
-		client.AssertDatabaseCount("laraveltest_flights", 2)
+		assertDumpMigrated(laraveltest.New(t, dumped(""), laraveltest.RefreshDatabase))
 	})
 }
 
@@ -805,19 +800,14 @@ func TestRefreshDatabaseUsesTheConnectionThatDefaultNames(t *testing.T) {
 	}
 	options.Schema = fstest.MapFS{
 		"default-schema.sql": {Data: []byte("create table laraveltest_flights (id bigserial primary key, name varchar(255) not null unique, status varchar(255) null);\n")},
-		"sqlite-schema.sql": {Data: []byte("create table laraveltest_flights (id integer primary key autoincrement, name varchar(255) not null unique, status varchar(255) null);\n" +
-			"insert into laraveltest_flights (name) values ('SFO');\n" +
-			"create table migrations (id integer primary key autoincrement, migration varchar(255) not null, batch integer not null);\n" +
-			"insert into migrations (migration, batch) values ('" + migrations[0].Name + "', 1);\n")},
+		"sqlite-schema.sql":  flightsDump("integer primary key autoincrement"),
 	}
 
 	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
 	if dialect := db.From(client.Context()).Dialect(); dialect != db.SQLite {
 		t.Fatalf("the test ran on %s, want SQLite", dialect)
 	}
-	client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "SFO"}).AssertDatabaseEmpty("laraveltest_events")
-	client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertNoContent()
-	client.AssertDatabaseCount("laraveltest_flights", 2)
+	assertDumpMigrated(client)
 
 	options.Config.Database.Default = "sqlit"
 	failing := &recorder{TB: t}

@@ -272,7 +272,7 @@ func (f *Fake) Requests() []RecordedRequest {
 	return out
 }
 
-func (f *Fake) nextReply(rec RecordedRequest) (Reply, bool, error) {
+func (f *Fake) nextReply(rec RecordedRequest) Reply {
 	f.mu.Lock()
 	f.requests = append(f.requests, rec)
 
@@ -280,19 +280,19 @@ func (f *Fake) nextReply(rec RecordedRequest) (Reply, bool, error) {
 		reply := q[0]
 		f.providerQueues[rec.Provider] = q[1:]
 		f.mu.Unlock()
-		return reply, true, reply.Err
+		return reply
 	}
 	if q := f.agentQueues[rec.Agent]; len(q) > 0 {
 		reply := q[0]
 		f.agentQueues[rec.Agent] = q[1:]
 		f.mu.Unlock()
-		return reply, true, reply.Err
+		return reply
 	}
 	if len(f.queue) > 0 {
 		reply := f.queue[0]
 		f.queue = f.queue[1:]
 		f.mu.Unlock()
-		return reply, true, reply.Err
+		return reply
 	}
 	responder := f.responder
 	prevent := f.preventStray
@@ -301,70 +301,69 @@ func (f *Fake) nextReply(rec RecordedRequest) (Reply, bool, error) {
 	if responder != nil {
 		reply, err := responder(rec)
 		if err != nil {
-			return Reply{}, true, err
+			return Fail(err)
 		}
-		return reply, true, reply.Err
+		return reply
 	}
 	if prevent {
-		return Reply{}, true, fmt.Errorf("aitest: unexpected prompt to agent %q (provider %q): %q", rec.Agent, rec.Provider, rec.LastUserText())
+		return Fail(fmt.Errorf("aitest: unexpected prompt to agent %q (provider %q): %q", rec.Agent, rec.Provider, rec.LastUserText()))
 	}
 
-	return Text("Fake response."), true, nil
+	return Text("Fake response.")
+}
+
+func (r Reply) withDefaults(model string) Reply {
+	if r.Model == "" {
+		r.Model = model
+	}
+	if r.ResponseID == "" {
+		r.ResponseID = "resp_" + str.UUID7()
+	}
+	if r.FinishReason == "" {
+		r.FinishReason = ai.FinishStop
+		if len(r.ToolCalls) > 0 {
+			r.FinishReason = ai.FinishToolCalls
+		}
+	}
+	return r
 }
 
 // GenerateText implements [ai.FakeHook].
 func (f *Fake) GenerateText(_ context.Context, agentName string, providerName string, req ai.TextRequest) (ai.TextStep, bool, error) {
-	reply, handled, err := f.nextReply(RecordedRequest{
+	reply := f.nextReply(RecordedRequest{
 		Agent:    agentName,
 		Provider: providerName,
 		Request:  req,
 	})
-	if err != nil {
-		return ai.TextStep{}, handled, err
+	if reply.Err != nil {
+		return ai.TextStep{}, true, reply.Err
 	}
-	model := reply.Model
-	if model == "" {
-		model = req.Model
-	}
-	id := reply.ResponseID
-	if id == "" {
-		id = "resp_" + str.UUID7()
-	}
-	fr := reply.FinishReason
-	if fr == "" {
-		if len(reply.ToolCalls) > 0 {
-			fr = ai.FinishToolCalls
-		} else {
-			fr = ai.FinishStop
-		}
-	}
+
+	reply = reply.withDefaults(req.Model)
 	return ai.TextStep{
 		Text:         reply.Text,
 		Reasoning:    reply.Reasoning,
 		ToolCalls:    reply.ToolCalls,
 		Citations:    reply.Citations,
 		Usage:        reply.Usage,
-		FinishReason: fr,
-		ResponseID:   id,
-		Model:        model,
+		FinishReason: reply.FinishReason,
+		ResponseID:   reply.ResponseID,
+		Model:        reply.Model,
 		Provider:     providerName,
-	}, handled, nil
+	}, true, nil
 }
 
 // StreamText implements [ai.FakeHook].
 func (f *Fake) StreamText(_ context.Context, agentName string, providerName string, req ai.TextRequest) (iter.Seq2[ai.StreamChunk, error], bool) {
-	reply, handled, err := f.nextReply(RecordedRequest{
+	reply := f.nextReply(RecordedRequest{
 		Agent:    agentName,
 		Provider: providerName,
 		Request:  req,
 	})
-	if !handled {
-		return nil, false
-	}
 
 	return func(yield func(ai.StreamChunk, error) bool) {
-		if err != nil {
-			yield(ai.StreamChunk{}, err)
+		if reply.Err != nil {
+			yield(ai.StreamChunk{}, reply.Err)
 			return
 		}
 		chunkSize := reply.ChunkSize
@@ -409,27 +408,13 @@ func (f *Fake) StreamText(_ context.Context, agentName string, providerName stri
 		if !yield(ai.StreamChunk{Kind: ai.ChunkUsage, Usage: &u}, nil) {
 			return
 		}
-		model := reply.Model
-		if model == "" {
-			model = req.Model
-		}
-		id := reply.ResponseID
-		if id == "" {
-			id = "resp_" + str.UUID7()
-		}
-		fr := reply.FinishReason
-		if fr == "" {
-			if len(reply.ToolCalls) > 0 {
-				fr = ai.FinishToolCalls
-			} else {
-				fr = ai.FinishStop
-			}
-		}
+
+		final := reply.withDefaults(req.Model)
 		yield(ai.StreamChunk{
 			Kind:         ai.ChunkFinish,
-			FinishReason: fr,
-			ResponseID:   id,
-			Model:        model,
+			FinishReason: final.FinishReason,
+			ResponseID:   final.ResponseID,
+			Model:        final.Model,
 		}, nil)
 	}, true
 }

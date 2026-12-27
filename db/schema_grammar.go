@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// The SQL each database gets for a blueprint, following the column types and
-// statements of Laravel's schema grammars.
-
 func (b *Blueprint) mysql() bool {
 	return b.dialect == MySQL || b.dialect == MariaDB
 }
@@ -505,10 +502,12 @@ func (b *Blueprint) defaultSQL(c *Column) (string, bool) {
 		sql = b.literal(fmt.Sprint(value))
 	}
 
-	// MySQL accepts a default for text, binary, and JSON columns only as an
-	// expression.
-	if b.mysql() && c.kind >= tinyTextColumn && c.kind <= jsonbColumn && c.kind != enumColumn || b.mysql() && c.kind == binaryColumn {
-		sql = "(" + sql + ")"
+	// MySQL accepts these defaults only as expressions.
+	if b.mysql() {
+		switch c.kind {
+		case tinyTextColumn, textColumn, mediumTextColumn, longTextColumn, jsonColumn, jsonbColumn, binaryColumn:
+			sql = "(" + sql + ")"
+		}
 	}
 
 	return sql, true

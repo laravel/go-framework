@@ -307,6 +307,19 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	searches = sent(http, "POST /indexes/searchtest_posts/search")
 	assertJSON(t, "the search with options", searches[len(searches)-1].Body, `{"q":"carbonara","filter":"published = true OR user_id = 2","facets":["user_id"],"page":1,"hitsPerPage":1000}`)
 
+	postsQuery := search.Query[post]("carbonara")
+	if _, err := postsQuery.WhereEq("user_id", (*int64)(nil)).WhereNe("slug", nil).Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searches = sent(http, "POST /indexes/searchtest_posts/search")
+	assertJSON(t, "the nil filters", searches[len(searches)-1].Body, `{"q":"carbonara","filter":"user_id IS NULL AND slug IS NOT NULL","page":1,"hitsPerPage":1000}`)
+
+	for _, q := range []*search.Builder[post]{postsQuery.WhereIn("user_id", []any{1, nil}), postsQuery.WhereGt("user_id", nil)} {
+		if _, err := q.Get(ctx); err == nil || !strings.Contains(err.Error(), "nil") {
+			t.Errorf("the search returned %v, want an error about nil", err)
+		}
+	}
+
 	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
 	created := sent(http, "POST /indexes")
 	assertJSON(t, "the index", created[0].Body, `{"uid":"searchtest_posts","primaryKey":"id"}`)
@@ -454,6 +467,8 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	}{
 		{search.Query[post]("carbonara").OrderBy("id"), "search: Typesense keeps the key of collection searchtest_posts as each document's id, which it can't sort by; sort by a field tagged `sortable`, such as `created_at`"},
 		{search.Query[post]("carbonara").WhereGt("id", 1), "search: Typesense keeps the key of collection searchtest_posts as each document's id, which it compares only as text; filter the key with WhereEq, WhereNe, WhereIn, or WhereNotIn"},
+		{search.Query[post]("carbonara").WhereNe("slug", nil), "search: Typesense can't filter `slug` by nil; filter by an indexed boolean field instead"},
+		{search.Query[post]("carbonara").WhereNotIn("user_id", []any{1, (*int64)(nil)}), "search: Typesense can't filter `user_id` by nil; filter by an indexed boolean field instead"},
 		{search.Query[post]("carbonara").WhereEq("slug", "a`b"), "search: Typesense can't filter by \"a`b\", because it has no way to escape its backtick"},
 	} {
 		if _, err := test.search.Get(ctx); err == nil || err.Error() != test.want {
@@ -901,19 +916,11 @@ func (taggedArticle) SearchDocument(context.Context) (articleDocument, error) {
 // seeded.
 func vectorEngineClient(t *testing.T, configure func(cfg *config.Config), route func(req *httpclienttest.Request) httpclienttest.Answer) (context.Context, *laraveltest.Client, *httpclienttest.Fake) {
 	t.Helper()
-	file := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
-	if file == "" {
+	databaseURL := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if databaseURL == "" {
 		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
 	}
-	conn, err := db.Open(db.Config{URL: file}, drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	createTables(t, conn)
-	createNotes(t, conn)
-	cfg := laraveltest.Config()
-	cfg.Database.URL = file
+	cfg, _ := setupDatabase(t, databaseURL, createTables, createNotes)
 	configure(cfg)
 	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}, post{}}, SearchEmbedder: &keywords{}})
 	fake := httpclienttest.New(client).PreventStrayRequests().Respond("*", httpclienttest.AnswerFunc(route))

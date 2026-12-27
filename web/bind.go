@@ -398,47 +398,43 @@ func (b *binder) decode(target reflect.Value, value any) {
 		} else {
 			b.fail("array")
 		}
-	case reflect.Slice:
+	case reflect.Slice, reflect.Array:
 		keys, items, ok := list(value)
 		if !ok {
 			b.fail("list")
 			return
 		}
-		target.Set(reflect.MakeSlice(t, len(items), len(items)))
-		prevPreserve := b.preserveDefaults
-		b.preserveDefaults = false
-		for i, item := range items {
-			b.push(keys[i])
-			b.decodeItem(target.Index(i), item)
-			b.pop()
-		}
-		b.preserveDefaults = prevPreserve
-	case reflect.Array:
-		keys, items, ok := list(value)
-		if !ok {
-			b.fail("list")
-			return
-		}
-		if len(items) > target.Len() {
+
+		if t.Kind() == reflect.Slice {
+			target.Set(reflect.MakeSlice(t, len(items), len(items)))
+		} else if len(items) > target.Len() {
 			b.failed.record(b.pointer(), validation.Failure{
 				Rule:    "max",
 				Replace: map[string]string{"max": strconv.Itoa(target.Len())},
 			})
 			return
 		}
+
 		prevPreserve := b.preserveDefaults
 		b.preserveDefaults = false
 		for i, item := range items {
-			target.Index(i).SetZero()
+			element := target.Index(i)
+			if t.Kind() == reflect.Array {
+				element.SetZero()
+			}
 			b.push(keys[i])
-			b.decodeItem(target.Index(i), item)
+			b.decodeItem(element, item)
 			b.pop()
 		}
 		b.preserveDefaults = prevPreserve
+
+		if t.Kind() == reflect.Slice || len(items) == target.Len() {
+			return
+		}
 		for i := len(items); i < target.Len(); i++ {
 			target.Index(i).SetZero()
 		}
-		if len(items) < target.Len() && holdsValue(t.Elem()) && !isPlainStruct(t.Elem()) {
+		if holdsValue(t.Elem()) && !isPlainStruct(t.Elem()) {
 			b.failMissingArraySlots(keys, target.Len())
 		}
 	case reflect.Map:

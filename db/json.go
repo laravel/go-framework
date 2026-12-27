@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -19,6 +20,21 @@ type jsonPath struct {
 type jsonStep struct {
 	key   string
 	index int
+}
+
+// Keep object keys before array indexes because the first step determines
+// which container jsonDocument creates for a missing parent.
+func compareJSONSteps(a, b jsonStep) int {
+	switch {
+	case a.key == "" && b.key == "":
+		return cmp.Compare(a.index, b.index)
+	case a.key == "":
+		return 1
+	case b.key == "":
+		return -1
+	default:
+		return strings.Compare(a.key, b.key)
+	}
 }
 
 // parseColumn splits a name such as options->languages[0] into its column
@@ -71,12 +87,10 @@ func (d Dialect) column(name string) (string, error) {
 	return d.jsonText(path), err
 }
 
-// ordered returns the SQL that a query sorts a column by. A JSON path sorts
-// by its JSON value where the database has one, so numbers sort as numbers:
-// as jsonb on PostgreSQL, and as JSON on MySQL. MariaDB keeps JSON as text,
-// so it sorts the text.
-func (d Dialect) ordered(column string) (string, error) {
-	if !strings.Contains(column, "->") || d != Postgres && d != MySQL {
+// PostgreSQL and MySQL sort by the JSON value so numbers sort numerically.
+// A grouped path must sort by the same text expression used in GROUP BY.
+func (d Dialect) orderedJSON(column string, grouped bool) (string, error) {
+	if grouped || d != Postgres && d != MySQL {
 		return d.column(column)
 	}
 	path, err := parseColumn(column)
@@ -298,13 +312,17 @@ func (q *Query) jsonContains(column string, value any, negated bool) *Query {
 		switch d {
 		case Postgres:
 			// A missing path makes the containment null, which not keeps null.
-			return Expr{SQL: not + "coalesce(" + d.jsonb(path) + " @> ?, false)", Args: []any{string(encoded)}}, nil
+			// Checking is not null alongside the containment turns null into
+			// false without wrapping the operator in coalesce, so PostgreSQL
+			// can still use a GIN index.
+			target := d.jsonb(path)
+			return Expr{SQL: not + "(" + target + " @> ? and " + target + " is not null)", Args: []any{string(encoded)}}, nil
 		case MySQL, MariaDB:
 			document := d.Quote(path.column)
 			if len(path.steps) > 0 {
 				document = "json_extract(" + d.document(path) + ")"
 			}
-			return Expr{SQL: not + "coalesce(json_contains(" + document + ", ?), 0)", Args: []any{string(encoded)}}, nil
+			return Expr{SQL: not + "(json_contains(" + document + ", ?) and " + document + " is not null)", Args: []any{string(encoded)}}, nil
 		}
 
 		// SQLite has no containment, so an array needs each of its elements.

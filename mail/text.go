@@ -1,7 +1,6 @@
 package mail
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,26 +19,20 @@ func textFromHTML(markup string) string {
 		return markup
 	}
 
-	var w textWriter
-	w.children(doc)
-
-	return w.finish()
+	return strings.Join(blocks(doc), "\n\n")
 }
 
-// skipped are the elements whose contents never show in text.
-var skipped = []string{"head", "script", "style", "template", "title", "noscript"}
-
-// blockElements start and end a block of text.
-var blockElements = []string{
-	"address", "article", "aside", "body", "center", "dd", "div", "dl", "dt", "figcaption", "figure",
-	"footer", "form", "header", "html", "main", "nav", "p", "section", "tbody", "td", "th",
-}
-
-// textWriter collects blocks of text, which finish separates with a blank
-// line, and the line of inline text being written.
 type textWriter struct {
 	blocks []string
 	line   string
+}
+
+func blocks(n *html.Node) []string {
+	var w textWriter
+	w.children(n)
+	w.flush()
+
+	return w.blocks
 }
 
 func (w *textWriter) children(n *html.Node) {
@@ -66,44 +59,48 @@ func (w *textWriter) text(text string) {
 }
 
 func (w *textWriter) element(n *html.Node) {
-	name := n.Data
-	switch {
-	case slices.Contains(skipped, name):
-	case name == "br":
+	if n.Data == "table" && attribute(n, "role") != "presentation" {
+		w.table(n)
+		return
+	}
+
+	switch n.Data {
+	case "head", "script", "style", "template", "title", "noscript":
+		return
+	case "br":
 		w.line += "\n"
-	case name == "hr":
+	case "hr":
 		w.block("---")
-	case name == "img":
+	case "img":
 		if alt := attribute(n, "alt"); strings.TrimSpace(alt) != "" {
 			w.text(alt)
 		}
-	case name == "a":
+	case "a":
 		w.link(n)
-	case name == "h1" || name == "h2":
+	case "h1", "h2":
 		title := inline(n)
 		rule := "="
-		if name == "h2" {
+		if n.Data == "h2" {
 			rule = "-"
 		}
 		w.block(title + "\n" + strings.Repeat(rule, utf8.RuneCountInString(title)))
-	case name == "h3" || name == "h4" || name == "h5" || name == "h6":
+	case "h3", "h4", "h5", "h6":
 		w.block(inline(n))
-	case name == "blockquote":
+	case "blockquote":
 		for _, quoted := range blocks(n) {
 			w.block(indent(quoted, "    ", "    "))
 		}
-	case name == "ul" || name == "ol":
+	case "ul", "ol":
 		w.list(n)
-	case name == "li":
+	case "li":
 		w.block("- " + strings.Join(blocks(n), "\n"))
-	case name == "pre":
+	case "pre":
 		w.flush()
 		if text := strings.Trim(rawText(n), "\n"); text != "" {
 			w.blocks = append(w.blocks, text)
 		}
-	case name == "table" && attribute(n, "role") != "presentation":
-		w.table(n)
-	case name == "table" || name == "tr" || name == "thead" || name == "tfoot" || slices.Contains(blockElements, name):
+	case "address", "article", "aside", "body", "center", "dd", "div", "dl", "dt", "figcaption", "figure",
+		"footer", "form", "header", "html", "main", "nav", "p", "section", "table", "tbody", "td", "tfoot", "th", "thead", "tr":
 		w.flush()
 		w.children(n)
 		w.flush()
@@ -181,20 +178,6 @@ func (w *textWriter) flush() {
 		w.blocks = append(w.blocks, text)
 	}
 	w.line = ""
-}
-
-func (w *textWriter) finish() string {
-	w.flush()
-
-	return strings.Join(w.blocks, "\n\n")
-}
-
-func blocks(n *html.Node) []string {
-	var w textWriter
-	w.children(n)
-	w.flush()
-
-	return w.blocks
 }
 
 func inline(n *html.Node) string {

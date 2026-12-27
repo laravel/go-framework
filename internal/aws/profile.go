@@ -148,8 +148,13 @@ func (e environment) profileCredentials(ctx context.Context, p profiles, name st
 		return Credentials{}, fmt.Errorf("aws: the %s profile names %s as its source_profile, but there's no such profile", visited[len(visited)-2], name)
 	}
 
-	static, hasStatic := Credentials{AccessKeyID: profile["aws_access_key_id"], SecretAccessKey: profile["aws_secret_access_key"], SessionToken: profile["aws_session_token"]}, profile["aws_access_key_id"] != ""
-	if hasStatic && profile["aws_secret_access_key"] == "" {
+	static := Credentials{
+		AccessKeyID:     profile["aws_access_key_id"],
+		SecretAccessKey: profile["aws_secret_access_key"],
+		SessionToken:    profile["aws_session_token"],
+	}
+	hasStatic := static.AccessKeyID != ""
+	if hasStatic && static.SecretAccessKey == "" {
 		return Credentials{}, fmt.Errorf("aws: the %s profile has an aws_access_key_id but no aws_secret_access_key", name)
 	}
 	if isSource && hasStatic {
@@ -282,11 +287,11 @@ func (e environment) ssoToken(ctx context.Context, name, region, cacheKey string
 	}
 
 	refreshed, err := e.refreshSSOToken(ctx, region, token.ClientID, token.ClientSecret, token.RefreshToken, cacheTime(token.RegistrationExpiresAt))
-	switch {
-	case err == nil:
-	case now.Before(expires):
-		return token.AccessToken, nil
-	default:
+	if err != nil {
+		if now.Before(expires) {
+			return token.AccessToken, nil
+		}
+
 		return "", fmt.Errorf("aws: the %s profile's SSO login has expired, and %w: run aws sso login --profile %s", name, err, name)
 	}
 

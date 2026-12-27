@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"go/format"
-	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,12 +17,10 @@ import (
 )
 
 var (
-	commandNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:[:_-][A-Za-z0-9]+)*$`)
-	commandTypePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	commandNamePattern   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:[:_-][A-Za-z0-9]+)*$`)
+	generatedTypePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 )
 
-// commandsDir is where make:command writes commands, relative to the
-// application's base path.
 const commandsDir = "commands"
 
 type makeCommandCommand struct{ app *App }
@@ -44,7 +41,7 @@ func (*makeCommandCommand) Arguments() []Argument {
 func (m *makeCommandCommand) Run(_ context.Context, c *console.Console) error {
 	name := c.Args[0]
 	typeName, commandName, ok := commandNames(name)
-	if !ok || !commandTypePattern.MatchString(typeName) || token.IsKeyword(typeName) {
+	if !ok || !generatedTypePattern.MatchString(typeName) {
 		return fmt.Errorf("command name `%s` needs to start with a letter and have only letters, digits, colons, dashes, and underscores", name)
 	}
 
@@ -94,17 +91,14 @@ func createFile(path string, data []byte) error {
 	return errors.Join(err, file.Close())
 }
 
-// commandNames returns a command's type name and its name on the command
-// line: PrunePosts and posts:prune are PrunePosts and prune-posts or
-// posts:prune.
+// Both PrunePosts and posts:prune generate the type PrunePosts. Only the
+// first form needs a command name derived from the type.
 func commandNames(name string) (typeName, commandName string, ok bool) {
 	name = strings.TrimSpace(name)
 	if !commandNamePattern.MatchString(name) {
 		return "", "", false
 	}
 	if strings.ContainsAny(name, ":-_") {
-		// posts:prune is the PrunePosts command, as Laravel names its own,
-		// such as cache:clear for clearing the cache.
 		group, action, _ := strings.Cut(name, ":")
 		for _, word := range slices.Concat(strings.FieldsFunc(action, isSeparator), strings.FieldsFunc(group, isSeparator)) {
 			typeName += strings.ToUpper(word[:1]) + word[1:]
@@ -122,7 +116,6 @@ func isSeparator(r rune) bool {
 	return r == ':' || r == '-' || r == '_'
 }
 
-// commandsFile is a new commands.go, with %s for its first entry.
 const commandsFile = `package commands
 
 import laravel "go.laravel.com"
@@ -132,7 +125,6 @@ var All = []laravel.Command{
 }
 `
 
-// commandStub returns a new command's source.
 func commandStub(pkg, typeName, commandName string) []byte {
 	source := fmt.Sprintf(`package %s
 

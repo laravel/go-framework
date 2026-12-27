@@ -62,9 +62,10 @@ type QueueConnection struct {
 // [SQS.Suffix]. When Prefix is empty, Laravel looks up the URL by queue name
 // through SQS. A queue name that is already a URL is used verbatim.
 type SQS struct {
-	// Region is the AWS region, read from AWS_DEFAULT_REGION. When empty, the
-	// driver resolves the region using the standard AWS chain (AWS_REGION, the
-	// AWS profile, or EC2 instance metadata) and falls back to us-east-1.
+	// Region is the AWS region for the queue. The sqs connection reads
+	// SQS_REGION, then AWS_DEFAULT_REGION. If both are empty, the driver uses
+	// the standard AWS chain (AWS_REGION, the AWS profile, or EC2 instance
+	// metadata) and falls back to us-east-1.
 	Region string
 	// Prefix is the URL prefix up to the queue name, such as
 	// https://sqs.us-east-1.amazonaws.com/123456789012, read from SQS_PREFIX.
@@ -163,28 +164,32 @@ func queueFromEnv(env *Env) Queue {
 		},
 		Batches: JobBatches{Table: "job_batches", JobsTable: "job_batch_jobs"},
 	}
-	if managed := env.String("LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG", ""); managed != "" {
-		// The description holds credentials, so the problem doesn't quote it.
-		cloud, err := cloudFromJSON(managed)
-		if err != nil {
-			env.record("LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG", errors.New("config: LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG isn't Laravel Cloud's JSON description of managed queues"))
-		} else {
-			cloud.Cloud.Events = env.String("LARAVEL_CLOUD_LOG_SOCKET", cloud.Cloud.Events)
-			if !cloud.SQS.Overflow && env.Bool("CLOUD_QUEUE_OVERFLOW_ENABLED", false) {
-				cloud.SQS.Overflow = true
-				cloud.SQS.OverflowAlways = env.Bool("CLOUD_QUEUE_OVERFLOW_ALWAYS", false)
-				cloud.SQS.OverflowStore = env.String("CLOUD_QUEUE_OVERFLOW_STORE", "")
-			}
-			queue.Connections["cloud"] = cloud
-		}
+
+	managed, ok := env.Lookup("LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG")
+	if !ok {
+		return queue
 	}
+	connection, err := cloudFromJSON(managed)
+	if err != nil {
+		// The description holds credentials, so the problem doesn't quote it.
+		env.record("LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG", errors.New("config: LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG isn't Laravel Cloud's JSON description of managed queues"))
+		return queue
+	}
+
+	connection.Cloud.Events = cloudFromEnv(env).Socket
+	if !connection.SQS.Overflow && env.Bool("CLOUD_QUEUE_OVERFLOW_ENABLED", false) {
+		connection.SQS.Overflow = true
+		connection.SQS.OverflowAlways = env.Bool("CLOUD_QUEUE_OVERFLOW_ALWAYS", false)
+		connection.SQS.OverflowStore = env.String("CLOUD_QUEUE_OVERFLOW_STORE", "")
+	}
+	queue.Connections["cloud"] = connection
 
 	return queue
 }
 
 func sqsFromEnv(env *Env) SQS {
 	return SQS{
-		Region:        env.String("AWS_DEFAULT_REGION", ""),
+		Region:        env.String("SQS_REGION", env.String("AWS_DEFAULT_REGION")),
 		Prefix:        env.String("SQS_PREFIX", ""),
 		Suffix:        env.String("SQS_SUFFIX", ""),
 		Endpoint:      env.String("AWS_ENDPOINT_URL_SQS", ""),
@@ -232,7 +237,6 @@ func cloudFromJSON(managed string) (QueueConnection, error) {
 			OverflowAlways: c.Overflow.Enabled && c.Overflow.Always,
 			OverflowStore:  c.Overflow.Store,
 		},
-		Cloud: Cloud{Events: "unix:///tmp/cloud-init.sock"},
 	}
 	if c.Key != "" && c.Secret != "" {
 		cloud.SQS.Credentials = AWSCredentials{AccessKeyID: c.Key, SecretAccessKey: c.Secret, SessionToken: c.Token}

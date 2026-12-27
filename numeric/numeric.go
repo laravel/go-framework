@@ -35,10 +35,11 @@ const (
 // zero value represents 0.
 //
 // Decimal values are immutable, so arithmetic methods return a new Decimal and
-// values are safe to share across goroutines. Compare values with [Decimal.Cmp]
-// or [Decimal.Equal] rather than ==, because equal numbers such as 1.5 and 1.50
-// may have different scales.
+// values are safe to share across goroutines. Decimal isn't comparable. Use
+// [Decimal.Equal] or [Decimal.Cmp] to compare values regardless of scale.
 type Decimal struct {
+	_ [0]func() // Prevent == from comparing pointers.
+
 	// unscaled is the number times 10 to the power of scale. Nil is zero.
 	unscaled *big.Int
 	scale    int32
@@ -79,7 +80,7 @@ func Parse(s string) (Decimal, error) {
 		if scale < 0 {
 			scale = 0
 		}
-		return Decimal{new(big.Int), int32(scale)}, nil
+		return Decimal{unscaled: new(big.Int), scale: int32(scale)}, nil
 	}
 
 	// shift is the power of ten of the last significant digit.
@@ -96,7 +97,7 @@ func Parse(s string) (Decimal, error) {
 		scale = 0
 	}
 
-	return Decimal{unscaled, int32(scale)}, nil
+	return Decimal{unscaled: unscaled, scale: int32(scale)}, nil
 }
 
 func allDigits(s string) bool {
@@ -126,14 +127,14 @@ func MustParse(s string) Decimal {
 
 // FromInt returns n as a [Decimal] with a scale of 0.
 func FromInt(n int64) Decimal {
-	return Decimal{big.NewInt(n), 0}
+	return Decimal{unscaled: big.NewInt(n)}
 }
 
 // New returns unscaled divided by 10 to the power of scale. For example,
 // New(1999, 2) returns 19.99, which is convenient for amounts stored in cents.
 // A negative scale is treated as 0.
 func New(unscaled int64, scale int32) Decimal {
-	return Decimal{big.NewInt(unscaled), max(scale, 0)}
+	return Decimal{unscaled: big.NewInt(unscaled), scale: max(scale, 0)}
 }
 
 var ten = big.NewInt(10)
@@ -168,7 +169,7 @@ func (d Decimal) Scale() int {
 func (d Decimal) Add(other Decimal) Decimal {
 	scale := max(d.scale, other.scale)
 
-	return Decimal{new(big.Int).Add(d.rescaled(scale), other.rescaled(scale)), scale}
+	return Decimal{unscaled: new(big.Int).Add(d.rescaled(scale), other.rescaled(scale)), scale: scale}
 }
 
 // Sub returns the exact difference d - other, using the larger of their two
@@ -176,13 +177,13 @@ func (d Decimal) Add(other Decimal) Decimal {
 func (d Decimal) Sub(other Decimal) Decimal {
 	scale := max(d.scale, other.scale)
 
-	return Decimal{new(big.Int).Sub(d.rescaled(scale), other.rescaled(scale)), scale}
+	return Decimal{unscaled: new(big.Int).Sub(d.rescaled(scale), other.rescaled(scale)), scale: scale}
 }
 
 // Mul returns the exact product d * other, with a scale equal to the sum of
 // their scales.
 func (d Decimal) Mul(other Decimal) Decimal {
-	return Decimal{new(big.Int).Mul(d.int(), other.int()), d.scale + other.scale}
+	return Decimal{unscaled: new(big.Int).Mul(d.int(), other.int()), scale: d.scale + other.scale}
 }
 
 // Div returns d divided by other, rounded half away from zero to places digits
@@ -200,7 +201,7 @@ func (d Decimal) Div(other Decimal, places int) Decimal {
 		denominator.Mul(denominator, pow10(-shift))
 	}
 
-	return Decimal{divRound(numerator, denominator), int32(places)}
+	return Decimal{unscaled: divRound(numerator, denominator), scale: int32(places)}
 }
 
 // divRound returns n / d rounded half away from zero.
@@ -222,20 +223,20 @@ func divRound(n, d *big.Int) *big.Int {
 func (d Decimal) Round(places int) Decimal {
 	places = max(places, 0)
 	if int32(places) >= d.scale {
-		return Decimal{d.rescaled(int32(places)), int32(places)}
+		return Decimal{unscaled: d.rescaled(int32(places)), scale: int32(places)}
 	}
 
-	return Decimal{divRound(d.int(), pow10(int(d.scale)-places)), int32(places)}
+	return Decimal{unscaled: divRound(d.int(), pow10(int(d.scale)-places)), scale: int32(places)}
 }
 
 // Neg returns the negated value -d with the same scale.
 func (d Decimal) Neg() Decimal {
-	return Decimal{new(big.Int).Neg(d.int()), d.scale}
+	return Decimal{unscaled: new(big.Int).Neg(d.int()), scale: d.scale}
 }
 
 // Abs returns the absolute value of d with the same scale.
 func (d Decimal) Abs() Decimal {
-	return Decimal{new(big.Int).Abs(d.int()), d.scale}
+	return Decimal{unscaled: new(big.Int).Abs(d.int()), scale: d.scale}
 }
 
 // Sign returns -1 if d is negative, 0 if d is zero, and 1 if d is positive.

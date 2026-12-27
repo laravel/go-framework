@@ -84,14 +84,14 @@ type Interaction struct {
 // interaction has no response URL, or a [*RejectedError] if Slack rejects the
 // reply (for example, after the 30-minute window expires).
 func (i *Interaction) Reply(ctx context.Context, message Message) error {
-	return i.respond(ctx, Replied, message, "ephemeral", false)
+	return i.respond(ctx, Replied, message)
 }
 
 // Update replaces the original message that contains the interactive element.
 // It returns an error if message fails [Message.Validate], if the interaction
 // has no response URL, or if Slack rejects the update.
 func (i *Interaction) Update(ctx context.Context, message Message) error {
-	return i.respond(ctx, Updated, message, "", true)
+	return i.respond(ctx, Updated, message)
 }
 
 // Delete removes the original message that contains the interactive element.
@@ -105,7 +105,7 @@ func (i *Interaction) Delete(ctx context.Context) error {
 	return i.post(ctx, []byte(`{"delete_original":true}`))
 }
 
-func (i *Interaction) respond(ctx context.Context, kind Response, message Message, responseType string, replaceOriginal bool) error {
+func (i *Interaction) respond(ctx context.Context, kind Response, message Message) error {
 	if err := message.Validate(); err != nil {
 		return err
 	}
@@ -116,8 +116,11 @@ func (i *Interaction) respond(ctx context.Context, kind Response, message Messag
 	if err != nil {
 		return err
 	}
-	w.ResponseType = responseType
-	w.ReplaceOriginal = &replaceOriginal
+	if kind == Replied {
+		w.ResponseType = "ephemeral"
+	}
+	w.ReplaceOriginal = new(kind == Updated)
+
 	body, err := json.Marshal(w)
 	if err != nil {
 		return err
@@ -295,10 +298,10 @@ type payload struct {
 		ID     string `json:"id"`
 		TeamID string `json:"team_id"`
 	} `json:"user"`
-	Team *struct {
+	Team struct {
 		ID string `json:"id"`
 	} `json:"team"`
-	Container *struct {
+	Container struct {
 		ChannelID string `json:"channel_id"`
 		MessageTS string `json:"message_ts"`
 	} `json:"container"`
@@ -307,7 +310,7 @@ type payload struct {
 		Type           string `json:"type"`
 		ActionID       string `json:"action_id"`
 		Value          string `json:"value"`
-		SelectedOption *struct {
+		SelectedOption struct {
 			Value string `json:"value"`
 		} `json:"selected_option"`
 		SelectedUser         string `json:"selected_user"`
@@ -343,35 +346,27 @@ func (b *Bot) interaction(ctx context.Context, body []byte) (*QueuedAction, erro
 	case "users_select", "conversations_select":
 		value = rest
 	case "static_select", "overflow":
-		value = ""
-		if used.SelectedOption != nil {
-			value = used.SelectedOption.Value
-		}
+		value = used.SelectedOption.Value
 	}
 	if value == "" {
 		return nil, nil
 	}
-	if p.Container == nil || p.Container.ChannelID == "" || p.Container.MessageTS == "" {
+	if p.Container.ChannelID == "" || p.Container.MessageTS == "" {
 		return nil, errors.New("slack: the interaction doesn't name the message that holds the element")
 	}
+
 	action, err := b.decode(name, []byte(value))
 	if err != nil {
 		b.logger.WarnContext(ctx, "a Slack interaction's action couldn't be decoded", "action", name, "error", err)
 		return nil, nil
 	}
-	var options queue.Options
-	if with, ok := action.(interface{ JobOptions() queue.Options }); ok {
-		options = with.JobOptions()
-	}
-	team := p.User.TeamID
-	if p.Team != nil {
-		team = cmp.Or(p.Team.ID, team)
-	}
+	options := actionOptions(action)
+
 	data, err := json.Marshal(stored{
 		Action: jsontext.Value(value),
 		Interaction: Interaction{
 			UserID:               p.User.ID,
-			TeamID:               team,
+			TeamID:               cmp.Or(p.Team.ID, p.User.TeamID),
 			ChannelID:            p.Container.ChannelID,
 			MessageTS:            p.Container.MessageTS,
 			SelectedUser:         used.SelectedUser,
@@ -384,6 +379,14 @@ func (b *Bot) interaction(ctx context.Context, body []byte) (*QueuedAction, erro
 	}
 
 	return &QueuedAction{Action: name, Data: data, Options: options}, nil
+}
+
+func actionOptions(action Action) queue.Options {
+	if with, ok := action.(interface{ JobOptions() queue.Options }); ok {
+		return with.JobOptions()
+	}
+
+	return queue.Options{}
 }
 
 // encoded is an action's name and JSON, as a button or menu carries it.

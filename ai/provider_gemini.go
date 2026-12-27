@@ -9,6 +9,7 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"go.laravel.com/config"
@@ -41,21 +42,19 @@ func newGeminiProvider(name string, cfg config.AIGemini, client *http.Client) *g
 func (p *geminiProvider) Name() string { return p.name }
 
 func (p *geminiProvider) DefaultModel(model Model) string {
-	switch model.tier {
-	case modelTierCheapest:
-		return p.cfg.CheapestModel
-	case modelTierSmartest:
-		return p.cfg.SmartestModel
-	default:
-		return p.cfg.DefaultModel
-	}
+	return model.selectTier(p.cfg.CheapestModel, p.cfg.DefaultModel, p.cfg.SmartestModel)
 }
 
-func (p *geminiProvider) endpoint(stream bool) string {
+func (p *geminiProvider) v1betaBase() string {
 	base := trimTrailingSlash(p.cfg.BaseURL)
 	if !strings.HasSuffix(base, "/v1beta") {
 		base += "/v1beta"
 	}
+	return base
+}
+
+func (p *geminiProvider) endpoint(stream bool) string {
+	base := p.v1betaBase()
 	if stream {
 		return base + "/interactions?alt=sse"
 	}
@@ -74,7 +73,7 @@ func (p *geminiProvider) headers(req TextRequest) (map[string]string, error) {
 	return h, nil
 }
 
-func (p *geminiProvider) buildBody(req TextRequest, stream bool) map[string]any {
+func (p *geminiProvider) buildBody(req TextRequest, stream bool) (map[string]any, error) {
 	body := map[string]any{
 		"model": req.Model,
 		"store": false,
@@ -100,7 +99,10 @@ func (p *geminiProvider) buildBody(req TextRequest, stream bool) map[string]any 
 	}
 
 	if len(req.Tools) > 0 {
-		tools := encodeGeminiTools(req.Tools)
+		tools, err := encodeGeminiTools(req.Tools)
+		if err != nil {
+			return nil, err
+		}
 		if len(tools) > 0 {
 			body["tools"] = tools
 		}
@@ -137,11 +139,9 @@ func (p *geminiProvider) buildBody(req TextRequest, stream bool) map[string]any 
 		body["generation_config"] = genConfig
 	}
 
-	if sub, ok := req.ProviderOptions["gemini"].(map[string]any); ok {
-		maps.Copy(body, sub)
-	}
+	req.applyOptions(body, p.name)
 
-	return body
+	return body, nil
 }
 
 func (p *geminiProvider) GenerateText(ctx context.Context, req TextRequest) (TextStep, error) {
@@ -149,7 +149,11 @@ func (p *geminiProvider) GenerateText(ctx context.Context, req TextRequest) (Tex
 	if err != nil {
 		return TextStep{}, err
 	}
-	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(false), headers, p.buildBody(req, false), req.Timeout)
+	body, err := p.buildBody(req, false)
+	if err != nil {
+		return TextStep{}, err
+	}
+	raw, err := doJSONRequest(ctx, p.client, p.name, p.endpoint(false), headers, body, req.Timeout)
 	if err != nil {
 		return TextStep{}, err
 	}
@@ -170,7 +174,12 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 			yield(StreamChunk{}, err)
 			return
 		}
-		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(true), headers, p.buildBody(req, true), req.Timeout)
+		body, err := p.buildBody(req, true)
+		if err != nil {
+			yield(StreamChunk{}, err)
+			return
+		}
+		res, cancel, err := openSSERequest(ctx, p.client, p.name, p.endpoint(true), headers, body, req.Timeout)
 		if err != nil {
 			yield(StreamChunk{}, err)
 			return
@@ -181,6 +190,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 		var (
 			model            = req.Model
 			responseID       string
+			streamedText     strings.Builder
 			emittedCalls     = map[string]bool{}
 			finalInteraction map[string]any
 		)
@@ -232,6 +242,7 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				switch stringField(delta, "type") {
 				case "text":
 					if t := stringField(delta, "text"); t != "" {
+						streamedText.WriteString(t)
 						if !yield(StreamChunk{Kind: ChunkTextDelta, Delta: t}, nil) {
 							return
 						}
@@ -289,7 +300,11 @@ func (p *geminiProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				}
 			}
 		}
+		useStreamedText := streamedText.Len() > 0 && streamedText.String() != parsed.Text
 		for _, rb := range parsed.ReplayBlocks {
+			if useStreamedText && rb.Kind == "model_output" {
+				continue
+			}
 			r := rb
 			if !yield(StreamChunk{Kind: ChunkReplayBlock, ReplayBlock: &r}, nil) {
 				return
@@ -338,14 +353,10 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 		}
 		kind := stringField(sObj, "type")
 		switch kind {
+		case "user_input", "function_result":
+			continue
 		case "model_output":
-			for _, blkRaw := range sliceField(sObj, "content") {
-				if blk, ok := blkRaw.(map[string]any); ok {
-					if t := stringField(blk, "text"); t != "" {
-						textBuf.WriteString(t)
-					}
-				}
-			}
+			appendGeminiOutputText(&textBuf, sObj)
 		case "thought":
 			if blocks := sliceField(sObj, "summary"); len(blocks) > 0 {
 				for _, blkRaw := range blocks {
@@ -354,29 +365,19 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 					}
 				}
 			}
-			if stringField(sObj, "signature") != "" {
-				step.ReplayBlocks = append(step.ReplayBlocks, ReplayBlock{
-					Provider: provider,
-					Kind:     "thought",
-					Data:     mustMarshalRaw(sObj),
-				})
-			}
 		case "function_call":
 			id := stringField(sObj, "id")
 			if id == "" {
 				id = str.UUID7()
+				sObj["id"] = id
 			}
 			step.ToolCalls = append(step.ToolCalls, ToolCall{
 				ID:        id,
 				Name:      stringField(sObj, "name"),
 				Arguments: encodeGeminiArguments(sObj["arguments"]),
 			})
-			step.ReplayBlocks = append(step.ReplayBlocks, ReplayBlock{
-				Provider: provider,
-				Kind:     "function_call",
-				Data:     mustMarshalRaw(sObj),
-			})
 		}
+		step.ReplayBlocks = append(step.ReplayBlocks, ReplayBlock{Provider: provider, Kind: kind, Data: mustMarshalRaw(sObj)})
 	}
 
 	// Alternate / legacy Gemini Interactions `outputs` array fallback.
@@ -419,6 +420,14 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 	step.Citations = extractGeminiCitations(steps, outputs)
 	step.FinishReason = mapGeminiFinishReason(payload, len(step.ToolCalls) > 0)
 	return step
+}
+
+func appendGeminiOutputText(text *strings.Builder, output map[string]any) {
+	for _, part := range sliceField(output, "content") {
+		if block, ok := part.(map[string]any); ok {
+			text.WriteString(stringField(block, "text"))
+		}
+	}
 }
 
 func extractGeminiCitations(groups ...[]any) []Citation {
@@ -507,8 +516,8 @@ func encodeGeminiArguments(v any) jsontext.Value {
 	return mustMarshalRaw(v)
 }
 
-func encodeGeminiInput(provider string, messages []Message) []any {
-	var input []any
+func encodeGeminiInput(provider string, messages []Message) []map[string]any {
+	var input []map[string]any
 	for _, msg := range messages {
 		switch msg.Role {
 		case RoleSystem:
@@ -534,37 +543,7 @@ func encodeGeminiInput(provider string, messages []Message) []any {
 				})
 			}
 		case RoleAssistant:
-			var replayed bool
-			for _, part := range msg.Parts {
-				if part.Kind == PartReplay && part.Replay != nil && (part.Replay.Provider == "" || part.Replay.Provider == provider) {
-					var decoded any
-					if err := json.Unmarshal(part.Replay.Data, &decoded); err == nil {
-						input = append(input, decoded)
-						replayed = true
-					}
-				}
-			}
-			if replayed {
-				continue
-			}
-			if text := msg.Text(); text != "" {
-				input = append(input, map[string]any{
-					"type":    "model_output",
-					"content": []any{map[string]any{"type": "text", "text": text}},
-				})
-			}
-			for _, tc := range msg.ToolCalls() {
-				var args any = map[string]any{}
-				if len(tc.Arguments) > 0 {
-					_ = json.Unmarshal(tc.Arguments, &args)
-				}
-				input = append(input, map[string]any{
-					"type":      "function_call",
-					"id":        tc.ID,
-					"name":      tc.Name,
-					"arguments": args,
-				})
-			}
+			input = append(input, encodeGeminiAssistant(provider, msg)...)
 		case RoleTool:
 			for _, res := range msg.ToolResults() {
 				input = append(input, map[string]any{
@@ -579,16 +558,80 @@ func encodeGeminiInput(provider string, messages []Message) []any {
 	return input
 }
 
-func encodeGeminiAttachment(att Attachment) map[string]any {
-	kind := "document"
+func encodeGeminiAssistant(provider string, msg Message) []map[string]any {
+	var steps []map[string]any
+	var replayedText strings.Builder
+	calls := msg.ToolCalls()
+	for _, part := range msg.Parts {
+		if part.Kind != PartReplay || part.Replay == nil || (part.Replay.Provider != "" && part.Replay.Provider != provider) {
+			continue
+		}
+		var block map[string]any
+		if err := json.Unmarshal(part.Replay.Data, &block); err != nil || block == nil {
+			continue
+		}
+
+		switch stringField(block, "type") {
+		case "model_output":
+			appendGeminiOutputText(&replayedText, block)
+		case "function_call":
+			if len(calls) > 0 {
+				maps.Copy(block, encodeGeminiToolCall(calls[0]))
+				calls = calls[1:]
+			}
+		}
+		steps = append(steps, block)
+	}
+
+	if text := msg.Text(); text != replayedText.String() {
+		pos := 0
+		for pos < len(steps) && steps[pos]["type"] != "model_output" && steps[pos]["type"] != "function_call" {
+			pos++
+		}
+		steps = slices.DeleteFunc(steps, func(block map[string]any) bool {
+			return block["type"] == "model_output"
+		})
+		if text != "" {
+			steps = slices.Insert(steps, pos, map[string]any{
+				"type":    "model_output",
+				"content": []any{map[string]any{"type": "text", "text": text}},
+			})
+		}
+	}
+	for _, call := range calls {
+		steps = append(steps, encodeGeminiToolCall(call))
+	}
+	return steps
+}
+
+func encodeGeminiToolCall(call ToolCall) map[string]any {
+	var args any = map[string]any{}
+	if len(call.Arguments) > 0 {
+		_ = json.Unmarshal(call.Arguments, &args)
+	}
+	return map[string]any{
+		"type":      "function_call",
+		"id":        call.ID,
+		"name":      call.Name,
+		"arguments": args,
+	}
+}
+
+func geminiAttachmentType(att Attachment) string {
 	switch {
 	case att.IsImage():
-		kind = "image"
+		return "image"
 	case strings.HasPrefix(att.MediaType, "audio/"):
-		kind = "audio"
+		return "audio"
 	case strings.HasPrefix(att.MediaType, "video/"):
-		kind = "video"
+		return "video"
+	default:
+		return "document"
 	}
+}
+
+func encodeGeminiAttachment(att Attachment) map[string]any {
+	kind := geminiAttachmentType(att)
 	if att.Kind == AttachmentURL {
 		return map[string]any{
 			"type":      kind,
@@ -603,7 +646,7 @@ func encodeGeminiAttachment(att Attachment) map[string]any {
 	}
 }
 
-func encodeGeminiTools(tools []ToolSpec) []map[string]any {
+func encodeGeminiTools(tools []ToolSpec) ([]map[string]any, error) {
 	var out []map[string]any
 	for _, t := range tools {
 		switch t.Kind {
@@ -618,6 +661,9 @@ func encodeGeminiTools(tools []ToolSpec) []map[string]any {
 			}
 			out = append(out, def)
 		case ToolKindWebSearch:
+			if t.Config["allowed_domains"] != nil || t.Config["blocked_domains"] != nil {
+				return nil, fmt.Errorf("ai: Gemini doesn't support domain filters for web search")
+			}
 			out = append(out, map[string]any{"type": "google_search"})
 		case ToolKindWebFetch:
 			out = append(out, map[string]any{"type": "url_context"})
@@ -632,7 +678,7 @@ func encodeGeminiTools(tools []ToolSpec) []map[string]any {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func encodeGeminiThinkingLevel(effort ReasoningEffort) string {
