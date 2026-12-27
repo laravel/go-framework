@@ -776,17 +776,22 @@ func TestMeilisearchEmbeddersComeFromOneKindOfVariable(t *testing.T) {
 	}
 }
 
-func TestSQSRegionOverridesOnlyTheQueueRegion(t *testing.T) {
+func TestSESAndSQSRegionsOverrideTheAWSDefaultIndependently(t *testing.T) {
 	cfg := config.FromEnv(config.NewEnv(map[string]string{
+		"AWS_BUCKET":         "reports",
 		"AWS_DEFAULT_REGION": "us-east-1",
+		"SES_REGION":         "eu-west-1",
 		"SQS_REGION":         "ap-southeast-1",
 	}))
 
+	if got := cfg.Filesystems.Disks["s3"].(config.S3Disk).Region; got != "us-east-1" {
+		t.Errorf("S3 region = %q, want us-east-1", got)
+	}
+	if got := cfg.Mail.SES.Region; got != "eu-west-1" {
+		t.Errorf("SES region = %q, want eu-west-1", got)
+	}
 	if got := cfg.Queue.Connections["sqs"].SQS.Region; got != "ap-southeast-1" {
 		t.Errorf("SQS region = %q, want ap-southeast-1", got)
-	}
-	if got := cfg.Mail.SES.Region; got != "us-east-1" {
-		t.Errorf("SES region = %q, want us-east-1", got)
 	}
 }
 
