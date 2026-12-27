@@ -157,7 +157,17 @@ func (a *appScope) Process() *process.Runner {
 }
 
 func (a *appScope) Hasher() hash.Hasher {
-	return hash.Hasher{Rounds: a.app.kernel.Config.Hashing.Rounds}
+	return hasherFromConfig(a.app.kernel.Config.Hashing)
+}
+
+func hasherFromConfig(cfg config.Hashing) hash.Hasher {
+	return hash.Hasher{
+		Driver:  cfg.Driver,
+		Rounds:  cfg.Bcrypt.Rounds,
+		Memory:  cfg.Argon.Memory,
+		Time:    cfg.Argon.Time,
+		Threads: cfg.Argon.Threads,
+	}
 }
 
 func (a *appScope) Encrypter() (*crypt.Encrypter, error) {

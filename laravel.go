@@ -596,10 +596,12 @@ func New(options Options) (*App, error) {
 	}
 	ticks := slices.Concat(packages.ticks, options.Ticks)
 	ticksErr := checkTicks(ticks)
+	hashErr := hasherFromConfig(cfg.Hashing).Validate()
 	users, usersErr := usersByType(options.Users)
 	socialProviders, socialErr := socialDrivers(packages.socialProviders, options.SocialProviders)
 	err := errors.Join(
 		ticksErr,
+		hashErr,
 		usersErr,
 		socialErr,
 		searchErr,

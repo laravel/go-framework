@@ -181,7 +181,7 @@ func sessionGuard[U Authenticatable](ctx context.Context) (*guard[U], error) {
 // starts a pending challenge in the session and returns [ErrTwoFactorRequired]
 // without signing them in. On success without two-factor authentication,
 // Attempt regenerates the session ID and upgrades the stored password hash if
-// its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt returns an error
+// its algorithm or cost parameters differ from the configured hashing settings. Attempt returns an error
 // on routes without [Session], and panics if r has no authentication guard.
 func Attempt(r *web.Request, login, password string, remember bool) error {
 	return AttemptThrottled(r, login, password, remember, defaultLoginLimit)
@@ -395,7 +395,7 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 		return user, false, nil
 	}
 
-	if a.hasher.NeedsRehash(hashed) && len(password) <= hash.MaxBytes {
+	if a.hasher.NeedsRehash(hashed) && a.hasher.CanHash(password) {
 		rehashed, err := a.hasher.Make(password)
 		if err != nil {
 			return nil, false, err

@@ -16,6 +16,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
+	"go.laravel.com/hash"
 	"go.laravel.com/lottery"
 )
 
@@ -80,9 +81,13 @@ func TestDefault(t *testing.T) {
 			Tries:       3,
 			Backoff:     []time.Duration{10 * time.Second, time.Minute},
 		},
-		SMS:     config.SMS{Sender: "log"},
-		Hashing: config.Hashing{Rounds: 12},
-		Social:  config.Social{MicrosoftTenant: "common"},
+		SMS: config.SMS{Sender: "log"},
+		Hashing: config.Hashing{
+			Driver: hash.Bcrypt,
+			Bcrypt: config.Bcrypt{Rounds: 12},
+			Argon:  config.Argon{Memory: 65536, Threads: 1, Time: 4},
+		},
+		Social: config.Social{MicrosoftTenant: "common"},
 		Queue: config.Queue{
 			Default: "sync",
 			Connections: map[string]config.QueueConnection{
@@ -281,7 +286,11 @@ func TestFromEnv(t *testing.T) {
 		"MAIL_LOGO_URL":                "https://orders.test/logo.png",
 		"RESEND_API_KEY":               "re_123",
 		"SES_CONFIGURATION_SET":        "transactional",
+		"HASH_DRIVER":                  "argon2id",
 		"BCRYPT_ROUNDS":                "10",
+		"ARGON_MEMORY":                 "32768",
+		"ARGON_THREADS":                "2",
+		"ARGON_TIME":                   "3",
 		"GITHUB_CLIENT_ID":             "Iv1.8a61f9b3a7aba766",
 		"GITHUB_CLIENT_SECRET":         "github-secret",
 		"GITHUB_REDIRECT_URI":          "/login/github/callback",
@@ -438,8 +447,12 @@ func TestFromEnv(t *testing.T) {
 			Queue:           "sms",
 			Telnyx:          config.Telnyx{Key: "KEY_SDK", MessagingProfileID: "profile-1"},
 		},
-		Slack:   config.Slack{BotToken: "xoxb-classic", SigningSecret: "shh", ClientID: "123.456", ClientSecret: "client-secret"},
-		Hashing: config.Hashing{Rounds: 10},
+		Slack: config.Slack{BotToken: "xoxb-classic", SigningSecret: "shh", ClientID: "123.456", ClientSecret: "client-secret"},
+		Hashing: config.Hashing{
+			Driver: hash.Argon2id,
+			Bcrypt: config.Bcrypt{Rounds: 10},
+			Argon:  config.Argon{Memory: 32768, Threads: 2, Time: 3},
+		},
 		Social: config.Social{
 			GitHub:          &config.OAuthClient{ClientID: "Iv1.8a61f9b3a7aba766", ClientSecret: "github-secret", RedirectURI: "/login/github/callback"},
 			MicrosoftTenant: "organizations",
@@ -563,14 +576,20 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		"SESSION_SAME_SITE": "loose",
 		"LOG_LEVEL":         "verbose",
 		"LOG_CHANNEL":       "stderr,slack",
+		"HASH_DRIVER":       "md5",
 		"BCRYPT_ROUNDS":     "40",
+		"ARGON_MEMORY":      "4",
+		"ARGON_THREADS":     "300",
+		"ARGON_TIME":        "0",
 		"DB_TIME_PRECISION": "9",
 		"MAIL_TRIES":        "0",
 		"MAIL_BACKOFF":      "10,1m",
 	})
 
 	cfg := config.FromEnv(env)
-	if cfg.App.Debug || cfg.Server.Port != 8000 || cfg.Session.Lifetime != 2*time.Hour || cfg.Session.SameSite != http.SameSiteLaxMode || cfg.Hashing.Rounds != 12 {
+	if cfg.App.Debug || cfg.Server.Port != 8000 || cfg.Session.Lifetime != 2*time.Hour || cfg.Session.SameSite != http.SameSiteLaxMode ||
+		cfg.Hashing.Driver != hash.Bcrypt || cfg.Hashing.Bcrypt.Rounds != 12 ||
+		cfg.Hashing.Argon != (config.Argon{Memory: 65536, Threads: 1, Time: 4}) {
 		t.Errorf("invalid settings changed the configuration: %+v", cfg)
 	}
 
@@ -587,13 +606,29 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		`config: SESSION_SAME_SITE is set to "loose", which isn't lax, strict, or none`,
 		`config: LOG_LEVEL is set to "verbose", which isn't a log level`,
 		`config: LOG_CHANNEL is set to "stderr,slack", which isn't a list of the log channels stderr, stdout, daily, and laravel-cloud-socket`,
+		`config: HASH_DRIVER is set to "md5", which isn't bcrypt, argon, or argon2id`,
 		`config: BCRYPT_ROUNDS is set to "40", which isn't a whole number from 4 to 31`,
+		`config: ARGON_MEMORY is set to "4", which isn't a whole number from 8 to 524288`,
+		`config: ARGON_THREADS is set to "300", which isn't a whole number from 1 to 255`,
+		`config: ARGON_TIME is set to "0", which isn't a whole number from 1 to 100`,
 		`config: MAIL_TRIES is set to "0", which isn't a whole number from 1 up`,
 		`config: MAIL_BACKOFF is set to "10,1m", which isn't a list of whole seconds separated by commas, such as 10,60,600`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Err() = %v\nwant it to contain %q", err, want)
 		}
+	}
+
+	argonEnv := config.NewEnv(map[string]string{
+		"ARGON_MEMORY":  "8",
+		"ARGON_THREADS": "2",
+	})
+	argonCfg := config.FromEnv(argonEnv)
+	if argonCfg.Hashing.Argon != (config.Argon{Memory: 65536, Threads: 1, Time: 4}) {
+		t.Errorf("invalid argon memory/threads changed defaults: %+v", argonCfg.Hashing.Argon)
+	}
+	if err := argonEnv.Err(); err == nil || !strings.Contains(err.Error(), "at least 8 times ARGON_THREADS") {
+		t.Errorf("Err() = %v, want ARGON_MEMORY >= 8 * ARGON_THREADS error", err)
 	}
 }
 

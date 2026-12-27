@@ -275,7 +275,7 @@ If your login page also has a registration form, validate the login form with `r
 
 On success, `Attempt` gives the session a new ID and stores the user in it. `auth.RedirectIntendedRoute` sends the user to the page they tried to visit before [`Authenticate`](#redirecting-guests) sent them to log in, or else to the named route you give it (`auth.RedirectIntended` falls back to a path string instead).
 
-Laravel hashes passwords with bcrypt. When you raise `BCRYPT_ROUNDS`, `Attempt` hashes the user's password again with the new rounds the next time they log in, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
+Laravel hashes passwords with bcrypt by default, and also supports Argon2i and Argon2id. When you switch `HASH_DRIVER` or raise your hashing cost settings, `Attempt` hashes the user's password again with the new configuration the next time they log in, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
 
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts

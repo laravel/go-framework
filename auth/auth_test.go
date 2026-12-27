@@ -413,7 +413,7 @@ func apiRoutes(route *routing.Router, _ *config.Config) {
 func options() laravel.Options {
 	cfg := laraveltest.Config()
 	cfg.Database.URL = "sqlite::memory:"
-	cfg.Hashing.Rounds = hash.MinRounds
+	cfg.Hashing.Bcrypt.Rounds = hash.MinRounds
 
 	return laravel.Options{
 		Config:     cfg,
@@ -1103,6 +1103,30 @@ func TestLoggingInRehashesPasswordsWithOtherRounds(t *testing.T) {
 	client.Get("/whoami").AssertSee("Taylor")
 }
 
+func TestLoggingInRehashesBcryptPasswordsToArgon2id(t *testing.T) {
+	opts := options()
+	opts.Config.Hashing.Driver = hash.Argon2id
+	client := laraveltest.New(t, opts, laraveltest.RefreshDatabase)
+	old, err := hash.Hasher{Rounds: hash.MinRounds}.Make("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := User{Name: "Taylor", Email: "taylor@laravel.com", Password: old}
+	if err := model.Create(client.Context(), &user); err != nil {
+		t.Fatal(err)
+	}
+
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+
+	stored, err := model.Find[User](client.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stored.Password, "$argon2id$v=19$m=1024,t=1,p=1$") || !hash.Check("secret", stored.Password) {
+		t.Errorf("got stored hash %q, want upgraded argon2id hash", stored.Password)
+	}
+}
+
 func TestPasswordResetLinksWorkOnce(t *testing.T) {
 	client, fake := newClient(t)
 	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
@@ -1419,7 +1443,7 @@ func TestPasswordResetUsesEmailWhenSessionLoginsUseUsername(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := laraveltest.Config()
 			cfg.Database.URL = "sqlite::memory:"
-			cfg.Hashing.Rounds = hash.MinRounds
+			cfg.Hashing.Bcrypt.Rounds = hash.MinRounds
 
 			app := laravel.Options{
 				Config:  cfg,

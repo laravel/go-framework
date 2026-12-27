@@ -112,7 +112,7 @@ func tfOptions() laravel.Options {
 	cfg := laraveltest.Config()
 	cfg.App.Name = "Laravel"
 	cfg.Database.URL = "sqlite::memory:"
-	cfg.Hashing.Rounds = hash.MinRounds
+	cfg.Hashing.Bcrypt.Rounds = hash.MinRounds
 
 	return laravel.Options{
 		Config:  cfg,

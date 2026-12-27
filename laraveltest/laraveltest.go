@@ -211,6 +211,9 @@ func (envOption) Install(testing.TB, *laravel.Options) {}
 
 var testFallbacks = map[string]string{
 	"APP_DEBUG":            "true",
+	"ARGON_MEMORY":         "1024",
+	"ARGON_THREADS":        "1",
+	"ARGON_TIME":           "1",
 	"BCRYPT_ROUNDS":        "4",
 	"BROADCAST_CONNECTION": "discard",
 	"CACHE_STORE":          "memory",
@@ -286,8 +289,9 @@ func Lottery(results lottery.Results) Option {
 // Config returns a standalone [*config.Config] tailored for tests, without
 // reading process environment variables or .env files: the environment is
 // testing, debug mode is enabled, a fresh encryption key is generated, sessions
-// and feature flags use in-memory stores, and bcrypt uses its lowest cost (4
-// rounds) so password hashing stays fast.
+// and feature flags use in-memory stores, bcrypt uses its lowest cost (4
+// rounds), and Argon2 uses low cost settings (1024 KiB, 1 iteration, 1 thread)
+// so password hashing stays fast.
 //
 // Most application tests leave [laravel.Options.Config] nil so [New] builds the
 // configuration from .env.testing or .env plus any [Env] options. Use Config
@@ -306,5 +310,8 @@ func Config() *config.Config {
 		"SESSION_DRIVER": "memory",
 		"FEATURE_STORE":  "memory",
 		"BCRYPT_ROUNDS":  "4",
+		"ARGON_MEMORY":   "1024",
+		"ARGON_TIME":     "1",
+		"ARGON_THREADS":  "1",
 	}))
 }

@@ -34,7 +34,14 @@ func FakerOf(ctx context.Context) *Faker {
 	}
 	fake := &Faker{}
 	if app, ok := scope.Find[interface{ Config() *config.Config }](ctx); ok {
-		fake.Hasher = hash.Hasher{Rounds: app.Config().Hashing.Rounds}
+		h := app.Config().Hashing
+		fake.Hasher = hash.Hasher{
+			Driver:  h.Driver,
+			Rounds:  h.Bcrypt.Rounds,
+			Memory:  h.Argon.Memory,
+			Time:    h.Argon.Time,
+			Threads: h.Argon.Threads,
+		}
 		fake.Clock = func() time.Time { return scope.Now(ctx) }
 	}
 
