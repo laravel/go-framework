@@ -356,13 +356,7 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 		case "user_input", "function_result":
 			continue
 		case "model_output":
-			for _, blkRaw := range sliceField(sObj, "content") {
-				if blk, ok := blkRaw.(map[string]any); ok {
-					if t := stringField(blk, "text"); t != "" {
-						textBuf.WriteString(t)
-					}
-				}
-			}
+			appendGeminiOutputText(&textBuf, sObj)
 		case "thought":
 			if blocks := sliceField(sObj, "summary"); len(blocks) > 0 {
 				for _, blkRaw := range blocks {
@@ -426,6 +420,14 @@ func parseGeminiResponse(provider, fallbackModel string, payload map[string]any,
 	step.Citations = extractGeminiCitations(steps, outputs)
 	step.FinishReason = mapGeminiFinishReason(payload, len(step.ToolCalls) > 0)
 	return step
+}
+
+func appendGeminiOutputText(text *strings.Builder, output map[string]any) {
+	for _, part := range sliceField(output, "content") {
+		if block, ok := part.(map[string]any); ok {
+			text.WriteString(stringField(block, "text"))
+		}
+	}
 }
 
 func extractGeminiCitations(groups ...[]any) []Citation {
@@ -558,7 +560,7 @@ func encodeGeminiInput(provider string, messages []Message) []map[string]any {
 
 func encodeGeminiAssistant(provider string, msg Message) []map[string]any {
 	var steps []map[string]any
-	var hasOutput bool
+	var replayedText strings.Builder
 	calls := msg.ToolCalls()
 	for _, part := range msg.Parts {
 		if part.Kind != PartReplay || part.Replay == nil || (part.Replay.Provider != "" && part.Replay.Provider != provider) {
@@ -571,7 +573,7 @@ func encodeGeminiAssistant(provider string, msg Message) []map[string]any {
 
 		switch stringField(block, "type") {
 		case "model_output":
-			hasOutput = true
+			appendGeminiOutputText(&replayedText, block)
 		case "function_call":
 			if len(calls) > 0 {
 				maps.Copy(block, encodeGeminiToolCall(calls[0]))
@@ -581,16 +583,20 @@ func encodeGeminiAssistant(provider string, msg Message) []map[string]any {
 		steps = append(steps, block)
 	}
 
-	// Older conversations stored the text separately from the replay blocks.
-	if text := msg.Text(); !hasOutput && text != "" {
+	if text := msg.Text(); text != replayedText.String() {
 		pos := 0
-		for pos < len(steps) && steps[pos]["type"] != "function_call" {
+		for pos < len(steps) && steps[pos]["type"] != "model_output" && steps[pos]["type"] != "function_call" {
 			pos++
 		}
-		steps = slices.Insert(steps, pos, map[string]any{
-			"type":    "model_output",
-			"content": []any{map[string]any{"type": "text", "text": text}},
+		steps = slices.DeleteFunc(steps, func(block map[string]any) bool {
+			return block["type"] == "model_output"
 		})
+		if text != "" {
+			steps = slices.Insert(steps, pos, map[string]any{
+				"type":    "model_output",
+				"content": []any{map[string]any{"type": "text", "text": text}},
+			})
+		}
 	}
 	for _, call := range calls {
 		steps = append(steps, encodeGeminiToolCall(call))

@@ -1290,6 +1290,80 @@ func TestPromptsFailOverWhenAProviderTimesOut(t *testing.T) {
 	}
 }
 
+func TestStepMiddlewareReplaysTheCachedAnswer(t *testing.T) {
+	var request struct {
+		Input []map[string]any `json:"input"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.UnmarshalRead(r.Body, &request); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"status":"completed","steps":[
+			{"type":"thought","signature":"sig"},
+			{"type":"model_output","content":[{"type":"text","text":"Pickup is at 12:00."}]}
+		]}`)
+	}))
+	defer srv.Close()
+
+	ctx := newDBTestClient(t).Context()
+	owner := ai.OwnerFor("alice")
+	provider := ai.Gemini("key").BaseURL(srv.URL)
+	const answer = "Pickup is at noon."
+	var cached []byte
+	prompt := ai.Prompt("When can I collect my order?").Provider(provider).Use(ai.Middleware{
+		Step: func(ctx context.Context, step *ai.PendingStep, next ai.NextStep) (ai.StepOutcome, error) {
+			if cached != nil {
+				var hit ai.StepOutcome
+				err := json.Unmarshal(cached, &hit.Step)
+				return hit, err
+			}
+
+			outcome, err := next(ctx, step)
+			if err != nil {
+				return outcome, err
+			}
+			outcome.Step.Text = answer
+			cached, err = json.Marshal(outcome.Step)
+			return outcome, err
+		},
+	})
+	first, err := prompt.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := first.Messages[1].Text(); got != answer {
+		t.Errorf("edited message = %q, want %q", got, answer)
+	}
+
+	var streamed string
+	var id ai.ConversationID
+	for event, err := range prompt.ForUser(owner).Stream(ctx).Events() {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch event.Kind {
+		case ai.StreamEventTextDelta:
+			streamed += event.Delta
+		case ai.StreamEventFinish:
+			id = event.Response.ConversationID
+			if got := event.Response.Messages[1].Text(); got != answer {
+				t.Errorf("cached message = %q, want %q", got, answer)
+			}
+		}
+	}
+	if streamed != answer {
+		t.Errorf("streamed %q, want %q", streamed, answer)
+	}
+
+	if _, err := ai.Prompt("Repeat that time").Provider(provider).Continue(id, owner).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []any{map[string]any{"type": "text", "text": answer}}
+	if input := request.Input; len(input) != 4 || input[1]["signature"] != "sig" || !reflect.DeepEqual(input[2]["content"], want) {
+		t.Fatalf("Gemini received %v, want the thought signature and %q", request.Input, answer)
+	}
+}
+
 func TestGeminiReplaysAssistantStepsWithRepairedToolCalls(t *testing.T) {
 	var body struct {
 		Input []map[string]any `json:"input"`

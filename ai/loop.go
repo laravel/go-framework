@@ -317,7 +317,7 @@ func executeRun[T any](
 					pendingApprovals = append(pendingApprovals, p)
 					if emit != nil {
 						call := ToolCall{ID: id, Name: p.ToolName, Arguments: p.Arguments}
-						emit(StreamEvent[T]{Kind: StreamEventToolCall, InvocationID: invocationID, CallID: id, ToolName: p.ToolName, ToolCall: &call})
+						emit(toolCallEvent[T](invocationID, call))
 					}
 				}
 				children = append(children, child)
@@ -480,10 +480,10 @@ func executeRun[T any](
 		}
 
 		var sentTools []Tool
-		hasSentTools := false
+		calledProvider := false
 		next := func(sCtx context.Context, ps *PendingStep) (StepOutcome, error) {
 			sentTools = ps.Tools
-			hasSentTools = true
+			calledProvider = true
 			return runProviderStep[T](sCtx, reg, invocationID, ps, schema, hasRunTools, emit)
 		}
 		for i := len(cfg.middlewares) - 1; i >= 0; i-- {
@@ -503,13 +503,15 @@ func executeRun[T any](
 		}
 
 		activeTools := pending.Tools
-		if hasSentTools {
+		if calledProvider {
 			activeTools = sentTools
 		}
 		stepToolIndex := indexTools(activeTools)
 
 		step := outcome.Step
-		rawStep := outcome.raw
+		if !calledProvider && emit != nil && !emit.cachedStep(invocationID, step) {
+			return nil, ErrCancelled
+		}
 		recordStep(step)
 
 		if len(step.ToolCalls) == 0 && step.FinishReason != FinishContinue {
@@ -527,17 +529,17 @@ func executeRun[T any](
 					return nil, err
 				}
 				if repair != nil {
-					recordStep(repair.Step)
-					steps = append(steps, repair.Step)
-					answerUsage = answerUsage.Add(repair.Step.Usage)
-					rawStep = repair.raw
+					step = repair.Step
+					recordStep(step)
+					steps = append(steps, step)
+					answerUsage = answerUsage.Add(step.Usage)
 				}
 				outputVal = decoded
 			} else {
 				outputVal = assignStringOutput[T](finalText)
 			}
 
-			messages = append(messages, buildAssistantMessage(rawStep, rawStep.ToolCalls))
+			messages = append(messages, buildAssistantMessage(step))
 			if outcome.Action.stop {
 				stoppedBy = StoppedMiddleware
 			} else {
@@ -570,7 +572,7 @@ func executeRun[T any](
 		}
 		step.ToolCalls = resolvedCalls
 		allToolCalls = append(allToolCalls, resolvedCalls...)
-		messages = append(messages, buildAssistantMessage(rawStep, resolvedCalls))
+		messages = append(messages, buildAssistantMessage(step))
 
 		if hasClientCall {
 			steps = append(steps, step)
@@ -721,6 +723,53 @@ func executeRun[T any](
 	return result, nil
 }
 
+func (emit streamEmitter[T]) cachedStep(invocationID string, step Step) bool {
+	if !emit(StreamEvent[T]{
+		Kind:         StreamEventStepStart,
+		InvocationID: invocationID,
+		StepNumber:   step.Number,
+		Provider:     step.Provider,
+		Model:        step.Model,
+	}) {
+		return false
+	}
+
+	part := func(text string, start, delta, end StreamEventKind) bool {
+		if text == "" {
+			return true
+		}
+		return emit(StreamEvent[T]{Kind: start, InvocationID: invocationID}) &&
+			emit(StreamEvent[T]{Kind: delta, InvocationID: invocationID, Delta: text}) &&
+			emit(StreamEvent[T]{Kind: end, InvocationID: invocationID})
+	}
+	if !part(step.Reasoning, StreamEventReasoningStart, StreamEventReasoningDelta, StreamEventReasoningEnd) ||
+		!part(step.Text, StreamEventTextStart, StreamEventTextDelta, StreamEventTextEnd) {
+		return false
+	}
+
+	for _, citation := range step.Citations {
+		if !emit(StreamEvent[T]{Kind: StreamEventCitation, InvocationID: invocationID, Citation: &citation}) {
+			return false
+		}
+	}
+	for _, call := range step.ToolCalls {
+		if !emit(toolCallEvent[T](invocationID, call)) {
+			return false
+		}
+	}
+	return true
+}
+
+func toolCallEvent[T any](invocationID string, call ToolCall) StreamEvent[T] {
+	return StreamEvent[T]{
+		Kind:         StreamEventToolCall,
+		InvocationID: invocationID,
+		CallID:       call.ID,
+		ToolName:     call.Name,
+		ToolCall:     &call,
+	}
+}
+
 func runProviderStep[T any](
 	ctx context.Context,
 	reg *Registry,
@@ -864,6 +913,7 @@ func runProviderStep[T any](
 			Text:         raw.Text,
 			Reasoning:    raw.Reasoning,
 			ToolCalls:    raw.ToolCalls,
+			ReplayBlocks: raw.ReplayBlocks,
 			Citations:    raw.Citations,
 			Usage:        raw.Usage,
 			RawUsage:     raw.RawUsage,
@@ -882,7 +932,7 @@ func runProviderStep[T any](
 			Duration:     dur,
 		})
 
-		return StepOutcome{Step: step, raw: raw}, nil
+		return StepOutcome{Step: step}, nil
 	}
 
 	return StepOutcome{}, lastErr
@@ -1030,13 +1080,7 @@ func runStreamingCandidate[T any](
 	// Clients may run a call as soon as they receive it, so wait for the finish reason.
 	step.dropCutOffToolCalls()
 	for _, tc := range step.ToolCalls {
-		if !emit(StreamEvent[T]{
-			Kind:         StreamEventToolCall,
-			InvocationID: invocationID,
-			CallID:       tc.ID,
-			ToolName:     tc.Name,
-			ToolCall:     &tc,
-		}) {
+		if !emit(toolCallEvent[T](invocationID, tc)) {
 			return TextStep{}, emittedAny, ErrCancelled
 		}
 	}
@@ -1598,18 +1642,18 @@ func executeLocalTools[T any](
 	return nil
 }
 
-func buildAssistantMessage(raw TextStep, calls []ToolCall) Message {
+func buildAssistantMessage(step Step) Message {
 	var parts []ContentPart
-	for _, rb := range raw.ReplayBlocks {
+	for _, rb := range step.ReplayBlocks {
 		parts = append(parts, ReplayPart(rb))
 	}
-	if raw.Reasoning != "" {
-		parts = append(parts, ReasoningPart(raw.Reasoning))
+	if step.Reasoning != "" {
+		parts = append(parts, ReasoningPart(step.Reasoning))
 	}
-	if raw.Text != "" {
-		parts = append(parts, TextPart(raw.Text))
+	if step.Text != "" {
+		parts = append(parts, TextPart(step.Text))
 	}
-	for _, tc := range calls {
+	for _, tc := range step.ToolCalls {
 		parts = append(parts, ToolCallPart(tc))
 	}
 	if len(parts) == 0 {
