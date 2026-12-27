@@ -90,9 +90,9 @@ type Registrar struct {
 	sessionStores  map[string]session.Store
 	featureStores  map[string]feature.Store
 	storageDrivers map[string]storage.DriverFactory
-	logHandlers   []func(next slog.Handler) slog.Handler
-	viewFuncs     []func(ctx context.Context) template.FuncMap
-	errorHandlers []web.Errors
+	logHandlers    []func(next slog.Handler) slog.Handler
+	viewFuncs      []func(ctx context.Context) template.FuncMap
+	errorHandlers  []web.Errors
 
 	workflows      []any
 	workflowStores map[string]workflow.Store
