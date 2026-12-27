@@ -352,9 +352,6 @@ func apiRoutes(route *routing.Router, _ *config.Config) {
 		if err != nil {
 			return web.Fail(err)
 		}
-		if user == nil {
-			return web.Abort(http.StatusUnauthorized)
-		}
 
 		return web.Text(user.Name)
 	})
@@ -366,15 +363,11 @@ func apiRoutes(route *routing.Router, _ *config.Config) {
 			if err := r.BindInto(&body); err != nil {
 				return web.Fail(err)
 			}
-			user, err := auth.Validate[User](r, r.User[User]().Email, body.Password)
-			if err != nil {
+			if _, err := auth.Validate[User](r, r.User[User]().Email, body.Password); err != nil {
 				return web.Fail(err)
 			}
-			if user == nil {
-				return web.Abort(http.StatusUnauthorized)
-			}
 
-			return web.Text(user.Name)
+			return web.NoContent()
 		})
 		route.Post("/password/reset-link", func(r *web.Request) *web.Response {
 			if err := auth.SendResetLink[User](r, r.User[User]().Email); err != nil {
@@ -872,11 +865,14 @@ func TestValidateWorksWithoutASession(t *testing.T) {
 	dispatched.AssertNothingDispatched()
 
 	client.PostJSON("/api/validate", map[string]string{"email": "taylor@laravel.com", "password": "secret"}).AssertOK().AssertSee("Taylor")
-	client.PostJSON("/api/validate", map[string]string{"email": "taylor@laravel.com", "password": "wrong"}).AssertUnauthorized()
+	client.PostJSON("/api/validate", map[string]string{"email": "nobody@laravel.com", "password": "secret"}).
+		AssertUnprocessable().AssertInvalidMessage("email", "These credentials do not match our records.")
 
 	api := client.WithToken("token-1")
-	api.PostJSON("/api/reconfirm", map[string]string{"password": "secret"}).AssertOK().AssertSee("Taylor")
-	api.PostJSON("/api/reconfirm", map[string]string{"password": "wrong"}).AssertUnauthorized()
+	api.PostJSON("/api/reconfirm", map[string]string{"password": "secret"}).AssertNoContent()
+	api.PostJSON("/api/reconfirm", map[string]string{"password": "wrong"}).
+		AssertUnprocessable().AssertError(auth.ErrInvalidCredentials).
+		AssertInvalidMessage("email", "These credentials do not match our records.")
 	dispatched.AssertDispatchedTimes[auth.CredentialsValidated[User]](2)
 	dispatched.AssertDispatchedTimes[any](2)
 }
@@ -1476,10 +1472,8 @@ func TestPasswordResetUsesEmailWhenSessionLoginsUseUsername(t *testing.T) {
 							if err != nil {
 								return web.Fail(err)
 							}
-							if user == nil {
-								return web.Text("invalid").WithStatus(http.StatusUnprocessableEntity)
-							}
-							return web.Text("valid")
+
+							return web.Text(user.Username)
 						})
 						route.Get("/reset-password/{token}", func(*web.Request) *web.Response {
 							return web.Text("reset")
@@ -1538,14 +1532,17 @@ func TestPasswordResetUsesEmailWhenSessionLoginsUseUsername(t *testing.T) {
 			}
 			token := strings.TrimPrefix(link.Path, "/reset-password/")
 
-			client.Get("/reset-password/check?email=" + url.QueryEscape("taylor@laravel.com") + "&token=" + url.QueryEscape(token)).
-				AssertOK().AssertSee("valid")
+			check := "/reset-password/check?email=" + url.QueryEscape("taylor@laravel.com") + "&token="
+			client.GetJSON(check+"wrong").AssertUnprocessable().AssertError(auth.ErrInvalidResetToken).
+				AssertInvalidMessage("email", "This password reset token is invalid.")
+			client.Get(check + url.QueryEscape(token)).AssertOK().AssertSee("taylor_otwell")
 
 			client.PostJSON("/reset-password", map[string]string{
 				"email":    "taylor@laravel.com",
 				"token":    token,
 				"password": "new-secret",
 			}).AssertOK().AssertSee("reset taylor_otwell")
+			client.GetJSON(check + url.QueryEscape(token)).AssertUnprocessable().AssertInvalid("email")
 
 			client.PostJSON("/login", map[string]string{"username": "taylor_otwell", "password": "new-secret"}).
 				AssertOK().AssertSee("signed in")

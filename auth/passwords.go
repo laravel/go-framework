@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.laravel.com/cache"
@@ -19,6 +20,10 @@ const (
 	resendWindow  = time.Minute
 	invalidReset  = "This password reset token is invalid."
 )
+
+// ErrInvalidResetToken is the cause of the [*web.InputError] returned by
+// [ValidateResetToken] and [ResetPassword] for an invalid or expired reset link.
+var ErrInvalidResetToken = errors.New("auth: invalid password reset token")
 
 // resetEntry is what the cache keeps of a user's reset token: a signature of
 // the token and the email, never the token itself.
@@ -121,10 +126,9 @@ func (m ResetPasswordEmail) Build(ctx context.Context) mail.Message {
 	return mail.Message{Subject: lang.Get(ctx, "Reset your password"), View: "auth::reset-password", Data: linkEmail{URL: m.URL, Minutes: int(resetLifetime.Minutes())}}
 }
 
-// ValidateResetToken checks whether email and token match an active password
-// reset link and returns the user, or nil if the token is invalid or expired.
-// It does not consume the token, so your reset page can warn users about an
-// expired link before they fill out the form.
+// ValidateResetToken returns the user matching email and token without
+// consuming the reset token. For an invalid or expired link, it returns a
+// [*web.InputError] wrapping [ErrInvalidResetToken] on the email field.
 func ValidateResetToken[U Authenticatable](r *web.Request, email, token string) (*U, error) {
 	a, err := accountsOf[U](r)
 	if err != nil {
@@ -150,9 +154,6 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 	user, entry, err := a.validReset(ctx, email, token)
 	if err != nil {
 		return nil, err
-	}
-	if user == nil {
-		return nil, invalidResetError(r)
 	}
 	hashed, err := a.hasher.Make(password)
 	if err != nil {
@@ -189,16 +190,18 @@ func ResetPassword[U Authenticatable](r *web.Request, email, token, password str
 
 func (a accounts[U]) validReset(ctx context.Context, email, token string) (*U, resetEntry, error) {
 	user, err := Found(a.users.FindByEmail(ctx, email))
-	if err != nil || user == nil {
+	if err != nil {
 		return nil, resetEntry{}, err
+	}
+	if user == nil {
+		return nil, resetEntry{}, invalidResetError(ctx)
 	}
 	entry, ok, err := cache.Get[resetEntry](ctx, resetKey(user))
-	if err != nil || !ok || entry.Signature == "" {
+	if err != nil {
 		return nil, resetEntry{}, err
 	}
-
-	if !a.signer.verify(token+"\n"+email, entry.Signature) {
-		return nil, resetEntry{}, nil
+	if !ok || entry.Signature == "" || !a.signer.verify(token+"\n"+email, entry.Signature) {
+		return nil, resetEntry{}, invalidResetError(ctx)
 	}
 
 	return user, entry, nil
@@ -209,5 +212,8 @@ func resetKey[U Authenticatable](user *U) string {
 }
 
 func invalidResetError(ctx context.Context) error {
-	return &web.InputError{Fields: validation.Errors{{Field: "email", Messages: []string{lang.Get(ctx, invalidReset)}}}}
+	return &web.InputError{
+		Fields: validation.Errors{{Field: "email", Messages: []string{lang.Get(ctx, invalidReset)}}},
+		Err:    ErrInvalidResetToken,
+	}
 }

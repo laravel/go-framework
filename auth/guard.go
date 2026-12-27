@@ -51,6 +51,10 @@ const (
 
 var defaultLoginLimit = rate.PerMinute(5)
 
+// ErrInvalidCredentials is the cause of the [*web.InputError] returned by
+// [Validate], [Attempt], and [AttemptThrottled] when the login or password is wrong.
+var ErrInvalidCredentials = errors.New("auth: invalid credentials")
+
 // Session is a middleware that authenticates users through the HTTP session.
 // Append it to the web middleware group after StartSession, parameterized by
 // your user type:
@@ -72,8 +76,8 @@ var defaultLoginLimit = rate.PerMinute(5)
 // reads with [User] or r.User cannot fail. Any database error during loading
 // fails the request immediately.
 type Session[U Authenticatable] struct {
-	// Username is the login identifier field used for failed [Attempt]
-	// validation errors and as the default [ModelUsers] lookup column. An empty
+	// Username is the login identifier field used for [Attempt] and [Validate]
+	// errors and as the default [ModelUsers] lookup column. An empty
 	// string defaults to "email".
 	Username string
 
@@ -215,9 +219,10 @@ type loginThrottle struct {
 }
 
 // Validate verifies login and password and returns the matching user without
-// starting a session or two-factor challenge, or nil if the credentials do not
-// match. Pair Validate with [LoginWithTwoFactor] for custom web sign-in flows,
-// or with [VerifyTwoFactor] and [CreateToken] for mobile APIs.
+// starting a session or two-factor challenge. If the credentials do not match,
+// it returns a [*web.InputError] wrapping [ErrInvalidCredentials] on the same
+// field as [Attempt]. Pair Validate with [LoginWithTwoFactor] for custom web
+// sign-in flows, or with [VerifyTwoFactor] and [CreateToken] for mobile APIs.
 //
 // Validate enforces the same five-attempts-per-minute rate limit as [Attempt],
 // upgrades outdated password hashes, and works on both session and stateless
@@ -238,8 +243,11 @@ func Validate[U Authenticatable](r *web.Request, login, password string) (*U, er
 	}
 
 	user, valid, err := a.validate(r.Context(), login, password)
-	if err != nil || !valid {
+	if err != nil {
 		return nil, err
+	}
+	if !valid {
+		return nil, invalidCredentialsError(r, username)
 	}
 	if err := rate.Clear(r.Context(), key); err != nil {
 		return nil, err
@@ -606,7 +614,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 		}
 		hooks.DispatchReported(ctx, LoginFailed[U]{User: user, Login: login})
 
-		return &web.InputError{Fields: validation.Errors{{Field: g.username, Messages: []string{lang.Get(ctx, failed)}}}}
+		return invalidCredentialsError(ctx, g.username)
 	}
 
 	if throttle != nil {
@@ -616,6 +624,13 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	}
 
 	return g.login(ctx, user, remember, true)
+}
+
+func invalidCredentialsError(ctx context.Context, field string) error {
+	return &web.InputError{
+		Fields: validation.Errors{{Field: field, Messages: []string{lang.Get(ctx, failed)}}},
+		Err:    ErrInvalidCredentials,
+	}
 }
 
 func (g *guard[U]) login(ctx context.Context, user *U, remember, withTwoFactor bool) error {

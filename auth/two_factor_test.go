@@ -361,9 +361,6 @@ func tfOptions() laravel.Options {
 					if err != nil {
 						return web.Fail(err)
 					}
-					if user == nil {
-						return web.Invalid("email", "These credentials do not match our records.")
-					}
 
 					return web.JSON(map[string]any{"id": user.ID, "two_factor": auth.HasTwoFactor(user)})
 				})
@@ -376,9 +373,7 @@ func tfOptions() laravel.Options {
 					if err != nil {
 						return web.Fail(err)
 					}
-					if user == nil {
-						return web.Invalid("email", "These credentials do not match our records.")
-					}
+
 					if auth.HasTwoFactor(user) {
 						if form.Code == "" {
 							return web.JSON(map[string]bool{"two_factor": true})

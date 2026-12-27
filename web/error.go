@@ -194,6 +194,13 @@ type InputError struct {
 	// flashed old input when redirecting back, in addition to passwords and
 	// [Errors.DontFlash].
 	DontFlash []string
+	// Err is the underlying cause. Only the field messages are shown to visitors.
+	Err error
+}
+
+// Unwrap returns the underlying cause e.Err.
+func (e *InputError) Unwrap() error {
+	return e.Err
 }
 
 // Error returns the first validation message followed by the count of

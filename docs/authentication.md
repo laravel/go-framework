@@ -416,7 +416,7 @@ On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@exampl
 <a name="handling-a-failed-login-yourself"></a>
 ### Handling a failed login yourself
 
-If you want to handle a failed login yourself, call `auth.Validate` before logging the user in. `Validate` returns the user if the email and password match, or `nil` if they don't. It doesn't sign the user in. Only `auth.Attempt` and `auth.AttemptThrottled` dispatch the `LoginFailed` event.
+If you want to handle a failed login yourself, call `auth.Validate` before logging the user in. `Validate` returns the matching user without signing them in. If the email and password don't match, you can check for `auth.ErrInvalidCredentials` with `errors.Is`. Only `auth.Attempt` and `auth.AttemptThrottled` dispatch the `LoginFailed` event.
 
 Since `auth.Login` signs the user in immediately, call `auth.LoginWithTwoFactor` to ask for a code if they've enabled [two-factor authentication](two-factor-authentication.md).
 
@@ -424,6 +424,7 @@ For example, suppose your `users` table has a nullable `suspended_at` column, wh
 
 ```go
 import (
+	"errors"
 	"log/slog"
 
 	"go.laravel.com/auth"
@@ -439,13 +440,11 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	user, err := auth.Validate[models.User](r, form.Email, form.Password)
+	if errors.Is(err, auth.ErrInvalidCredentials) {
+		slog.InfoContext(r, "failed login", "email", form.Email)
+	}
 	if err != nil {
 		return web.Fail(err)
-	}
-	if user == nil {
-		slog.InfoContext(r, "failed login", "email", form.Email)
-
-		return web.Invalid("email", "These credentials do not match our records.")
 	}
 	if user.SuspendedAt != nil {
 		return web.Invalid("email", "This account has been suspended.")
