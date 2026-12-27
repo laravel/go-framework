@@ -207,6 +207,10 @@ type Options struct {
 	// Memcached store. SESSION_DRIVER can select them, and a store using a
 	// built-in driver name such as file replaces the built-in driver.
 	SessionStores map[string]session.Store
+	// StorageDrivers registers custom storage drivers by name for
+	// [config.CustomDisk] entries and [storage.Build]. A driver registered here
+	// replaces a package's driver of the same name.
+	StorageDrivers map[string]storage.DriverFactory
 	// Migrations lists the application's database migrations (typically
 	// defined in database/migrations) that the migrate commands run alongside
 	// package migrations.
@@ -500,7 +504,7 @@ func New(options Options) (*App, error) {
 	m, sessionsErr := newMiddleware(cfg, conn, connections, redisConnections, merged(packages.sessionStores, options.SessionStores), packages.middleware, options.Middleware)
 	featureConn, featureConnErr := storeConnection(conn, connections, "DB_FEATURE_CONNECTION", cfg.Features.Connection)
 	appFeatures, featuresErr := newFeatures(cfg, featureConn, slices.Concat(packages.features, options.Features), packages.featureStores, options.FeatureStore)
-	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger)
+	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger, merged(packages.storageDrivers, options.StorageDrivers))
 	if conn == nil {
 		conn = db.Unavailable(errNoDatabase)
 	}

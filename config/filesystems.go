@@ -22,8 +22,8 @@ type Filesystems struct {
 }
 
 // Disk configures where a named storage disk keeps its files. The supported
-// implementations are [LocalDisk], [S3Disk], [CloudDisk], and
-// [ReadThroughDisk].
+// implementations are [LocalDisk], [S3Disk], [CloudDisk], [ReadThroughDisk],
+// and [CustomDisk].
 type Disk interface {
 	disk()
 }
@@ -174,10 +174,21 @@ const (
 	PromoteNever
 )
 
+// CustomDisk stores files using a custom storage driver registered by name
+// through laravel.Registrar.StorageDriver or laravel.Options.StorageDrivers.
+type CustomDisk struct {
+	// Driver names the registered storage driver.
+	Driver string
+	// Settings holds optional per-disk configuration passed to the driver's
+	// factory function, such as a bucket name or credentials struct.
+	Settings any
+}
+
 func (LocalDisk) disk()       {}
 func (S3Disk) disk()          {}
 func (CloudDisk) disk()       {}
 func (ReadThroughDisk) disk() {}
+func (CustomDisk) disk()      {}
 
 func filesystemsFromEnv(env *Env) Filesystems {
 	disks := map[string]Disk{

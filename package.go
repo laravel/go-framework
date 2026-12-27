@@ -28,6 +28,7 @@ import (
 	"go.laravel.com/search"
 	"go.laravel.com/session"
 	"go.laravel.com/slack"
+	"go.laravel.com/storage"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
 )
@@ -85,9 +86,10 @@ type Registrar struct {
 	schedules            []func(ctx context.Context, s *schedule.Schedule)
 	services             []any
 
-	cacheStores   map[string]cache.Store
-	sessionStores map[string]session.Store
-	featureStores map[string]feature.Store
+	cacheStores    map[string]cache.Store
+	sessionStores  map[string]session.Store
+	featureStores  map[string]feature.Store
+	storageDrivers map[string]storage.DriverFactory
 	logHandlers   []func(next slog.Handler) slog.Handler
 	viewFuncs     []func(ctx context.Context) template.FuncMap
 	errorHandlers []web.Errors
@@ -535,6 +537,27 @@ func (r *Registrar) SessionStore(name string, store session.Store) {
 // [New] to return an error.
 func (r *Registrar) FeatureStore(name string, store feature.Store) {
 	r.featureStores = addStore(r, "feature", r.featureStores, name, store, "database", "memory")
+}
+
+// StorageDriver registers a named [storage.DriverFactory] that
+// [config.CustomDisk] entries and [storage.Build] can use. A driver with the
+// same name in [Options.StorageDrivers] or [Options.Register] replaces a
+// package's driver. Passing an empty name, a nil factory, or a name already
+// taken by another package causes [New] to return an error.
+func (r *Registrar) StorageDriver(name string, factory storage.DriverFactory) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the storage driver has no name: give it a name, such as gcs"))
+	case factory == nil:
+		r.problems = append(r.problems, fmt.Errorf("the storage driver %s is nil: give it a storage.DriverFactory function", name))
+	case !r.app && r.storageDrivers[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the storage driver %s is already taken by another package", name))
+	default:
+		if r.storageDrivers == nil {
+			r.storageDrivers = map[string]storage.DriverFactory{}
+		}
+		r.storageDrivers[name] = factory
+	}
 }
 
 // addStore adds store to stores under name, unless name is one of

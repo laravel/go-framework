@@ -32,6 +32,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/search"
 	"go.laravel.com/session"
+	"go.laravel.com/storage"
 	"go.laravel.com/view"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
@@ -324,6 +325,20 @@ func TestPackageMistakesStopTheApplication(t *testing.T) {
 			registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", session.NewMemoryStore(time.Hour)) }),
 			registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", session.NewMemoryStore(time.Hour)) }),
 		}, "the session store vault is already taken by another package"},
+		{"empty storage driver name", []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.StorageDriver("", func(any) (storage.Driver, error) { return nil, nil })
+		})}, "the storage driver has no name"},
+		{"nil storage driver factory", []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.StorageDriver("gcs", nil)
+		})}, "the storage driver gcs is nil"},
+		{"shared storage driver name", []laravel.Package{
+			registerFunc(func(app *laravel.Registrar) {
+				app.StorageDriver("gcs", func(any) (storage.Driver, error) { return nil, nil })
+			}),
+			registerFunc(func(app *laravel.Registrar) {
+				app.StorageDriver("gcs", func(any) (storage.Driver, error) { return nil, nil })
+			}),
+		}, "the storage driver gcs is already taken by another package"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Packages: test.packages})

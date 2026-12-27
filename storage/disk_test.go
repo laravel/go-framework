@@ -80,7 +80,7 @@ func cloudConfig(t *testing.T) config.CloudDisk {
 func open(t *testing.T, disks map[string]config.Disk) *storage.Disk {
 	t.Helper()
 
-	disk, err := storage.New(config.Filesystems{Default: "main", Disks: disks}, t.TempDir(), slog.New(slog.DiscardHandler))
+	disk, err := storage.New(config.Filesystems{Default: "main", Disks: disks}, t.TempDir(), slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +720,7 @@ func TestInvalidConfiguration(t *testing.T) {
 		"loop":  config.ReadThroughDisk{Primary: "loop", Fallback: "a"},
 		"s3":    config.S3Disk{Bucket: "acme", Endpoint: "objects.example.com"},
 		"empty": config.LocalDisk{},
-	}}, t.TempDir(), nil)
+	}}, t.TempDir(), nil, nil)
 
 	for _, problem := range []string{
 		"the a and b disks both mount /files",
