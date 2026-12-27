@@ -450,6 +450,35 @@ func TestRenameAndDropTables(t *testing.T) {
 	})
 }
 
+func TestSQLiteRenameIndexPreservesTheDefinition(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	ctx := conn.Context(t.Context())
+	if _, err := conn.Exec(ctx, "create table users (email text, deleted_at text)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "create unique index active_email on users (email collate nocase desc) where deleted_at is null"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := conn.Schema().Alter(ctx, "users", func(table *db.Blueprint) {
+		table.RenameIndex("active_email", "live_email")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	desc, err := conn.SelectOne[bool](ctx, `select "desc" from pragma_index_xinfo('live_email') where name = 'email'`)
+	if err != nil || !desc {
+		t.Errorf("live_email should sort email in descending order: %t (%v)", desc, err)
+	}
+	if _, err := conn.Exec(ctx, "insert into users values ('a@example.org', null), ('a@example.org', '2026-01-01')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "insert into users values ('A@example.org', null)"); !db.IsUniqueViolation(err) {
+		t.Errorf("a second active email failed with %v, want a unique violation", err)
+	}
+}
+
 func TestSQLiteRebuildsKeepTheRowsThatReferToTheTable(t *testing.T) {
 	conn := open(t, "sqlite:"+t.TempDir()+"/rebuild.sqlite")
 	ctx := conn.Context(t.Context())
