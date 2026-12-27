@@ -207,10 +207,10 @@ func (r *Runner) Stderr(w io.Writer) *Runner {
 	return r.with(func(r *Runner) { r.stderr = w })
 }
 
-// Quietly returns a [Runner] that discards buffered output from the returned
-// [Result] so high-volume processes do not accumulate output in memory.
-// Streaming writers set with [Runner.Stdout] and [Runner.Stderr], as well as
-// [Running.Chunks] and [Running.WaitUntil], still receive the output.
+// Quietly returns a [Runner] that omits output from the [Result]. Writers
+// set with [Runner.Stdout] and [Runner.Stderr] still receive the output.
+// Processes started with [Runner.Start] or [Runner.StartShell] still buffer
+// unread chunks until you call [Running.DiscardChunks].
 func (r *Runner) Quietly() *Runner {
 	return r.with(func(r *Runner) { r.quietly = true })
 }

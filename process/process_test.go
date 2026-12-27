@@ -263,6 +263,7 @@ func TestWritersReceiveOutputAsItsWritten(t *testing.T) {
 	default:
 	}
 
+	running.DiscardChunks()
 	res, err := running.Wait()
 	if err != nil {
 		t.Fatal(err)
@@ -272,6 +273,25 @@ func TestWritersReceiveOutputAsItsWritten(t *testing.T) {
 	}
 	if res.Output != "" || res.ErrorOutput != "" {
 		t.Errorf("a quiet result kept %q and %q", res.Output, res.ErrorOutput)
+	}
+	for chunk := range running.Chunks(t.Context()) {
+		t.Fatalf("received %q after discarding chunks", chunk)
+	}
+}
+
+func TestDiscardChunksReleasesUnreadOutput(t *testing.T) {
+	running, err := runner(t).Start(t.Context(), "echo", "finished")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-running.Done()
+
+	running.DiscardChunks()
+	if running.WaitUntil(t.Context(), func(string) bool { return true }) {
+		t.Error("WaitUntil matched a discarded chunk")
+	}
+	if res, err := running.Wait(); err != nil || res.Output != "finished\n" {
+		t.Errorf("Wait = %+v, %v", res, err)
 	}
 }
 

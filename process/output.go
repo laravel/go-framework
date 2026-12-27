@@ -13,11 +13,10 @@ const (
 )
 
 // output collects what a process writes, passes it to the runner's
-// writers, and keeps the chunks that [Running.WaitUntil] hasn't read.
+// writers, and buffers unread chunks for [Running.Chunks].
 type output struct {
 	quietly bool
 	writers [2]io.Writer
-	keep    bool
 
 	buffers  [2]strings.Builder
 	writeErr error
@@ -27,7 +26,7 @@ type output struct {
 	mu      sync.Mutex
 	chunks  []string
 	arrived chan struct{}
-	closed  bool
+	keep    bool
 }
 
 func (o *output) push(kind int, p []byte) {
@@ -40,12 +39,13 @@ func (o *output) push(kind int, p []byte) {
 	if w := o.writers[kind]; w != nil && o.writeErr == nil {
 		_, o.writeErr = w.Write(p)
 	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if !o.keep {
 		return
 	}
 
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.chunks = append(o.chunks, string(p))
 	if o.arrived != nil {
 		close(o.arrived)
@@ -63,9 +63,9 @@ func (o *output) replay(out, errOut string) {
 	}
 }
 
-// next takes the oldest chunk that [Running.WaitUntil] hasn't read. When
-// there's none yet, it returns a channel that's closed once one arrives,
-// or nil once the output has ended.
+// next takes the oldest unread chunk. If the queue is empty, it returns a
+// channel that closes when a chunk arrives or the queue closes, or nil if
+// the queue is already closed.
 func (o *output) next() (chunk string, ok bool, arrived <-chan struct{}) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -76,7 +76,7 @@ func (o *output) next() (chunk string, ok bool, arrived <-chan struct{}) {
 		o.chunks = o.chunks[1:]
 		return chunk, true, nil
 	}
-	if o.closed {
+	if !o.keep {
 		return "", false, nil
 	}
 	if o.arrived == nil {
@@ -86,12 +86,14 @@ func (o *output) next() (chunk string, ok bool, arrived <-chan struct{}) {
 	return "", false, o.arrived
 }
 
-// close marks the output as ended, once the process's pipes are closed.
-func (o *output) close() {
+func (o *output) closeChunks(discard bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	o.closed = true
+	o.keep = false
+	if discard {
+		o.chunks = nil
+	}
 	if o.arrived != nil {
 		close(o.arrived)
 		o.arrived = nil

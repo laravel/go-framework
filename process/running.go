@@ -119,14 +119,14 @@ func (r *Running) Signal(sig os.Signal) error {
 }
 
 // Chunks returns an iterator over output chunks from standard output and
-// standard error as they arrive, ending when the process closes its output or
-// ctx is canceled.
+// standard error as they arrive. It ends when the process closes its output,
+// you call [Running.DiscardChunks], or ctx is canceled.
 //
 // Chunks yields unread chunks in arrival order, resuming where any previous
 // Chunks loop or [Running.WaitUntil] call left off. Each chunk contains
 // whatever bytes the process wrote in a single read, which may be part of a
-// line or multiple lines. Unread chunks remain buffered in memory until the
-// Running handle is discarded.
+// line or multiple lines. Running keeps unread chunks in memory until you
+// call [Running.DiscardChunks] or release the handle.
 func (r *Running) Chunks(ctx context.Context) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for ctx.Err() == nil {
@@ -149,11 +149,17 @@ func (r *Running) Chunks(ctx context.Context) iter.Seq[string] {
 	}
 }
 
+// DiscardChunks releases unread chunks and stops buffering new ones.
+// It ends [Running.Chunks] and [Running.WaitUntil] without affecting the
+// process's writers or the output in its [Result].
+func (r *Running) DiscardChunks() {
+	r.output.closeChunks(true)
+}
+
 // WaitUntil consumes output chunks from [Running.Chunks] until match returns
 // true, such as waiting for a dev server to log that it is ready. It returns
-// false if the process closes its output or ctx is canceled before a match is
-// found. Because match inspects one chunk at a time, text split across chunk
-// boundaries does not match.
+// false if Chunks ends before a match is found. Because match inspects one
+// chunk at a time, text split across chunk boundaries does not match.
 func (r *Running) WaitUntil(ctx context.Context, match func(chunk string) bool) bool {
 	for chunk := range r.Chunks(ctx) {
 		if match(chunk) {
@@ -214,7 +220,7 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 
 		running.result, running.err = finish(cmd, out, process.ProcessState, waitErr, killed.Load(), stopped)
 		r.log(ctx, cmd, process.ProcessState, killed.Load(), running.err, started)
-		out.close()
+		out.closeChunks(false)
 		close(running.done)
 	}()
 
@@ -225,7 +231,7 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 // fake can't start, or doesn't answer, fails to start.
 func (r *Running) replay(fake Fake) error {
 	defer close(r.done)
-	defer r.output.close()
+	defer r.output.closeChunks(false)
 
 	written, err := fake.Run(r.cmd)
 	var timedOut *TimeoutError
