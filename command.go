@@ -105,6 +105,27 @@ func (a *App) Call(ctx context.Context, c *console.Console, args ...string) erro
 	return a.call(ctx, filepath.Base(os.Args[0]), args, c, false)
 }
 
+// Call runs a command in the application that ctx carries and returns the
+// command's error. For example, a package's install command can run migrations:
+//
+//	return laravel.Call(ctx, c, "migrate", "--force")
+//
+// Call shares the console with the called command and restores the caller's
+// arguments, verbosity, and input afterward. Like [App.Call], it runs serve
+// when args is empty. It panics if ctx doesn't carry an application scope.
+func Call(ctx context.Context, c *console.Console, args ...string) error {
+	app := scope.Get[interface {
+		Call(ctx context.Context, c *console.Console, args ...string) error
+	}](ctx, "laravel.Call")
+
+	callerArgs, verbosity, input := c.Args, c.Verbosity, c.Input
+	defer func() {
+		c.Args, c.Verbosity, c.Input = callerArgs, verbosity, input
+	}()
+
+	return app.Call(ctx, c, args...)
+}
+
 func (a *App) run(ctx context.Context, program string, args []string, c *console.Console) error {
 	return a.call(ctx, program, args, c, true)
 }

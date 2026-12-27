@@ -837,6 +837,40 @@ func (c packageCommandWithAliases) Run(_ context.Context, out *console.Console) 
 	return nil
 }
 
+type installPackage struct{}
+
+func (installPackage) Name() string        { return "pkg:install" }
+func (installPackage) Description() string { return "Install a package for a team" }
+func (installPackage) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "TEAM", Required: true}}
+}
+
+func (installPackage) Run(ctx context.Context, c *console.Console) error {
+	if err := laravel.Call(ctx, c, "pkg:run", "-v", "-n"); err != nil {
+		return err
+	}
+
+	owner, err := c.Ask(ctx, "Who owns the team?")
+	if err != nil {
+		return err
+	}
+	c.VeryVerbosef("Installed for %s (%s).", c.Args[0], owner)
+
+	return nil
+}
+
+func TestAPackageCommandCallsAnApplicationCommand(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Commands(installPackage{}) })},
+		Commands: []laravel.Command{packageCommandWithAliases{&packageTestCommand{}, nil, "Setup complete."}},
+	})
+
+	client.Command("pkg:install Sales -vv", laraveltest.Answer("Who owns the team?", "Avery")).
+		AssertSuccessful().
+		AssertOutputContains("Setup complete.").
+		AssertErrorOutputContains("Installed for Sales (Avery).")
+}
+
 func TestReplacingAPackageCommandCanKeepItsAlias(t *testing.T) {
 	command := packageCommandWithAliases{&packageTestCommand{}, []string{"pkg"}, "package"}
 	replacement := command

@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
+	"go.laravel.com/console"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -216,6 +217,10 @@ func (a *appScope) Broadcast() *broadcast.Broadcaster {
 
 func (a *appScope) Notifier() *notification.Notifier {
 	return a.app.notifier
+}
+
+func (a *appScope) Call(ctx context.Context, c *console.Console, args ...string) error {
+	return a.app.Call(ctx, c, args...)
 }
 
 func (a *appScope) Background(ctx context.Context, work func(ctx context.Context) error) {
