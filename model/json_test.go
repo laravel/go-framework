@@ -80,18 +80,18 @@ func TestWritesTakeThePlainValueOfAJSONColumn(t *testing.T) {
 			t.Errorf("after Update, kit holds tags=%v specs=%v notes=%v", kit.Tags.V, kit.Specs.V, kit.Notes)
 		}
 
-		// Setting the same plain values skips the UPDATE.
+		// All-absent Sometimes values skip the UPDATE.
 		queries, err := capture(func() error {
 			return model.Update(ctx, &kit, db.Values{
-				"tags":  []string{"chain"},
-				"notes": []string{"checked"},
+				"tags":  validation.Sometimes[[]string]{Present: false},
+				"notes": validation.Sometimes[*[]string]{Present: false},
 			})
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(queries) != 0 {
-			t.Errorf("unchanged plain JSON values ran %v, want no queries", queries)
+			t.Errorf("all-absent Sometimes values ran %v, want no queries", queries)
 		}
 
 		// Present and absent Sometimes values, including a typed nil pointer, work directly.
@@ -184,7 +184,7 @@ type Workspace struct {
 func (Workspace) TableName() string { return "modeltest_workspaces" }
 
 func TestUpdateWritesAValueChangedInPlace(t *testing.T) {
-	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(func() error) ([]string, error)) {
+	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 		if err := conn.Schema().DropIfExists(ctx, "modeltest_workspaces"); err != nil {
 			t.Fatal(err)
@@ -243,18 +243,6 @@ func TestUpdateWritesAValueChangedInPlace(t *testing.T) {
 		}
 		if change, ok := updates[0].Changed("roles"); !ok || !slices.Equal(change.Old.(db.JSON[[]string]).V, []string{"owner", "billing"}) {
 			t.Errorf("the event's roles change is %+v (%v), want the stored roles as Old", change, ok)
-		}
-
-		// Equal values built apart from the model still skip the UPDATE.
-		queries, err := capture(func() error {
-			return model.Update(ctx, &workspace, db.Values{
-				"settings": map[string]any{"mail": map[string]any{"digest": "weekly"}},
-				"last_ip":  netip.MustParseAddr("203.0.113.7"),
-				"seen_at":  workspace.SeenAt,
-			})
-		})
-		if err != nil || len(queries) != 0 {
-			t.Errorf("unchanged values ran %v (%v), want no queries", queries, err)
 		}
 	})
 }

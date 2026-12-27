@@ -56,114 +56,6 @@ type Deleted[T any] struct {
 	Model T
 }
 
-// dirty returns the entries of values that would change the model that v
-// holds: a [db.Expr], a key of a JSON column, a column without a field,
-// which the write's check rejects, and a value its field doesn't hold. A
-// value that shares its field's memory is dirty too, since a change made
-// through it already shows in the field, and dirty reports whether it found
-// one.
-func (s *schema) dirty(v reflect.Value, values db.Values) (dirty db.Values, shared bool) {
-	dirty = db.Values{}
-	for column, value := range values {
-		f, ok := s.lookup(column)
-		if _, expr := value.(db.Expr); expr || !ok || !holds(f.Value(v), value) {
-			dirty[column] = value
-		} else if assigned, err := assignedTo(f.Value(v), value); err == nil && sharesMemory(f.Value(v), assigned) {
-			dirty[column] = value
-			shared = true
-		}
-	}
-
-	return dirty, shared
-}
-
-// assignedTo returns what the field would hold once assign set it to value.
-func assignedTo(field reflect.Value, value any) (reflect.Value, error) {
-	assigned := reflect.New(field.Type()).Elem()
-
-	return assigned, assign(assigned, value)
-}
-
-// holds reports whether the field already holds value, as assign would set
-// it. Times compare as instants, so a time in another location is the same.
-// An encrypted field that the previous key decrypted holds no value, so
-// writing it again moves it to the current key.
-func holds(field reflect.Value, value any) bool {
-	nilPointer := field.Kind() == reflect.Pointer && field.IsNil()
-	if rotated, ok := field.Interface().(interface{ UsesPreviousKey() bool }); ok && !nilPointer && rotated.UsesPreviousKey() {
-		return false
-	}
-	if value == nil {
-		switch field.Kind() {
-		case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
-			return field.IsNil()
-		}
-
-		return false
-	}
-	assigned, err := assignedTo(field, value)
-	if err != nil {
-		return false
-	}
-	current, next := field.Interface(), assigned.Interface()
-	if a, ok := current.(time.Time); ok {
-		return a.Equal(next.(time.Time))
-	}
-	if a, ok := current.(*time.Time); ok {
-		b := next.(*time.Time)
-		if a == nil || b == nil {
-			return a == b
-		}
-
-		return a.Equal(*b)
-	}
-
-	return reflect.DeepEqual(current, next)
-}
-
-// sharesMemory reports whether a and b, which are equal, reach the same map,
-// slice, or pointer at any depth.
-func sharesMemory(a, b reflect.Value) bool {
-	switch a.Kind() {
-	case reflect.Pointer:
-		return !a.IsNil() && (a.Pointer() == b.Pointer() || sharesMemory(a.Elem(), b.Elem()))
-	case reflect.Interface:
-		return sharesMemory(a.Elem(), b.Elem())
-	case reflect.Map:
-		if !a.IsNil() && a.Pointer() == b.Pointer() {
-			return true
-		}
-		for _, key := range a.MapKeys() {
-			if sharesMemory(a.MapIndex(key), b.MapIndex(key)) {
-				return true
-			}
-		}
-	case reflect.Slice:
-		if a.Len() > 0 && a.Pointer() == b.Pointer() {
-			return true
-		}
-		fallthrough
-	case reflect.Array:
-		for i := range a.Len() {
-			if sharesMemory(a.Index(i), b.Index(i)) {
-				return true
-			}
-		}
-	case reflect.Struct:
-		// Equal times and netip addresses share pointers that nothing can write through.
-		if path := a.Type().PkgPath(); path == "time" || path == "unique" {
-			return false
-		}
-		for i := range a.NumField() {
-			if sharesMemory(a.Field(i), b.Field(i)) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
 // changes returns the columns among values whose fields differ between
 // before and after, in the order of the model's fields.
 func (s *schema) changes(before, after reflect.Value, values db.Values) []Change {
@@ -177,10 +69,30 @@ func (s *schema) changes(before, after reflect.Value, values db.Values) []Change
 			continue
 		}
 		old, value := f.Value(before).Interface(), f.Value(after).Interface()
-		if !reflect.DeepEqual(old, value) {
+		if !equalValues(old, value) {
 			changes = append(changes, Change{Column: f.Column, Old: old, New: value})
 		}
 	}
 
 	return changes
+}
+
+func equalValues(a, b any) bool {
+	if ta, ok := a.(time.Time); ok {
+		tb, ok := b.(time.Time)
+		return ok && ta.Equal(tb)
+	}
+	if ta, ok := a.(*time.Time); ok {
+		tb, ok := b.(*time.Time)
+		if !ok {
+			return false
+		}
+		if ta == nil || tb == nil {
+			return ta == tb
+		}
+
+		return ta.Equal(*tb)
+	}
+
+	return reflect.DeepEqual(a, b)
 }

@@ -1002,7 +1002,7 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-`model.Update` compares each value against the model's current field and skips the query, [`Updating` hook](#hooks), and [`Updated` event](#events) when nothing changed. If the row no longer exists, `Update` returns `*db.NotFoundError`.
+If `values` is empty (or every [`validation.Sometimes`](#updating-only-the-fields-a-request-sends) entry is absent), `model.Update` skips the query, [`Updating` hook](#hooks), and [`Updated` event](#events). If the row no longer exists, `Update` returns `*db.NotFoundError`.
 
 To update many rows in a single statement, check out [Updating many rows](#updating-many-rows).
 

@@ -594,25 +594,56 @@ func TestUpdateKeepsExplicitUpdatedAt(t *testing.T) {
 	})
 }
 
-func TestUpdateWritesOnlyTheColumnsThatChange(t *testing.T) {
-	each(t, func(t *testing.T, conn *db.DB) {
+func TestUpdateWritesPassedColumnsAndSkipsEmptyValues(t *testing.T) {
+	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(func() error) ([]string, error)) {
 		var heard []string
 		ctx := listening(conn.Context(t.Context()), &heard)
 		post := find(t, conn, "hello")
 		elsewhere := published.In(time.FixedZone("UTC-5", -5*60*60))
 
+		// Passing values matching the stored row still writes, with no field changes reported.
 		if err := model.Update(ctx, &post, db.Values{"title": "Hello", "votes": 12, "published_at": elsewhere, "body": nil}); err != nil {
 			t.Fatal(err)
 		}
-		if err := model.Update(ctx, &post, db.Values{"title": "Hello", "votes": 13}); err != nil {
+
+		// Mutating fields on the struct before calling Update still writes to the database
+		// and reports the database's previous values in Updated.Changes.
+		post.Title = "Renamed"
+		if err := model.Update(ctx, &post, db.Values{"title": post.Title}); err != nil {
 			t.Fatal(err)
 		}
-		if diff := cmp.Diff([]string{"updated Hello: votes 12→13"}, heard); diff != "" {
+		if stored := find(t, conn, "hello"); stored.Title != "Renamed" {
+			t.Fatalf("stored title after mutating post.Title = %q, want Renamed", stored.Title)
+		}
+
+		next := "Again"
+		post.Title = next
+		if err := model.Update(ctx, &post, db.Values{"title": next}); err != nil {
+			t.Fatal(err)
+		}
+		if stored := find(t, conn, "hello"); stored.Title != "Again" {
+			t.Fatalf("stored title after mutating post.Title and passing variable = %q, want Again", stored.Title)
+		}
+
+		// Updating an in-memory struct whose fields already match values still writes.
+		inMemory := Post{ID: post.ID, Title: "From Memory"}
+		if err := model.Update(ctx, &inMemory, db.Values{"title": inMemory.Title}); err != nil {
+			t.Fatal(err)
+		}
+		if stored := find(t, conn, "hello"); stored.Title != "From Memory" {
+			t.Fatalf("stored title after in-memory Update = %q, want From Memory", stored.Title)
+		}
+
+		if diff := cmp.Diff([]string{
+			"updated Hello:",
+			"updated Renamed: title Hello→Renamed",
+			"updated Again: title Renamed→Again",
+			"updated From Memory: title Again→From Memory",
+		}, heard); diff != "" {
 			t.Errorf("heard (-want +got):\n%s", diff)
 		}
 
-		// A locked story's Updating hook fails, but an update that changes
-		// nothing doesn't run it.
+		// Empty values or all-absent Sometimes values skip queries, hooks, and events.
 		story := Story{Title: "Locked"}
 		if err := model.Create(ctx, &story); err != nil {
 			t.Fatal(err)
@@ -620,8 +651,14 @@ func TestUpdateWritesOnlyTheColumnsThatChange(t *testing.T) {
 		if err := model.Update(ctx, &story, db.Values{"status": "locked"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := model.Update(ctx, &story, db.Values{"title": "Locked", "status": "locked"}); err != nil {
-			t.Errorf("an update of a locked story that changes nothing returned %v", err)
+		queries, err := capture(func() error {
+			if err := model.Update(ctx, &story, db.Values{}); err != nil {
+				return err
+			}
+			return model.Update(ctx, &story, db.Values{"title": validation.Sometimes[string]{Present: false}})
+		})
+		if err != nil || len(queries) != 0 {
+			t.Errorf("empty/absent Update on locked story ran %v (%v), want no queries and no error", queries, err)
 		}
 	})
 }
@@ -1131,8 +1168,8 @@ func TestFirstOrCreateAndUpdateOrCreateReadFromTheWriter(t *testing.T) {
 		t.Fatalf("WriterOnly count on writer = (%d, %v), want 1", count, err)
 	}
 
-	// UpdateOrCreate loads the writer's row so Update's dirty check does not skip
-	// reverting a column back to the value the lagging replica still holds.
+	// UpdateOrCreate loads the writer's row so it returns the primary's current
+	// columns alongside the updated status rather than stale replica values.
 	updated, created, err := model.UpdateOrCreate[Post](freshRequest(), db.Values{"slug": "stale"}, db.Values{"status": "draft"})
 	if err != nil || created || updated.Title != "Primary" || updated.Status != "draft" {
 		t.Fatalf("UpdateOrCreate(stale) = (%+v, %v, %v), want Primary/draft, created=false", updated, created, err)
@@ -2183,7 +2220,7 @@ func (p *NullablePost) Creating(context.Context) error {
 }
 
 func TestConvertibleValuesFillPointerFields(t *testing.T) {
-	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error)) {
+	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 		votes := 42
 		values := db.Values{"votes": &votes, "status": "published", "body": (*string)(nil)}
@@ -2193,11 +2230,13 @@ func TestConvertibleValuesFillPointerFields(t *testing.T) {
 			t.Fatalf("FirstOrCreate returned %+v, %v, %v, want a created post with 42 votes, published, and no body", post, created, err)
 		}
 
-		values["votes"] = 42
+		values["votes"] = 43
 		values["published_at"] = (*time.Time)(nil)
-		queries, err := capture(func() error { return model.Update(ctx, &post, values) })
-		if err != nil || len(queries) != 0 {
-			t.Errorf("an update to the values the post holds ran %v, %v, want no queries", queries, err)
+		if err := model.Update(ctx, &post, values); err != nil {
+			t.Fatalf("Update with convertible pointer values failed: %v", err)
+		}
+		if post.Votes == nil || *post.Votes != 43 || post.PublishedAt != nil {
+			t.Errorf("after Update, post holds votes=%v published_at=%v, want 43 and nil", post.Votes, post.PublishedAt)
 		}
 	})
 }

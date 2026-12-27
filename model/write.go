@@ -294,20 +294,19 @@ func Save[T any](ctx context.Context, m *T) error {
 	return updatingStored(ctx, m, values, false)
 }
 
-// Update writes only the columns in values whose new value differs from m's
-// current field (plus updated_at unless values sets it), then refreshes those
-// fields on m from the database. Values may include [db.Expr] expressions,
-// which are always written:
+// Update writes the columns in values (plus updated_at unless values sets it),
+// then refreshes those fields on m from the database. Values may include
+// [db.Expr] expressions:
 //
 //	err := model.Update(ctx, &post, db.Values{"title": form.Title, "views": db.Raw("views + 1")})
 //
-// If every entry in values matches m's current fields, Update runs no query,
-// skips hooks, and dispatches no event. A value that shares a map, slice, or
-// pointer with m's field is always written, since changing it in place
-// changes the field too. Update returns an error if m has a
-// zero ID, or [*db.NotFoundError] if the row no longer exists. If *T
+// If values is empty (or every [validation.Sometimes] entry is absent), Update
+// runs no query, skips hooks, and dispatches no event. Update returns an error
+// if m has a zero ID, or [*db.NotFoundError] if the row no longer exists. If *T
 // implements [UpdatingHook], Updating runs before the write, and Update
-// dispatches an [Updated] event afterward.
+// dispatches an [Updated] event afterward; when listeners are registered, Update
+// locks and reads the previous row in the same transaction to populate
+// [Updated.Changes].
 //
 // If ctx's transaction or savepoint rolls back, the fields that Update wrote go
 // back to the values they had before it.
@@ -318,24 +317,15 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 		return err
 	}
 	resolved := s.expand(resolveValues(values))
-	dirty, shared := s.dirty(v, resolved)
-	if len(dirty) == 0 {
+	if len(resolved) == 0 {
 		return nil
 	}
-	if s.updatedAt != nil {
-		if explicit, ok := resolved[s.updatedAt.Column]; ok {
-			if _, changed := dirty[s.updatedAt.Column]; !changed {
-				dirty[s.updatedAt.Column] = explicit
-			}
-		}
+	for column := range resolved {
+		s.field(jsonColumn(column))
 	}
-	values = s.touched(ctx, dirty)
-	if shared {
-		return updatingStored(ctx, m, values, true)
-	}
-	before := *m
+	values = s.touched(ctx, resolved)
 
-	return updating(ctx, m, values, true, &before)
+	return updatingStored(ctx, m, values, true)
 }
 
 type optionalValue interface {
