@@ -829,6 +829,47 @@ func TestSchemaInspectionReadsTablesColumnsIndexesAndForeignKeys(t *testing.T) {
 	})
 }
 
+func TestIndexInspectionOnlyMatchesCompleteColumnKeys(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, _ string) {
+		if conn.Dialect() == db.MariaDB {
+			t.Skip("MariaDB requires a generated column for expression indexes")
+		}
+
+		ctx := conn.Context(t.Context())
+		schema := conn.Schema()
+		create(t, conn, "members", func(table *db.Blueprint) {
+			table.Integer("org_id")
+			table.String("email")
+		})
+		if _, err := conn.Exec(ctx, "create unique index members_org_email on members (org_id, (lower(email)))"); err != nil {
+			t.Fatal(err)
+		}
+		if has, err := schema.HasUnique(ctx, "members", "org_id"); err != nil || has {
+			t.Errorf("HasUnique(org_id) = %t (%v), want false", has, err)
+		}
+
+		if _, err := conn.Exec(ctx, "create index members_email on members ((lower(email)))"); err != nil {
+			t.Fatal(err)
+		}
+		indexes, err := schema.Indexes(ctx, "members")
+		if err != nil || len(indexes) != 2 || len(indexes[0].Columns) != 0 || len(indexes[1].Columns) != 0 {
+			t.Errorf("Indexes = %+v (%v), want two expression indexes with no columns", indexes, err)
+		}
+		if has, err := schema.HasUnique(ctx, "members", "members_org_email"); err != nil || !has {
+			t.Errorf("HasUnique(members_org_email) = %t (%v), want true", has, err)
+		}
+
+		if conn.Dialect() == db.Postgres {
+			if _, err := conn.Exec(ctx, "create unique index members_covering on members (email) include (org_id)"); err != nil {
+				t.Fatal(err)
+			}
+			if has, err := schema.HasUnique(ctx, "members", "email"); err != nil || !has {
+				t.Errorf("HasUnique(email) = %t (%v), want true", has, err)
+			}
+		}
+	})
+}
+
 func TestSetAndSpatialColumns(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
