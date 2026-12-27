@@ -593,12 +593,12 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 		// requests the disk signs escape it.
 		return store.publicURL() + "/" + aws.Escape(path, true), nil
 	case *custom:
-		urler, ok := store.driver.(URLer)
+		urls, ok := store.driver.(URLGenerator)
 		if !ok {
 			return "", fmt.Errorf("storage: the %s disk has no public URLs: %w", d.label(), errors.ErrUnsupported)
 		}
 
-		return urler.URL(ctx, path)
+		return urls.URL(ctx, path)
 	case unavailable:
 		return "", store.err
 	}
@@ -755,14 +755,14 @@ func (d *Disk) sign(ctx context.Context, store driver, path string, lifetime tim
 		return store.presign(ctx, method, path, lifetime, query, header)
 	case *custom:
 		if method == http.MethodPut {
-			signer, ok := store.driver.(TemporaryUploadURLer)
+			signer, ok := store.driver.(TemporaryUploadURLGenerator)
 			if !ok {
 				return SignedRequest{}, fmt.Errorf("storage: the %s disk can't have temporary upload URLs: %w", d.label(), errors.ErrUnsupported)
 			}
 
 			return signer.TemporaryUploadURL(ctx, path, lifetime, header.Get("Content-Type"))
 		}
-		signer, ok := store.driver.(TemporaryURLer)
+		signer, ok := store.driver.(TemporaryURLGenerator)
 		if !ok {
 			return SignedRequest{}, fmt.Errorf("storage: the %s disk can't have temporary URLs: %w", d.label(), errors.ErrUnsupported)
 		}

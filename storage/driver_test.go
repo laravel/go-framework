@@ -706,7 +706,7 @@ func TestCustomDriverOptionalInterfacesAndCrossDiskAliases(t *testing.T) {
 		t.Fatalf("deleteManyCalls = %d, want 1", primary.deleteManyCalls)
 	}
 
-	// URLer, TemporaryURLer, TemporaryUploadURLer.
+	// URLGenerator, TemporaryURLGenerator, TemporaryUploadURLGenerator.
 	link, err := disk.URL(ctx, "doc.txt")
 	if err != nil || link != "https://storage.example.com/acme/shared/doc.txt" {
 		t.Fatalf("URL = %q, %v", link, err)

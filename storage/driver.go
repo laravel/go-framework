@@ -20,8 +20,8 @@ const (
 )
 
 // TemporaryURLOptions carries the response header overrides requested for a
-// [TemporaryURLer.TemporaryURL] call, set by [DownloadAs], [InlineAs], and
-// [ContentType].
+// [TemporaryURLGenerator.TemporaryURL] call, set by [DownloadAs], [InlineAs],
+// and [ContentType].
 type TemporaryURLOptions struct {
 	// ContentDisposition is the Content-Disposition header the signed download
 	// should send, or empty when not set.
@@ -50,8 +50,8 @@ type DriverFactory func(settings any) (Driver, error)
 //
 // Drivers may also implement optional interfaces for capabilities their backend
 // supports natively: [RangeReader], [BatchDeleter], [DirectoryMaker],
-// [DirectoryChecker], [Copier], [Renamer], [URLer], [TemporaryURLer],
-// [TemporaryUploadURLer], and [Locator].
+// [DirectoryChecker], [Copier], [Renamer], [URLGenerator],
+// [TemporaryURLGenerator], [TemporaryUploadURLGenerator], and [Locator].
 type Driver interface {
 	// Open opens path for streaming reads and returns its metadata. Return an
 	// error matching [fs.ErrNotExist] when the file does not exist.
@@ -127,27 +127,27 @@ type Renamer interface {
 	Rename(ctx context.Context, path, destination string) (bool, error)
 }
 
-// URLer is an optional interface for a [Driver] that can generate public URLs
-// for its files. When not implemented, [Disk.URL] returns an error matching
-// [errors.ErrUnsupported].
-type URLer interface {
+// URLGenerator is an optional interface for a [Driver] that can generate public
+// URLs for its files. When not implemented, [Disk.URL] returns an error
+// matching [errors.ErrUnsupported].
+type URLGenerator interface {
 	URL(ctx context.Context, path string) (string, error)
 }
 
-// TemporaryURLer is an optional interface for a [Driver] that can sign
+// TemporaryURLGenerator is an optional interface for a [Driver] that can sign
 // time-limited download URLs. When not implemented, [Disk.TemporaryURL] returns
 // an error matching [errors.ErrUnsupported].
-type TemporaryURLer interface {
+type TemporaryURLGenerator interface {
 	TemporaryURL(ctx context.Context, path string, lifetime time.Duration, options TemporaryURLOptions) (string, error)
 }
 
-// TemporaryUploadURLer is an optional interface for a [Driver] that can sign
-// time-limited direct upload requests. contentType is non-empty when the caller
-// used [Disk.TemporaryUploadURLWithType] to require a specific Content-Type
-// header. When not implemented, [Disk.TemporaryUploadURL] and
+// TemporaryUploadURLGenerator is an optional interface for a [Driver] that can
+// sign time-limited direct upload requests. contentType is non-empty when the
+// caller used [Disk.TemporaryUploadURLWithType] to require a specific
+// Content-Type header. When not implemented, [Disk.TemporaryUploadURL] and
 // [Disk.TemporaryUploadURLWithType] return an error matching
 // [errors.ErrUnsupported].
-type TemporaryUploadURLer interface {
+type TemporaryUploadURLGenerator interface {
 	TemporaryUploadURL(ctx context.Context, path string, lifetime time.Duration, contentType string) (SignedRequest, error)
 }
 
