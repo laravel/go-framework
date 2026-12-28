@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -912,7 +913,7 @@ func (d *DB) wrap(query string, err error) error {
 		failure = ConnectionFailure
 	}
 
-	return &QueryError{SQL: query, Err: err, Failure: failure, Code: d.driver.Code(err)}
+	return &QueryError{SQL: query, Err: err, Failure: failure, Code: d.driver.Code(err), stack: telemetry.ErrorStack()}
 }
 
 // QueryError wraps an error returned by the database driver along with the SQL
@@ -930,6 +931,14 @@ type QueryError struct {
 	// Code is the database's code for Err, such as PostgreSQL's SQLSTATE
 	// 22P02 or MySQL's error number 1366, or "" when it has none.
 	Code string
+
+	stack runtime.StackRecord
+}
+
+// StackTrace returns the program counters for [runtime.CallersFrames],
+// starting at the call that ran the query outside Laravel.
+func (e *QueryError) StackTrace() []uintptr {
+	return slices.Clone(e.stack.Stack())
 }
 
 // TraceSummary returns the error.type and status description that a span
