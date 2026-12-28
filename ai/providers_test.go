@@ -623,6 +623,85 @@ func TestOpenAIResponsesAndCompatibleWire(t *testing.T) {
 	}
 }
 
+func TestOpenAIReplaysOutputItemsWithToolResults(t *testing.T) {
+	items := []string{
+		`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"first"}`,
+		`{"type":"message","id":"msg_1","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking."}]}`,
+		`{"type":"web_search_call","id":"ws_1","status":"completed"}`,
+		`{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"second"}`,
+	}
+	wantJSON := `[` + strings.Join(items, ",") + `,
+		{"type":"function_call","id":"fc_1","call_id":"call_1","name":"weather","arguments":"{\"city\":\"Paris\"}"},
+		{"type":"function_call_output","call_id":"call_1","output":"\"sunny\""}]`
+	var want []map[string]any
+	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
+		t.Fatal(err)
+	}
+	items = slices.Insert(items, 3, `{"type":"file_search_call","id":"fs_1","status":"completed"}`)
+	items = append(items, `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"wether","arguments":"{}"}`)
+
+	type location struct {
+		City string `json:"city"`
+	}
+	weather := ai.Function("weather", "Look up the weather", func(context.Context, location) (string, error) {
+		return "sunny", nil
+	})
+	ctx := newTestClient(t).Context()
+	for name, provider := range map[string]ai.ProviderTarget{
+		"openai": ai.OpenAI("key"),
+		"xai":    ai.XAI("key"),
+		"cloud":  ai.LaravelCloud("key").WithModel(ai.ModelID("openai/gpt-6.2-sol")),
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", name, stream), func(t *testing.T) {
+				var body struct {
+					Input []map[string]any `json:"input"`
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					first := body.Input == nil
+					if err := json.UnmarshalRead(r.Body, &body); err != nil {
+						t.Error(err)
+					}
+					output := items
+					if !first {
+						output = nil
+					}
+					reply := `{"status":"completed","output":[` + strings.Join(output, ",") + `]}`
+					if !stream {
+						fmt.Fprint(w, reply)
+						return
+					}
+					if first {
+						fmt.Fprint(w, `data: {"type":"response.output_text.delta","delta":"Checking."}`+"\n\n")
+					}
+					for i, item := range output {
+						fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":%d,\"item\":%s}\n\n", i, item)
+					}
+					fmt.Fprint(w, `data: {"type":"response.completed","response":`+reply+"}\n\n")
+				}))
+				defer srv.Close()
+
+				prompt := ai.Prompt("Weather in Paris?").Provider(provider.BaseURL(srv.URL)).Tools(weather).
+					RepairToolCall(func(context.Context, ai.ToolRepairContext) (*ai.ToolCall, error) {
+						return &ai.ToolCall{Name: "weather", Arguments: []byte(`{"city":"Paris"}`)}, nil
+					})
+				var err error
+				if stream {
+					_, err = prompt.Stream(ctx).Finish()
+				} else {
+					_, err = prompt.Run(ctx)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if input := body.Input; len(input) == 0 || !reflect.DeepEqual(input[1:], want) {
+					t.Fatalf("unexpected input after tool call: %v", input)
+				}
+			})
+		}
+	}
+}
+
 func TestOpenAIOptionalFieldsAcceptNull(t *testing.T) {
 	type contact struct {
 		Name  string  `json:"name"`
