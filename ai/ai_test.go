@@ -169,7 +169,7 @@ func TestRememberedStructuredOutputRepair(t *testing.T) {
 	}
 
 	rows, err := db.Table("agent_conversation_messages").
-		WhereEq("role", "assistant").OrderBy("created_at").Get[ai.ConversationMessage](ctx)
+		WhereEq("role", "assistant").OrderBy("created_at").OrderBy("id").Get[ai.ConversationMessage](ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
