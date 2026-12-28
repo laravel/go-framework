@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -124,21 +125,50 @@ func httpClient(ctx context.Context) *http.Client {
 }
 
 type tokens struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scope        string `json:"scope"`
-	IDToken      string `json:"id_token"`
+	AccessToken  string        `json:"access_token"`
+	RefreshToken string        `json:"refresh_token"`
+	ExpiresIn    int64         `json:"expires_in"`
+	Scope        grantedScopes `json:"scope"`
+	IDToken      string        `json:"id_token"`
 	// issued is when the token endpoint issued the tokens, on the
 	// application's clock.
 	issued time.Time
+}
+
+type grantedScopes []string
+
+func (s *grantedScopes) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == jsontext.KindString {
+		value, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		*s = strings.FieldsFunc(value.String(), func(c rune) bool { return c == ' ' || c == ',' })
+
+		return nil
+	}
+
+	var scopes []*string
+	if err := json.UnmarshalDecode(dec, &scopes); err != nil {
+		return err
+	}
+	granted := make(grantedScopes, len(scopes))
+	for i, scope := range scopes {
+		if scope == nil {
+			return fmt.Errorf("scope at index %d must be a string", i)
+		}
+		granted[i] = *scope
+	}
+	*s = granted
+
+	return nil
 }
 
 func (t *tokens) token() Token {
 	token := Token{
 		Access:  t.AccessToken,
 		Refresh: t.RefreshToken,
-		Scopes:  strings.FieldsFunc(t.Scope, func(c rune) bool { return c == ' ' || c == ',' }),
+		Scopes:  append([]string{}, t.Scope...),
 	}
 	if t.ExpiresIn > 0 {
 		token.ExpiresAt = t.issued.Add(time.Duration(t.ExpiresIn) * time.Second)
@@ -179,12 +209,12 @@ func exchange(ctx context.Context, provider Provider, flow *flow, login pendingL
 		return nil, providerError(provider, "%s refused the token exchange with HTTP %d and %s", provider.label(), status, refused.Error)
 	}
 	if status < 200 || status > 299 {
-		return nil, providerError(provider, "%s refused the token exchange with HTTP %d: %s", provider.label(), status, body)
+		return nil, providerError(provider, "%s refused the token exchange with HTTP %d", provider.label(), status)
 	}
 
 	var issued tokens
 	if err := json.Unmarshal(body, &issued); err != nil || issued.AccessToken == "" {
-		return nil, providerError(provider, "%s's token response is invalid: %s", provider.label(), body)
+		return nil, providerError(provider, "%s's token response is invalid", provider.label())
 	}
 	issued.issued = scope.Now(ctx)
 

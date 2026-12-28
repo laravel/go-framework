@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +26,7 @@ import (
 // endpoints send the user's profile to the access token it issued.
 type oauthServer struct {
 	*httptest.Server
+	scope any
 	// profile is what the user info and API endpoints send.
 	profile map[string]any
 
@@ -34,7 +36,7 @@ type oauthServer struct {
 }
 
 func newOAuthServer(t *testing.T) *oauthServer {
-	s := &oauthServer{}
+	s := &oauthServer{scope: "read_user openid"}
 	mux := http.NewServeMux()
 	token := func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -48,7 +50,7 @@ func newOAuthServer(t *testing.T) *oauthServer {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.MarshalWrite(w, map[string]string{"error": "invalid_grant"})
 		default:
-			_ = json.MarshalWrite(w, map[string]any{"access_token": "access-123", "token_type": "Bearer", "expires_in": 7200, "scope": "read_user openid"})
+			_ = json.MarshalWrite(w, map[string]any{"access_token": "access-123", "token_type": "Bearer", "expires_in": 7200, "scope": s.scope})
 		}
 	}
 	mux.HandleFunc("POST /oauth/token", token)
@@ -103,6 +105,18 @@ func (s *oauthServer) logInAt(t *testing.T, client *laraveltest.Client, provider
 
 func withProviders(t *testing.T, providers map[social.Provider]social.OAuth2) *laraveltest.Client {
 	return laraveltest.New(t, laravel.Options{Config: laraveltest.Config(), Routes: laravel.Routes{Web: routes}, SocialProviders: providers})
+}
+
+func TestTokenResponseMayListGrantedScopesAsAnArray(t *testing.T) {
+	server := newOAuthServer(t)
+	server.scope = []string{"user:read:email", "openid"}
+	server.profile = map[string]any{"sub": "4242"}
+	client := withProviders(t, map[social.Provider]social.OAuth2{"gitlab": server.gitlab()})
+
+	_, res := server.logInAt(t, client, "gitlab")
+	if scopes := profileOf(t, res).Token.Scopes; !slices.Equal(scopes, []string{"user:read:email", "openid"}) {
+		t.Errorf("granted scopes are %v", scopes)
+	}
 }
 
 func TestOAuth2ProvidersLogUsersInThroughTheirEndpoints(t *testing.T) {
