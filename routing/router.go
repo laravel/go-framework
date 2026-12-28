@@ -239,6 +239,16 @@ func (rt *Router) Fallback(handler web.Handler) *Route {
 	return route
 }
 
+// MountDisk registers downloads and uploads under prefix. Application routes
+// take precedence unless a wildcard covers more paths than the mount.
+func (rt *Router) MountDisk(prefix string, handler web.Handler) *Route {
+	route := rt.Prefix(prefix).Match([]string{http.MethodGet, http.MethodPut}, "/{path...}", handler)
+	route.mount = true
+	route.raw = true
+
+	return route
+}
+
 // Static configures dir as the public directory served for unmatched GET and
 // HEAD requests. Requests for a directory serve its index.html file.
 func (rt *Router) Static(dir string) {
@@ -372,6 +382,7 @@ type Route struct {
 	handler  web.Handler
 	action   string
 	raw      bool
+	mount    bool
 	redirect string
 	at       string
 	// own names the parameters that [Route.Where] restricted, which the

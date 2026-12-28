@@ -16,9 +16,7 @@ import (
 	"go.laravel.com/web"
 )
 
-// mountDisks serves each local disk that has a mount at its mount, after
-// the routes, so a route at the same path wins. Each is a fallback named
-// storage.<disk>, such as storage.public.
+// mountDisks names each mounted local disk's route storage.<disk>.
 func mountDisks(router *routing.Router, cfg config.Filesystems) {
 	var mounts mountedDisks
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
@@ -28,21 +26,8 @@ func mountDisks(router *routing.Router, cfg config.Filesystems) {
 	}
 	slices.SortFunc(mounts, func(a, b mountedDisk) int { return len(b.mount) - len(a.mount) })
 	for _, m := range mounts {
-		router.Prefix(m.mount).Match([]string{http.MethodGet, http.MethodPut}, "/{path...}", mounts.serve).
-			Middleware(web.MiddlewareFunc(unparsedBody)).
-			Name("storage." + m.name)
+		router.MountDisk(m.mount, mounts.serve).Name("storage." + m.name)
 	}
-}
-
-// unparsedBody leaves the request body unread for the handler, as on a route
-// that [routing.Router.Handle] registers, so an upload stores the bytes it
-// sent even when its content type is one the router would parse as a form.
-func unparsedBody(r *web.Request, next web.Next) *web.Response {
-	route := r.Route()
-	route.Standard = true
-	r.SetRoute(route)
-
-	return next(r)
 }
 
 // A mountedDisk is a local disk that the application serves.

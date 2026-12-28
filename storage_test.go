@@ -298,6 +298,26 @@ func TestRoutesWinOverMounts(t *testing.T) {
 	client.Post("/storage/taken", nil).AssertStatus(http.StatusMethodNotAllowed)
 }
 
+func TestParameterizedRoutesCanOverlapDiskMounts(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Routes: laravel.Routes{Bare: func(route *routing.Router, _ *config.Config) {
+			route.Get("/{locale}/about", text("about page"))
+			route.Get("/{year}/archive", text("archive page")).Where("year", routing.Number)
+			route.Get("/{path...}", text("other page"))
+			route.Post("/{team}/{member}", text("member"))
+			route.Put("/{team}/members", text("members"))
+		}},
+	}, laraveltest.FakeDisk("public"))
+	client.Disk("public").Put(client.Context(), "archive", []byte("the file"))
+	client.Disk("public").Put(client.Context(), "logo.png", png)
+
+	client.Get("/storage/about").AssertOK().AssertSee("about page")
+	client.Put("/storage/members", nil).AssertOK().AssertSee("members")
+	client.Get("/storage/archive").AssertOK().AssertSee("the file")
+	client.Get("/storage/logo.png").AssertOK().AssertHeader("Content-Type", "image/png")
+	client.Delete("/storage/logo.png").AssertMethodNotAllowed().AssertHeader("Allow", "GET, HEAD, POST, PUT")
+}
+
 func TestPathsBeneathAFileOnAMountedDiskAreNotFound(t *testing.T) {
 	client := storageApp(t)
 	client.Disk("public").Put(context.Background(), "avatars/7.png", png)
