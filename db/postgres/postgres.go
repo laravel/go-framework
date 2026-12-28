@@ -359,7 +359,7 @@ func (driver) Failure(err error) db.Failure {
 	switch code {
 	case "23505":
 		return db.UniqueViolation
-	case "23503":
+	case "23503", "23001":
 		return db.ForeignKeyViolation
 	case "40P01", "40001":
 		return db.Deadlock
