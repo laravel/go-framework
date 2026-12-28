@@ -858,6 +858,41 @@ func TestAgentToolPausesAndResumesWithItsParent(t *testing.T) {
 	}
 }
 
+func TestDisconnectSavesCompletedAndInterruptedToolCalls(t *testing.T) {
+	client := newDBTestClient(t)
+	ctx := client.Context()
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	alice := ai.OwnerFor("alice")
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		cancel()
+		return "refunded", nil
+	})
+	email := ai.Function("email", "Email a receipt", func(context.Context, struct{}) (string, error) {
+		t.Fatal("email ran after disconnect")
+		return "", nil
+	})
+	aitest.New(client).Respond(aitest.Text("Hi."), aitest.Reply{}.CallWithID("a", "refund", nil).CallWithID("b", "email", nil))
+	support := ai.Agent("support").Tools(refund, email)
+	first, err := support.Prompt("Hello").ForUser(alice).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = support.Prompt("Refund order 42").Continue(first.ConversationID, alice).Run(request)
+	if !errors.Is(err, ai.ErrCancelled) {
+		t.Fatalf("got %v, want cancellation", err)
+	}
+	messages, err := ai.Conversations().Messages(ctx, first.ConversationID, alice)
+	if err != nil || len(messages) != 5 || len(messages[3].ToolCalls()) != 2 {
+		t.Fatalf("missing tool step: %v, err=%v", messages, err)
+	}
+	results := messages[4].ToolResults()
+	if len(results) != 2 || results[0].CallID != "a" || string(results[0].Output) != `"refunded"` || results[1].CallID != "b" || !results[1].IsError {
+		t.Fatalf("stored results: %+v", results)
+	}
+}
+
 func TestResumeClaimsApprovalAndSavesTheResultAfterDisconnect(t *testing.T) {
 	client := newDBTestClient(t)
 	ctx := client.Context()
