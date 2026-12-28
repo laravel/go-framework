@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/socialdrivers"
 )
@@ -66,7 +66,7 @@ type OAuth2 struct {
 	// ClientSecret is the private OAuth client secret.
 	ClientSecret string
 	// RedirectURI is the callback URL registered with the provider. A path
-	// resolves against [config.App.URL]. When empty, Laravel uses
+	// resolves against the request's host. When empty, Laravel uses
 	// /auth/{provider}/callback.
 	RedirectURI string
 	// User reads the user's profile from the provider's API with the access
@@ -113,8 +113,7 @@ func (o OAuth2) flow(ctx context.Context, provider Provider, client *config.OAut
 func UserInfo(url string) func(ctx context.Context, token Token) (*Profile, error) {
 	return func(ctx context.Context, token Token) (*Profile, error) {
 		var claims map[string]any
-		header := http.Header{"Authorization": {"Bearer " + token.Access}, "Accept": {"application/json"}}
-		if err := getJSON(ctx, url, header, &claims); err != nil {
+		if err := getJSON(ctx, httpclient.Token(token.Access).AcceptJSON(), url, &claims); err != nil {
 			return nil, err
 		}
 		id := text(claims, "sub")

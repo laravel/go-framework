@@ -16,6 +16,7 @@ import (
 	"go.laravel.com/auth/social"
 	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
+	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/webtest"
 )
@@ -136,6 +137,27 @@ func TestOAuth2ProvidersLogUsersInThroughTheirEndpoints(t *testing.T) {
 
 	client.Get("/auth/gitlab/callback?" + res.Request.URL.RawQuery).AssertForbidden().AssertSee("The login has expired. Please try again.")
 	client.Get("/auth/gitlab/callback?state=forged&code=the-code").AssertForbidden()
+}
+
+func TestTokenExchangeUsesTheApplicationClientWithoutRetryingOrFollowingRedirects(t *testing.T) {
+	server := newOAuthServer(t)
+	server.profile = map[string]any{"sub": "4242"}
+	provider := server.gitlab()
+	client := laraveltest.New(t, laravel.Options{
+		Config: laraveltest.Config(), Routes: laravel.Routes{Web: routes},
+		SocialProviders: map[social.Provider]social.OAuth2{"gitlab": provider},
+		HTTP: func(client *httpclient.Client) *httpclient.Client {
+			return client.Retry(3)
+		},
+	})
+	fake := httpclienttest.New(client).PreventStrayRequests().
+		Respond(provider.TokenURL, httpclienttest.Status(http.StatusTemporaryRedirect).WithHeader("Location", "/another-endpoint"))
+
+	_, res := server.logInAt(t, client, "gitlab")
+	fake.AssertSentCount(1)
+	if reported := res.AssertStatus(http.StatusBadGateway).Reported; len(reported) != 1 || !strings.Contains(reported[0].Error(), "HTTP 307") {
+		t.Errorf("reported %v", reported)
+	}
 }
 
 func TestOAuth2ProvidersReadTheProfileWithTheirUserFunction(t *testing.T) {
