@@ -970,6 +970,7 @@ func createWorkflowTables(t *testing.T, conn *db.DB, prefix string) {
 			table.Timestamp("created_at")
 			table.Timestamp("finished_at").Nullable()
 			table.String("unique_key").Nullable().Unique()
+			table.String("retry_unique_key").Nullable()
 			table.Boolean("purge_data").Default(false)
 			table.Index("workflow", "id")
 			table.Index("status", "wake_at")

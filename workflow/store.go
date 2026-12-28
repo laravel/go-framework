@@ -115,9 +115,10 @@ type Store interface {
 	// when Purge is set. It reports false when the run doesn't exist or has
 	// ended.
 	Cancel(ctx context.Context, id RunID, reason string, now time.Time) (bool, error)
-	// Retry marks a failed run [Pending] again, due at now, without its
-	// error and without its failed entries. It reports false when the run
-	// hasn't failed or has lost its data.
+	// Retry reclaims the run's unique key and marks it [Pending] in one
+	// operation, due at now, without its error or failed entries. It returns
+	// false and changes nothing if the run hasn't failed, has lost its data,
+	// or another run holds its key.
 	Retry(ctx context.Context, id RunID, now time.Time) (bool, error)
 	// Overdue returns the runs that should have advanced by now and
 	// haven't: pending and waiting runs whose WakeAt has passed, waiting

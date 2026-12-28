@@ -29,12 +29,12 @@ type MemoryStore struct {
 }
 
 type kept struct {
-	run          RunRecord
-	entries      []Entry
-	leasedUntil  time.Time
-	lease        Lease
-	nextLease    uint64
-	uniqueHolder string
+	run         RunRecord
+	entries     []Entry
+	leasedUntil time.Time
+	lease       Lease
+	nextLease   uint64
+	uniqueKey   string
 }
 
 type owner struct {
@@ -91,10 +91,7 @@ func (s *MemoryStore) forgetValues(id RunID) {
 // values as the way it finished requires.
 func (s *MemoryStore) finish(id RunID) {
 	k := s.runs[id]
-	if k.uniqueHolder != "" {
-		delete(s.unique, k.uniqueHolder)
-		k.uniqueHolder = ""
-	}
+	delete(s.unique, k.uniqueKey)
 	if k.run.Purge {
 		for i := range k.entries {
 			k.entries[i].Output, k.entries[i].Error = "", ""
@@ -102,6 +99,7 @@ func (s *MemoryStore) finish(id RunID) {
 	}
 	s.releaseTokens(id)
 	if k.run.Status != Failed || k.run.Purge {
+		k.uniqueKey = ""
 		s.forgetValues(id)
 	}
 }
@@ -133,7 +131,7 @@ func (s *MemoryStore) Create(_ context.Context, run NewRun) (RunID, error) {
 	for _, token := range run.Tokens {
 		s.owners[token] = owner{run: run.ID}
 	}
-	s.runs[run.ID] = &kept{run: NewRecord(run), uniqueHolder: run.Unique}
+	s.runs[run.ID] = &kept{run: NewRecord(run), uniqueKey: run.Unique}
 	s.order = append(s.order, run.ID)
 	slices.Sort(s.order)
 
@@ -358,6 +356,13 @@ func (s *MemoryStore) Retry(_ context.Context, id RunID, now time.Time) (bool, e
 	if k == nil || k.run.Status != Failed || k.run.Purge {
 		return false, nil
 	}
+	if k.uniqueKey != "" {
+		if _, held := s.unique[k.uniqueKey]; held {
+			return false, nil
+		}
+		s.unique[k.uniqueKey] = id
+	}
+
 	k.run.Status, k.run.Error, k.run.WakeAt, k.run.FinishedAt = Pending, "", now, time.Time{}
 	k.entries = slices.DeleteFunc(k.entries, func(e Entry) bool { return e.Status == Failed })
 

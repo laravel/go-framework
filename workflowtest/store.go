@@ -290,8 +290,15 @@ func (c contract) uniqueKeys() {
 	c.expect(c.must(store.Create(ctx, unique(second))) == first, "a second run with the key returns the first")
 	_, exists := c.must2(store.Find(ctx, second))
 	c.expect(!exists, "a run whose key was held isn't saved")
-	c.expect(c.must(store.Cancel(ctx, first, "", c.now)), "the run holding the key is cancelled")
-	c.expect(c.must(store.Create(ctx, unique(third))) == "", "a finished run gives up its key")
+
+	c.check(store.Release(ctx, first, c.claimed(first).Lease, workflow.Outcome{Status: workflow.Failed}, c.now))
+	c.expect(c.must(store.Create(ctx, unique(third))) == "", "a failed run gives up its key")
+	c.expect(!c.must(store.Retry(ctx, first, c.now)), "a run can't be retried while another run holds its key")
+	c.expect(c.find(first).Status == workflow.Failed, "a refused retry leaves the run failed")
+
+	c.expect(c.must(store.Cancel(ctx, third, "", c.now)), "the run holding the key is cancelled")
+	c.expect(c.must(store.Retry(ctx, first, c.now)), "a run can be retried once its key is free")
+	c.expect(c.must(store.Create(ctx, unique(second))) == first, "the retried run holds its key again")
 }
 
 func (c contract) purging() {

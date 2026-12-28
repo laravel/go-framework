@@ -1000,7 +1000,7 @@ func Retry(r *web.Request) *web.Response {
 }
 ```
 
-`Retry` returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data.
+`Retry` returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data. If you started the run with `StartOnce`, `Retry` reclaims its key or returns `false` if another run holds it.
 
 You may keep a run's ID on a model to find or cancel the run later, like each user's onboarding run. Add a nullable `onboarding_run_id` column in a migration, as a `uuid` column or a string of 36 characters, then add a `*workflow.RunID` field to your model:
 

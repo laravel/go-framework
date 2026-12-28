@@ -311,6 +311,8 @@ func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, guarded *d
 	if record.Purge {
 		values["input"] = record.Input
 		values["context"] = record.Context
+	} else if record.Status == Failed {
+		values["retry_unique_key"] = db.Raw("unique_key")
 	}
 	finished, err := guarded.Update(ctx, values)
 	if err != nil || finished == 0 {
@@ -666,7 +668,11 @@ func (s *DatabaseStore) Cancel(ctx context.Context, id RunID, reason string, now
 func (s *DatabaseStore) Retry(ctx context.Context, id RunID, now time.Time) (bool, error) {
 	retried, err := s.run(id).Where("status", "=", string(Failed)).Where("purge_data", "=", false).Update(ctx, db.Values{
 		"status": string(Pending), "error": nil, "wake_at": now, "finished_at": nil,
+		"unique_key": db.Raw("retry_unique_key"), "retry_unique_key": nil,
 	})
+	if db.IsUniqueViolation(err) {
+		return false, nil
+	}
 	if err != nil || retried == 0 {
 		return false, err
 	}

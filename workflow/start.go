@@ -477,8 +477,9 @@ func WaitingFor[S ~string](ctx context.Context, token S) (RunInfo, bool, error) 
 //
 //	retried, err := workflow.Retry(ctx, id)
 //
-// Retry returns false if the run doesn't exist, hasn't failed, or Laravel
-// has purged its data. It panics if ctx does not carry an application scope.
+// Retry returns false if the run doesn't exist, hasn't failed, or has lost
+// its data. It also returns false if another run holds its [StartOnce] key.
+// It panics if ctx does not carry an application scope.
 func Retry(ctx context.Context, id RunID) (bool, error) {
 	w := from(ctx, "workflow.Retry")
 	record, found, err := w.store.Find(ctx, id)

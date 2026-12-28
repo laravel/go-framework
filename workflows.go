@@ -282,12 +282,18 @@ func (*workflowRetryCommand) Run(ctx context.Context, c *console.Console) error 
 			continue
 		}
 		failing = true
-		if _, found, err := workflow.From(ctx).Store().Find(ctx, id); err != nil {
+		run, found, err := workflow.From(ctx).Store().Find(ctx, id)
+		switch {
+		case err != nil:
 			return err
-		} else if found {
-			c.Errorf("workflow run `%s` hasn't failed, or its data was deleted", id)
-		} else {
+		case !found:
 			c.Error(noWorkflowRun(given).Error())
+		case run.Status != workflow.Failed:
+			c.Errorf("workflow run `%s` hasn't failed", id)
+		case run.Purge:
+			c.Errorf("the data for workflow run `%s` was deleted", id)
+		default:
+			c.Errorf("another workflow run holds the unique key for run `%s`", id)
 		}
 	}
 	if failing {
