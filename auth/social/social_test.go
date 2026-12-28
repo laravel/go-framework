@@ -156,6 +156,36 @@ func TestGoogleLoginsReturnTheIDTokensProfile(t *testing.T) {
 	client.Get("/auth/google/callback?" + res.Request.URL.RawQuery).AssertForbidden().AssertSee("The login has expired. Please try again.")
 }
 
+func TestLoginWithACustomCallbackURL(t *testing.T) {
+	server := newOAuthServer(t)
+	server.profile = map[string]any{"sub": "4242"}
+	gitlab := server.gitlab()
+	gitlab.RedirectURI = "/login/gitlab/callback"
+	client := laraveltest.New(t, laravel.Options{
+		Config:          laraveltest.Config(),
+		SocialProviders: map[social.Provider]social.OAuth2{"gitlab": gitlab},
+		Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
+			routes(route, cfg)
+			route.Get("/settings/connect", func(r *web.Request) *web.Response {
+				return social.RedirectWith(r, "gitlab", social.Options{RedirectURI: "/auth/gitlab/callback?connect=1"})
+			})
+		}},
+	})
+
+	location := client.Get("/settings/connect").AssertStatus(http.StatusFound).Header.Get("Location")
+	authorize, _ := url.Parse(location)
+	query := authorize.Query()
+	if query.Get("client_id") != "gitlab-client" || query.Get("redirect_uri") != "http://example.com/auth/gitlab/callback?connect=1" {
+		t.Fatalf("the authorization URL is %s", location)
+	}
+
+	server.challenge = query.Get("code_challenge")
+	client.Get("/auth/gitlab/callback?connect=1&state=" + query.Get("state") + "&code=the-code").AssertOK()
+	if got := server.exchanged.Get("redirect_uri"); got != query.Get("redirect_uri") {
+		t.Errorf("the token exchange sent redirect_uri %q", got)
+	}
+}
+
 func TestLoginWithDynamicClientCredentials(t *testing.T) {
 	provider := &fakeProvider{claims: map[string]any{
 		"iss": "https://accounts.google.com", "aud": "team-client", "sub": "google-123",

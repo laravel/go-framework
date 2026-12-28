@@ -25,6 +25,7 @@
 package social
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -184,6 +185,9 @@ type Options struct {
 	// Pass the same client on both routes. Laravel keeps the callback URL
 	// in the session, but never the client secret.
 	Client *config.OAuthClient
+	// RedirectURI overrides the client's callback URL for this login. A path
+	// is relative to the request's host. Only [RedirectWith] reads this field.
+	RedirectURI string
 	// Scopes lists additional OAuth scopes to request alongside the provider's
 	// defaults, such as "repo" for GitHub repository access.
 	Scopes []string
@@ -210,7 +214,7 @@ func Redirect(r *web.Request, provider Provider) *web.Response {
 }
 
 // RedirectWith starts a login like [Redirect] with a custom OAuth client,
-// additional scopes, or authorization parameters:
+// callback URL, additional scopes, or authorization parameters:
 //
 //	return social.RedirectWith(r, social.GitHub, social.Options{Scopes: []string{"repo"}})
 //
@@ -233,7 +237,9 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 	if err != nil {
 		return web.Fail(err)
 	}
-	login := pendingLogin{State: rand.Text(), Verifier: rand.Text() + rand.Text(), CallbackURL: callbackURL(r, provider, &flow.client)}
+
+	redirectURI := cmp.Or(options.RedirectURI, flow.client.RedirectURI, "/auth/"+string(provider)+"/callback")
+	login := pendingLogin{State: rand.Text(), Verifier: rand.Text() + rand.Text(), CallbackURL: urls.To(r, redirectURI)}
 	authorize, err := flow.authorization(login, options)
 	if err != nil {
 		return web.Fail(providerError(provider, "%s's authorization URL is invalid: %v", provider.label(), err))
@@ -289,7 +295,7 @@ func User(r *web.Request, provider Provider) (*Profile, error) {
 }
 
 // UserWith completes a login like [User] using the OAuth client passed to
-// [RedirectWith]. Scopes and Params apply only to the redirect.
+// [RedirectWith]. RedirectURI, Scopes, and Params apply only to the redirect.
 func UserWith(r *web.Request, provider Provider, options Options) (*Profile, error) {
 	driver, ok := driverOf(r, provider)
 	if !ok {
@@ -370,14 +376,6 @@ func flowOf(r *web.Request, provider Provider, driver driver, client *config.OAu
 	}
 
 	return flow, err
-}
-
-func callbackURL(r *web.Request, provider Provider, client *config.OAuthClient) string {
-	if client.RedirectURI != "" {
-		return urls.To(r, client.RedirectURI)
-	}
-
-	return urls.To(r, "/auth/"+string(provider)+"/callback")
 }
 
 func sessionKey(provider Provider) string {
