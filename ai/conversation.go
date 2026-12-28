@@ -156,6 +156,7 @@ type pausedApprovalState struct {
 	Pending        []PendingApproval `json:"pending"`
 	Children       []pausedAgent     `json:"children,omitzero"`
 	HasRunTools    bool              `json:"has_run_tools,omitzero"`
+	FailoverIndex  int               `json:"failover_index,omitzero"`
 	StepNumber     int               `json:"step_number"`
 	Steps          []Step            `json:"steps,omitzero"`
 	Usage          Usage             `json:"usage"`

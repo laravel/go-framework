@@ -22,6 +22,19 @@ import (
 
 type streamEmitter[T any] func(ev StreamEvent[T]) bool
 
+type failoverState struct {
+	positions   map[*ProviderTarget]int
+	hasRunTools bool
+}
+
+// Failover copies its targets, so a step override has its own chain identity.
+func (t ProviderTarget) chainID() *ProviderTarget {
+	if len(t.failover) == 0 {
+		return nil
+	}
+	return &t.failover[0]
+}
+
 func executeRun[T any](
 	ctx context.Context,
 	cfg runConfig,
@@ -70,7 +83,7 @@ func executeRun[T any](
 		isNewConv        bool
 		persistedCount   int
 		assistantID      string
-		hasRunTools      bool
+		failover         = failoverState{positions: make(map[*ProviderTarget]int)}
 		resumingState    *pausedApprovalState
 		conversation     Conversation
 		pendingState     *string
@@ -117,7 +130,8 @@ func executeRun[T any](
 		persistedCount = len(messages)
 		steps = slices.Clone(state.Steps)
 		totalUsage = state.Usage
-		hasRunTools = state.HasRunTools
+		failover.hasRunTools = state.HasRunTools
+		failover.positions[cfg.provider.chainID()] = state.FailoverIndex
 		for _, name := range state.AutoApproved {
 			autoApproved[name] = true
 		}
@@ -223,9 +237,15 @@ func executeRun[T any](
 
 	initialProviderName := cfg.provider.name
 	initialModelName := cfg.model.String()
-	if cands, err := reg.resolveTargets(cfg.provider, cfg.model); err == nil && len(cands) > 0 {
-		initialProviderName = cands[0].provider.Name()
-		initialModelName = resolveModelString(cands[0].provider, cands[0].model)
+	initialIndex := failover.positions[cfg.provider.chainID()]
+	cands, err := reg.resolveTargets(cfg.provider, cfg.model)
+	if initialIndex != 0 && (initialIndex < 0 || initialIndex >= len(cands)) {
+		return nil, &ApprovalMismatchError{Message: "the pending approval's failover target is no longer configured"}
+	}
+	if err == nil {
+		initial := cands[initialIndex]
+		initialProviderName = initial.provider.Name()
+		initialModelName = resolveModelString(initial.provider, initial.model)
 	}
 	if initialProviderName == "" {
 		initialProviderName = reg.Default()
@@ -299,7 +319,7 @@ func executeRun[T any](
 			}
 		}
 		if len(ready) > 0 {
-			hasRunTools = true
+			failover.hasRunTools = true
 		}
 		err := executeLocalTools(ctx, reg, &cfg, invocationID, stepNum, ready, tools, emit)
 		if err != nil && pendingState == nil {
@@ -479,12 +499,10 @@ func executeRun[T any](
 			}
 		}
 
-		var sentTools []Tool
-		calledProvider := false
+		var sent *PendingStep
 		next := func(sCtx context.Context, ps *PendingStep) (StepOutcome, error) {
-			sentTools = ps.Tools
-			calledProvider = true
-			return runProviderStep[T](sCtx, reg, invocationID, ps, schema, hasRunTools, emit)
+			sent = new(*ps)
+			return runProviderStep[T](sCtx, reg, invocationID, ps, schema, failover, emit)
 		}
 		for i := len(cfg.middlewares) - 1; i >= 0; i-- {
 			mw := cfg.middlewares[i].Step
@@ -502,14 +520,14 @@ func executeRun[T any](
 			return nil, err
 		}
 
-		activeTools := pending.Tools
-		if calledProvider {
-			activeTools = sentTools
+		if sent != nil {
+			pending = sent
 		}
+		activeTools := pending.Tools
 		stepToolIndex := indexTools(activeTools)
 
 		step := outcome.Step
-		if !calledProvider && emit != nil && !emit.cachedStep(invocationID, step) {
+		if sent == nil && emit != nil && !emit.cachedStep(invocationID, step) {
 			return nil, ErrCancelled
 		}
 		recordStep(step)
@@ -523,7 +541,7 @@ func executeRun[T any](
 			answerUsage := step.Usage
 			if schema != nil {
 				decoded, repair, err := decodeOrRepairOutput[T](
-					ctx, reg, invocationID, pending, schema, &step, hasRunTools, emit,
+					ctx, reg, invocationID, pending, schema, &step, failover, emit,
 				)
 				if err != nil {
 					return nil, err
@@ -641,7 +659,8 @@ func executeRun[T any](
 			Messages:       messages,
 			Pending:        pendingApprovals,
 			Children:       children,
-			HasRunTools:    hasRunTools,
+			HasRunTools:    failover.hasRunTools,
+			FailoverIndex:  failover.positions[cfg.provider.chainID()],
 			StepNumber:     len(steps),
 			Steps:          steps,
 			Usage:          totalUsage,
@@ -776,7 +795,7 @@ func runProviderStep[T any](
 	invocationID string,
 	ps *PendingStep,
 	schema *Schema,
-	hasRunTools bool,
+	failover failoverState,
 	emit streamEmitter[T],
 ) (StepOutcome, error) {
 	candidates, err := reg.resolveTargets(ps.Provider, ps.Model)
@@ -784,8 +803,11 @@ func runProviderStep[T any](
 		return StepOutcome{}, err
 	}
 
+	chain := ps.Provider.chainID()
+	candidates = candidates[failover.positions[chain]:]
+
 	// A second provider could repeat a tool's side effects.
-	if hasRunTools && len(candidates) > 1 {
+	if failover.hasRunTools && len(candidates) > 1 {
 		candidates = candidates[:1]
 	}
 
@@ -891,6 +913,9 @@ func runProviderStep[T any](
 			return StepOutcome{}, callErr
 		}
 
+		if idx > 0 {
+			failover.positions[chain] += idx
+		}
 		if raw.Provider == "" {
 			raw.Provider = cand.provider.Name()
 		}
@@ -1135,7 +1160,7 @@ func decodeOrRepairOutput[T any](
 	ps *PendingStep,
 	schema *Schema,
 	step *Step,
-	hasRunTools bool,
+	failover failoverState,
 	emit streamEmitter[T],
 ) (T, *StepOutcome, error) {
 	out, err := decodeStructuredOutput[T](step, *schema)
@@ -1153,7 +1178,7 @@ func decodeOrRepairOutput[T any](
 		UserMessage(fmt.Sprintf("Your previous JSON response failed schema validation: %s. Return ONLY valid JSON matching the required schema.", err.Error())),
 	)
 
-	outcome, retryErr := runProviderStep[T](ctx, reg, invocationID, &repairStep, schema, hasRunTools, emit)
+	outcome, retryErr := runProviderStep[T](ctx, reg, invocationID, &repairStep, schema, failover, emit)
 	if retryErr != nil {
 		return out, nil, err
 	}

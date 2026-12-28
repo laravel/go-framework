@@ -937,6 +937,39 @@ func TestResumeThatLosesTheClaimLeavesTheWinnersReplyAlone(t *testing.T) {
 	}
 }
 
+func TestFailoverReturnsToolResultsToTheTargetThatRequestedThem(t *testing.T) {
+	client := newTestClient(t)
+	fake := aitest.New(client).Respond(
+		aitest.Overloaded(),
+		aitest.Reply{}.CallWithID("c1", "refund", nil),
+		aitest.Text("Done."),
+	)
+	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+		return "refunded", nil
+	}).NeedsApproval()
+	billing := ai.Agent("billing").Tools(refund).Failover(
+		ai.Provider("openai").Header("OpenAI-Project", "primary"),
+		ai.Provider("openai").Header("OpenAI-Project", "backup"),
+	)
+
+	paused, err := billing.Prompt("Refund order 42").Run(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := billing.ContinueWith(paused.ApprovalToken, ai.Approve("c1")).Run(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.AssertToolCalled("refund")
+	var projects []string
+	for _, req := range fake.Requests() {
+		projects = append(projects, req.Request.Headers["OpenAI-Project"])
+	}
+	if !slices.Equal(projects, []string{"primary", "backup", "backup"}) {
+		t.Fatalf("requests went to %v, want primary, backup, backup", projects)
+	}
+}
+
 func TestFailoverStopsAfterToolExecution(t *testing.T) {
 	client := newTestClient(t)
 	fake := aitest.New(client).PreventStrayPrompts()
