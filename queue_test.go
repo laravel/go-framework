@@ -1311,6 +1311,8 @@ func TestABatchCallsItsCallbacksAsItsJobsEnd(t *testing.T) {
 			t.Errorf("FindBatch returned %+v, want a cancelled batch with one failed job", batch)
 		}
 		client.Command("queue:retry-batch " + string(id)).AssertFailed()
+		client.Command("queue:retry all").AssertExitCode(1).AssertErrorOutputContains(fmt.Sprintf("batch `%s` was cancelled", id))
+		assertFailedForGood(client, true)
 	})
 }
 

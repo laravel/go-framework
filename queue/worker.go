@@ -396,12 +396,9 @@ func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Optio
 }
 
 func (q *Queue) runAttempt(ctx context.Context, p *payload, pl place, options Options) (result, *Attempt) {
-	cancelled := false
-	if p.Batch != "" && q.shared.cfg.Batches != nil {
-		var err error
-		if cancelled, err = q.shared.cfg.Batches.cancelled(ctx, p.Batch); err != nil {
-			return failure(err, true), nil
-		}
+	cancelled, err := q.shared.cfg.Batches.cancelled(ctx, p.Batch)
+	if err != nil {
+		return failure(err, true), nil
 	}
 	if cancelled {
 		return result{kind: ranSkipped}, nil

@@ -223,6 +223,10 @@ func (s *BatchStore) cancel(ctx context.Context, id BatchID) error {
 }
 
 func (s *BatchStore) cancelled(ctx context.Context, id BatchID) (bool, error) {
+	if id == "" || s == nil {
+		return false, nil
+	}
+
 	return db.Table(s.table).On(s.conn).Where("id", "=", string(id)).WhereNotNull("cancelled_at").Exists(ctx)
 }
 

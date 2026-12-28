@@ -133,9 +133,10 @@ func (f *FailedJobs) Flush(ctx context.Context, before time.Time) (int64, error)
 
 // Retry pushes job back onto its original connection and queue with a fresh
 // dispatch timestamp and removes it from [FailedJobs]. For a unique job, Retry
-// acquires a fresh lock and leaves the failed job in place if another dispatch
-// currently holds the lock. It returns an error if the original connection is
-// no longer configured or the payload cannot be decoded.
+// acquires a fresh lock. If another dispatch holds the lock or the job's batch
+// was canceled, Retry returns an error and leaves the failed job in place.
+// It also returns an error if the original connection is no longer configured
+// or the payload cannot be decoded.
 func (q *Queue) Retry(ctx context.Context, job FailedJob) error {
 	conn, ok := q.shared.cfg.Connections[job.Connection]
 	if !ok {
@@ -145,6 +146,14 @@ func (q *Queue) Retry(ctx context.Context, job FailedJob) error {
 	if err != nil {
 		return err
 	}
+	cancelled, err := q.shared.cfg.Batches.cancelled(ctx, p.Batch)
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		return fmt.Errorf("queue: batch `%s` was cancelled, so its failed jobs can't be retried", p.Batch)
+	}
+
 	p.DispatchedAt = scope.Now(ctx).Unix()
 	p.DeduplicationID = ""
 
