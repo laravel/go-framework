@@ -457,12 +457,14 @@ func (batchFirstCatch) Catch(context.Context, error, *queue.Batch) error { retur
 func TestQueueConfigurationMistakesStopTheApplication(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Queue.Default = "database"
+	cfg.Queue.CacheStore = "missing"
 	cfg.Queue.Connections["beanstalkd"] = config.QueueConnection{Driver: "beanstalkd"}
 	cfg.Queue.Connections["exports"] = config.QueueConnection{Driver: "sqs", Queue: "exports", SQS: config.SQS{Overflow: true, OverflowStore: "dynamo"}}
 
 	_, err := laravel.New(laravel.Options{Config: cfg, Jobs: []any{noteJob{}, struct{ Name string }{}, contextMiddlewareJob{}, batchFirstCatch{}}})
 	for _, want := range []string{
 		"QUEUE_CONNECTION is set to database, but the application has no database",
+		`QUEUE_CACHE_STORE can't be used: laravel: cache.Use is given "missing", which isn't a cache store`,
 		`the queue connection beanstalkd has the driver "beanstalkd"`,
 		"isn't a job or a callback",
 		"the method laravel_test.contextMiddlewareJob.Middleware has the wrong signature: it takes no arguments",
@@ -931,10 +933,16 @@ func TestEachJobRunsOnceWhenWorkersRace(t *testing.T) {
 }
 
 func TestAPausedQueueKeepsItsJobsUntilItContinues(t *testing.T) {
-	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		cfg.Cache.Store = "discard"
+		cfg.Queue.CacheStore = "database"
+		client := laraveltest.New(t, uniqueQueueOptions(cfg))
 		key := noteKey(t)
-		if _, err := queue.Dispatch(client.Context(), noteJob{Key: key, Note: "ran"}); err != nil {
-			t.Fatal(err)
+		for range 2 {
+			if _, err := queue.Dispatch(client.Context(), uniqueWaitingJob{Key: key}); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		client.Command("queue:pause database:default").AssertSuccessful().AssertErrorOutputContains("Queue `database:default` paused.")
@@ -945,8 +953,8 @@ func TestAPausedQueueKeepsItsJobsUntilItContinues(t *testing.T) {
 
 		client.Command("queue:continue default").AssertSuccessful().AssertErrorOutputContains("Queue `database:default` resumed.")
 		client.Command("queue:work --stop-when-empty").AssertSuccessful()
-		if got := noted(key); !slices.Equal(got, []string{"ran"}) {
-			t.Errorf("noted %q, want the job to run once the queue continues", got)
+		if got := noted(key); !slices.Equal(got, []string{"rebuilt"}) {
+			t.Errorf("noted %q, want the unique job to run exactly once after the queue continues", got)
 		}
 	})
 }

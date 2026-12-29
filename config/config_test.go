@@ -297,6 +297,7 @@ func TestFromEnv(t *testing.T) {
 		"GOOGLE_CLIENT_ID":             "only-an-id.apps.googleusercontent.com",
 		"MICROSOFT_TENANT":             "organizations",
 		"QUEUE_CONNECTION":             "sync",
+		"QUEUE_CACHE_STORE":            "redis",
 		"DB_QUEUE_CONNECTION":          "jobs",
 		"DB_QUEUE_TABLE":               "app_jobs",
 		"DB_QUEUE":                     "orders",
@@ -458,7 +459,8 @@ func TestFromEnv(t *testing.T) {
 			MicrosoftTenant: "organizations",
 		},
 		Queue: config.Queue{
-			Default: "sync",
+			Default:    "sync",
+			CacheStore: "redis",
 			Connections: map[string]config.QueueConnection{
 				"database": {Driver: "database", Connection: "jobs", Table: "app_jobs", Queue: "orders"},
 				"sqs": {Driver: "sqs", Queue: "emails", SQS: config.SQS{

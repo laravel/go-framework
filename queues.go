@@ -82,12 +82,21 @@ func newQueue(b base, app *App, jobs []any, packages map[string]queue.Connection
 		errs = append(errs, errors.New("laravel: QUEUE_CONNECTION is set to database, but the application has no database: set DATABASE_URL, or use QUEUE_CONNECTION=sync"))
 	}
 
+	queueCache := b.cache
+	if cfg.Queue.CacheStore != "" {
+		store, err := b.namedCache(cfg.Queue.CacheStore)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("laravel: QUEUE_CACHE_STORE can't be used: %w", err))
+		}
+		queueCache = store
+	}
+
 	queueCfg := queue.Config{
 		Default:     cfg.Queue.Default,
 		Connections: queueConnections,
 		Testing:     cfg.App.Env == config.Testing,
 		Jobs:        jobs,
-		Cache:       b.cache,
+		Cache:       queueCache,
 		Databases:   databases(b.db, b.connections),
 		Logger:      logger,
 		// A job runs without the dispatcher's user, on every connection.

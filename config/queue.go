@@ -14,6 +14,10 @@ type Queue struct {
 	// unless a dispatch names another, read from QUEUE_CONNECTION. [FromEnv]
 	// defaults to database when DATABASE_URL is set, and to sync otherwise.
 	Default string
+	// CacheStore names the cache store for worker signals, job error counts,
+	// unique locks, and debounce state, read from QUEUE_CACHE_STORE. When
+	// empty, Laravel uses the application's default cache store.
+	CacheStore string
 	// Connections maps queue connection names to their settings. [FromEnv]
 	// defines database, redis, sqs, sync, and discard, plus cloud on Laravel
 	// Cloud when managed queues are attached. Add entries to configure extra
@@ -141,7 +145,8 @@ func queueFromEnv(env *Env) Queue {
 	}
 
 	queue := Queue{
-		Default: env.String("QUEUE_CONNECTION", fallback),
+		Default:    env.String("QUEUE_CONNECTION", fallback),
+		CacheStore: env.String("QUEUE_CACHE_STORE"),
 		Connections: map[string]QueueConnection{
 			"database": {
 				Driver:     "database",

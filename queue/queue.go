@@ -356,13 +356,19 @@ func (q *Queue) DefaultConnection() string {
 	return q.shared.cfg.Default
 }
 
+// Cache returns the store the queue uses for worker signals, job error
+// counts, unique locks, and debounce state.
+func (q *Queue) Cache() *cache.Cache {
+	return q.shared.cache
+}
+
 // Dispatch pushes job onto its configured connection and returns its [JobID].
 // On [SyncDriver], the job runs immediately in the current process and
 // Dispatch returns its error. Inside a database transaction, the job is pushed
 // after the outermost transaction commits and is discarded if it rolls back.
 //
 // If the job sets [Options.Unique] or [Options.UniqueFor], Dispatch acquires a
-// lock in the default cache store before pushing and returns an empty [JobID]
+// lock in the queue's cache store before pushing and returns an empty [JobID]
 // without pushing when another dispatch already holds the lock. Inside a
 // database transaction, Dispatch returns the [JobID] immediately because the
 // lock is checked after the transaction commits.
