@@ -37,6 +37,7 @@ import (
 
 	"go.laravel.com/cache"
 	"go.laravel.com/event"
+	"go.laravel.com/queue"
 )
 
 // Schedule holds an application's scheduled tasks in the order they were
@@ -74,7 +75,7 @@ type Config struct {
 	RunCommand func(ctx context.Context, args []string, output io.Writer) (int, error)
 	// Dispatch pushes a job onto the application's queue, using connection and
 	// queue when non-empty to override the job's defaults.
-	Dispatch func(ctx context.Context, job any, connection, queue string) error
+	Dispatch func(ctx context.Context, job queue.Job, connection, queue string) error
 	// Output returns a fallback writer for commands, programs, and shell
 	// scripts that do not configure an output file, such as Laravel Cloud's
 	// logs stream. Return nil, or leave Output nil, to discard that output.
@@ -190,7 +191,7 @@ func (s *Schedule) Shell(script string) *Task {
 // to process:
 //
 //	s.Job(jobs.SendWeeklyDigest{}).WeeklyOn(time.Monday, "08:00")
-func (s *Schedule) Job(job any) *Task {
+func (s *Schedule) Job(job queue.Job) *Task {
 	task := newTask(runJob, fmt.Sprintf("%T", job))
 	task.job = job
 

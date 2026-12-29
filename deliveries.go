@@ -23,7 +23,7 @@ func (a *App) seal(payload []byte) (string, error) {
 	return encrypter.EncryptString(string(payload)), nil
 }
 
-func (a *App) dispatchDelivery(ctx context.Context, connection, onQueue string, delay time.Duration, job any) error {
+func (a *App) dispatchDelivery(ctx context.Context, connection, onQueue string, delay time.Duration, job queue.Job) error {
 	_, err := a.queue.Connection(connection).OnQueue(onQueue).Delay(delay).Dispatch(ctx, job)
 
 	return err

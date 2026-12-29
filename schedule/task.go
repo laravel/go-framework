@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.laravel.com/queue"
 )
 
 // What a task runs.
@@ -40,7 +42,7 @@ type Task struct {
 	command    string
 	args       []string
 	run        func(ctx context.Context) error
-	job        any
+	job        queue.Job
 	queue      string
 	connection string
 

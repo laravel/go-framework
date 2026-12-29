@@ -401,7 +401,7 @@ func TestAQueuedActionKeepsItsResponseURLEncryptedAndAWorkerRunsIt(t *testing.T)
 
 	client.Do(signed(clicked(button, map[string]any{"value": `{"invoice":42}`}), 0, secret)).AssertOK()
 
-	pushed := jobs.Pushed[any]()
+	pushed := jobs.Pushed[queue.Job]()
 	if len(pushed) != 1 {
 		t.Fatalf("pushed %d jobs, want 1", len(pushed))
 	}
@@ -434,7 +434,7 @@ func TestAQueuedActionStopsRetryingOnceSlackRefusesTheReplyForGood(t *testing.T)
 		button := map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}
 		client.Do(signed(clicked(button, map[string]any{"value": `{"invoice":42}`}), 0, secret)).AssertOK()
 
-		attempt := queuetest.Attempt(t, client.Context(), jobs.Pushed[any]()[0].Job).AssertFailed()
+		attempt := queuetest.Attempt(t, client.Context(), jobs.Pushed[queue.Job]()[0].Job).AssertFailed()
 
 		if attempt.Retryable != c.retryable {
 			t.Errorf("HTTP %d: the attempt is Retryable %v, want %v", c.status, attempt.Retryable, c.retryable)

@@ -36,7 +36,7 @@ type Attempted struct {
 // Pass number to set [Attempt.Number] (values below 1 default to 1), and pass
 // a non-empty batch to simulate running inside that batch. Tests typically
 // call queuetest.Attempt to assert on the returned [Attempted].
-func (q *Queue) Attempt(ctx context.Context, job any, number int, batch BatchID) Attempted {
+func (q *Queue) Attempt(ctx context.Context, job Job, number int, batch BatchID) Attempted {
 	e, options, err := q.encode(job)
 	if err != nil {
 		return Attempted{Outcome: Failed, Err: err}

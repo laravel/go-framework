@@ -116,13 +116,13 @@ func ListenAtDispatch[E any](handle func(ctx context.Context, event E) error) Li
 // after the transaction commits and is discarded on rollback. Any push error
 // (or execution error on the sync connection) is returned as the listener's
 // error.
-func ListenQueued[E, J any](job func(event E) J) QueuedListener[E, J] {
+func ListenQueued[E any, J queue.Job](job func(event E) J) QueuedListener[E, J] {
 	return QueuedListener[E, J]{job: job}
 }
 
 // QueuedListener is a [Listener] created by [ListenQueued] that dispatches a
 // queued job for each matching event.
-type QueuedListener[E, J any] struct {
+type QueuedListener[E any, J queue.Job] struct {
 	job        func(event E) J
 	connection string
 	delay      time.Duration
@@ -174,7 +174,7 @@ func (l QueuedListener[E, J]) listed() listedListener {
 	}
 }
 
-func (l QueuedListener[E, J]) queued() (job any, connection string) {
+func (l QueuedListener[E, J]) queued() (job queue.Job, connection string) {
 	return *new(J), l.connection
 }
 
@@ -182,7 +182,7 @@ func (l QueuedListener[E, J]) queued() (job any, connection string) {
 // a value of its job type, which the application's queue must know, and
 // the connection it pushes to.
 type queuedListener interface {
-	queued() (job any, connection string)
+	queued() (job queue.Job, connection string)
 }
 
 func bind(listeners []Listener) []event.Listener {

@@ -434,10 +434,18 @@ func TestDelaysReportsWhetherAConnectionsJobsWaitForAWorker(t *testing.T) {
 }
 
 func TestAJobTypeThatIsntListedDoesntDispatch(t *testing.T) {
-	type unlisted struct{}
-	_, err := queue.Dispatch(syncClient(t).Context(), unlisted{})
-	if err == nil || !strings.Contains(err.Error(), "add laravel_test.unlisted{} to laravel.Options.Jobs") {
-		t.Errorf("Dispatch returned %v, want an error that names the fix", err)
+	type unlisted struct{ noteJob }
+	ctx := syncClient(t).Context()
+
+	for name, dispatch := range map[string]func(context.Context, queue.Job) (queue.JobID, error){
+		"Dispatch":        queue.Dispatch,
+		"Queue":           queue.From(ctx).Dispatch,
+		"PendingDispatch": queue.OnQueue("emails").Dispatch,
+	} {
+		_, err := dispatch(ctx, unlisted{})
+		if err == nil || !strings.Contains(err.Error(), "add laravel_test.unlisted{} to laravel.Options.Jobs") {
+			t.Errorf("%s returned %v, want an error that names the fix", name, err)
+		}
 	}
 }
 

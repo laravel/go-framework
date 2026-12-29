@@ -21,6 +21,7 @@ import (
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/terminal"
+	"go.laravel.com/queue"
 	"go.laravel.com/schedule"
 	"go.laravel.com/str"
 )
@@ -43,7 +44,7 @@ func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Sche
 		RunCommand:  a.runScheduledCommand,
 		Output:      a.scheduledOutput(),
 		Unit:        a.Context,
-		Dispatch: func(ctx context.Context, job any, connection, queue string) error {
+		Dispatch: func(ctx context.Context, job queue.Job, connection, queue string) error {
 			q := a.queue
 			if connection != "" {
 				q = q.Connection(connection)

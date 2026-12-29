@@ -397,7 +397,7 @@ type Result struct {
 // In an application test, prefer laraveltest's client.Attempt, which supplies
 // t and the client's context for you. Attempt panics if ctx does not carry an
 // application scope.
-func Attempt(t testing.TB, ctx context.Context, job any, options ...AttemptOption) *Result {
+func Attempt(t testing.TB, ctx context.Context, job queue.Job, options ...AttemptOption) *Result {
 	t.Helper()
 
 	o := attemptOptions{number: 1}
