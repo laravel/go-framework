@@ -124,12 +124,14 @@ func executeRun[T any](
 	} else {
 		hasNewPrompt := cfg.prompt != "" || len(cfg.attachments) > 0
 		if cfg.remember && conversationID != "" {
+			var pendingCallID string
 			if pendingState != nil {
 				state, err := conversation.pendingApproval(db.Writer(ctx))
 				if err != nil {
 					return nil, err
 				}
 				pausedID = state.AssistantID
+				pendingCallID = state.Pending[0].CallID
 				if !hasNewPrompt {
 					return nil, &ApprovalMismatchError{Message: "conversation is awaiting tool approvals"}
 				}
@@ -138,9 +140,17 @@ func executeRun[T any](
 			if err != nil {
 				return nil, err
 			}
-			messages = append(messages, loaded...)
+			for _, msg := range loaded {
+				if msg.Role == RoleTool {
+					results := msg.ToolResults()
+					if len(results) == 0 || !moveToolStepToEnd(messages, results[0].CallID) {
+						continue
+					}
+				}
+				messages = append(messages, msg)
+			}
 			persistedCount = len(messages)
-			if pendingState != nil {
+			if pendingState != nil && moveToolStepToEnd(messages, pendingCallID) {
 				messages = denyUnansweredCalls(messages)
 			}
 		} else if cfg.remember && conversationID == "" {
@@ -1364,6 +1374,28 @@ func deniedResult(callID, toolName, reason string) ToolResult {
 		Output:  mustMarshalRaw(map[string]any{"denied": true, "reason": reason}),
 		IsError: true,
 	}
+}
+
+// Replay the call and any partial results together, after replies that arrived
+// while the step was paused. The history window may have excluded the call.
+func moveToolStepToEnd(messages []Message, callID string) bool {
+	for i, msg := range slices.Backward(messages) {
+		if msg.Role != RoleAssistant || !slices.ContainsFunc(msg.ToolCalls(), func(call ToolCall) bool { return call.ID == callID }) {
+			continue
+		}
+
+		end := i + 1
+		for end < len(messages) && messages[end].Role == RoleTool {
+			end++
+		}
+		if end < len(messages) {
+			step := slices.Clone(messages[i:end])
+			n := copy(messages[i:], messages[end:])
+			copy(messages[i+n:], step)
+		}
+		return true
+	}
+	return false
 }
 
 // denyUnansweredCalls appends a denied result for every tool call in the latest

@@ -776,6 +776,68 @@ func TestNewMessageDeniesToolCallsWaitingForApproval(t *testing.T) {
 	}
 }
 
+func TestLateReplyDoesNotSeparateAPausedToolCallFromItsResult(t *testing.T) {
+	for _, action := range []string{"approve", "new message"} {
+		t.Run(action, func(t *testing.T) {
+			client := newDBTestClient(t)
+			ctx := client.Context()
+			owner := ai.OwnerFor("alice")
+			refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
+				return "refunded", nil
+			}).NeedsApproval()
+			billing := ai.Agent("billing").Tools(refund)
+			fake := aitest.New(client).PreventStrayPrompts()
+			fake.Respond(
+				aitest.Text("Hi!"),
+				aitest.Reply{}.CallWithID("call_1", "refund", nil),
+				aitest.Text("We're open 9 to 5."),
+				aitest.Text("OK."),
+				aitest.Text("You're welcome."),
+			)
+			first, err := billing.Prompt("Hi").ForUser(owner).Run(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := first.ConversationID
+			_, err = billing.Prompt("When are you open?").Continue(id, owner).
+				OnStepStart(func(ctx context.Context, _ *ai.PendingStep) error {
+					_, err := billing.Prompt("Refund order 42").Continue(id, owner).Run(ctx)
+					return err
+				}).Run(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if action == "approve" {
+				_, err = billing.Resume(id, ai.Approve("call_1"), owner).Run(ctx)
+			} else {
+				_, err = billing.Prompt("Never mind").Continue(id, owner).Run(ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := billing.Prompt("Thanks").Continue(id, owner).Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			for i, request := range fake.Requests()[3:] {
+				messages := request.Request.Messages
+				call := slices.IndexFunc(messages, func(m ai.Message) bool { return len(m.ToolCalls()) > 0 })
+				if call < 1 || call+1 >= len(messages) {
+					t.Fatalf("missing refund call or result: %+v", messages)
+				}
+				results := messages[call+1].ToolResults()
+				if len(results) != 1 || results[0].CallID != "call_1" || results[0].IsError != (action == "new message") {
+					t.Fatalf("unexpected refund result: %+v", results)
+				}
+				if i == 1 && messages[call-1].Text() != "We're open 9 to 5." {
+					t.Fatal("expected the late reply before the refund call on the next turn")
+				}
+			}
+		})
+	}
+}
+
 func TestApprovalKeepsOtherResultsInTheSameStep(t *testing.T) {
 	client := newDBTestClient(t)
 	ctx := client.Context()
