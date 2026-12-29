@@ -29,6 +29,8 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
@@ -185,6 +187,42 @@ func TestAReportedErrorsLogLineHasTheLineThatFailed(t *testing.T) {
 		case want.location != "" && !strings.Contains(lines[i], "location="+want.location):
 			t.Errorf("%q was logged as %s, want location=%s", want.message, lines[i], want.location)
 		}
+	}
+}
+
+func TestQueryErrorsReportTheLineThatRanTheQuery(t *testing.T) {
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	var queryAt string
+	loadLedger := func(ctx context.Context) error {
+		_, file, line, _ := runtime.Caller(0)
+		queryAt = fmt.Sprintf("%s:%d", file, line+2)
+		_, err := conn.Exec(ctx, "update ledger set total = 0")
+
+		return err
+	}
+	k, logs := kernel(func(r *web.Request) *web.Response {
+		return web.Fail(fmt.Errorf("loading ledger: %w", loadLedger(r)))
+	})
+	var reported error
+	k.Errors.Report = func(_ context.Context, err error) { reported = err }
+
+	webtest.New(t, k).Get("/").AssertStatus(http.StatusInternalServerError)
+
+	if !strings.Contains(logs.String(), "location="+queryAt) {
+		t.Errorf("want location=%s in the log:\n%s", queryAt, logs)
+	}
+	query, ok := errors.AsType[*db.QueryError](reported)
+	if !ok {
+		t.Fatalf("reported %v, want a wrapped *db.QueryError", reported)
+	}
+	frame, more := runtime.CallersFrames(query.StackTrace()).Next()
+	if got := fmt.Sprintf("%s:%d", frame.File, frame.Line); got != queryAt || !more {
+		t.Errorf("stack starts at %s (more: %t), want %s followed by its callers", got, more, queryAt)
 	}
 }
 

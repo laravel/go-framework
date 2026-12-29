@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"go.laravel.com/config"
+	"go.laravel.com/db"
 	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/dot"
@@ -71,7 +72,8 @@ type Error struct {
 // Errors caused by request context cancellation are not reported: client
 // disconnects log status 499, and route timeouts or server shutdown deadlines
 // render 503 Service Unavailable. Reported error logs include the caller's
-// file and line as "location".
+// file and line as "location". For a [*db.QueryError], the location is
+// the line that ran the query.
 //
 // When a unit test invokes a handler directly without a [Kernel], the returned
 // [*Response] has Status set to [StatusOf](err) and [Response.Cause] returns
@@ -428,10 +430,13 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 	panicked, isPanic := errors.AsType[*PanicError](err)
 	if isPanic {
 		at = cmp.Or(at, callsite.Location(panicked.Stack))
+	} else if query, ok := errors.AsType[*db.QueryError](err); ok {
+		if stack := query.StackTrace(); len(stack) > 0 {
+			at = location(stack[0])
+		}
 	}
 	if at != "" {
-		// A job or task that failed with a panic from work it started passes
-		// its own declaration, which the panic's line replaces.
+		// The failure's location takes precedence over a job or task's declaration.
 		attrs = append(withoutLocation(attrs), "location", at)
 	}
 	attrs = append(attrs, "type", cloud.ErrorType(err))

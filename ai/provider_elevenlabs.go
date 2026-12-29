@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	elevenLabsDefaultMaleVoiceID   = "onwK4e9ZLuTAKqWW03F9"
-	elevenLabsDefaultFemaleVoiceID = "XrExE9yKIg1WjnnlVkGX"
+	elevenLabsDefaultMaleVoiceID   = "fnYMz3F5gMEDGMWcH1ex"
+	elevenLabsDefaultFemaleVoiceID = "QtY3JBOUKEB5xzrRfOKc"
 )
 
 var (

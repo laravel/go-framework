@@ -117,6 +117,10 @@ func (driver) Failure(err error) db.Failure {
 		return db.UniqueViolation
 	case 787: // SQLITE_CONSTRAINT_FOREIGNKEY
 		return db.ForeignKeyViolation
+	case 1811: // SQLITE_CONSTRAINT_TRIGGER
+		if sqliteErr.Error() == "constraint failed: FOREIGN KEY constraint failed (1811)" {
+			return db.ForeignKeyViolation
+		}
 	case 275: // SQLITE_CONSTRAINT_CHECK
 		return db.CheckViolation
 	case 5, 6, 517: // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_BUSY_SNAPSHOT

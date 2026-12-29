@@ -128,7 +128,9 @@ func TestAFailedMigrationLeavesNoRecord(t *testing.T) {
 
 func TestMigrationsRunOnceWhenTwoProcessesMigrateAtOnce(t *testing.T) {
 	eachIsolatedDatabase(t, func(t *testing.T, conn *db.DB, url string) {
-		ctx := conn.Context(t.Context())
+		ctx, cancel := context.WithTimeout(conn.Context(t.Context()), 10*time.Second)
+		defer cancel()
+
 		if err := conn.Schema().Create(ctx, "runs", func(table *db.Blueprint) { table.String("migration") }); err != nil {
 			t.Fatal(err)
 		}
@@ -146,18 +148,32 @@ func TestMigrationsRunOnceWhenTwoProcessesMigrateAtOnce(t *testing.T) {
 			}}
 		}
 		migrations := []db.Migration{migration("2026_11_10_120000_a"), migration("2026_11_10_120000_b")}
+		if conn.Dialect() == db.Postgres {
+			// An online index waits for older snapshots, including any held by
+			// the process with the migration lock or the one waiting for it.
+			index := func(ctx context.Context) error {
+				return db.From(ctx).Schema().Alter(ctx, "runs", func(table *db.Blueprint) {
+					table.Index("migration").Online()
+				})
+			}
+			migrations = append(migrations, db.Migration{Name: "2026_11_10_120100_index_runs", Run: index, NoTransaction: true})
+		}
 
 		var wg sync.WaitGroup
+		var ran [2]int
 		errs := make([]error, 2)
 		for i := range 2 {
 			process := open(t, url)
 			wg.Go(func() {
-				_, errs[i] = db.Migrator{DB: process, Migrations: migrations}.Migrate(ctx)
+				ran[i], errs[i] = db.Migrator{DB: process, Migrations: migrations}.Migrate(ctx)
 			})
 		}
 		wg.Wait()
 		if err := errors.Join(errs...); err != nil {
 			t.Fatal(err)
+		}
+		if ran[0]+ran[1] != len(migrations) {
+			t.Errorf("the two processes ran %v migrations, want %d in total", ran, len(migrations))
 		}
 
 		runs, err := db.Table("runs").On(conn).OrderBy("migration").Pluck[string](ctx, "migration")

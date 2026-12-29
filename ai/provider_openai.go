@@ -10,6 +10,7 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,10 +21,11 @@ import (
 // openAIProvider implements the stateless OpenAI Responses API (/responses),
 // also reused by xAI and Laravel Cloud's OpenAI route.
 type openAIProvider struct {
-	name         string
-	cfg          config.AIOpenAI
-	client       *http.Client
-	extraHeaders map[string]string
+	name           string
+	replayProvider string
+	cfg            config.AIOpenAI
+	client         *http.Client
+	extraHeaders   map[string]string
 }
 
 func newOpenAIProvider(name string, cfg config.AIOpenAI, client *http.Client) *openAIProvider {
@@ -39,7 +41,7 @@ func newOpenAIProvider(name string, cfg config.AIOpenAI, client *http.Client) *o
 	if cfg.SmartestModel == "" {
 		cfg.SmartestModel = "gpt-6.3-astra"
 	}
-	return &openAIProvider{name: name, cfg: cfg, client: client, extraHeaders: maps.Clone(cfg.Headers)}
+	return &openAIProvider{name: name, replayProvider: name, cfg: cfg, client: client, extraHeaders: maps.Clone(cfg.Headers)}
 }
 
 func (p *openAIProvider) Name() string { return p.name }
@@ -74,7 +76,6 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 	body := map[string]any{
 		"model": req.Model,
 		"store": false,
-		"input": encodeResponsesInput(req.Messages),
 	}
 	if stream {
 		body["stream"] = true
@@ -139,6 +140,9 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 	}
 
 	req.applyOptions(body, "openai", p.name)
+	if _, ok := body["input"]; !ok {
+		body["input"] = encodeResponsesInput(p.replayProvider, req.Messages, body["store"] == true)
+	}
 
 	return body
 }
@@ -156,7 +160,7 @@ func (p *openAIProvider) GenerateText(ctx context.Context, req TextRequest) (Tex
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return TextStep{}, &ProviderError{Provider: p.name, Message: fmt.Sprintf("decoding response: %v", err), Err: err}
 	}
-	return parseResponsesPayload(p.name, req.Model, parsed, raw), nil
+	return p.parseResponsesPayload(req.Model, parsed, raw), nil
 }
 
 func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.Seq2[StreamChunk, error] {
@@ -181,10 +185,11 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 		}
 		callsByItem := map[string]*callBuf{}
 		var (
-			responseID   string
-			model        = req.Model
-			hasToolCalls bool
-			refused      bool
+			completedItems []any
+			responseID     string
+			model          = req.Model
+			hasToolCalls   bool
+			refused        bool
 		)
 
 		for ev, sseErr := range httpclient.Events(res.Body) {
@@ -238,12 +243,8 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 				item := mapField(payload, "item")
 				if stringField(item, "type") == "function_call" {
 					itemID := stringField(item, "id")
-					callID := stringField(item, "call_id")
-					if callID == "" {
-						callID = itemID
-					}
 					callsByItem[itemID] = &callBuf{
-						id:   callID,
+						id:   responsesCallID(item),
 						name: stringField(item, "name"),
 					}
 				}
@@ -266,12 +267,9 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 
 			case "response.output_item.done":
 				item := mapField(payload, "item")
+				completedItems = append(completedItems, item)
 				if stringField(item, "type") == "function_call" {
 					itemID := stringField(item, "id")
-					callID := stringField(item, "call_id")
-					if callID == "" {
-						callID = itemID
-					}
 					args := stringField(item, "arguments")
 					if args == "" {
 						if cb := callsByItem[itemID]; cb != nil {
@@ -283,7 +281,7 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 					}
 					hasToolCalls = true
 					tc := ToolCall{
-						ID:        callID,
+						ID:        responsesCallID(item),
 						Name:      stringField(item, "name"),
 						Arguments: jsontext.Value(args),
 					}
@@ -306,6 +304,21 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 
 			case "response.completed", "response.incomplete":
 				rObj := mapField(payload, "response")
+				// Prefer the final output order when the stream includes it.
+				if output := sliceField(rObj, "output"); len(output) > 0 {
+					completedItems = output
+				}
+				for _, raw := range completedItems {
+					item, _ := raw.(map[string]any)
+					if item == nil {
+						continue
+					}
+					block := p.replayBlock(item)
+					if !yield(StreamChunk{Kind: ChunkReplayBlock, ReplayBlock: &block}, nil) {
+						return
+					}
+				}
+
 				if id := stringField(rObj, "id"); id != "" {
 					responseID = id
 				}
@@ -329,9 +342,17 @@ func (p *openAIProvider) StreamText(ctx context.Context, req TextRequest) iter.S
 	}
 }
 
-func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any, raw []byte) TextStep {
+func (p *openAIProvider) replayBlock(item map[string]any) ReplayBlock {
+	return ReplayBlock{Provider: p.replayProvider, Kind: stringField(item, "type"), Data: mustMarshalRaw(item)}
+}
+
+func responsesCallID(item map[string]any) string {
+	return cmp.Or(stringField(item, "call_id"), stringField(item, "id"))
+}
+
+func (p *openAIProvider) parseResponsesPayload(fallbackModel string, parsed map[string]any, raw []byte) TextStep {
 	step := TextStep{
-		Provider:   provider,
+		Provider:   p.name,
 		Model:      stringField(parsed, "model"),
 		ResponseID: stringField(parsed, "id"),
 		Usage:      parseResponsesUsage(mapField(parsed, "usage")),
@@ -349,8 +370,10 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 		if !ok {
 			continue
 		}
+		step.ReplayBlocks = append(step.ReplayBlocks, p.replayBlock(item))
 		switch stringField(item, "type") {
 		case "message":
+			appendResponsesText(&textBuf, item)
 			for _, partRaw := range sliceField(item, "content") {
 				part, ok := partRaw.(map[string]any)
 				if !ok {
@@ -359,9 +382,7 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 				switch stringField(part, "type") {
 				case "refusal":
 					refused = true
-					textBuf.WriteString(stringField(part, "refusal"))
 				case "output_text":
-					textBuf.WriteString(stringField(part, "text"))
 					for _, annRaw := range sliceField(part, "annotations") {
 						if ann, ok := annRaw.(map[string]any); ok && stringField(ann, "type") == "url_citation" {
 							if u := stringField(ann, "url"); u != "" {
@@ -381,16 +402,12 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 				}
 			}
 		case "function_call":
-			callID := stringField(item, "call_id")
-			if callID == "" {
-				callID = stringField(item, "id")
-			}
 			args := strings.TrimSpace(stringField(item, "arguments"))
 			if args == "" {
 				args = "{}"
 			}
 			step.ToolCalls = append(step.ToolCalls, ToolCall{
-				ID:        callID,
+				ID:        responsesCallID(item),
 				Name:      stringField(item, "name"),
 				Arguments: jsontext.Value(args),
 			})
@@ -401,6 +418,18 @@ func parseResponsesPayload(provider, fallbackModel string, parsed map[string]any
 	step.Reasoning = reasonBuf.String()
 	step.FinishReason = mapResponsesFinishReason(parsed, len(step.ToolCalls) > 0, refused)
 	return step
+}
+
+func appendResponsesText(text *strings.Builder, item map[string]any) {
+	for _, raw := range sliceField(item, "content") {
+		part, _ := raw.(map[string]any)
+		switch stringField(part, "type") {
+		case "refusal":
+			text.WriteString(stringField(part, "refusal"))
+		case "output_text":
+			text.WriteString(stringField(part, "text"))
+		}
+	}
 }
 
 func parseResponsesUsage(u map[string]any) Usage {
@@ -438,8 +467,8 @@ func mapResponsesFinishReason(parsed map[string]any, hasToolCalls, refused bool)
 	}
 }
 
-func encodeResponsesInput(messages []Message) []any {
-	var items []any
+func encodeResponsesInput(provider string, messages []Message, store bool) []map[string]any {
+	var items []map[string]any
 	for _, msg := range messages {
 		switch msg.Role {
 		case RoleSystem:
@@ -464,22 +493,7 @@ func encodeResponsesInput(messages []Message) []any {
 			items = append(items, map[string]any{"role": "user", "content": content})
 
 		case RoleAssistant:
-			if text := msg.Text(); text != "" {
-				items = append(items, map[string]any{
-					"role": "assistant",
-					"content": []any{
-						map[string]any{"type": "output_text", "text": text},
-					},
-				})
-			}
-			for _, tc := range msg.ToolCalls() {
-				items = append(items, map[string]any{
-					"type":      "function_call",
-					"call_id":   tc.ID,
-					"name":      tc.Name,
-					"arguments": string(tc.Arguments),
-				})
-			}
+			items = append(items, encodeResponsesAssistant(provider, msg, store)...)
 
 		case RoleTool:
 			for _, res := range msg.ToolResults() {
@@ -492,6 +506,67 @@ func encodeResponsesInput(messages []Message) []any {
 		}
 	}
 	return items
+}
+
+func encodeResponsesAssistant(provider string, msg Message, store bool) []map[string]any {
+	var items []map[string]any
+	var replayedText strings.Builder
+	calls := msg.ToolCalls()
+	for _, part := range msg.Parts {
+		if part.Kind != PartReplay || part.Replay == nil || part.Replay.Provider != provider {
+			continue
+		}
+		var item map[string]any
+		if err := json.Unmarshal(part.Replay.Data, &item); err != nil || item == nil {
+			continue
+		}
+
+		switch stringField(item, "type") {
+		case "file_search_call":
+			// OpenAI looks up file searches by ID, which requires a stored response.
+			if !store {
+				continue
+			}
+		case "message":
+			appendResponsesText(&replayedText, item)
+		case "function_call":
+			id := responsesCallID(item)
+			i := slices.IndexFunc(calls, func(call ToolCall) bool { return call.ID == id })
+			if i < 0 {
+				continue
+			}
+			maps.Copy(item, encodeResponsesToolCall(calls[i]))
+			calls = slices.Delete(calls, i, i+1)
+		}
+		items = append(items, item)
+	}
+
+	if text := msg.Text(); text != replayedText.String() {
+		pos := 0
+		for pos < len(items) && items[pos]["type"] != "message" && items[pos]["type"] != "function_call" {
+			pos++
+		}
+		items = slices.DeleteFunc(items, func(item map[string]any) bool { return item["type"] == "message" })
+		if text != "" {
+			items = slices.Insert(items, pos, map[string]any{
+				"role":    "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": text}},
+			})
+		}
+	}
+	for _, call := range calls {
+		items = append(items, encodeResponsesToolCall(call))
+	}
+	return items
+}
+
+func encodeResponsesToolCall(call ToolCall) map[string]any {
+	return map[string]any{
+		"type":      "function_call",
+		"call_id":   call.ID,
+		"name":      call.Name,
+		"arguments": string(call.Arguments),
+	}
 }
 
 func encodeResponsesAttachment(att Attachment) map[string]any {

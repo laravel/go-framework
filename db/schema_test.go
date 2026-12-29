@@ -287,6 +287,40 @@ func TestDefaultsFillColumnsThatAnInsertLeavesOut(t *testing.T) {
 	})
 }
 
+func TestRestrictedDeletesAndUpdatesAreForeignKeyViolations(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "schematest_sections", func(table *db.Blueprint) {
+			table.ID()
+			table.ForeignID("parent_id").Nullable().References("schematest_sections").RestrictOnDelete().RestrictOnUpdate()
+		})
+		if _, err := db.Exec(ctx, "insert into schematest_sections (id, parent_id) values (1, null), (2, 1)"); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, query := range []string{
+			"delete from schematest_sections where id = 1",
+			"update schematest_sections set id = 3 where id = 1",
+		} {
+			if _, err := db.Exec(ctx, query); db.FailureOf(err) != db.ForeignKeyViolation {
+				t.Errorf("%s: got %v, want a foreign key violation", query, err)
+			}
+		}
+
+		if conn.Dialect() == db.SQLite {
+			_, err := db.Exec(ctx, `create trigger protect_sections before delete on schematest_sections
+				begin select raise(abort, 'locked'); end`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(ctx, "delete from schematest_sections where id = 2")
+			if err == nil || db.FailureOf(err) != db.OtherFailure {
+				t.Errorf("trigger returned %v, want an unclassified error", err)
+			}
+		}
+	})
+}
+
 func TestUniqueIndexesAndForeignKeys(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

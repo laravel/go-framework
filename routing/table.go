@@ -96,6 +96,7 @@ type host struct {
 	pattern string
 	domain  *domain
 	mux     *http.ServeMux
+	mounts  *http.ServeMux
 
 	// fallbacks matches the fallbacks with a prefix, each registered as the
 	// prefix and everything under it, so the longest prefix wins. They are
@@ -136,10 +137,18 @@ func (d *dispatcher) add(route *Route) error {
 		methods = []string{""}
 	}
 
+	mux := host.mux
+	if route.mount {
+		if host.mounts == nil {
+			host.mounts = http.NewServeMux()
+		}
+		mux = host.mounts
+	}
+
 	matched := &match{route: route, handler: route.pipeline(), wheres: route.wheresOn(params)}
 	for _, path := range paths {
 		for _, method := range methods {
-			if err := register(host.mux, strings.TrimSpace(method+" "+path), matched); err != nil {
+			if err := register(mux, strings.TrimSpace(method+" "+path), matched); err != nil {
 				return err
 			}
 		}
@@ -368,7 +377,39 @@ func (m hostMatch) value(r *http.Request, name string) string {
 // that the path does answer, and whether the path's routes answer errors as
 // JSON.
 func (m hostMatch) find(r *http.Request) (matched *match, allowed []string, asJSON bool) {
-	matched, methods := find(m.mux, r)
+	matched, allowed, asJSON = m.findRoute(m.mux, r)
+	if m.mounts == nil {
+		return matched, allowed, asJSON
+	}
+	if matched == nil {
+		mount, methods, mountJSON := m.findRoute(m.mounts, r)
+		return mount, append(allowed, methods...), asJSON || mountJSON
+	}
+
+	// A disk still wins over a broader wildcard such as /{path...}. Probe
+	// a copy so the wildcard keeps its path values when it wins.
+	uri := matched.route.uri
+	if strings.HasSuffix(uri, "...}") {
+		other := *r
+		mount, _, _ := m.findRoute(m.mounts, &other)
+		if mount != nil && coversMount(uri, mount.route.uri) {
+			*r = other
+			return mount, nil, false
+		}
+	}
+
+	return matched, nil, false
+}
+
+// Both wildcards matched the request. The mount has a literal prefix, so
+// only a shorter prefix or one with a parameter can cover more paths.
+func coversMount(uri, mount string) bool {
+	depth, mounted := strings.Count(uri, "/"), strings.Count(mount, "/")
+	return depth < mounted || depth == mounted && strings.Count(uri, "{") > 1
+}
+
+func (m hostMatch) findRoute(mux *http.ServeMux, r *http.Request) (matched *match, allowed []string, asJSON bool) {
+	matched, methods := find(mux, r)
 	if matched != nil {
 		if m.accepts(matched, r) {
 			return matched, nil, false
@@ -380,7 +421,7 @@ func (m hostMatch) find(r *http.Request) (matched *match, allowed []string, asJS
 	for _, method := range methods {
 		other := *r
 		other.Method = method
-		candidate, _ := find(m.mux, &other)
+		candidate, _ := find(mux, &other)
 		if candidate == nil || m.accepts(candidate, &other) {
 			allowed = append(allowed, method)
 		}

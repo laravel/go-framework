@@ -154,7 +154,6 @@ type pausedApprovalState struct {
 	AssistantID    string            `json:"assistant_id,omitzero"`
 	Messages       []Message         `json:"messages"`
 	Pending        []PendingApproval `json:"pending"`
-	Children       []pausedAgent     `json:"children,omitzero"`
 	HasRunTools    bool              `json:"has_run_tools,omitzero"`
 	StepNumber     int               `json:"step_number"`
 	Steps          []Step            `json:"steps,omitzero"`
@@ -463,8 +462,6 @@ func appendConversationMessages(
 			attRaw = string(mustMarshalRaw(atts))
 		}
 
-		// Preserve monotonic ordering across messages written in the same turn.
-		ts := now.Add(time.Duration(i) * time.Microsecond)
 		rowStatus := MessageStatusCompleted
 		if i == lastAssistantIdx {
 			rowStatus = status
@@ -484,8 +481,8 @@ func appendConversationMessages(
 			"tool_results":    resultsRaw,
 			"usage":           rowUsage,
 			"meta":            metaRaw,
-			"created_at":      ts,
-			"updated_at":      ts,
+			"created_at":      now,
+			"updated_at":      now,
 		})
 		if err != nil {
 			return assistantID, err
@@ -536,7 +533,7 @@ func markAssistantStatus(ctx context.Context, id ConversationID, assistantID str
 	return err
 }
 
-func saveConversationPendingState(ctx context.Context, id ConversationID, previous *string, state pausedApprovalState) error {
+func saveConversationPendingState(ctx context.Context, id ConversationID, state pausedApprovalState) error {
 	state.Messages = cloneMessages(state.Messages)
 	for i := range state.Messages {
 		state.Messages[i].Parts = persistedParts(ctx, state.Messages[i].Parts)
@@ -545,7 +542,7 @@ func saveConversationPendingState(ctx context.Context, id ConversationID, previo
 	if err != nil {
 		return err
 	}
-	return replaceConversationPendingState(ctx, id, previous, new(string(raw)))
+	return replaceConversationPendingState(ctx, id, nil, new(string(raw)))
 }
 
 func replaceConversationPendingState(ctx context.Context, id ConversationID, previous, next *string) error {

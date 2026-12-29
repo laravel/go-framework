@@ -84,7 +84,7 @@ func (d Dialect) column(name string) (string, error) {
 
 	path, err := parseColumn(name)
 
-	return d.jsonText(path), err
+	return d.readJSON(path, false), err
 }
 
 // PostgreSQL and MySQL sort by the JSON value so numbers sort numerically.
@@ -101,22 +101,28 @@ func (d Dialect) orderedJSON(column string, grouped bool) (string, error) {
 	return d.jsonb(path), err
 }
 
-func (d Dialect) jsonText(p jsonPath) string {
+func (d Dialect) readJSON(p jsonPath, asJSON bool) string {
 	switch {
 	case len(p.steps) == 0:
 		return d.Quote(p.column)
+	case d == Postgres && asJSON:
+		// Read a JSON null as SQL NULL, as ->> does.
+		return "nullif(" + d.jsonb(p) + ", 'null'::jsonb)"
 	case d == Postgres:
 		return d.Quote(p.column) + arrows(p.steps, true)
-	case d == SQLite:
-		return "json_extract(" + d.Quote(p.column) + ", " + pathLiteral(p.steps) + ")"
 	}
 
-	// json_unquote reads a JSON null as the text null, where PostgreSQL's ->>
-	// and SQLite's json_extract read NULL.
-	value := "json_extract(" + d.Quote(p.column) + ", " + pathLiteral(p.steps) + ")"
+	value := "json_extract(" + d.document(p) + ")"
+	if d == SQLite {
+		return value
+	}
+	result := value
+	if !asJSON {
+		result = "json_unquote(" + value + ")"
+	}
 
 	// Compare two json_type results so the connection's collation doesn't affect the comparison.
-	return "(case when json_type(" + value + ") = json_type('null') then null else json_unquote(" + value + ") end)"
+	return "(case when json_type(" + value + ") = json_type('null') then null else " + result + " end)"
 }
 
 // jsonb reads a PostgreSQL column's path as jsonb, to compare it with a
@@ -187,22 +193,24 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 	if err != nil {
 		return "", nil, err
 	}
+	if allJSON(values) {
+		left, bind := d.comparedWhole(d.readJSON(path, true), values...)
+		return left, bind, nil
+	}
 
 	switch d {
 	case Postgres:
 		for _, value := range values {
 			if !jsonScalar(value) {
-				return d.jsonText(path), same, nil
+				return d.readJSON(path, false), same, nil
 			}
 		}
-		// -> reads a JSON null as the jsonb value null, which compares like
-		// any other value, so nullif reads it as NULL, as ->> does.
-		return "nullif(" + d.Quote(path.column) + "::jsonb" + arrows(path.steps, false) + ", 'null'::jsonb)", func(value any) any {
+		return d.readJSON(path, true), func(value any) any {
 			encoded, _ := json.Marshal(value)
 			return string(encoded)
 		}, nil
 	case MySQL, MariaDB:
-		return d.jsonText(path), func(value any) any {
+		return d.readJSON(path, false), func(value any) any {
 			if b, ok := value.(bool); ok {
 				return strconv.FormatBool(b)
 			}
@@ -210,7 +218,7 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 		}, nil
 	}
 
-	return d.jsonText(path), same, nil
+	return d.readJSON(path, false), same, nil
 }
 
 // comparedWhole returns left as it compares with values, and the function
@@ -229,12 +237,12 @@ func (d Dialect) comparedWhole(left string, values ...any) (string, func(any) an
 	}
 }
 
-// normalizesJSON reports whether a comparison with values normalizes JSON:
-// on MariaDB, when every value that isn't nil is a [JSON].
 func (d Dialect) normalizesJSON(values []any) bool {
-	if d != MariaDB {
-		return false
-	}
+	return d == MariaDB && allJSON(values)
+}
+
+// allJSON reports whether there is at least one non-nil value and every such value is a [JSON].
+func allJSON(values []any) bool {
 	found := false
 	for _, value := range values {
 		if isNilValue(value) {

@@ -304,7 +304,12 @@ func TestLiveMediaEmbeddingsAndClassificationGauntlet(t *testing.T) {
 		if os.Getenv("ELEVENLABS_API_KEY") == "" {
 			t.Skip("ELEVENLABS_API_KEY unset")
 		}
-		aud, err := ai.Audio("Welcome to Laravel Go.").Female().Provider(ai.Provider("eleven")).Run(ctx)
+		speech := ai.Audio("Welcome to Laravel Go.").Provider(ai.Provider("eleven"))
+		if id := os.Getenv("ELEVENLABS_TEST_VOICE_ID"); id != "" {
+			speech = speech.Voice(id)
+		}
+
+		aud, err := speech.Run(ctx)
 		if err != nil {
 			t.Fatalf("ElevenLabs audio: %v", err)
 		}

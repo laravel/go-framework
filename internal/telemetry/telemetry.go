@@ -324,6 +324,21 @@ func sourceOf(pc uintptr) source {
 	return library
 }
 
+// ErrorStack records the call stack starting at the first caller outside Laravel.
+func ErrorStack() runtime.StackRecord {
+	var pcs [64]uintptr
+	n := runtime.Callers(2, pcs[:])
+	var stack runtime.StackRecord
+	for i, pc := range pcs[:n] {
+		if sourceOf(pc) != framework {
+			copy(stack.Stack0[:], pcs[i:n])
+			break
+		}
+	}
+
+	return stack
+}
+
 // CallerPackage returns the Go import path of the package containing pc, such
 // as "go.laravel.com/sms", or "".
 func CallerPackage(pc uintptr) string {

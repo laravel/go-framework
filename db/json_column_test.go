@@ -86,18 +86,20 @@ func TestJSONColumnsCompareWithJSONValues(t *testing.T) {
 			table.ID()
 			table.String("name")
 			table.JSONB("steps")
+			table.JSONB("details")
 		})
 		ctx := conn.Context(t.Context())
 		tickets := db.Table("jsontest_tickets").On(conn)
 		login, billing := db.NewJSON([]string{"Log in"}), db.NewJSON([]string{"Open", "Billing"})
 		err := tickets.Insert(ctx,
-			db.Values{"name": "login", "steps": login},
-			db.Values{"name": "billing", "steps": billing},
+			db.Values{"name": "login", "steps": login, "details": db.NewJSON(map[string]any{"steps": login})},
+			db.Values{"name": "billing", "steps": billing, "details": db.NewJSON(map[string]any{"steps": billing})},
 		)
 		if err != nil {
 			t.Fatal(err)
 		}
 
+		reversed := db.NewJSON([]string{"Billing", "Open"})
 		cases := []struct {
 			name  string
 			query *db.Query
@@ -110,6 +112,11 @@ func TestJSONColumnsCompareWithJSONValues(t *testing.T) {
 			{"not in", tickets.WhereNotIn("steps", []any{billing, db.NewJSON([]string{})}), []string{"login"}},
 			{"distinct", tickets.WhereDistinctFrom("steps", billing), []string{"login"}},
 			{"a subquery", tickets.WhereSub(db.Table("jsontest_tickets").Select("steps").Where("name", "=", "login"), "=", login), []string{"login", "billing"}},
+			{"path equal", tickets.Where("details->steps", "=", billing), []string{"billing"}},
+			{"path reversed", tickets.Where("details->steps", "=", reversed), []string{}},
+			{"path not equal", tickets.Where("details->steps", "!=", billing), []string{"login"}},
+			{"path in", tickets.WhereIn("details->steps", []any{reversed, billing}), []string{"billing"}},
+			{"path not in", tickets.WhereNotIn("details->steps", []any{reversed, billing}), []string{"login"}},
 		}
 		for _, c := range cases {
 			names, err := c.query.OrderBy("id").Pluck[string](ctx, "name")

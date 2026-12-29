@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/scope"
 )
 
@@ -109,36 +112,51 @@ func (p Provider) label() string {
 	return string(p)
 }
 
-// transportKey is the context key of a transport that replaces the
-// providers in this package's tests.
-type transportKey struct{}
-
-var defaultClient = &http.Client{Timeout: 15 * time.Second}
-
-func httpClient(ctx context.Context) *http.Client {
-	if transport, ok := ctx.Value(transportKey{}).(http.RoundTripper); ok {
-		return &http.Client{Transport: transport}
-	}
-
-	return defaultClient
-}
-
 type tokens struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scope        string `json:"scope"`
-	IDToken      string `json:"id_token"`
+	AccessToken  string        `json:"access_token"`
+	RefreshToken string        `json:"refresh_token"`
+	ExpiresIn    int64         `json:"expires_in"`
+	Scope        grantedScopes `json:"scope"`
+	IDToken      string        `json:"id_token"`
 	// issued is when the token endpoint issued the tokens, on the
 	// application's clock.
 	issued time.Time
+}
+
+type grantedScopes []string
+
+func (s *grantedScopes) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == jsontext.KindString {
+		value, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		*s = strings.FieldsFunc(value.String(), func(c rune) bool { return c == ' ' || c == ',' })
+
+		return nil
+	}
+
+	var scopes []*string
+	if err := json.UnmarshalDecode(dec, &scopes); err != nil {
+		return err
+	}
+	granted := make(grantedScopes, len(scopes))
+	for i, scope := range scopes {
+		if scope == nil {
+			return fmt.Errorf("scope at index %d must be a string", i)
+		}
+		granted[i] = *scope
+	}
+	*s = granted
+
+	return nil
 }
 
 func (t *tokens) token() Token {
 	token := Token{
 		Access:  t.AccessToken,
 		Refresh: t.RefreshToken,
-		Scopes:  strings.FieldsFunc(t.Scope, func(c rune) bool { return c == ' ' || c == ',' }),
+		Scopes:  append([]string{}, t.Scope...),
 	}
 	if t.ExpiresIn > 0 {
 		token.ExpiresAt = t.issued.Add(time.Duration(t.ExpiresIn) * time.Second)
@@ -156,14 +174,14 @@ func exchange(ctx context.Context, provider Provider, flow *flow, login pendingL
 		"client_id":     {flow.client.ClientID},
 		"client_secret": {flow.client.ClientSecret},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, flow.tokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, providerError(provider, "%s's token endpoint is invalid: %v", provider.label(), err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
 
-	status, body, err := send(ctx, req)
+	// The code is single-use, and only the token endpoint may receive the client secret.
+	client := httpclient.Form(form).AcceptJSON().
+		Header("Content-Type", "application/x-www-form-urlencoded").
+		RetryWhen(func(error, int) bool { return false }).
+		CheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })
+
+	status, body, err := send(ctx, client, http.MethodPost, flow.tokenURL)
 	if err != nil {
 		return nil, providerError(provider, "couldn't reach %s's token endpoint: %v", provider.label(), err)
 	}
@@ -179,20 +197,23 @@ func exchange(ctx context.Context, provider Provider, flow *flow, login pendingL
 		return nil, providerError(provider, "%s refused the token exchange with HTTP %d and %s", provider.label(), status, refused.Error)
 	}
 	if status < 200 || status > 299 {
-		return nil, providerError(provider, "%s refused the token exchange with HTTP %d: %s", provider.label(), status, body)
+		return nil, providerError(provider, "%s refused the token exchange with HTTP %d", provider.label(), status)
 	}
 
 	var issued tokens
 	if err := json.Unmarshal(body, &issued); err != nil || issued.AccessToken == "" {
-		return nil, providerError(provider, "%s's token response is invalid: %s", provider.label(), body)
+		return nil, providerError(provider, "%s's token response is invalid", provider.label())
 	}
 	issued.issued = scope.Now(ctx)
 
 	return &issued, nil
 }
 
-func send(ctx context.Context, req *http.Request) (int, []byte, error) {
-	res, err := httpClient(ctx).Do(req)
+func send(ctx context.Context, client *httpclient.Client, method, url string) (int, []byte, error) {
+	res, err := client.BaseURL("").Stream(ctx, method, url)
+	if failed, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return failed.Response.Status, failed.Response.Body, nil
+	}
 	if err != nil {
 		return 0, nil, err
 	}
@@ -203,14 +224,8 @@ func send(ctx context.Context, req *http.Request) (int, []byte, error) {
 	return res.StatusCode, body, err
 }
 
-func getJSON(ctx context.Context, url string, header http.Header, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header = header
-
-	status, body, err := send(ctx, req)
+func getJSON(ctx context.Context, client *httpclient.Client, url string, dst any) error {
+	status, body, err := send(ctx, client, http.MethodGet, url)
 	if err != nil {
 		return err
 	}
@@ -285,13 +300,12 @@ func microsoft(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 }
 
 func github(ctx context.Context, api string, issued *tokens, appName string) (*Profile, error) {
-	header := http.Header{
-		"Authorization": {"Bearer " + issued.AccessToken},
-		"Accept":        {"application/vnd.github+json"},
-		"User-Agent":    {cmp.Or(appName, "Laravel")},
-	}
+	client := httpclient.Token(issued.AccessToken).
+		Accept("application/vnd.github+json").
+		Header("User-Agent", cmp.Or(appName, "Laravel"))
+
 	var raw map[string]any
-	if err := getJSON(ctx, api+"/user", header, &raw); err != nil {
+	if err := getJSON(ctx, client, api+"/user", &raw); err != nil {
 		return nil, providerError(GitHub, "couldn't fetch the GitHub profile: %v", err)
 	}
 	var id string
@@ -317,7 +331,7 @@ func github(ctx context.Context, api string, issued *tokens, appName string) (*P
 	// Only the emails API says whether GitHub verified an address. Without
 	// it, the profile's public address stays unverified.
 	var emails []githubEmail
-	if getJSON(ctx, api+"/user/emails", header, &emails) == nil {
+	if getJSON(ctx, client, api+"/user/emails", &emails) == nil {
 		if primary := slices.IndexFunc(emails, func(email githubEmail) bool { return email.Primary }); primary >= 0 {
 			profile.Email, profile.EmailVerified = emails[primary].Email, emails[primary].Verified
 		}

@@ -442,6 +442,34 @@ func TestImagesAudioTranscriptionsFakesStorageAndWireAdapters(t *testing.T) {
 	}
 }
 
+func TestElevenLabsVoices(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = io.WriteString(w, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t)
+	speech := ai.Audio("Hello").Provider(ai.ElevenLabs("key").BaseURL(srv.URL))
+	for _, tc := range []struct {
+		request *ai.PendingAudio
+		voiceID string
+	}{
+		{speech, "QtY3JBOUKEB5xzrRfOKc"},
+		{speech.Female(), "QtY3JBOUKEB5xzrRfOKc"},
+		{speech.Male(), "fnYMz3F5gMEDGMWcH1ex"},
+		{speech.Voice("my-voice"), "my-voice"},
+	} {
+		audio, err := tc.request.Run(client.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "/text-to-speech/" + tc.voiceID; string(audio.Bytes) != want {
+			t.Errorf("ElevenLabs path = %q, want %q", audio.Bytes, want)
+		}
+	}
+}
+
 func TestEmbeddingStreamSharesCacheWithRunAndReportsUsage(t *testing.T) {
 	var genEvents atomic.Int32
 	var lastHits, lastMisses atomic.Int32
