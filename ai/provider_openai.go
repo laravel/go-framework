@@ -128,7 +128,7 @@ func (p *openAIProvider) buildBody(req TextRequest, stream bool) map[string]any 
 		if name == "" {
 			name = "output"
 		}
-		schema, strict := normalizeStrictSchema(req.OutputSchema.Raw)
+		schema, strict := req.OutputSchema.strictSchema()
 		body["text"] = map[string]any{
 			"format": map[string]any{
 				"type":   "json_schema",
@@ -602,11 +602,10 @@ func encodeResponsesTools(provider string, tools []ToolSpec) []map[string]any {
 	for _, t := range tools {
 		switch t.Kind {
 		case ToolKindFunction, ToolKindClient:
-			schema := t.Schema.Raw
-			if len(schema) == 0 {
-				schema = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+			if len(t.Schema.Raw) == 0 {
+				t.Schema = NoInput
 			}
-			schema, strict := normalizeStrictSchema(schema)
+			schema, strict := t.Schema.strictSchema()
 			out = append(out, map[string]any{
 				"type":        "function",
 				"name":        t.Name,
@@ -823,7 +822,7 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) (map[
 			if t.Kind != ToolKindFunction && t.Kind != ToolKindClient {
 				continue
 			}
-			schema := t.Schema.Raw
+			schema := t.Schema.providerSchema()
 			if len(schema) == 0 {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
 			}
@@ -854,7 +853,7 @@ func (p *openAICompatibleProvider) buildBody(req TextRequest, stream bool) (map[
 		if name == "" {
 			name = "output"
 		}
-		schema, strict := normalizeStrictSchema(req.OutputSchema.Raw)
+		schema, strict := req.OutputSchema.strictSchema()
 		body["response_format"] = map[string]any{
 			"type": "json_schema",
 			"json_schema": map[string]any{

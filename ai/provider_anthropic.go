@@ -159,11 +159,16 @@ func (p *anthropicProvider) buildBody(req TextRequest, stream bool) map[string]a
 	}
 
 	if req.OutputSchema != nil && len(req.OutputSchema.Raw) > 0 {
-		schema := cloneMap(req.OutputSchema.Raw)
+		schema := req.OutputSchema.providerSchema()
 		normalizeStrictNode(schema)
+		// Anthropic rejects these constraints. Local validation still uses the original schema.
+		stripSchemaKeywords(schema,
+			"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+			"minItems", "maxItems",
+		)
 		outputConfig["format"] = map[string]any{
 			"type":   "json_schema",
-			"schema": stripAnthropicOutputSchemaConstraints(schema),
+			"schema": schema,
 		}
 	}
 	if len(outputConfig) > 0 {
@@ -756,7 +761,7 @@ func encodeAnthropicTools(tools []ToolSpec) []map[string]any {
 	for _, t := range tools {
 		switch t.Kind {
 		case ToolKindFunction, ToolKindClient:
-			schema := t.Schema.Raw
+			schema := t.Schema.providerSchema()
 			if len(schema) == 0 {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
 			}
@@ -853,31 +858,6 @@ func messagesHaveToolHistory(messages []Message) bool {
 		}
 	}
 	return false
-}
-
-// stripAnthropicOutputSchemaConstraints removes JSON Schema constraint keywords
-// that Anthropic's structured output grammar rejects (numeric bounds and array
-// item count limits). Laravel still enforces all of these constraints locally
-// before decoding and runs a repair retry if the model violates them.
-func stripAnthropicOutputSchemaConstraints(node map[string]any) map[string]any {
-	out := cloneMap(node)
-	for _, key := range []string{
-		"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
-		"minItems", "maxItems",
-	} {
-		delete(out, key)
-	}
-	if props, ok := out["properties"].(map[string]any); ok {
-		for k, v := range props {
-			if sub, ok := v.(map[string]any); ok {
-				props[k] = stripAnthropicOutputSchemaConstraints(sub)
-			}
-		}
-	}
-	if items, ok := out["items"].(map[string]any); ok {
-		out["items"] = stripAnthropicOutputSchemaConstraints(items)
-	}
-	return out
 }
 
 func classifyAnthropicSSEError(provider string, sent map[string]string, errObj map[string]any) error {

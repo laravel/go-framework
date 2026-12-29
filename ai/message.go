@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -612,7 +611,7 @@ func resolveStoredAttachments(ctx context.Context, messages []Message, basePath 
 }
 
 func mustMarshalRaw(v any) jsontext.Value {
-	b, err := json.Marshal(v)
+	b, err := marshalProviderJSON(v)
 	if err != nil {
 		return jsontext.Value("null")
 	}

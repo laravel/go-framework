@@ -70,7 +70,7 @@ func (p *elevenLabsProvider) GenerateAudio(ctx context.Context, req AudioRequest
 	body["model_id"] = req.Model
 	body["text"] = req.Text
 
-	rawBody, err := json.Marshal(body)
+	rawBody, err := marshalProviderJSON(body)
 	if err != nil {
 		return nil, err
 	}

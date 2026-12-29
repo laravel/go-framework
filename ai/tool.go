@@ -270,7 +270,7 @@ func Function[In any, Out any](name, description string, fn func(ctx context.Con
 				if err != nil {
 					return nil, err
 				}
-				raw, err := json.Marshal(out)
+				raw, err := marshalProviderJSON(out)
 				if err != nil {
 					return nil, fmt.Errorf("encoding tool result: %w", err)
 				}
@@ -316,7 +316,7 @@ func Dynamic(name, description string, schema Schema, fn func(ctx context.Contex
 				if raw, ok := out.(jsontext.Value); ok {
 					return raw, nil
 				}
-				b, err := json.Marshal(out)
+				b, err := marshalProviderJSON(out)
 				if err != nil {
 					return nil, fmt.Errorf("encoding tool result: %w", err)
 				}
