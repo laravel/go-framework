@@ -17,6 +17,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -44,7 +45,7 @@ func routes(route *routing.Router, cfg *config.Config) {
 
 // newClient returns a client for an application with every provider
 // configured, whose requests to the providers go to provider.
-func newClient(t *testing.T, tenant string, provider *fakeProvider) (*laraveltest.Client, *laraveltest.Client) {
+func newClient(t *testing.T, tenant string, provider *fakeProvider) *laraveltest.Client {
 	cfg := laraveltest.Config()
 	cfg.Social = config.Social{
 		Google:          &config.OAuthClient{ClientID: "google-client", ClientSecret: "google-secret"},
@@ -52,10 +53,9 @@ func newClient(t *testing.T, tenant string, provider *fakeProvider) (*laraveltes
 		Microsoft:       &config.OAuthClient{ClientID: "microsoft-client", ClientSecret: "microsoft-secret"},
 		MicrosoftTenant: tenant,
 	}
-	client := laraveltest.New(t, laravel.Options{Config: cfg, Routes: laravel.Routes{Web: routes}})
 
-	return client, client.WithContext(func(ctx context.Context) context.Context {
-		return social.WithTransport(ctx, provider)
+	return laraveltest.New(t, laravel.Options{
+		Config: cfg, Routes: laravel.Routes{Web: routes}, HTTP: provider.client,
 	})
 }
 
@@ -68,6 +68,10 @@ type fakeProvider struct {
 	emails    []map[string]any
 	exchanged url.Values
 	tokenURL  string
+}
+
+func (p *fakeProvider) client(client *httpclient.Client) *httpclient.Client {
+	return client.Transport(p)
 }
 
 func (p *fakeProvider) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -127,7 +131,7 @@ func TestGoogleLoginsReturnTheIDTokensProfile(t *testing.T) {
 		"iss": "https://accounts.google.com", "aud": "google-client", "sub": "google-123",
 		"name": "Taylor Otwell", "email": "taylor@laravel.com", "email_verified": true, "picture": "https://example.com/taylor.png", "hd": "laravel.com",
 	}}
-	_, client := newClient(t, "common", provider)
+	client := newClient(t, "common", provider)
 
 	location := client.Get("/auth/google/redirect").AssertStatus(http.StatusFound).Header.Get("Location")
 	authorize, _ := url.Parse(location)
@@ -169,6 +173,7 @@ func TestLoginWithDynamicClientCredentials(t *testing.T) {
 	}
 	client := laraveltest.New(t, laravel.Options{
 		Config: cfg,
+		HTTP:   provider.client,
 		SocialProviders: map[social.Provider]social.OAuth2{
 			"gitlab": {
 				AuthorizeURL: "https://gitlab.example.com/oauth/authorize",
@@ -194,8 +199,6 @@ func TestLoginWithDynamicClientCredentials(t *testing.T) {
 				return web.JSON(profile)
 			})
 		}},
-	}).WithContext(func(ctx context.Context) context.Context {
-		return social.WithTransport(ctx, provider)
 	})
 
 	for _, name := range []string{"google", "gitlab"} {
@@ -240,7 +243,7 @@ func TestCallbacksThatDontMatchTheLoginFail(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, client := newClient(t, "common", &fakeProvider{claims: claims})
+			client := newClient(t, "common", &fakeProvider{claims: claims})
 			authorize, _ := url.Parse(client.Get("/auth/google/redirect").Header.Get("Location"))
 
 			res := client.Get("/auth/google/callback" + test.callback(authorize.Query().Get("state"))).AssertStatus(test.status)
@@ -251,13 +254,13 @@ func TestCallbacksThatDontMatchTheLoginFail(t *testing.T) {
 	}
 
 	t.Run("a callback without a redirect", func(t *testing.T) {
-		_, client := newClient(t, "common", &fakeProvider{claims: claims})
+		client := newClient(t, "common", &fakeProvider{claims: claims})
 
 		client.Get("/auth/google/callback?state=&code=the-code").AssertForbidden()
 	})
 
 	t.Run("an unsolicited error without a matching state", func(t *testing.T) {
-		_, client := newClient(t, "common", &fakeProvider{claims: claims})
+		client := newClient(t, "common", &fakeProvider{claims: claims})
 
 		res := client.Get("/auth/google/callback?error=server_error&error_description=forged").
 			AssertForbidden().
@@ -268,7 +271,7 @@ func TestCallbacksThatDontMatchTheLoginFail(t *testing.T) {
 	})
 
 	t.Run("a replayed cancelled callback", func(t *testing.T) {
-		_, client := newClient(t, "common", &fakeProvider{claims: claims})
+		client := newClient(t, "common", &fakeProvider{claims: claims})
 		authorize, _ := url.Parse(client.Get("/auth/google/redirect").Header.Get("Location"))
 		cancelled := "/auth/google/callback?state=" + authorize.Query().Get("state") + "&error=access_denied"
 
@@ -278,7 +281,7 @@ func TestCallbacksThatDontMatchTheLoginFail(t *testing.T) {
 
 	t.Run("a forged state leaves the pending login intact", func(t *testing.T) {
 		provider := &fakeProvider{claims: claims}
-		_, client := newClient(t, "common", provider)
+		client := newClient(t, "common", provider)
 		authorize, _ := url.Parse(client.Get("/auth/google/redirect").Header.Get("Location"))
 		provider.challenge = authorize.Query().Get("code_challenge")
 
@@ -303,7 +306,7 @@ func TestProvidersThatCantBeTrustedFailTheLogin(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			provider := &fakeProvider{claims: test.claims}
-			_, client := newClient(t, test.tenant, provider)
+			client := newClient(t, test.tenant, provider)
 
 			res := logIn(t, client, provider, "/auth/"+string(test.provider)+"/redirect", "/auth/"+string(test.provider)+"/callback").AssertStatus(http.StatusBadGateway)
 			if len(res.Reported) != 1 || !strings.Contains(res.Reported[0].Error(), test.reason) {
@@ -314,7 +317,7 @@ func TestProvidersThatCantBeTrustedFailTheLogin(t *testing.T) {
 
 	t.Run("a refused exchange", func(t *testing.T) {
 		provider := &fakeProvider{}
-		_, client := newClient(t, "common", provider)
+		client := newClient(t, "common", provider)
 		authorize, _ := url.Parse(client.Get("/auth/google/redirect").Header.Get("Location"))
 		provider.challenge = "not-the-challenge"
 
@@ -347,7 +350,7 @@ func TestMicrosoftVerifiesWorkAddressesOnlyWithTheirClaim(t *testing.T) {
 				claims["xms_edov"] = test.edov
 			}
 			provider := &fakeProvider{claims: claims}
-			_, client := newClient(t, "organizations", provider)
+			client := newClient(t, "organizations", provider)
 
 			profile := profileOf(t, logIn(t, client, provider, "/auth/microsoft/redirect", "/auth/microsoft/callback"))
 			if profile.ID != "microsoft-123" || profile.Email != "taylor@laravel.com" || profile.EmailVerified != test.verified {
@@ -368,7 +371,7 @@ func TestGitHubLoginsReadThePrimaryAddressFromTheEmailsAPI(t *testing.T) {
 			{"email": "taylor@laravel.com", "primary": true, "verified": true},
 		},
 	}
-	_, client := newClient(t, "common", provider)
+	client := newClient(t, "common", provider)
 
 	authorize, _ := url.Parse(client.Get("/auth/github/redirect?repos").Header.Get("Location"))
 	if query := authorize.Query(); authorize.Host != "github.com" || query.Get("scope") != "read:user user:email repo" || query.Get("allow_signup") != "false" {
@@ -396,7 +399,7 @@ func TestOnlyConfiguredProvidersLogUsersIn(t *testing.T) {
 }
 
 func TestInertiaVisitsLeaveForTheProviderWithAFullPageLoad(t *testing.T) {
-	_, client := newClient(t, "common", &fakeProvider{})
+	client := newClient(t, "common", &fakeProvider{})
 
 	res := client.WithHeader("X-Inertia", "true").Get("/auth/google/redirect").AssertStatus(http.StatusConflict)
 	if location := res.Header.Get("X-Inertia-Location"); !strings.HasPrefix(location, "https://accounts.google.com/o/oauth2/v2/auth?") {
@@ -422,9 +425,9 @@ func TestFakesSkipTheProvider(t *testing.T) {
 
 func TestTokensExpireByTheApplicationsClock(t *testing.T) {
 	provider := &fakeProvider{claims: map[string]any{"iss": "https://accounts.google.com", "aud": "google-client", "sub": "google-123"}}
-	app, client := newClient(t, "common", provider)
+	client := newClient(t, "common", provider)
 	at := time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
-	app.TravelTo(at)
+	client.TravelTo(at)
 
 	profile := profileOf(t, logIn(t, client, provider, "/auth/google/redirect", "/auth/google/callback"))
 

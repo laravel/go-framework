@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/config"
@@ -149,6 +150,10 @@ type ProviderTarget struct {
 	custom        TextProvider
 	customService any
 	failover      []ProviderTarget
+
+	// position is how far down its failover list the current run has moved.
+	// Copies share it, and a target set for a single step has none.
+	position *atomic.Int64
 }
 
 type targetKind uint8

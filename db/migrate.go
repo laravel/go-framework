@@ -3,12 +3,14 @@ package db
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Migration defines a single schema change that [Migrator.Migrate] runs once
@@ -344,12 +346,9 @@ func (m Migrator) lock(ctx context.Context) (unlock func(), err error) {
 	var acquire, release string
 	switch d.dialect {
 	case Postgres:
-		// A pooler such as PgBouncer can run a session lock's unlock on
-		// another server connection and leave the lock held. A transaction
-		// keeps one server connection, and its lock ends with it. The
-		// transaction sits idle while the migrations run, so it turns off
-		// the idle-in-transaction timeout.
-		acquire = fmt.Sprintf("select 1 from set_config('idle_in_transaction_session_timeout', '0', true), pg_advisory_xact_lock(%d)", migrationLock)
+		// A transaction keeps the lock on one server connection even
+		// behind a transaction pooler such as PgBouncer.
+		acquire = fmt.Sprintf("select pg_try_advisory_xact_lock(%d)", migrationLock)
 	case MySQL, MariaDB:
 		// A named lock is server-wide, so its name includes the database.
 		name := "left(concat('laravel_migrations:', database()), 64)"
@@ -361,32 +360,74 @@ func (m Migrator) lock(ctx context.Context) (unlock func(), err error) {
 		return nil, errors.New("db: migrations need two or more connections, one of them to hold the migration lock: set DB_MAX_CONNECTIONS to 2 or more")
 	}
 
+	// CREATE INDEX CONCURRENTLY waits for older snapshots. End each
+	// unsuccessful transaction before waiting for the lock holder.
+	for {
+		unlock, err := m.tryLock(ctx, acquire, release)
+		if err != nil || unlock != nil {
+			return unlock, err
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func (m Migrator) tryLock(ctx context.Context, acquire, release string) (func(), error) {
+	d := m.DB
 	conn, err := d.pool.Conn(ctx)
 	if err != nil {
 		return nil, d.wrap("connect", err)
 	}
-	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
+
+	var opts sql.TxOptions
+	if d.dialect == Postgres {
+		// At higher isolation levels the snapshot lasts until rollback.
+		opts.Isolation = sql.LevelReadCommitted
+	}
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), &opts)
 	if err != nil {
 		_ = conn.Close()
 
 		return nil, d.wrap("begin", err)
 	}
 
-	// pg_advisory_xact_lock waits as long as it takes, and get_lock returns
-	// 0 when its wait times out.
-	acquired := int64(1)
-	if err := tx.QueryRowContext(ctx, acquire).Scan(&acquired); err != nil || acquired != 1 {
+	rollback := func() {
 		_ = tx.Rollback()
 		_ = conn.Close()
+	}
+	var acquired bool
+	if err := tx.QueryRowContext(ctx, acquire).Scan(&acquired); err != nil {
+		rollback()
 
-		return nil, cmp.Or(d.wrap(acquire, err), errors.New("db: another migrate held the migration lock for a day"))
+		return nil, d.wrap(acquire, err)
+	}
+	if !acquired {
+		rollback()
+		if d.dialect == Postgres {
+			return nil, nil
+		}
+
+		return nil, errors.New("db: another migrate held the migration lock for a day")
+	}
+	if d.dialect == Postgres {
+		// The lock transaction sits idle while migrations run. Set its
+		// timeout separately so pgx releases the lock query's snapshot.
+		const timeout = "set local idle_in_transaction_session_timeout = 0"
+		if _, err := tx.ExecContext(ctx, timeout); err != nil {
+			rollback()
+
+			return nil, d.wrap(timeout, err)
+		}
+
+		return rollback, nil
 	}
 
 	return func() {
-		var err error
-		if release != "" {
-			_, err = tx.ExecContext(context.WithoutCancel(ctx), release)
-		}
+		_, err := tx.ExecContext(context.WithoutCancel(ctx), release)
 		_ = tx.Rollback()
 		if err != nil {
 			// The lock stays with the connection, so the pool mustn't

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -21,19 +22,6 @@ import (
 )
 
 type streamEmitter[T any] func(ev StreamEvent[T]) bool
-
-type failoverState struct {
-	positions   map[*ProviderTarget]int
-	hasRunTools bool
-}
-
-// Failover copies its targets, so a step override has its own chain identity.
-func (t ProviderTarget) chainID() *ProviderTarget {
-	if len(t.failover) == 0 {
-		return nil
-	}
-	return &t.failover[0]
-}
 
 func executeRun[T any](
 	ctx context.Context,
@@ -77,13 +65,12 @@ func executeRun[T any](
 		allToolResults   []ToolResult
 		allCitations     []Citation
 		pendingApprovals []PendingApproval
-		children         []pausedAgent
 		autoApproved     = map[string]bool{}
 		conversationID   = cfg.conversationID
 		isNewConv        bool
 		persistedCount   int
 		assistantID      string
-		failover         = failoverState{positions: make(map[*ProviderTarget]int)}
+		hasRunTools      bool
 		resumingState    *pausedApprovalState
 		conversation     Conversation
 		pendingState     *string
@@ -130,8 +117,7 @@ func executeRun[T any](
 		persistedCount = len(messages)
 		steps = slices.Clone(state.Steps)
 		totalUsage = state.Usage
-		failover.hasRunTools = state.HasRunTools
-		failover.positions[cfg.provider.chainID()] = state.FailoverIndex
+		hasRunTools = state.HasRunTools
 		for _, name := range state.AutoApproved {
 			autoApproved[name] = true
 		}
@@ -234,18 +220,13 @@ func executeRun[T any](
 	}
 
 	toolIndex := indexTools(cfg.tools)
+	cfg.provider.position = new(atomic.Int64)
 
 	initialProviderName := cfg.provider.name
 	initialModelName := cfg.model.String()
-	initialIndex := failover.positions[cfg.provider.chainID()]
-	cands, err := reg.resolveTargets(cfg.provider, cfg.model)
-	if initialIndex != 0 && (initialIndex < 0 || initialIndex >= len(cands)) {
-		return nil, &ApprovalMismatchError{Message: "the pending approval's failover target is no longer configured"}
-	}
-	if err == nil {
-		initial := cands[initialIndex]
-		initialProviderName = initial.provider.Name()
-		initialModelName = resolveModelString(initial.provider, initial.model)
+	if cands, err := reg.resolveTargets(cfg.provider, cfg.model); err == nil && len(cands) > 0 {
+		initialProviderName = cands[0].provider.Name()
+		initialModelName = resolveModelString(cands[0].provider, cands[0].model)
 	}
 	if initialProviderName == "" {
 		initialProviderName = reg.Default()
@@ -319,7 +300,7 @@ func executeRun[T any](
 			}
 		}
 		if len(ready) > 0 {
-			failover.hasRunTools = true
+			hasRunTools = true
 		}
 		err := executeLocalTools(ctx, reg, &cfg, invocationID, stepNum, ready, tools, emit)
 		if err != nil && pendingState == nil {
@@ -327,22 +308,6 @@ func executeRun[T any](
 		}
 		var results []ToolResult
 		for _, task := range tasks {
-			if !task.token.IsZero() {
-				// Provider call IDs are local to a child, so two children may use the same ID.
-				child := pausedAgent{Call: task.call, Token: task.token, IDs: make(map[string]string)}
-				for _, p := range task.pending {
-					id := str.UUID7()
-					child.IDs[id] = p.CallID
-					p.CallID = id
-					pendingApprovals = append(pendingApprovals, p)
-					if emit != nil {
-						call := ToolCall{ID: id, Name: p.ToolName, Arguments: p.Arguments}
-						emit(toolCallEvent[T](invocationID, call))
-					}
-				}
-				children = append(children, child)
-				continue
-			}
 			if len(task.pending) > 0 {
 				pendingApprovals = append(pendingApprovals, task.pending...)
 				continue
@@ -362,7 +327,7 @@ func executeRun[T any](
 			messages = append(messages, ToolMessage(results...))
 			allToolResults = append(allToolResults, results...)
 		}
-		if pendingState != nil && len(pendingApprovals) == 0 {
+		if pendingState != nil {
 			if saveErr := finishApproval(context.WithoutCancel(ctx)); saveErr != nil {
 				return nil, errors.Join(err, saveErr)
 			}
@@ -375,7 +340,6 @@ func executeRun[T any](
 		return results, err
 	}
 
-	var resumeErr error
 	// A missing decision must stop the whole batch before any tool has side effects.
 	if resumingState != nil {
 		tasks, err := resumingState.preflight(*cfg.resumeDecisions, autoApproved)
@@ -395,10 +359,9 @@ func executeRun[T any](
 		assistantID = pausedID
 
 		results, err := runTools(resumingState.StepNumber, tasks, toolIndex)
-		if err != nil && len(pendingApprovals) == 0 {
+		if err != nil {
 			return nil, err
 		}
-		resumeErr = err
 		if len(steps) > 0 {
 			last := &steps[len(steps)-1]
 			last.ToolResults = append(last.ToolResults, results...)
@@ -436,7 +399,7 @@ func executeRun[T any](
 		return nil
 	}
 
-	for stepNum := len(steps) + 1; len(pendingApprovals) == 0; stepNum++ {
+	for stepNum := len(steps) + 1; ; stepNum++ {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
 		}
@@ -499,10 +462,12 @@ func executeRun[T any](
 			}
 		}
 
-		var sent *PendingStep
+		var sentTools []Tool
+		calledProvider := false
 		next := func(sCtx context.Context, ps *PendingStep) (StepOutcome, error) {
-			sent = new(*ps)
-			return runProviderStep[T](sCtx, reg, invocationID, ps, schema, failover, emit)
+			sentTools = ps.Tools
+			calledProvider = true
+			return runProviderStep[T](sCtx, reg, invocationID, ps, schema, hasRunTools, emit)
 		}
 		for i := len(cfg.middlewares) - 1; i >= 0; i-- {
 			mw := cfg.middlewares[i].Step
@@ -520,14 +485,14 @@ func executeRun[T any](
 			return nil, err
 		}
 
-		if sent != nil {
-			pending = sent
-		}
 		activeTools := pending.Tools
+		if calledProvider {
+			activeTools = sentTools
+		}
 		stepToolIndex := indexTools(activeTools)
 
 		step := outcome.Step
-		if sent == nil && emit != nil && !emit.cachedStep(invocationID, step) {
+		if !calledProvider && emit != nil && !emit.cachedStep(invocationID, step) {
 			return nil, ErrCancelled
 		}
 		recordStep(step)
@@ -541,7 +506,7 @@ func executeRun[T any](
 			answerUsage := step.Usage
 			if schema != nil {
 				decoded, repair, err := decodeOrRepairOutput[T](
-					ctx, reg, invocationID, pending, schema, &step, failover, emit,
+					ctx, reg, invocationID, pending, schema, &step, hasRunTools, emit,
 				)
 				if err != nil {
 					return nil, err
@@ -658,9 +623,7 @@ func executeRun[T any](
 			ConversationID: conversationID,
 			Messages:       messages,
 			Pending:        pendingApprovals,
-			Children:       children,
-			HasRunTools:    failover.hasRunTools,
-			FailoverIndex:  failover.positions[cfg.provider.chainID()],
+			HasRunTools:    hasRunTools,
 			StepNumber:     len(steps),
 			Steps:          steps,
 			Usage:          totalUsage,
@@ -679,10 +642,10 @@ func executeRun[T any](
 					return err
 				}
 				pauseState.AssistantID = assistantID
-				return saveConversationPendingState(ctx, conversationID, pendingState, pauseState)
+				return saveConversationPendingState(ctx, conversationID, pauseState)
 			})
-			if err != nil || resumeErr != nil {
-				return nil, errors.Join(resumeErr, err)
+			if err != nil {
+				return nil, err
 			}
 		}
 
@@ -795,7 +758,7 @@ func runProviderStep[T any](
 	invocationID string,
 	ps *PendingStep,
 	schema *Schema,
-	failover failoverState,
+	hasRunTools bool,
 	emit streamEmitter[T],
 ) (StepOutcome, error) {
 	candidates, err := reg.resolveTargets(ps.Provider, ps.Model)
@@ -803,11 +766,15 @@ func runProviderStep[T any](
 		return StepOutcome{}, err
 	}
 
-	chain := ps.Provider.chainID()
-	candidates = candidates[failover.positions[chain]:]
+	// Stay with the provider that took over, so it gets the results of the tools it called.
+	var start int64
+	if ps.Provider.position != nil {
+		start = ps.Provider.position.Load()
+		candidates = candidates[start:]
+	}
 
 	// A second provider could repeat a tool's side effects.
-	if failover.hasRunTools && len(candidates) > 1 {
+	if hasRunTools && len(candidates) > 1 {
 		candidates = candidates[:1]
 	}
 
@@ -913,8 +880,8 @@ func runProviderStep[T any](
 			return StepOutcome{}, callErr
 		}
 
-		if idx > 0 {
-			failover.positions[chain] += idx
+		if ps.Provider.position != nil {
+			ps.Provider.position.Store(start + int64(idx))
 		}
 		if raw.Provider == "" {
 			raw.Provider = cand.provider.Name()
@@ -1160,7 +1127,7 @@ func decodeOrRepairOutput[T any](
 	ps *PendingStep,
 	schema *Schema,
 	step *Step,
-	failover failoverState,
+	hasRunTools bool,
 	emit streamEmitter[T],
 ) (T, *StepOutcome, error) {
 	out, err := decodeStructuredOutput[T](step, *schema)
@@ -1178,7 +1145,7 @@ func decodeOrRepairOutput[T any](
 		UserMessage(fmt.Sprintf("Your previous JSON response failed schema validation: %s. Return ONLY valid JSON matching the required schema.", err.Error())),
 	)
 
-	outcome, retryErr := runProviderStep[T](ctx, reg, invocationID, &repairStep, schema, failover, emit)
+	outcome, retryErr := runProviderStep[T](ctx, reg, invocationID, &repairStep, schema, hasRunTools, emit)
 	if retryErr != nil {
 		return out, nil, err
 	}
@@ -1335,23 +1302,10 @@ func checkNeedsApproval(ctx context.Context, tool toolDefinition, call ToolCall)
 	return false, nil
 }
 
-type pausedAgent struct {
-	Call  ToolCall          `json:"call"`
-	Token ApprovalToken     `json:"token"`
-	IDs   map[string]string `json:"ids"`
-}
-
-type agentResume struct {
-	token     ApprovalToken
-	decisions Decisions
-}
-
 type toolTask struct {
 	call    ToolCall
-	resume  *agentResume
 	result  ToolResult
 	pending []PendingApproval
-	token   ApprovalToken
 }
 
 func (state pausedApprovalState) preflight(decisions Decisions, autoApproved map[string]bool) ([]toolTask, error) {
@@ -1366,13 +1320,6 @@ func (state pausedApprovalState) preflight(decisions Decisions, autoApproved map
 			}
 		}
 	}
-	children := make(map[string]*pausedAgent)
-	for i, child := range state.Children {
-		for id := range child.IDs {
-			children[id] = &state.Children[i]
-		}
-	}
-	resumes := make(map[*pausedAgent]*agentResume)
 	var tasks []toolTask
 	for _, p := range state.Pending {
 		dec, ok := decisions.items[p.CallID]
@@ -1385,17 +1332,6 @@ func (state pausedApprovalState) preflight(decisions Decisions, autoApproved map
 			return nil, &ApprovalMismatchError{
 				Message: fmt.Sprintf("invalid approval action %q for call %q", dec.Action, p.CallID),
 			}
-		}
-		if child := children[p.CallID]; child != nil {
-			resume := resumes[child]
-			if resume == nil {
-				resume = &agentResume{token: child.Token, decisions: NewDecisions()}
-				resumes[child] = resume
-				tasks = append(tasks, toolTask{call: child.Call, resume: resume})
-			}
-			dec.CallID = child.IDs[p.CallID]
-			resume.decisions.items[dec.CallID] = dec
-			continue
 		}
 		task := toolTask{call: ToolCall{ID: p.CallID, Name: p.ToolName, Arguments: p.Arguments}}
 		if dec.Action == ActionDeny {
@@ -1545,7 +1481,7 @@ func executeLocalTools[T any](
 					err = fmt.Errorf("tool %q panicked: %v", tc.Name, rec)
 				}
 			}()
-			out, execErr := tool.run(tCtx, tc.Arguments, task)
+			out, execErr := tool.run(tCtx, tc.Arguments)
 			if execErr != nil {
 				return ToolResult{}, execErr
 			}
@@ -1570,9 +1506,6 @@ func executeLocalTools[T any](
 		res, err := next(toolCtx, call)
 		dur := time.Since(start)
 		endSpan(span, err)
-		if len(task.pending) > 0 {
-			return ToolResult{}, err
-		}
 
 		if err != nil {
 			dispatchEvent(ctx, ToolFailed{

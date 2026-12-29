@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"go.laravel.com/auth/social"
 	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
+	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/webtest"
 )
@@ -25,6 +27,7 @@ import (
 // endpoints send the user's profile to the access token it issued.
 type oauthServer struct {
 	*httptest.Server
+	scope any
 	// profile is what the user info and API endpoints send.
 	profile map[string]any
 
@@ -34,7 +37,7 @@ type oauthServer struct {
 }
 
 func newOAuthServer(t *testing.T) *oauthServer {
-	s := &oauthServer{}
+	s := &oauthServer{scope: "read_user openid"}
 	mux := http.NewServeMux()
 	token := func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -48,7 +51,7 @@ func newOAuthServer(t *testing.T) *oauthServer {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.MarshalWrite(w, map[string]string{"error": "invalid_grant"})
 		default:
-			_ = json.MarshalWrite(w, map[string]any{"access_token": "access-123", "token_type": "Bearer", "expires_in": 7200, "scope": "read_user openid"})
+			_ = json.MarshalWrite(w, map[string]any{"access_token": "access-123", "token_type": "Bearer", "expires_in": 7200, "scope": s.scope})
 		}
 	}
 	mux.HandleFunc("POST /oauth/token", token)
@@ -105,6 +108,18 @@ func withProviders(t *testing.T, providers map[social.Provider]social.OAuth2) *l
 	return laraveltest.New(t, laravel.Options{Config: laraveltest.Config(), Routes: laravel.Routes{Web: routes}, SocialProviders: providers})
 }
 
+func TestTokenResponseMayListGrantedScopesAsAnArray(t *testing.T) {
+	server := newOAuthServer(t)
+	server.scope = []string{"user:read:email", "openid"}
+	server.profile = map[string]any{"sub": "4242"}
+	client := withProviders(t, map[social.Provider]social.OAuth2{"gitlab": server.gitlab()})
+
+	_, res := server.logInAt(t, client, "gitlab")
+	if scopes := profileOf(t, res).Token.Scopes; !slices.Equal(scopes, []string{"user:read:email", "openid"}) {
+		t.Errorf("granted scopes are %v", scopes)
+	}
+}
+
 func TestOAuth2ProvidersLogUsersInThroughTheirEndpoints(t *testing.T) {
 	server := newOAuthServer(t)
 	server.profile = map[string]any{
@@ -136,6 +151,27 @@ func TestOAuth2ProvidersLogUsersInThroughTheirEndpoints(t *testing.T) {
 
 	client.Get("/auth/gitlab/callback?" + res.Request.URL.RawQuery).AssertForbidden().AssertSee("The login has expired. Please try again.")
 	client.Get("/auth/gitlab/callback?state=forged&code=the-code").AssertForbidden()
+}
+
+func TestTokenExchangeUsesTheApplicationClientWithoutRetryingOrFollowingRedirects(t *testing.T) {
+	server := newOAuthServer(t)
+	server.profile = map[string]any{"sub": "4242"}
+	provider := server.gitlab()
+	client := laraveltest.New(t, laravel.Options{
+		Config: laraveltest.Config(), Routes: laravel.Routes{Web: routes},
+		SocialProviders: map[social.Provider]social.OAuth2{"gitlab": provider},
+		HTTP: func(client *httpclient.Client) *httpclient.Client {
+			return client.Retry(3)
+		},
+	})
+	fake := httpclienttest.New(client).PreventStrayRequests().
+		Respond(provider.TokenURL, httpclienttest.Status(http.StatusTemporaryRedirect).WithHeader("Location", "/another-endpoint"))
+
+	_, res := server.logInAt(t, client, "gitlab")
+	fake.AssertSentCount(1)
+	if reported := res.AssertStatus(http.StatusBadGateway).Reported; len(reported) != 1 || !strings.Contains(reported[0].Error(), "HTTP 307") {
+		t.Errorf("reported %v", reported)
+	}
 }
 
 func TestOAuth2ProvidersReadTheProfileWithTheirUserFunction(t *testing.T) {

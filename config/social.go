@@ -34,8 +34,8 @@ type OAuthClient struct {
 	// ClientSecret is the private OAuth client secret.
 	ClientSecret string
 	// RedirectURI is the callback URL registered with the provider. A path
-	// such as /login/google/callback resolves against [App.URL]. When empty,
-	// Laravel uses /auth/{provider}/callback.
+	// such as /login/google/callback resolves against the request's host.
+	// When empty, Laravel uses /auth/{provider}/callback.
 	RedirectURI string
 }
 

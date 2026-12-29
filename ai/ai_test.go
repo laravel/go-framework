@@ -818,43 +818,28 @@ func TestApprovalKeepsOtherResultsInTheSameStep(t *testing.T) {
 	}
 }
 
-func TestAgentToolPausesAndResumesWithItsParent(t *testing.T) {
+func TestAgentToolFailsWhenTheSubAgentNeedsApproval(t *testing.T) {
 	client := newDBTestClient(t)
-	ctx := client.Context()
-	owner := ai.OwnerFor("alice")
-	type result struct {
-		Refunded bool `json:"refunded"`
-	}
 	refunds := 0
 	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
 		refunds++
 		return "refunded", nil
 	}).NeedsApproval()
-	billing := ai.AgentOf[result]("billing").Tools(refund)
+	billing := ai.Agent("billing").Tools(refund)
 	support := ai.Agent("support").Tools(ai.AgentTool("billing", "Handle refunds", billing))
 	fake := aitest.New(client).PreventStrayPrompts()
-	aitest.ForAgent(fake, support, aitest.Reply{}.CallWithID("delegate", "billing", `{"prompt":"Refund both orders"}`), aitest.Text("Done."))
-	aitest.ForAgent(fake, billing, aitest.Call("refund", nil), aitest.Call("refund", nil), aitest.Text(`{"refunded":true}`))
-	paused, err := support.Prompt("Refund both orders").ForUser(owner).Run(ctx)
+	aitest.ForAgent(fake, support, aitest.Call("billing", map[string]any{"prompt": "Refund order 42"}), aitest.Text("I couldn't refund that order."))
+	aitest.ForAgent(fake, billing, aitest.Call("refund", nil))
+
+	res, err := support.Prompt("Refund order 42").Run(client.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !paused.AwaitingApproval() || len(paused.PendingApprovals) != 1 || paused.PendingApprovals[0].ToolName != "refund" || len(paused.ToolResults) != 0 || refunds != 0 {
-		t.Fatalf("first pause: approvals=%v, results=%v, refunds=%d", paused.PendingApprovals, paused.ToolResults, refunds)
+	if res.AwaitingApproval() || refunds != 0 {
+		t.Fatalf("awaiting approval=%v, refunds=%d", res.AwaitingApproval(), refunds)
 	}
-	second, err := support.Resume(paused.ConversationID, ai.Approve(paused.PendingApprovals[0].CallID), owner).Run(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !second.AwaitingApproval() || len(second.PendingApprovals) != 1 || refunds != 1 {
-		t.Fatalf("second pause: approvals=%v, refunds=%d", second.PendingApprovals, refunds)
-	}
-	done, err := support.Resume(paused.ConversationID, ai.Deny(second.PendingApprovals[0].CallID, "Duplicate"), owner).Run(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if refunds != 1 || len(done.ToolResults) != 1 || done.ToolResults[0].CallID != "delegate" || string(done.ToolResults[0].Output) != `{"refunded":true}` {
-		t.Fatalf("refunds=%d, parent results=%+v", refunds, done.ToolResults)
+	if len(res.ToolResults) != 1 || !res.ToolResults[0].IsError || res.Text != "I couldn't refund that order." {
+		t.Fatalf("results=%+v, text=%q", res.ToolResults, res.Text)
 	}
 }
 
@@ -941,22 +926,18 @@ func TestFailoverReturnsToolResultsToTheTargetThatRequestedThem(t *testing.T) {
 	client := newTestClient(t)
 	fake := aitest.New(client).Respond(
 		aitest.Overloaded(),
-		aitest.Reply{}.CallWithID("c1", "refund", nil),
+		aitest.Call("refund", nil),
 		aitest.Text("Done."),
 	)
 	refund := ai.Function("refund", "Refund an order", func(context.Context, struct{}) (string, error) {
 		return "refunded", nil
-	}).NeedsApproval()
+	})
 	billing := ai.Agent("billing").Tools(refund).Failover(
 		ai.Provider("openai").Header("OpenAI-Project", "primary"),
 		ai.Provider("openai").Header("OpenAI-Project", "backup"),
 	)
 
-	paused, err := billing.Prompt("Refund order 42").Run(client.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := billing.ContinueWith(paused.ApprovalToken, ai.Approve("c1")).Run(client.Context()); err != nil {
+	if _, err := billing.Prompt("Refund order 42").Run(client.Context()); err != nil {
 		t.Fatal(err)
 	}
 

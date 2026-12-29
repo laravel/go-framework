@@ -68,6 +68,7 @@ func newLaravelCloudProvider(name string, cfg config.AILaravelCloud, client *htt
 		Headers:             cfg.Headers,
 	}
 	oa := newOpenAIProvider(name, oaCfg, client)
+	oa.replayProvider = name + "/openai"
 
 	return &laravelCloudProvider{
 		name:          name,
