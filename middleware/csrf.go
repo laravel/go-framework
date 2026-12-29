@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"strings"
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
@@ -47,18 +48,19 @@ var ErrCSRFTokenMismatch error = csrfTokenMismatch{}
 // Requests that fail token validation receive a 403 [ErrCSRFTokenMismatch]
 // response with an X-CSRF-Error: token-mismatch header.
 //
-// ValidateCSRFToken depends on the session and must run inside [StartSession].
+// Unless OriginOnly is set, ValidateCSRFToken must run inside [StartSession].
 // For routes handled by a standard [http.Handler], ValidateCSRFToken does not
 // parse the request body, so those requests must pass the token in a header or
-// satisfy the Sec-Fetch-Site check.
+// pass the origin check.
 type ValidateCSRFToken struct {
 	// Except lists path patterns excluded from CSRF checks, such as
 	// "webhooks/*" for third-party webhooks verified by signature.
 	Except []string
-	// OriginOnly relies exclusively on the browser's Sec-Fetch-Site header and
-	// skips CSRF tokens and the XSRF-TOKEN cookie. Requests without a matching
-	// Sec-Fetch-Site header receive a 403 Forbidden response, which blocks
-	// non-browser clients.
+	// OriginOnly checks the request's origin without reading the session or
+	// setting the XSRF-TOKEN cookie. When the browser omits Sec-Fetch-Site,
+	// a single Origin header must match the request's scheme, host, and port.
+	// Behind a reverse proxy, configure [web.Proxies] so Laravel sees the
+	// original scheme, host, and port.
 	OriginOnly bool
 	// AllowSameSite permits requests whose Sec-Fetch-Site header is
 	// "same-site" (such as sibling subdomains) in addition to "same-origin".
@@ -67,9 +69,9 @@ type ValidateCSRFToken struct {
 
 // Handle verifies the request's origin or CSRF token before calling next.
 // It refreshes the XSRF-TOKEN cookie unless OriginOnly is set or the request
-// is precognitive. It returns a 500 error if no session is attached to r.
+// is precognitive. Without OriginOnly, a missing session returns a 500 error.
 func (m ValidateCSRFToken) Handle(r *web.Request, next web.Next) *web.Response {
-	if !r.HasSession() {
+	if !m.OriginOnly && !r.HasSession() {
 		return web.Fail(errors.New("middleware: ValidateCSRFToken needs a session: it must run inside the StartSession middleware"))
 	}
 
@@ -92,14 +94,10 @@ func (m ValidateCSRFToken) check(r *web.Request) error {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return nil
 	}
-	if r.Is(m.Except...) {
+	if r.Is(m.Except...) || m.validOrigin(r) {
 		return nil
 	}
-
-	switch site := r.Header.Get("Sec-Fetch-Site"); {
-	case site == "same-origin", site == "same-site" && m.AllowSameSite:
-		return nil
-	case m.OriginOnly:
+	if m.OriginOnly {
 		return &web.Error{Status: http.StatusForbidden, Message: "Origin mismatch."}
 	}
 
@@ -112,6 +110,24 @@ func (m ValidateCSRFToken) check(r *web.Request) error {
 	}
 
 	return nil
+}
+
+func (m ValidateCSRFToken) validOrigin(r *web.Request) bool {
+	if sites := r.Header.Values("Sec-Fetch-Site"); len(sites) > 0 {
+		return sites[0] == "same-origin" || m.AllowSameSite && sites[0] == "same-site"
+	}
+
+	origins := r.Header.Values("Origin")
+	if !m.OriginOnly || len(origins) != 1 {
+		return false
+	}
+
+	defaultPort := ":80"
+	if r.IsSecure() {
+		defaultPort = ":443"
+	}
+
+	return origins[0] == strings.TrimSuffix(strings.ToLower(r.Root()), defaultPort)
 }
 
 // csrfToken returns the token the request carries, or "".
