@@ -90,7 +90,6 @@ type toolDefinition struct {
 	approval      ApprovalPolicy
 	timeout       time.Duration
 	execute       func(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error)
-	agent         func(context.Context, jsontext.Value, *toolTask) (jsontext.Value, error)
 	validateArgs  func(rawArgs jsontext.Value) error
 	isExecutable  bool
 	hostedOptions map[string]any
@@ -114,7 +113,7 @@ func (t toolDefinition) validate(rawArgs jsontext.Value) error {
 	return nil
 }
 
-func (t toolDefinition) run(ctx context.Context, rawArgs jsontext.Value, task *toolTask) (jsontext.Value, error) {
+func (t toolDefinition) run(ctx context.Context, rawArgs jsontext.Value) (jsontext.Value, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = jsontext.Value("{}")
 	}
@@ -123,11 +122,8 @@ func (t toolDefinition) run(ctx context.Context, rawArgs jsontext.Value, task *t
 			return nil, fmt.Errorf("invalid tool arguments: %w", err)
 		}
 	}
-	if t.agent != nil {
-		return t.agent(ctx, rawArgs, task)
-	}
-	if t.execute == nil || task.resume != nil {
-		return nil, &NoSuchToolError{Name: task.call.Name}
+	if t.execute == nil {
+		return nil, &NoSuchToolError{Name: t.spec.Name}
 	}
 	return t.execute(ctx, rawArgs)
 }
@@ -357,38 +353,24 @@ type agentToolInput struct {
 }
 
 // AgentTool exposes a reusable [Definition] as a callable tool for a parent
-// agent.
+// agent. The sub-agent can't pause for approval. If one of its tools needs
+// approval, the call fails.
 func AgentTool[T any](name, description string, def Definition[T]) DynamicTool {
-	schema := MustSchemaOf[agentToolInput]()
-	schema.Name, schema.Description = name, description
-	tool := toolDefinition{
-		spec:         ToolSpec{Kind: ToolKindFunction, Name: name, Description: description, Schema: schema},
-		isExecutable: true,
-		validateArgs: func(args jsontext.Value) error { return json.Unmarshal(args, new(agentToolInput)) },
-	}
-	tool.agent = func(ctx context.Context, args jsontext.Value, task *toolTask) (jsontext.Value, error) {
-		var run Pending[T]
-		if task.resume != nil {
-			run = def.ContinueWith(task.resume.token, task.resume.decisions)
-		} else {
-			var in agentToolInput
-			if err := json.Unmarshal(args, &in); err != nil {
+	return DynamicTool{
+		def: Function(name, description, func(ctx context.Context, in agentToolInput) (any, error) {
+			res, err := def.Prompt(in.Prompt).Run(ctx)
+			if err != nil {
 				return nil, err
 			}
-			run = def.Prompt(in.Prompt)
-		}
-		res, err := run.Run(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if res.AwaitingApproval() {
-			task.pending = res.PendingApprovals
-			task.token = res.ApprovalToken
-			return nil, nil
-		}
-		return json.Marshal(res.Output)
+			if res.AwaitingApproval() {
+				return nil, fmt.Errorf(
+					"the %q sub-agent can't pause for approval of %q; register that tool on the parent agent",
+					name, res.PendingApprovals[0].ToolName,
+				)
+			}
+			return res.Output, nil
+		}).toolDef(),
 	}
-	return DynamicTool{def: tool}
 }
 
 // WebSearchOption configures a provider-hosted web search tool.

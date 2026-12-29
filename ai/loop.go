@@ -64,7 +64,6 @@ func executeRun[T any](
 		allToolResults   []ToolResult
 		allCitations     []Citation
 		pendingApprovals []PendingApproval
-		children         []pausedAgent
 		autoApproved     = map[string]bool{}
 		conversationID   = cfg.conversationID
 		isNewConv        bool
@@ -307,22 +306,6 @@ func executeRun[T any](
 		}
 		var results []ToolResult
 		for _, task := range tasks {
-			if !task.token.IsZero() {
-				// Provider call IDs are local to a child, so two children may use the same ID.
-				child := pausedAgent{Call: task.call, Token: task.token, IDs: make(map[string]string)}
-				for _, p := range task.pending {
-					id := str.UUID7()
-					child.IDs[id] = p.CallID
-					p.CallID = id
-					pendingApprovals = append(pendingApprovals, p)
-					if emit != nil {
-						call := ToolCall{ID: id, Name: p.ToolName, Arguments: p.Arguments}
-						emit(toolCallEvent[T](invocationID, call))
-					}
-				}
-				children = append(children, child)
-				continue
-			}
 			if len(task.pending) > 0 {
 				pendingApprovals = append(pendingApprovals, task.pending...)
 				continue
@@ -342,7 +325,7 @@ func executeRun[T any](
 			messages = append(messages, ToolMessage(results...))
 			allToolResults = append(allToolResults, results...)
 		}
-		if pendingState != nil && len(pendingApprovals) == 0 {
+		if pendingState != nil {
 			if saveErr := finishApproval(context.WithoutCancel(ctx)); saveErr != nil {
 				return nil, errors.Join(err, saveErr)
 			}
@@ -355,7 +338,6 @@ func executeRun[T any](
 		return results, err
 	}
 
-	var resumeErr error
 	// A missing decision must stop the whole batch before any tool has side effects.
 	if resumingState != nil {
 		tasks, err := resumingState.preflight(*cfg.resumeDecisions, autoApproved)
@@ -375,10 +357,9 @@ func executeRun[T any](
 		assistantID = pausedID
 
 		results, err := runTools(resumingState.StepNumber, tasks, toolIndex)
-		if err != nil && len(pendingApprovals) == 0 {
+		if err != nil {
 			return nil, err
 		}
-		resumeErr = err
 		if len(steps) > 0 {
 			last := &steps[len(steps)-1]
 			last.ToolResults = append(last.ToolResults, results...)
@@ -416,7 +397,7 @@ func executeRun[T any](
 		return nil
 	}
 
-	for stepNum := len(steps) + 1; len(pendingApprovals) == 0; stepNum++ {
+	for stepNum := len(steps) + 1; ; stepNum++ {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrCancelled, err)
 		}
@@ -640,7 +621,6 @@ func executeRun[T any](
 			ConversationID: conversationID,
 			Messages:       messages,
 			Pending:        pendingApprovals,
-			Children:       children,
 			HasRunTools:    hasRunTools,
 			StepNumber:     len(steps),
 			Steps:          steps,
@@ -660,10 +640,10 @@ func executeRun[T any](
 					return err
 				}
 				pauseState.AssistantID = assistantID
-				return saveConversationPendingState(ctx, conversationID, pendingState, pauseState)
+				return saveConversationPendingState(ctx, conversationID, pauseState)
 			})
-			if err != nil || resumeErr != nil {
-				return nil, errors.Join(resumeErr, err)
+			if err != nil {
+				return nil, err
 			}
 		}
 
@@ -1310,23 +1290,10 @@ func checkNeedsApproval(ctx context.Context, tool toolDefinition, call ToolCall)
 	return false, nil
 }
 
-type pausedAgent struct {
-	Call  ToolCall          `json:"call"`
-	Token ApprovalToken     `json:"token"`
-	IDs   map[string]string `json:"ids"`
-}
-
-type agentResume struct {
-	token     ApprovalToken
-	decisions Decisions
-}
-
 type toolTask struct {
 	call    ToolCall
-	resume  *agentResume
 	result  ToolResult
 	pending []PendingApproval
-	token   ApprovalToken
 }
 
 func (state pausedApprovalState) preflight(decisions Decisions, autoApproved map[string]bool) ([]toolTask, error) {
@@ -1341,13 +1308,6 @@ func (state pausedApprovalState) preflight(decisions Decisions, autoApproved map
 			}
 		}
 	}
-	children := make(map[string]*pausedAgent)
-	for i, child := range state.Children {
-		for id := range child.IDs {
-			children[id] = &state.Children[i]
-		}
-	}
-	resumes := make(map[*pausedAgent]*agentResume)
 	var tasks []toolTask
 	for _, p := range state.Pending {
 		dec, ok := decisions.items[p.CallID]
@@ -1360,17 +1320,6 @@ func (state pausedApprovalState) preflight(decisions Decisions, autoApproved map
 			return nil, &ApprovalMismatchError{
 				Message: fmt.Sprintf("invalid approval action %q for call %q", dec.Action, p.CallID),
 			}
-		}
-		if child := children[p.CallID]; child != nil {
-			resume := resumes[child]
-			if resume == nil {
-				resume = &agentResume{token: child.Token, decisions: NewDecisions()}
-				resumes[child] = resume
-				tasks = append(tasks, toolTask{call: child.Call, resume: resume})
-			}
-			dec.CallID = child.IDs[p.CallID]
-			resume.decisions.items[dec.CallID] = dec
-			continue
 		}
 		task := toolTask{call: ToolCall{ID: p.CallID, Name: p.ToolName, Arguments: p.Arguments}}
 		if dec.Action == ActionDeny {
@@ -1520,7 +1469,7 @@ func executeLocalTools[T any](
 					err = fmt.Errorf("tool %q panicked: %v", tc.Name, rec)
 				}
 			}()
-			out, execErr := tool.run(tCtx, tc.Arguments, task)
+			out, execErr := tool.run(tCtx, tc.Arguments)
 			if execErr != nil {
 				return ToolResult{}, execErr
 			}
@@ -1545,9 +1494,6 @@ func executeLocalTools[T any](
 		res, err := next(toolCtx, call)
 		dur := time.Since(start)
 		endSpan(span, err)
-		if len(task.pending) > 0 {
-			return ToolResult{}, err
-		}
 
 		if err != nil {
 			dispatchEvent(ctx, ToolFailed{
