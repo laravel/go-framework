@@ -324,7 +324,7 @@ func (d *DB) Commit(ctx context.Context) error {
 	}
 	if d.tx.depth > 1 {
 		_, err = d.execHeld(ctx, release, "release savepoint "+d.savepoint())
-		if err != nil {
+		if err != nil && !d.savepointAlreadyCommitted(err) {
 			return errors.Join(err, d.Rollback(ctx))
 		}
 		d.tx.frame.publishWrites()
@@ -382,6 +382,8 @@ func (d *DB) Rollback(ctx context.Context) error {
 			_, err = d.execHeld(rollbackCtx, func() {}, "rollback to savepoint "+d.savepoint())
 			if err == nil {
 				_, err = d.execHeld(rollbackCtx, func() {}, "release savepoint "+d.savepoint())
+			} else if d.savepointAlreadyCommitted(err) {
+				err = nil
 			}
 		}
 		release()
@@ -434,6 +436,13 @@ func (d *DB) commitRejected(err error) bool {
 	}
 
 	return false
+}
+
+// savepointAlreadyCommitted reports whether err means that d's savepoint no
+// longer exists. MySQL commits the whole transaction on statements such as
+// TRUNCATE, which removes its savepoints.
+func (d *DB) savepointAlreadyCommitted(err error) bool {
+	return (d.dialect == MySQL || d.dialect == MariaDB) && d.driver != nil && d.driver.Code(err) == "1305"
 }
 
 // end ends the transaction or savepoint, and lets a savepoint's parent run
