@@ -90,10 +90,10 @@ func (a *appScope) Clock() *scope.Clock {
 	return &a.app.clock
 }
 
-func (a *appScope) Users(user reflect.Type) (any, bool) {
-	users, ok := a.app.users[user]
+func (a *appScope) Users(user reflect.Type) (any, string) {
+	provider := a.app.users[user]
 
-	return users, ok
+	return provider.users, provider.username
 }
 
 func (a *appScope) AccessTokens() (reflect.Type, string) {

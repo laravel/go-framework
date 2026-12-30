@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"cmp"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -14,7 +13,6 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/hash"
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
@@ -27,7 +25,9 @@ func (m Session[U]) APIGuard(tokens bool, cookies web.Stack) (web.Middleware, re
 	if len(cookies) > 0 {
 		cookies.Append(m)
 	}
-	return apiGuard[U]{tokens: tokens, cookies: cookies, username: cmp.Or(m.Username, "email")}, reflect.TypeFor[U]()
+	owner, username := m.LoginField()
+
+	return apiGuard[U]{tokens: tokens, cookies: cookies, username: username}, owner
 }
 
 type apiGuard[U Authenticatable] struct {
@@ -74,7 +74,7 @@ func (m apiGuard[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	g := &guard[U]{
-		accounts:    accounts[U]{users: usersOf[U](r, m.username), hasher: hash.From(r)},
+		accounts:    newLoginAccounts[U](r, m.username),
 		tokenRoute:  m.tokens,
 		routeScopes: m.scopes,
 	}
