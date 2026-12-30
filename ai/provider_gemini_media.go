@@ -298,7 +298,7 @@ func encodeGeminiDecisionInput(provider string, in ClassificationInput) (any, er
 		if s, ok := sv.(string); ok {
 			return s
 		}
-		raw, _ := json.Marshal(sv)
+		raw, _ := marshalProviderJSON(sv)
 		return string(raw)
 	}
 	if len(in.Attachments) == 0 {

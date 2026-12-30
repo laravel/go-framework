@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -205,7 +204,7 @@ func appendFormOption(fields *[]formField, key string, value any) {
 			*fields = append(*fields, formField{key: fieldKey, value: item})
 		}
 	default:
-		if raw, err := json.Marshal(v); err == nil {
+		if raw, err := marshalProviderJSON(v); err == nil {
 			*fields = append(*fields, formField{key: key, value: string(raw)})
 		}
 	}

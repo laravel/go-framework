@@ -112,7 +112,7 @@ func (p *geminiProvider) buildBody(req TextRequest, stream bool) (map[string]any
 		body["response_format"] = map[string]any{
 			"type":      "text",
 			"mime_type": "application/json",
-			"schema":    convertGeminiSchema(req.OutputSchema.Raw),
+			"schema":    convertGeminiSchema(*req.OutputSchema),
 		}
 	}
 
@@ -657,7 +657,7 @@ func encodeGeminiTools(tools []ToolSpec) ([]map[string]any, error) {
 				"description": t.Description,
 			}
 			if props, ok := t.Schema.Raw["properties"].(map[string]any); ok && len(props) > 0 {
-				def["parameters"] = convertGeminiSchema(t.Schema.Raw)
+				def["parameters"] = convertGeminiSchema(t.Schema)
 			}
 			out = append(out, def)
 		case ToolKindWebSearch:
@@ -716,18 +716,8 @@ func encodeGeminiToolChoice(choice ToolChoice) any {
 	}
 }
 
-func convertGeminiSchema(node map[string]any) map[string]any {
-	out := cloneMap(node)
-	delete(out, "additionalProperties")
-	if props, ok := out["properties"].(map[string]any); ok {
-		for k, v := range props {
-			if sub, ok := v.(map[string]any); ok {
-				props[k] = convertGeminiSchema(sub)
-			}
-		}
-	}
-	if items, ok := out["items"].(map[string]any); ok {
-		out["items"] = convertGeminiSchema(items)
-	}
-	return out
+func convertGeminiSchema(schema Schema) map[string]any {
+	node := schema.providerSchema()
+	stripSchemaKeywords(node, "additionalProperties")
+	return node
 }

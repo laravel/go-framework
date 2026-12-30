@@ -448,6 +448,67 @@ func writeAnthropicStream(t *testing.T, w http.ResponseWriter, stopReason, conte
 	send(map[string]any{"type": "message_stop"})
 }
 
+func TestProviderRequestsKeepToolDefinitionsAndResultsStable(t *testing.T) {
+	type search struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit,omitempty"`
+		Area  string `json:"area"`
+	}
+	type result struct {
+		Source string `json:"source,omitempty"`
+		Answer string `json:"answer"`
+	}
+	tool := ai.Function("search", "Search the docs", func(context.Context, search) (map[string]string, error) {
+		return map[string]string{"title": "Queries", "url": "/queries", "section": "Database"}, nil
+	})
+	ctx := newTestClient(t).Context()
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				requests = append(requests, string(body))
+				reason, content := "end_turn", `[{"type":"text","text":"{\"source\":\"/queries\",\"answer\":\"Use join.\"}"}]`
+				if !strings.Contains(string(body), `"tool_result"`) {
+					reason, content = "tool_use", `[{"type":"tool_use","id":"toolu_1","name":"search","input":{"query":"joins","area":"db"}}]`
+				}
+				if stream {
+					writeAnthropicStream(t, w, reason, content)
+					return
+				}
+				fmt.Fprintf(w, `{"stop_reason":%q,"content":%s}`, reason, content)
+			}))
+			defer srv.Close()
+
+			prompt := ai.Structured[result]("How do I join tables?").Provider(ai.Anthropic("key").BaseURL(srv.URL)).Tools(tool)
+			const runs = 8
+			for range runs {
+				var err error
+				if stream {
+					_, err = prompt.Stream(ctx).Finish()
+				} else {
+					_, err = prompt.Run(ctx)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(requests) != 2*runs {
+				t.Fatalf("expected two requests per run, got %d total", len(requests))
+			}
+			for i, body := range requests {
+				if body != requests[i%2] {
+					t.Fatalf("request changed at step %d:\n%s\n%s", i%2+1, requests[i%2], body)
+				}
+			}
+			if !strings.Contains(requests[0], `"properties":{"query":{"type":"string"},"limit":{"type":"integer"},"area":{"type":"string"}}`) ||
+				!strings.Contains(requests[0], `"required":["source","answer"]`) {
+				t.Fatalf("schema fields lost declaration order: %s", requests[0])
+			}
+		})
+	}
+}
+
 func TestOpenAIChoosesStrictModePerSchema(t *testing.T) {
 	type product struct {
 		Options map[string]string `json:"options,omitempty"`

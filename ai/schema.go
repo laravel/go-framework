@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -19,6 +20,22 @@ type Schema struct {
 	Name        string
 	Description string
 	Raw         map[string]any
+	order       schemaOrder
+}
+
+// Keep declaration order separate so applications can still inspect and edit Raw as plain maps.
+type schemaOrder struct {
+	names    []string
+	children map[string]*schemaOrder
+}
+
+func (o *schemaOrder) child(key string) *schemaOrder {
+	if o.children == nil {
+		o.children = make(map[string]*schemaOrder)
+	}
+	child := new(schemaOrder)
+	o.children[key] = child
+	return child
 }
 
 // SchemaProvider may be implemented by a custom Go type to supply its own JSON
@@ -54,16 +71,12 @@ func schemaForType(t reflect.Type) (Schema, error) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t.Implements(reflect.TypeFor[SchemaProvider]()) {
-		val := reflect.New(t).Elem().Interface().(SchemaProvider)
-		return val.Schema(), nil
-	}
-	if reflect.PointerTo(t).Implements(reflect.TypeFor[SchemaProvider]()) {
-		val := reflect.New(t).Interface().(SchemaProvider)
-		return val.Schema(), nil
+	if s, ok := customSchema(t); ok {
+		return s, nil
 	}
 
-	raw, err := buildSchemaNode(t, map[reflect.Type]bool{})
+	var order schemaOrder
+	raw, err := buildSchemaNode(t, map[reflect.Type]bool{}, &order)
 	if err != nil {
 		return Schema{}, err
 	}
@@ -72,7 +85,7 @@ func schemaForType(t reflect.Type) (Schema, error) {
 		name = "output"
 	}
 
-	return Schema{Name: name, Raw: raw}, nil
+	return Schema{Name: name, Raw: raw, order: order}, nil
 }
 
 func sanitizeSchemaName(name string) string {
@@ -88,19 +101,25 @@ func sanitizeSchemaName(name string) string {
 	return b.String()
 }
 
-func buildSchemaNode(t reflect.Type, seen map[reflect.Type]bool) (map[string]any, error) {
+func customSchema(t reflect.Type) (Schema, bool) {
 	if t.Implements(reflect.TypeFor[SchemaProvider]()) {
-		val := reflect.New(t).Elem().Interface().(SchemaProvider)
-		return cloneMap(val.Schema().Raw), nil
+		return reflect.New(t).Elem().Interface().(SchemaProvider).Schema(), true
 	}
 	if reflect.PointerTo(t).Implements(reflect.TypeFor[SchemaProvider]()) {
-		val := reflect.New(t).Interface().(SchemaProvider)
-		return cloneMap(val.Schema().Raw), nil
+		return reflect.New(t).Interface().(SchemaProvider).Schema(), true
+	}
+	return Schema{}, false
+}
+
+func buildSchemaNode(t reflect.Type, seen map[reflect.Type]bool, order *schemaOrder) (map[string]any, error) {
+	if s, ok := customSchema(t); ok {
+		*order = s.order
+		return cloneMap(s.Raw), nil
 	}
 
 	switch t.Kind() {
 	case reflect.Pointer:
-		inner, err := buildSchemaNode(t.Elem(), seen)
+		inner, err := buildSchemaNode(t.Elem(), seen, order)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +137,7 @@ func buildSchemaNode(t reflect.Type, seen map[reflect.Type]bool) (map[string]any
 		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
 			return map[string]any{"type": "string"}, nil
 		}
-		item, err := buildSchemaNode(t.Elem(), seen)
+		item, err := buildSchemaNode(t.Elem(), seen, order.child("items"))
 		if err != nil {
 			return nil, err
 		}
@@ -135,7 +154,7 @@ func buildSchemaNode(t reflect.Type, seen map[reflect.Type]bool) (map[string]any
 		if t.Key().Kind() != reflect.String {
 			return nil, fmt.Errorf("ai: schema map key must be string, got %s", t.Key())
 		}
-		val, err := buildSchemaNode(t.Elem(), seen)
+		val, err := buildSchemaNode(t.Elem(), seen, order.child("additionalProperties"))
 		if err != nil {
 			return nil, err
 		}
@@ -157,7 +176,7 @@ func buildSchemaNode(t reflect.Type, seen map[reflect.Type]bool) (map[string]any
 
 		props := map[string]any{}
 		required := []string{}
-		if err := collectStructFields(t, props, &required, seen); err != nil {
+		if err := collectStructFields(t, props, &required, seen, order.child("properties")); err != nil {
 			return nil, err
 		}
 		node := map[string]any{
@@ -174,7 +193,7 @@ func buildSchemaNode(t reflect.Type, seen map[reflect.Type]bool) (map[string]any
 	}
 }
 
-func collectStructFields(t reflect.Type, props map[string]any, required *[]string, seen map[reflect.Type]bool) error {
+func collectStructFields(t reflect.Type, props map[string]any, required *[]string, seen map[reflect.Type]bool, order *schemaOrder) error {
 	for field := range t.Fields() {
 		if !field.IsExported() {
 			continue
@@ -185,7 +204,7 @@ func collectStructFields(t reflect.Type, props map[string]any, required *[]strin
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct && field.Tag.Get("json") == "" {
-				if err := collectStructFields(ft, props, required, seen); err != nil {
+				if err := collectStructFields(ft, props, required, seen, order); err != nil {
 					return err
 				}
 				continue
@@ -203,7 +222,7 @@ func collectStructFields(t reflect.Type, props map[string]any, required *[]strin
 			ft = ft.Elem()
 		}
 
-		node, err := buildSchemaNode(ft, seen)
+		node, err := buildSchemaNode(ft, seen, order.child(name))
 		if err != nil {
 			return fmt.Errorf("ai: field %s.%s: %w", t.Name(), field.Name, err)
 		}
@@ -219,6 +238,9 @@ func collectStructFields(t reflect.Type, props map[string]any, required *[]strin
 			optional = !*reqOverride
 		}
 
+		if _, exists := props[name]; !exists {
+			order.names = append(order.names, name)
+		}
 		props[name] = node
 		if !optional {
 			*required = append(*required, name)
@@ -364,11 +386,94 @@ func makeNullable(node map[string]any) map[string]any {
 	return out
 }
 
-// normalizeStrictSchema keeps the original schema if strict mode would lose information.
-func normalizeStrictSchema(node map[string]any) (map[string]any, bool) {
-	out := cloneMap(node)
+type schemaProperties struct {
+	names  []string
+	values map[string]any
+}
+
+func (p schemaProperties) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	for _, name := range p.names {
+		if err := enc.WriteToken(jsontext.String(name)); err != nil {
+			return err
+		}
+		if err := json.MarshalEncode(enc, p.values[name]); err != nil {
+			return err
+		}
+	}
+
+	return enc.WriteToken(jsontext.EndObject)
+}
+
+func propertiesOf(node map[string]any) schemaProperties {
+	if props, ok := node["properties"].(schemaProperties); ok {
+		return props
+	}
+	props, _ := node["properties"].(map[string]any)
+	return schemaProperties{slices.Sorted(maps.Keys(props)), props}
+}
+
+func (s Schema) providerSchema() map[string]any {
+	node := cloneMap(s.Raw)
+	s.order.apply(node)
+	return node
+}
+
+func (o schemaOrder) apply(node map[string]any) {
+	for key, child := range o.children {
+		values, ok := node[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		child.apply(values)
+		if len(child.names) > 0 {
+			node[key] = schemaProperties{child.propertyNames(values), values}
+		}
+	}
+}
+
+// Raw may omit declared fields or include new ones without a declaration order.
+func (o schemaOrder) propertyNames(props map[string]any) []string {
+	names := make([]string, 0, len(props))
+	for _, name := range o.names {
+		if _, ok := props[name]; ok {
+			names = append(names, name)
+		}
+	}
+	if len(names) < len(props) {
+		start := len(names)
+		for name := range props {
+			if _, known := o.children[name]; !known {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names[start:])
+	}
+
+	return names
+}
+
+func stripSchemaKeywords(node map[string]any, keywords ...string) {
+	for _, key := range keywords {
+		delete(node, key)
+	}
+	for _, v := range propertiesOf(node).values {
+		if sub, ok := v.(map[string]any); ok {
+			stripSchemaKeywords(sub, keywords...)
+		}
+	}
+	if items, ok := node["items"].(map[string]any); ok {
+		stripSchemaKeywords(items, keywords...)
+	}
+}
+
+// strictSchema keeps the original schema if strict mode would lose information.
+func (s Schema) strictSchema() (map[string]any, bool) {
+	out := s.providerSchema()
 	if !normalizeStrictNode(out) {
-		return node, false
+		return s.providerSchema(), false
 	}
 
 	return out, true
@@ -381,14 +486,12 @@ func normalizeStrictNode(node map[string]any) bool {
 		strict = false
 	}
 
-	if props, ok := node["properties"].(map[string]any); ok {
+	if props := propertiesOf(node); props.values != nil {
 		reqSet := map[string]bool{}
 		for _, k := range requiredKeys(node) {
 			reqSet[k] = true
 		}
-		allKeys := make([]string, 0, len(props))
-		for k, value := range props {
-			allKeys = append(allKeys, k)
+		for k, value := range props.values {
 			prop, ok := value.(map[string]any)
 			if !ok {
 				strict = false
@@ -398,11 +501,10 @@ func normalizeStrictNode(node map[string]any) bool {
 				strict = false
 			}
 			if !reqSet[k] {
-				props[k] = makeNullable(prop)
+				props.values[k] = makeNullable(prop)
 			}
 		}
-		slices.Sort(allKeys)
-		node["required"] = allKeys
+		node["required"] = props.names
 		node["additionalProperties"] = false
 	} else if node["type"] != nil && allowsType(node, "object") && node["additionalProperties"] != false {
 		strict = false

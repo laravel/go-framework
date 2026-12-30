@@ -590,7 +590,7 @@ func generateOpenAIAudio(
 		body["instructions"] = req.Instructions
 	}
 
-	rawBody, err := json.Marshal(body)
+	rawBody, err := marshalProviderJSON(body)
 	if err != nil {
 		return nil, err
 	}

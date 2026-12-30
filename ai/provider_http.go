@@ -33,6 +33,11 @@ func sendError(ctx context.Context, provider string, err error) error {
 	}
 }
 
+// Prompt caches compare prefixes, including JSON embedded in tool results and replayed messages.
+func marshalProviderJSON(v any) ([]byte, error) {
+	return json.Marshal(v, json.Deterministic(true))
+}
+
 func doJSONRequest(
 	ctx context.Context,
 	client *http.Client,
@@ -48,7 +53,7 @@ func doJSONRequest(
 		defer cancel()
 	}
 
-	payload, err := json.Marshal(body)
+	payload, err := marshalProviderJSON(body)
 	if err != nil {
 		return nil, fmt.Errorf("ai: marshaling request for %s: %w", provider, err)
 	}
@@ -144,7 +149,7 @@ func openSSERequest(
 		ctx, cancel = context.WithTimeoutCause(ctx, timeout, errTimedOut)
 	}
 
-	payload, err := json.Marshal(body)
+	payload, err := marshalProviderJSON(body)
 	if err != nil {
 		cancel()
 		return nil, nil, fmt.Errorf("ai: marshaling stream request for %s: %w", provider, err)
