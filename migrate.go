@@ -288,10 +288,12 @@ func (m *makeMigrationCommand) Run(_ context.Context, c *console.Console) error 
 }
 
 // A migrationTarget is the database that a migrate command runs on: the
-// default database, or the connection that --database names.
+// default database, or the connection that --database names, on its
+// MigrateURL when it has one.
 type migrationTarget struct {
 	conn *db.DB
-	// url is the writer's URL, where a missing database is created.
+	// url is the URL that the commands use, where a missing database is
+	// created.
 	url string
 	// password returns the writer's password when the connection uses a
 	// password provider instead of a static password in url.
@@ -308,8 +310,8 @@ func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	if name == "" {
 		database := a.Config().Database
 		return migrationTarget{
-			conn:       a.db,
-			url:        cmp.Or(database.WriteURL, database.URL),
+			conn:       a.db.ForMigrations(),
+			url:        cmp.Or(database.MigrateURL, database.WriteURL, database.URL),
 			password:   database.Password,
 			connection: cmp.Or(database.Default, "default"),
 		}, nil
@@ -325,8 +327,8 @@ func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	}
 
 	return migrationTarget{
-		conn:       a.connection(name),
-		url:        cmp.Or(connection.WriteURL, connection.URL),
+		conn:       a.connection(name).ForMigrations(),
+		url:        cmp.Or(connection.MigrateURL, connection.WriteURL, connection.URL),
 		password:   connection.Password,
 		connection: name,
 	}, nil

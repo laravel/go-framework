@@ -8,6 +8,7 @@
     - [Time precision](#time-precision)
     - [Driver options](#driver-options)
     - [Short-lived passwords](#short-lived-passwords)
+    - [Connection poolers](#connection-poolers)
 - [Running queries](#running-queries)
     - [Running a select query](#running-a-select-query)
     - [Running insert, update, and delete statements](#running-insert-update-and-delete-statements)
@@ -139,7 +140,7 @@ func configure(cfg *config.Config, env *config.Env) {
 }
 ```
 
-Don't use `Init` for session settings behind a transaction-mode pooler (such as PgBouncer, Neon, or Laravel Cloud Serverless Postgres), because pooled connections are shared across transactions. Configure the setting on the database role instead (`alter role app set search_path to app, public`), or connect using the direct URL.
+Don't use `Init` for session settings behind a [transaction-mode pooler](#connection-poolers) (such as PgBouncer, Neon, or Laravel Cloud Serverless Postgres), because pooled connections are shared across transactions. Configure the setting on the database role instead (`alter role app set search_path to app, public`), or connect using the direct URL.
 
 To run a query on a named connection, see [Using more than one database](#using-more-than-one-database).
 
@@ -227,6 +228,28 @@ For MySQL or Aurora MySQL IAM authentication, include `allowCleartextPasswords=t
 ```ini
 DATABASE_URL=mysql://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?tls=true&allowCleartextPasswords=true
 ```
+
+<a name="connection-poolers"></a>
+### Connection poolers
+
+Each copy of your application keeps its own pool of up to `DB_MAX_CONNECTIONS` connections, so you only need a pooler such as PgBouncer, or the pooled endpoint of Neon or Laravel Cloud's Serverless Postgres, when every copy's connections together would pass your database's connection limit. When you do connect through a transaction-mode pooler, make two changes.
+
+First, run migrations on the database's direct URL. A transaction-mode pooler assigns each transaction to whichever server connection is free, so session-level settings made by a schema dump, such as an empty `search_path`, stay on one server connection for later queries to hit. Set `DB_MIGRATE_URL` to the direct URL so `migrate`, `migrate:fresh`, `migrate:status`, `schema:dump`, and `db:seed` connect there instead of `DATABASE_URL`:
+
+```ini
+DATABASE_URL=postgres://app:secret@app-pooler.db.internal/app
+DB_MIGRATE_URL=postgres://app:secret@app.db.internal/app
+```
+
+For a named connection, set the `MigrateURL` field of its `config.Connection`. `MigrateURL` must use the same database driver as `URL`.
+
+Second, add `default_query_exec_mode=exec` to the pooled PostgreSQL URL:
+
+```ini
+DATABASE_URL=postgres://app:secret@app-pooler.db.internal/app?default_query_exec_mode=exec
+```
+
+By default, the PostgreSQL driver prepares each query once per connection and reuses it. Behind a pooler, clients that send the same SQL share one prepared statement on each server connection, and the pooler keeps reusing it after a migration changes a table's columns. Until the pooler replaces its server connections, queries on that table fail with `cached plan must not change result type`. In `exec` mode the driver prepares no named statements, so every query sees the table's current schema.
 
 <a name="running-queries"></a>
 ## Running queries

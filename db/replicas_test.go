@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 )
 
 // replicated opens a connection whose writer is the MySQL server and whose
@@ -320,8 +322,10 @@ func TestReadHostsMayBeFullURLsMixedWithHosts(t *testing.T) {
 func TestEndpointErrorsHideTheirPasswords(t *testing.T) {
 	cases := map[string]db.Config{
 		"a write URL of another driver":    {URL: "postgres://app@primary/app", WriteURL: "mysql://app:hunter2@primary/app"},
+		"a migrate URL of another driver":  {URL: "postgres://app@primary/app", MigrateURL: "mysql://app:hunter2@direct/app"},
 		"a replica URL of another driver":  {URL: "postgres://app@primary/app", ReadHosts: []string{"mysql://reader:hunter2@replica/app"}},
 		"a write URL the driver rejects":   {URL: "postgres://app@primary/app", WriteURL: "postgres://app:hunter2@primary:port/app"},
+		"a migrate URL the driver rejects": {URL: "postgres://app@primary/app", MigrateURL: "postgres://app:hunter2@direct:port/app"},
 		"a replica URL the driver rejects": {URL: "mysql://app@primary/app", ReadHosts: []string{"mysql://reader:hunter2@replica/app?tls=nope"}},
 	}
 	for name, cfg := range cases {
@@ -394,5 +398,80 @@ func TestMigratorAndSchemaReadFromTheWriter(t *testing.T) {
 				t.Fatalf("Fresh = %d, %v; want 1, nil", ran, err)
 			}
 		})
+	}
+}
+
+func TestMigrateURLRoutesMigrationsAndSchemaDumps(t *testing.T) {
+	dir := t.TempDir()
+	pooledURL := "sqlite:" + filepath.Join(dir, "pooled.sqlite")
+	directURL := "sqlite:" + filepath.Join(dir, "direct.sqlite")
+
+	conn, err := db.Open(db.Config{URL: pooledURL, MigrateURL: directURL}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx := t.Context()
+	migrator := db.Migrator{
+		DB: conn,
+		Migrations: []db.Migration{{
+			Name: "2026_12_03_000001_create_items_table",
+			Run: func(ctx context.Context) error {
+				return db.From(ctx).Schema().Create(ctx, "items", func(table *db.Blueprint) {
+					table.ID()
+					table.String("name")
+				})
+			},
+		}},
+	}
+	if ran, err := migrator.Migrate(ctx); err != nil || ran != 1 {
+		t.Fatalf("Migrate = %d, %v; want 1, nil", ran, err)
+	}
+	if statuses, err := migrator.Status(ctx); err != nil || len(statuses) != 1 || statuses[0].Batch != 1 {
+		t.Fatalf("Status = %+v, %v; want 1 ran migration", statuses, err)
+	}
+
+	// PrepareContext on ForMigrations targets MigrateURL, not the pooled URL.
+	stmt, err := conn.ForMigrations().PrepareContext(ctx, "insert into items (name) values (?)")
+	if err != nil {
+		t.Fatalf("PrepareContext on ForMigrations: %v", err)
+	}
+	if _, err := stmt.ExecContext(ctx, "alpha"); err != nil {
+		_ = stmt.Close()
+		t.Fatalf("ExecContext on ForMigrations statement: %v", err)
+	}
+	_ = stmt.Close()
+
+	// Normal queries still use the pooled URL, which has no items table.
+	if has, err := conn.Schema().HasTable(ctx, "items"); err != nil || has {
+		t.Fatalf("pooled connection has items table = %t (%v), want false", has, err)
+	}
+	if has, err := conn.ForMigrations().Schema().HasTable(ctx, "items"); err != nil || !has {
+		t.Fatalf("migrate connection has items table = %t (%v), want true", has, err)
+	}
+
+	// DumpSchema reads from MigrateURL rather than the pooled URL.
+	dumpPath := filepath.Join(dir, "schema.sql")
+	if err := conn.DumpSchema(ctx, dumpPath, true); err != nil {
+		t.Fatalf("DumpSchema: %v", err)
+	}
+	dumped, err := os.ReadFile(dumpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dumped), "CREATE TABLE") || !strings.Contains(string(dumped), "items") {
+		t.Errorf("DumpSchema wrote %q, want items DDL from MigrateURL", dumped)
+	}
+
+	// Inside a transaction, ForMigrations keeps the active transaction.
+	if err := db.Transaction(conn.Context(ctx), func(txCtx context.Context) error {
+		tx := db.From(txCtx)
+		if !tx.ForMigrations().InTransaction() {
+			t.Error("tx.ForMigrations() left the active transaction")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

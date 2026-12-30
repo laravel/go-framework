@@ -31,6 +31,23 @@ func openWriter(cfg Config, driver Driver) (*sql.DB, Dialect, error) {
 	return pool, dialect, nil
 }
 
+// openMigrator opens the pool that runs migrations, schema dumps, and
+// seeding when cfg.MigrateURL is set, or returns nil when they use the
+// writer.
+func openMigrator(cfg Config, driver Driver) (*sql.DB, error) {
+	if cfg.MigrateURL == "" {
+		return nil, nil
+	}
+	migrator := cfg
+	migrator.URL = cfg.MigrateURL
+	pool, _, err := openEndpoint(migrator, driver)
+	if err != nil {
+		return nil, fmt.Errorf("db: the migrate URL %s: %w", redact(cfg.MigrateURL), err)
+	}
+
+	return pool, nil
+}
+
 // openReaders opens a pool for each of cfg.ReadHosts. An entry with a
 // scheme, such as postgres://reader@replica-1/app, is the replica's URL. Any
 // other entry is a host: cfg.URL with its host replaced, so the replica keeps
@@ -104,6 +121,27 @@ func (d *DB) Writer() *DB {
 		return d
 	}
 	return d.with(func(c *database) { c.readers = nil })
+}
+
+// ForMigrations returns a shallow copy of d that routes queries, schema dumps,
+// and migrations to [Config.MigrateURL] instead of the connection's pooled URL
+// and read replicas. When [Config.MigrateURL] is empty or d is a transaction,
+// it returns [DB.Writer].
+func (d *DB) ForMigrations() *DB {
+	if d.tx != nil || d.migratePool == nil {
+		return d.Writer()
+	}
+
+	return d.with(func(c *database) {
+		c.pool = c.migratePool
+		c.preparing = c.migratePreparing
+		c.url = c.migrateURL
+		c.readers = nil
+		c.sticky = false
+		c.migratePool = nil
+		c.migratePreparing = nil
+		c.migrateURL = ""
+	})
 }
 
 // Writer returns a copy of ctx bound to its database connection's primary
