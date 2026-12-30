@@ -13,6 +13,12 @@ import (
 	"go.laravel.com/str"
 )
 
+// Job is a unit of work that a queue worker can run.
+type Job interface {
+	// Handle runs the job and returns nil on success.
+	Handle(ctx context.Context) error
+}
+
 // JobID identifies a single dispatched job across all of its attempts. It is a
 // version 7 UUID, so IDs sort chronologically by dispatch time.
 type JobID string

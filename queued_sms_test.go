@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
 	"go.laravel.com/queuetest"
 	"go.laravel.com/sms"
 )
@@ -91,7 +92,7 @@ func TestEveryAttemptOfAQueuedTextSendsTheSameIdempotencyKey(t *testing.T) {
 	if err := sms.To("+15555550123").OnQueue("sms").Queue(client.Context(), "Hi"); err != nil {
 		t.Fatal(err)
 	}
-	pushed := jobs.Pushed[any]()
+	pushed := jobs.Pushed[queue.Job]()
 	if len(pushed) != 1 || pushed[0].Queue != "sms" {
 		t.Fatalf("pushed %+v, want one job on the sms queue", pushed)
 	}

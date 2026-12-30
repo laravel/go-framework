@@ -377,7 +377,7 @@ func (q *Queue) Cache() *cache.Cache {
 // before running. If a later dispatch with the same DebounceID arrives before
 // the earlier one runs, the worker discards the earlier job so only the latest
 // dispatch executes.
-func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
+func (q *Queue) Dispatch(ctx context.Context, job Job) (JobID, error) {
 	e, options, err := q.encode(job)
 	if err != nil {
 		return "", err
@@ -409,7 +409,7 @@ func dispatchAfterCommit(ctx context.Context, id JobID, send func(context.Contex
 // DispatchSync runs job immediately in the current process with its middleware
 // and returns its error, bypassing asynchronous drivers, uniqueness, and
 // debouncing.
-func (q *Queue) DispatchSync(ctx context.Context, job any) error {
+func (q *Queue) DispatchSync(ctx context.Context, job Job) error {
 	e, options, err := q.encode(job)
 	if err != nil {
 		return err

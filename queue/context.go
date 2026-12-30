@@ -33,14 +33,14 @@ func from(ctx context.Context, function string) *Queue {
 // Inside a database transaction, the job is pushed after the outermost
 // transaction commits and is discarded if the transaction rolls back. Dispatch
 // panics if ctx does not carry an application scope.
-func Dispatch(ctx context.Context, job any) (JobID, error) {
+func Dispatch(ctx context.Context, job Job) (JobID, error) {
 	return from(ctx, "queue.Dispatch").Dispatch(ctx, job)
 }
 
 // DispatchSync runs job immediately in the current process using the
 // application queue carried by ctx and returns its error. DispatchSync panics
 // if ctx does not carry an application scope.
-func DispatchSync(ctx context.Context, job any) error {
+func DispatchSync(ctx context.Context, job Job) error {
 	return from(ctx, "queue.DispatchSync").DispatchSync(ctx, job)
 }
 
@@ -188,7 +188,7 @@ func (p *PendingDispatch) DeduplicationID(id string) *PendingDispatch {
 // Dispatch pushes job onto the application queue carried by ctx using p's
 // routing and timing settings. It panics if ctx does not carry an application
 // scope or if p names an unknown connection.
-func (p *PendingDispatch) Dispatch(ctx context.Context, job any) (JobID, error) {
+func (p *PendingDispatch) Dispatch(ctx context.Context, job Job) (JobID, error) {
 	return from(ctx, "queue.Dispatch").with(p.settings).Dispatch(ctx, job)
 }
 

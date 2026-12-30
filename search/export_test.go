@@ -4,7 +4,7 @@ import "context"
 
 // SyncJobOf returns the queued sync of the row of the model named model
 // with key, and the name of the row's lock.
-func SyncJobOf(ctx context.Context, model string, key any) (any, string) {
+func SyncJobOf(ctx context.Context, model string, key any) (syncJob, string) {
 	ix, err := from(ctx, "SyncJobOf").lookup(model)
 	if err != nil {
 		panic(err)

@@ -541,9 +541,11 @@ func TestListChecksOverlapLocksWithoutAcquiringThem(t *testing.T) {
 	}
 }
 
-func TestClearLocksReleasesDistinctLocksThatShareAName(t *testing.T) {
-	type digest struct{ Plan string }
+type digest struct{ Plan string }
 
+func (digest) Handle(context.Context) error { return nil }
+
+func TestClearLocksReleasesDistinctLocksThatShareAName(t *testing.T) {
 	s := newSchedule(nil, nil, nil)
 	daily := s.Job(digest{Plan: "pro"}).Daily().WithoutOverlapping()
 	hourly := s.Job(digest{Plan: "free"}).Hourly().WithoutOverlapping()

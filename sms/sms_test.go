@@ -19,6 +19,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/notification"
 	"go.laravel.com/notificationtest"
+	"go.laravel.com/queue"
 	"go.laravel.com/queuetest"
 	"go.laravel.com/sms"
 	"go.laravel.com/smstest"
@@ -298,7 +299,7 @@ func TestEveryAttemptOfAQueuedNotificationTextSendsTheSameIdempotencyKey(t *test
 	if err := notification.Queue(client.Context(), orderShipped{Order: 42}, customer{Phone: "+15555550123"}); err != nil {
 		t.Fatal(err)
 	}
-	pushed := jobs.Pushed[any]()
+	pushed := jobs.Pushed[queue.Job]()
 	if len(pushed) != 1 {
 		t.Fatalf("pushed %d jobs, want 1", len(pushed))
 	}
@@ -323,7 +324,7 @@ func TestDeliveringAQueuedTextUsesTheInstalledFake(t *testing.T) {
 	if err := sms.To("+15555550123").Queue(client.Context(), "Your order shipped."); err != nil {
 		t.Fatal(err)
 	}
-	pushed := jobs.Pushed[any]()
+	pushed := jobs.Pushed[queue.Job]()
 	if len(pushed) != 1 {
 		t.Fatalf("pushed %d jobs, want 1", len(pushed))
 	}
