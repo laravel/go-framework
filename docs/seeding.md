@@ -248,7 +248,7 @@ laravel db:seed posts
 ◆ Database seeded.
 ```
 
-Laravel wraps each `db:seed` run in a single transaction, so if any seeder fails, Laravel rolls back everything the run wrote. On MySQL and MariaDB, statements that change a table, such as `TRUNCATE` or `CREATE TABLE`, commit the transaction early, so rows written before or after them are kept even if a later seeder fails.
+Laravel wraps each `db:seed` run in a single transaction, so if any seeder fails, Laravel rolls back everything the run wrote. On MySQL and MariaDB, statements that change a table, such as `TRUNCATE` or `CREATE TABLE`, commit the transaction early, so the rows written before them are kept.
 
 If foreign key constraints make the order of your inserts difficult, wrap the writes in [`schema.WithoutForeignKeyConstraints`](schema.md#turning-foreign-key-checks-off). On PostgreSQL, this applies only to foreign keys created with `.Deferrable()`.
 
