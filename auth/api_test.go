@@ -178,6 +178,49 @@ func TestCustomGuardsOwnTheirRoutes(t *testing.T) {
 	device.Get("/v1/removed").AssertOK().AssertJSONPath("user.name", user.Name)
 }
 
+func TestAPIValidateUsesTheSessionUsername(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		tokens   bool
+		optional bool
+	}{
+		{name: "token guard", tokens: true},
+		{name: "no guard"},
+		{name: "optional request guard", tokens: true, optional: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := options()
+			o.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+				m.Web.Append(auth.Session[User]{Username: "name"})
+				m.Tokens = tc.tokens
+				if tc.optional {
+					m.API.Append(auth.Via(bearerTokenGuard).Optional())
+				}
+			}
+			o.Routes.API = func(route *routing.Router, _ *config.Config) {
+				route.Post("/login", func(r *web.Request) *web.Response {
+					user, err := auth.Validate[User](r, r.FormValue("name"), r.FormValue("password"))
+					if err != nil {
+						return web.Fail(err)
+					}
+
+					return web.Text(user.Email)
+				})
+			}
+
+			client := laraveltest.New(t, o, laraveltest.RefreshDatabase).Freeze()
+			user := createUser(t, client, "Taylor", "taylor@example.com", "secret")
+			client.Post("/api/login", url.Values{"name": {user.Name}, "password": {"secret"}}).AssertOK().AssertSee(user.Email)
+
+			wrong := url.Values{"name": {user.Name}, "password": {"wrong"}}
+			for range 5 {
+				client.Post("/api/login", wrong).AssertUnprocessable().AssertInvalid("name")
+			}
+			client.Post("/api/login", wrong).AssertStatus(http.StatusTooManyRequests).AssertInvalid("name")
+		})
+	}
+}
+
 func TestAPITokensFollowTheUserProviderAndUserRateLimit(t *testing.T) {
 	o := tokenOptions()
 	o.Users = []laravel.UserProvider{laravel.Users[User](activeUsers{})}

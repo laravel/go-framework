@@ -429,7 +429,7 @@ type App struct {
 	process      *process.Runner
 	lottery      lottery.Results
 	passwordRule rule.PasswordRule
-	users        map[reflect.Type]any
+	users        map[reflect.Type]UserProvider
 	tokenOwner   reflect.Type
 	tokenPrefix  string
 	services     []any
@@ -601,7 +601,7 @@ func New(options Options) (*App, error) {
 	ticks := slices.Concat(packages.ticks, options.Ticks)
 	ticksErr := checkTicks(ticks)
 	hashErr := hasherFromConfig(cfg.Hashing).Validate()
-	users, usersErr := usersByType(options.Users)
+	users, usersErr := usersByType(options.Users, m.Web)
 	socialProviders, socialErr := socialDrivers(packages.socialProviders, options.SocialProviders)
 	err := errors.Join(
 		ticksErr,

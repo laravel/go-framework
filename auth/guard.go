@@ -90,13 +90,19 @@ type Session[U Authenticatable] struct {
 
 func (Session[U]) sessionGuard() {}
 
+// LoginField returns the user type and login field Laravel uses on routes
+// without the session middleware.
+func (m Session[U]) LoginField() (reflect.Type, string) {
+	return reflect.TypeFor[U](), cmp.Or(m.Username, "email")
+}
+
 // Handle loads the session user or remember cookie, attaches the auth guard to
 // r, invokes next, and queues any remember-cookie update on the response.
 func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
 		return web.Fail(fmt.Errorf("auth: Session[%s] needs a session: append it to the web middleware group, after StartSession", typeName[U]()))
 	}
-	username := cmp.Or(m.Username, "email")
+	_, username := m.LoginField()
 	accounts, err := newAccounts[U](r, username)
 	if err != nil {
 		return web.Fail(err)
@@ -108,7 +114,7 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	case rememberFor < time.Second:
 		rememberFor = time.Second
 	}
-	g := &guard[U]{accounts: accounts, username: username, rememberFor: rememberFor, session: r.Session()}
+	g := &guard[U]{accounts: accounts, rememberFor: rememberFor, session: r.Session()}
 	if r.Value(authguard.StatefulAPI{}) == true {
 		g.tokenRoute = true
 		if scopes, ok := r.Value(routeScopesKey{}).([]string); ok {
@@ -228,16 +234,8 @@ type loginThrottle struct {
 // upgrades outdated password hashes, and works on both session and stateless
 // routes using the application's configured [Users] provider.
 func Validate[U Authenticatable](r *web.Request, login, password string) (*U, error) {
-	var a accounts[U]
-	username := "email"
-	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.users != nil {
-		a = g.accounts
-		username = cmp.Or(g.username, "email")
-	} else {
-		a = accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}
-	}
-
-	key, err := limitLogin(r.Context(), login, r.IP(), r.IPNetwork(), username, defaultLoginLimit)
+	a := loginAccounts[U](r)
+	key, err := limitLogin(r.Context(), login, r.IP(), r.IPNetwork(), a.username, defaultLoginLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +245,7 @@ func Validate[U Authenticatable](r *web.Request, login, password string) (*U, er
 		return nil, err
 	}
 	if !valid {
-		return nil, invalidCredentialsError(r, username)
+		return nil, invalidCredentialsError(r, a.username)
 	}
 	if err := rate.Clear(r.Context(), key); err != nil {
 		return nil, err
@@ -339,24 +337,36 @@ func UpdatePassword(r *web.Request, password string) error {
 // accounts finds and updates users of type U, and signs and hashes for
 // them.
 type accounts[U Authenticatable] struct {
-	users Users[U]
+	users    Users[U]
+	username string
 	// signer signs password fingerprints and reset tokens.
 	signer signer
 	hasher hash.Hasher
 }
 
-// usersOf returns the application's Users for U, or else ModelUsers that
-// finds users by the username column.
-func usersOf[U Authenticatable](ctx context.Context, username string) Users[U] {
-	if app, ok := scope.Find[interface {
-		Users(user reflect.Type) (any, bool)
-	}](ctx); ok {
-		if users, ok := app.Users(reflect.TypeFor[U]()); ok {
-			return users.(Users[U])
-		}
+func loginAccounts[U Authenticatable](r *web.Request) accounts[U] {
+	if g, ok := authguard.Find(r).(*guard[U]); ok && g.users != nil {
+		return g.accounts
 	}
 
-	return ModelUsers[U]{Username: username}
+	return newLoginAccounts[U](r, "")
+}
+
+func newLoginAccounts[U Authenticatable](ctx context.Context, username string) accounts[U] {
+	var provider any
+	var field string
+	if app, ok := scope.Find[interface {
+		Users(user reflect.Type) (any, string)
+	}](ctx); ok {
+		provider, field = app.Users(reflect.TypeFor[U]())
+	}
+
+	username = cmp.Or(username, field, "email")
+	if provider == nil {
+		provider = ModelUsers[U]{Username: username}
+	}
+
+	return accounts[U]{users: provider.(Users[U]), username: username, hasher: hash.From(ctx)}
 }
 
 // accountsOf returns the accounts that password resets and email
@@ -377,7 +387,10 @@ func newAccounts[U Authenticatable](r *web.Request, username string) (accounts[U
 		return accounts[U]{}, err
 	}
 
-	return accounts[U]{users: usersOf[U](r, username), signer: encrypter.Keys(), hasher: hash.From(r)}, nil
+	a := newLoginAccounts[U](r, username)
+	a.signer = encrypter.Keys()
+
+	return a, nil
 }
 
 // validate keeps the matching account for LoginFailed even when the password
@@ -428,7 +441,6 @@ type remembered struct {
 type guard[U Authenticatable] struct {
 	// accounts is the zero value on a guard that auth.Via or WithUser made.
 	accounts[U]
-	username    string
 	rememberFor time.Duration
 	// session is nil when a request guard authenticated the user on a
 	// route without a session.

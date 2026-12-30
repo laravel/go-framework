@@ -13,7 +13,6 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
-	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/lang"
@@ -113,14 +112,7 @@ func VerifyTwoFactor[U TwoFactorAuthenticatable](r *web.Request, user *U, code s
 		return nil, invalidCodeError(r.Context())
 	}
 
-	var users Users[U]
-	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.users != nil {
-		users = g.users
-	} else {
-		users = usersOf[U](r, "email")
-	}
-
-	updater, err := twoFactorUpdaterOf(users)
+	updater, err := twoFactorUpdaterOf(loginAccounts[U](r).users)
 	if err != nil {
 		return nil, err
 	}
