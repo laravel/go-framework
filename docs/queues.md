@@ -92,8 +92,6 @@ By default, Laravel uses the `database` queue connection and stores queued jobs 
 
 The [Amazon SQS](#amazon-sqs) and [Laravel Cloud](#laravel-cloud) connections have their own environment variables.
 
-If your application keeps a separate cache for each tenant, set `QUEUE_CACHE_STORE=redis` to share queue state without changing your application's default [cache store](cache.md). Use the same store on every server that dispatches or processes jobs. Include the tenant ID in `UniqueID` and `DebounceID` when jobs should be independent across tenants.
-
 <a name="drivers"></a>
 ### Drivers
 
