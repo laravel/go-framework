@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -734,6 +735,59 @@ func TestWithoutForeignKeyConstraintsDeletesParentsBeforeChildren(t *testing.T) 
 			}
 		} else if err == nil {
 			t.Error("an orphan left when the work ended committed, want the check at the end to refuse it")
+		}
+	})
+}
+
+func TestNestedTransactionsSurviveATruncate(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
+			t.Skip("only MySQL and MariaDB commit the transaction on a truncate")
+		}
+		ctx := conn.Context(t.Context())
+		create(t, conn, "schematest_users", func(table *db.Blueprint) {
+			table.ID()
+		})
+		create(t, conn, "schematest_posts", func(table *db.Blueprint) {
+			table.ID()
+			table.ForeignID("user_id").References("schematest_users")
+		})
+		insert(t, conn, "schematest_users", db.Values{"id": 41})
+		insert(t, conn, "schematest_posts", db.Values{"user_id": 41})
+
+		failed := errors.New("the import failed")
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			err := db.From(ctx).Schema().WithoutForeignKeyConstraints(ctx, func(ctx context.Context) error {
+				if err := db.Table("schematest_users").Truncate(ctx); err != nil {
+					return err
+				}
+				return db.Table("schematest_posts").Truncate(ctx)
+			})
+			if err != nil {
+				return err
+			}
+			err = db.Transaction(ctx, func(ctx context.Context) error {
+				return db.Table("schematest_users").Insert(ctx, db.Values{"id": 7})
+			})
+			if err != nil {
+				return err
+			}
+			err = db.Transaction(ctx, func(ctx context.Context) error {
+				if err := db.Table("schematest_posts").Truncate(ctx); err != nil {
+					return err
+				}
+				return failed
+			})
+			if err != failed {
+				t.Errorf("the nested transaction failed with %v, want %v", err, failed)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if users, err := db.Table("schematest_users").Count(ctx); err != nil || users != 1 {
+			t.Errorf("found %d users, err=%v, want 1", users, err)
 		}
 	})
 }
