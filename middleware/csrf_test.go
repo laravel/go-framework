@@ -192,6 +192,40 @@ func TestOriginOnlyIgnoresTokens(t *testing.T) {
 	client.WithHeader("Sec-Fetch-Site", "same-origin").Post("/profile", nil).AssertOK()
 }
 
+func TestOriginOnlyProtectsFormsWithoutASession(t *testing.T) {
+	client := serve(t, settings(), func(route *routing.Router) {
+		route = route.Middleware(middleware.ValidateCSRFToken{OriginOnly: true})
+		route.Get("/contact", text("form"))
+		route.Post("/contact", text("sent"))
+	})
+
+	client.Get("/contact").AssertOK().AssertHeaderMissing("Set-Cookie")
+	client.Post("/contact", nil).AssertOK().AssertHeaderMissing("Set-Cookie")
+	client.WithHeader("Sec-Fetch-Site", "cross-site").WithHeader("Origin", "http://example.com").
+		Post("/contact", nil).AssertForbidden()
+}
+
+func TestOriginOnlyRequiresAMatchingOriginWithoutFetchMetadata(t *testing.T) {
+	originOnly := serveCSRF(t, middleware.ValidateCSRFToken{OriginOnly: true})
+	withTokens := serveCSRF(t, middleware.ValidateCSRFToken{})
+	post := func(client *webtest.Client, origins ...string) *webtest.Response {
+		r := httptest.NewRequest(http.MethodPost, "http://example.com:80/profile", nil)
+		r.Header["Sec-Fetch-Site"] = nil // Omit the test client's default header.
+		r.Header["Origin"] = origins
+
+		return client.Do(r)
+	}
+
+	post(originOnly, "http://example.com").AssertOK()
+	post(withTokens, "http://example.com").AssertForbidden().AssertHeader("X-CSRF-Error", "token-mismatch")
+	post(originOnly).AssertForbidden()
+	post(originOnly, "null").AssertForbidden()
+	post(originOnly, "https://example.com").AssertForbidden()
+	post(originOnly, "http://example.com:8080").AssertForbidden()
+	post(originOnly, "http://other.test").AssertForbidden()
+	post(originOnly, "http://example.com", "http://example.com").AssertForbidden()
+}
+
 func TestExceptedPathsSkipTheCheck(t *testing.T) {
 	client := serveCSRF(t, middleware.ValidateCSRFToken{Except: []string{"webhooks/*"}})
 
