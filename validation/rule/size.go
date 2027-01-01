@@ -434,7 +434,9 @@ func MultipleOf[T Number](n T) Check {
 	step, text := numBoundRat(raw, kind), boundText(raw, kind)
 
 	return Check{
-		name: "multiple_of",
+		name:       "multiple_of",
+		boundA:     raw,
+		boundAKind: kind,
 		passes: func(f validation.Field) bool {
 			if step == nil || step.Sign() == 0 {
 				return false

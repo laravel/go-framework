@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/go-framework/compare/v0.7.0...0.x)
 
+### Added
+
+* Add package `go.laravel.com/api` for [building typed JSON APIs](docs/api.md) with model-backed resources, declarative filtering and sorting, bounded relationship includes, validation-backed OpenAPI 3.1.2 generation, local Scalar documentation, and the `api:export` and `api:docs` commands.
+
 ## [v0.7.0](https://github.com/laravel/go-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
 Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). `numeric.Decimal` can no longer be compared with `==`, and if your environment sets `ASSET_URL`, your pages now load their assets from it.

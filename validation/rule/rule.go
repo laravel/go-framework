@@ -73,6 +73,9 @@ type Check struct {
 	boundB       uint64
 	stringList   []string
 	layouts      []string
+	pattern      string
+	schemaKind   string
+	enumValues   []any
 }
 
 // Message returns a copy of c that reports text instead of the rule's default

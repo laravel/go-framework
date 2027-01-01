@@ -23,7 +23,7 @@ var (
 	}}
 	// DateTime requires an RFC 3339 timestamp with seconds and a UTC offset,
 	// such as "2026-02-28T09:30:00Z".
-	DateTime = Check{name: "date", passes: func(f validation.Field) bool {
+	DateTime = Check{name: "date", schemaKind: "date_time", passes: func(f validation.Field) bool {
 		_, ok := instant(f.Value)
 		return ok
 	}}

@@ -90,8 +90,12 @@ func In[T Scalar](values ...T) Check {
 		return Check{name: "in", stringListOp: stringListIn, stringList: ss}
 	}
 	allowed := scalarTargets(values)
+	enums := make([]any, len(values))
+	for i, v := range values {
+		enums[i] = v
+	}
 
-	return Check{name: "in", passes: func(f validation.Field) bool {
+	return Check{name: "in", enumValues: enums, passes: func(f validation.Field) bool {
 		return !f.Empty() && everyItem(f, func(item validation.Field) bool { return chosen(allowed, item) })
 	}}
 }
@@ -271,7 +275,7 @@ func MaxDigits(n int) Check {
 }
 
 func matching(name string, pattern *regexp.Regexp) Check {
-	return Check{name: name, passes: func(f validation.Field) bool {
+	return Check{name: name, pattern: pattern.String(), passes: func(f validation.Field) bool {
 		text, ok := textOf(f)
 		return ok && pattern.MatchString(text)
 	}}

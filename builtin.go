@@ -32,6 +32,8 @@ func (a *App) commands(program string) []Command {
 		&serveCommand{app: a},
 		&reverbStartCommand{app: a},
 		&routeListCommand{app: a},
+		&apiExportCommand{app: a},
+		&apiDocsCommand{app: a},
 		&eventListCommand{app: a},
 		&keyGenerateCommand{app: a},
 		&pruneTokensCommand{app: a},
