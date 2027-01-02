@@ -112,6 +112,7 @@ func TestDefault(t *testing.T) {
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		AI:      defaultAIConfig(),
+		API:     config.API{Version: "1.0.0"},
 		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
 
@@ -495,6 +496,7 @@ func TestFromEnv(t *testing.T) {
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		AI:      defaultAIConfig(),
+		API:     config.API{Version: "1.0.0"},
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
 		},

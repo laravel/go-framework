@@ -37,6 +37,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/ai"
+	"go.laravel.com/api"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
@@ -167,6 +168,9 @@ type Options struct {
 	// Head sets the default HTML head metadata for every page, such as
 	// descriptions and social tags.
 	Head head.Config
+	// API configures OpenAPI specification metadata and local interactive
+	// documentation for routes registered through package api.
+	API api.Config
 	// Logger receives request logs and reported errors. When nil, Laravel
 	// builds a logger from the channels listed in LOG_CHANNEL as [config.Log]
 	// describes.
@@ -435,6 +439,7 @@ type App struct {
 	services     []any
 	searcher     *search.Searcher
 	ai           *ai.Registry
+	apiConfig    api.Config
 
 	cipher    *crypt.Encrypter
 	cipherErr error
@@ -707,6 +712,7 @@ func New(options Options) (*App, error) {
 		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
 		searcher:     searcher,
 		ai:           aiRegistry,
+		apiConfig:    options.API,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,

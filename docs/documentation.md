@@ -16,6 +16,7 @@
     - [Requests](requests.md)
     - [Validation](validation.md)
     - [Responses](responses.md)
+    - [Building APIs](api.md)
     - [URL Generation](urls.md)
     - [Session](session.md)
     - [Cookies](cookies.md)

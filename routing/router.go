@@ -385,6 +385,7 @@ type Route struct {
 	mount    bool
 	redirect string
 	at       string
+	apiMeta  any
 	// own names the parameters that [Route.Where] restricted, which the
 	// route must have.
 	own []string
