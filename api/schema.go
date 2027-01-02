@@ -1067,6 +1067,10 @@ func jsonEqual(a, b any) bool {
 			return fa == fb
 		}
 	}
+	ra, rb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if ra.IsValid() && rb.IsValid() && ra.Kind() == reflect.String && rb.Kind() == reflect.String {
+		return ra.String() == rb.String()
+	}
 	return reflect.DeepEqual(a, b)
 }
 

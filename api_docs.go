@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.laravel.com/api"
+	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/internal/apispec"
 	"go.laravel.com/internal/scope"
@@ -27,14 +28,7 @@ func init() {
 			return apispec.AppInfo{}, false
 		}
 		app := scoped.apiSource()
-		c := app.Config()
-		return apispec.AppInfo{
-			Router:        app.router,
-			Config:        app.apiConfig,
-			BaseURL:       c.App.URL,
-			AppName:       c.App.Name,
-			SessionCookie: c.Session.Cookie,
-		}, true
+		return app.apiInfo(), true
 	}
 }
 
@@ -42,24 +36,33 @@ func (a *appScope) apiSource() *App {
 	return a.app
 }
 
+func (a *App) apiInfo() apispec.AppInfo {
+	c := a.Config()
+	cfg := a.apiConfig
+	cfg.Title = cmp.Or(cfg.Title, c.API.Title)
+	cfg.Version = cmp.Or(cfg.Version, c.API.Version)
+	baseURL := cmp.Or(c.API.Server, c.App.URL)
+	return apispec.AppInfo{
+		Router:        a.router,
+		Config:        cfg,
+		BaseURL:       baseURL,
+		AppName:       c.App.Name,
+		SessionCookie: c.Session.Cookie,
+	}
+}
+
 // OpenAPI builds and validates the OpenAPI 3.1.2 [api.Document] for every API
 // endpoint registered on a through package api.
 func (a *App) OpenAPI() (*api.Document, error) {
-	c := a.Config()
+	info := a.apiInfo()
 	if apispec.BuildDocument != nil {
-		doc, err := apispec.BuildDocument(apispec.AppInfo{
-			Router:        a.router,
-			Config:        a.apiConfig,
-			BaseURL:       c.App.URL,
-			AppName:       c.App.Name,
-			SessionCookie: c.Session.Cookie,
-		})
+		doc, err := apispec.BuildDocument(info)
 		if err != nil {
 			return nil, err
 		}
 		return doc.(*api.Document), nil
 	}
-	return api.Build(a.router, a.apiConfig, c.App.URL, c.App.Name)
+	return api.Build(a.router, info.Config.(api.Config), info.BaseURL, info.AppName)
 }
 
 type apiExportCommand struct {
@@ -125,6 +128,10 @@ func (d *apiDocsCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (d *apiDocsCommand) Run(ctx context.Context, c *console.Console) error {
+	if d.app.Config().App.Env != config.Local {
+		return errors.New("api:docs requires APP_ENV=local")
+	}
+
 	doc, err := d.app.OpenAPI()
 	if err != nil {
 		return err
@@ -145,7 +152,8 @@ func (d *apiDocsCommand) Run(ctx context.Context, c *console.Console) error {
 	}
 	defer ln.Close()
 
-	title := cmp.Or(d.app.apiConfig.Title, d.app.Config().App.Name, "API") + " Reference"
+	cfg := d.app.Config()
+	title := cmp.Or(d.app.apiConfig.Title, cfg.API.Title, cfg.App.Name, "API") + " Reference"
 	page := []byte(api.DocsHTML(title, "/openapi.json"))
 
 	mux := http.NewServeMux()

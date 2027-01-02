@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,23 +92,23 @@ type userResource struct {
 type deploymentResource struct {
 	api.Resource[apiTestDeployment]
 
-	ID     int64  `json:"id" api:"sort"`
+	ID     int64  `json:"id" api:"sortable"`
 	Commit string `json:"commit"`
-	Status string `json:"status" api:"filter"`
+	Status string `json:"status" api:"filterable"`
 }
 
 type projectResource struct {
 	api.Resource[apiTestProject]
 
-	ID          int64                       `json:"id" api:"sort" description:"Unique project identifier"`
-	Name        string                      `json:"name" api:"filter,sort"`
-	Slug        string                      `json:"slug" api:"filter"`
-	Region      string                      `json:"region" api:"filter,sort"`
-	Status      string                      `json:"status" api:"filter"`
+	ID          int64                       `json:"id" api:"sortable" description:"Unique project identifier"`
+	Name        string                      `json:"name" api:"filterable,sortable"`
+	Slug        string                      `json:"slug" api:"filterable"`
+	Region      string                      `json:"region" api:"filterable,sortable"`
+	Status      string                      `json:"status" api:"filterable"`
 	DeployURL   string                      `json:"deploy_url" api:"computed" description:"Live project URL"`
-	Owner       *userResource               `json:"owner,omitzero" api:"include"`
-	ArchivedBy  api.Included[*userResource] `json:"archived_by,omitzero" api:"include"`
-	Deployments []deploymentResource        `json:"deployments,omitzero" api:"include,limit=2"`
+	Owner       *userResource               `json:"owner,omitzero" api:"includable"`
+	ArchivedBy  api.Included[*userResource] `json:"archived_by,omitzero" api:"includable"`
+	Deployments []deploymentResource        `json:"deployments,omitzero" api:"includable,limit=2"`
 }
 
 func (r *projectResource) Compute(p apiTestProject) {
@@ -206,7 +207,7 @@ func apiTestMigrations() []db.Migration {
 	}
 }
 
-func newAPITestOptions(env config.Environment, docsPath string) laravel.Options {
+func newAPITestOptions(env config.Environment) laravel.Options {
 	return laravel.Options{
 		Drivers:    []db.Driver{sqlite.Driver},
 		Migrations: apiTestMigrations(),
@@ -214,7 +215,6 @@ func newAPITestOptions(env config.Environment, docsPath string) laravel.Options 
 			Title:       "Acme API",
 			Version:     "2.0.0",
 			Description: "Manage projects and deployments.",
-			DocsPath:    docsPath,
 		},
 		Configure: func(cfg *config.Config, _ *config.Env) {
 			if env != "" {
@@ -416,7 +416,7 @@ func seedAPITestData(t *testing.T, client *laraveltest.Client) (apiTestUser, api
 }
 
 func TestAPIRuntimeCRUDFilteringSortingAndIncludes(t *testing.T) {
-	client := laraveltest.New(t, newAPITestOptions(config.Testing, ""), laraveltest.RefreshDatabase)
+	client := laraveltest.New(t, newAPITestOptions(config.Testing), laraveltest.RefreshDatabase)
 	user, p1, p2 := seedAPITestData(t, client)
 
 	authed := client.ActingAs(&user)
@@ -600,7 +600,7 @@ func TestAPIRuntimeCRUDFilteringSortingAndIncludes(t *testing.T) {
 }
 
 func TestOpenAPIGenerationSecurityAndExport(t *testing.T) {
-	client := laraveltest.New(t, newAPITestOptions(config.Local, ""), laraveltest.RefreshDatabase)
+	client := laraveltest.New(t, newAPITestOptions(config.Local), laraveltest.RefreshDatabase)
 
 	doc, err := api.DocumentFor(client.Context())
 	if err != nil {
@@ -725,17 +725,8 @@ func TestOpenAPIGenerationSecurityAndExport(t *testing.T) {
 		t.Fatalf("expected no security on Public() endpoint, got %#v", searchOp["security"])
 	}
 
-	// Verify local Scalar docs route and openapi.json route are mounted in local env.
-	client.Get("/docs/api").AssertOK().AssertSee("@scalar/api-reference").AssertSee("/docs/api/openapi.json")
-	specRes := client.Get("/docs/api/openapi.json")
-	specRes.AssertOK()
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(specRes.Body), &parsed); err != nil {
-		t.Fatalf("invalid OpenAPI JSON from /docs/api/openapi.json: %v", err)
-	}
-	if parsed["openapi"] != "3.1.2" {
-		t.Fatalf("expected 3.1.2 from /docs/api/openapi.json, got %v", parsed["openapi"])
-	}
+	// Verify no documentation route is automatically added to the application.
+	client.Get("/docs/api").AssertNotFound()
 
 	// Verify api:export CLI command writes deterministic OpenAPI JSON to file.
 	outFile := filepath.Join(t.TempDir(), "openapi.json")
@@ -753,13 +744,37 @@ func TestOpenAPIGenerationSecurityAndExport(t *testing.T) {
 	}
 }
 
-func TestLocalDocsDisabledOutsideLocalEnv(t *testing.T) {
-	prod := laraveltest.New(t, newAPITestOptions(config.Production, ""), laraveltest.RefreshDatabase)
-	prod.Get("https://api.acme.test/docs/api").AssertNotFound()
-	prod.Get("https://api.acme.test/docs/api/openapi.json").AssertNotFound()
+func TestAPIDocsRequiresLocalEnvAndReadsEnvConfig(t *testing.T) {
+	prod := laraveltest.New(t, newAPITestOptions(config.Production), laraveltest.RefreshDatabase)
+	prod.Command("api:docs").AssertFailed()
 
-	disabled := laraveltest.New(t, newAPITestOptions(config.Local, "-"), laraveltest.RefreshDatabase)
-	disabled.Get("/docs/api").AssertNotFound()
+	envClient := laraveltest.New(t, laravel.Options{
+		Drivers: []db.Driver{sqlite.Driver},
+		Env: config.NewEnv(map[string]string{
+			"API_TITLE":   "Projects API",
+			"API_VERSION": "3.2.1",
+			"API_SERVER":  "https://sandbox.example.com/",
+		}),
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Database.URL = "sqlite::memory:"
+		},
+		Routes: laravel.Routes{
+			API: func(route *routing.Router, _ *config.Config) {
+				api.On(route).Get("/ping", api.Handle(func(*web.Request) (string, error) { return "pong", nil }))
+			},
+		},
+	})
+
+	doc, err := api.DocumentFor(envClient.Context())
+	if err != nil {
+		t.Fatalf("DocumentFor failed: %v", err)
+	}
+	if doc.Info.Title != "Projects API" || doc.Info.Version != "3.2.1" {
+		t.Fatalf("unexpected info from env: %+v", doc.Info)
+	}
+	if len(doc.Servers) != 1 || doc.Servers[0].URL != "https://sandbox.example.com" {
+		t.Fatalf("unexpected servers from env: %+v", doc.Servers)
+	}
 }
 
 func TestOpenAPIRejectsInvalidExamplesDuplicateIDsAndBadResourceTags(t *testing.T) {
@@ -837,7 +852,7 @@ func TestOpenAPIRejectsInvalidExamplesDuplicateIDsAndBadResourceTags(t *testing.
 		type badIncludeResource struct {
 			api.Resource[apiTestProject]
 			ID    int64         `json:"id"`
-			Owner *userResource `json:"owner,omitzero" api:"include,limit=5"`
+			Owner *userResource `json:"owner,omitzero" api:"includable,limit=5"`
 		}
 		app, err := laravel.New(laravel.Options{
 			Routes: laravel.Routes{
@@ -947,7 +962,7 @@ func (apiValueComputeResource) Compute(apiTestProject) {}
 
 func TestAPIRegressions(t *testing.T) {
 	t.Run("preloaded relations stay omitted unless included", func(t *testing.T) {
-		client := laraveltest.New(t, newAPITestOptions(config.Testing, ""), laraveltest.RefreshDatabase)
+		client := laraveltest.New(t, newAPITestOptions(config.Testing), laraveltest.RefreshDatabase)
 		ctx := client.Context()
 
 		owner := apiTestUser{Name: "Taylor", Email: "taylor@example.com"}
@@ -1182,5 +1197,105 @@ func TestAPIRegressions(t *testing.T) {
 		if _, err := app.OpenAPI(); err == nil || !strings.Contains(err.Error(), "pointer receiver") {
 			t.Fatalf("expected pointer receiver Compute error, got %v", err)
 		}
+	})
+
+	t.Run("manual conditional fields, Includes strictness, and default include limit", func(t *testing.T) {
+		type conditionalProject struct {
+			api.Resource[apiTestProject]
+			ID            int64                `json:"id"`
+			Name          string               `json:"name"`
+			InternalNotes *string              `json:"internal_notes,omitzero" api:"manual"`
+			Deployments   []deploymentResource `json:"deployments,omitzero" api:"includable"`
+		}
+
+		client := laraveltest.New(t, laravel.Options{
+			Drivers:    []db.Driver{sqlite.Driver},
+			Migrations: apiTestMigrations(),
+			Configure: func(cfg *config.Config, _ *config.Env) {
+				cfg.Database.URL = "sqlite::memory:"
+			},
+			Routes: laravel.Routes{
+				API: func(route *routing.Router, _ *config.Config) {
+					v1 := api.On(route.Prefix("/v1"))
+					v1.Get("/projects/{api_test_project}", api.With(func(r *web.Request, inc api.Includes[conditionalProject]) (*conditionalProject, error) {
+						p, err := model.FromRoute[apiTestProject](r)
+						if err != nil {
+							return nil, err
+						}
+						res, err := api.Load(r, inc, &p)
+						if err != nil {
+							return nil, err
+						}
+						if r.URL.Query().Get("admin") == "1" {
+							res.InternalNotes = new("vip")
+						}
+						return res, nil
+					}))
+				},
+			},
+		}, laraveltest.RefreshDatabase)
+
+		ctx := client.Context()
+		owner := apiTestUser{Name: "Taylor", Email: "taylor@example.com"}
+		if err := model.Create(ctx, &owner); err != nil {
+			t.Fatal(err)
+		}
+		p := apiTestProject{TeamID: 1, UserID: owner.ID, Name: "Atlas", Slug: "atlas", Status: "active"}
+		if err := model.Create(ctx, &p); err != nil {
+			t.Fatal(err)
+		}
+
+		// Manual field omitted by default, present when populated.
+		client.GetJSON("/api/v1/projects/" + itoa(p.ID)).AssertOK().AssertExactJSON(map[string]any{
+			"id":   p.ID,
+			"name": "Atlas",
+		})
+		client.GetJSON("/api/v1/projects/" + itoa(p.ID) + "?admin=1").AssertOK().AssertExactJSON(map[string]any{
+			"id":             p.ID,
+			"name":           "Atlas",
+			"internal_notes": "vip",
+		})
+
+		// api.Includes rejects filter and sort query parameters with 400.
+		client.GetJSON("/api/v1/projects/" + itoa(p.ID) + "?sort=name").AssertStatus(http.StatusBadRequest)
+		client.GetJSON("/api/v1/projects/" + itoa(p.ID) + "?filter[name]=Atlas").AssertStatus(http.StatusBadRequest)
+
+		// OpenAPI marks manual omitzero field as optional.
+		doc, err := api.DocumentFor(ctx)
+		if err != nil {
+			t.Fatalf("DocumentFor failed: %v", err)
+		}
+		schema := doc.Components.Schemas["conditionalProject"]
+		reqs, _ := schema["required"].([]string)
+		if slices.Contains(reqs, "internal_notes") {
+			t.Fatalf("expected manual omitzero field to be optional in OpenAPI, got required=%v", reqs)
+		}
+
+		// Default collection include limit (100) rejects 101 related rows.
+		for i := range 101 {
+			d := apiTestDeployment{ProjectID: p.ID, TeamID: 1, Commit: itoa(int64(i)), Status: "ready"}
+			if err := model.Create(ctx, &d); err != nil {
+				t.Fatal(err)
+			}
+		}
+		client.GetJSON("/api/v1/projects/" + itoa(p.ID) + "?include=deployments").AssertStatus(http.StatusBadRequest)
+
+		// HasInclude / Has panic on undeclared include names.
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("expected Query.HasInclude to panic on unknown include")
+				}
+			}()
+			_ = (api.Query[conditionalProject]{}).HasInclude("typo")
+		}()
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("expected Includes.Has to panic on unknown include")
+				}
+			}()
+			_ = (api.Includes[conditionalProject]{}).Has("typo")
+		}()
 	})
 }

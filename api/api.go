@@ -8,12 +8,12 @@
 //	type ProjectResource struct {
 //		api.Resource[models.Project]
 //
-//		ID          int64                `json:"id" api:"sort"`
-//		Name        string               `json:"name" api:"filter,sort"`
-//		Status      string               `json:"status" api:"filter"`
+//		ID          int64                `json:"id" api:"sortable"`
+//		Name        string               `json:"name" api:"filterable,sortable"`
+//		Status      string               `json:"status" api:"filterable"`
 //		DeployURL   string               `json:"deploy_url" api:"computed"`
-//		Owner       *UserResource        `json:"owner,omitzero" api:"include"`
-//		Deployments []DeploymentResource `json:"deployments,omitzero" api:"include,limit=50"`
+//		Owner       *UserResource        `json:"owner,omitzero" api:"includable"`
+//		Deployments []DeploymentResource `json:"deployments,omitzero" api:"includable,limit=50"`
 //	}
 //
 //	func (r *ProjectResource) Compute(p models.Project) {
@@ -23,7 +23,7 @@
 // Register typed handlers on your API router with [On], [Handle], [With], and
 // [Action] so runtime behavior and the generated OpenAPI specification always
 // share one source of truth. Export the specification with the api:export
-// command or preview it locally with Scalar at /docs/api.
+// command or preview it locally with Scalar using api:docs.
 package api
 
 import (
@@ -32,25 +32,22 @@ import (
 	"reflect"
 )
 
-// Config configures OpenAPI metadata and local interactive documentation for
-// the application's API. Set it on [go.laravel.com.Options.API].
+// Config configures OpenAPI metadata for the application's API. Set it on
+// [go.laravel.com.Options.API], or set API_TITLE, API_VERSION, and API_SERVER
+// in .env.
 type Config struct {
 	// Title is the API title shown in the OpenAPI info block and documentation
-	// UI. When empty, Laravel uses APP_NAME (or "API").
+	// UI. When empty, Laravel uses API_TITLE, then APP_NAME (or "API").
 	Title string
 	// Version is the API version string in the OpenAPI info block. When empty,
-	// it defaults to "1.0.0".
+	// it defaults to API_VERSION (or "1.0.0").
 	Version string
 	// Description is an optional Markdown description shown at the top of the
 	// generated documentation.
 	Description string
 	// Servers lists the API base URLs included in the OpenAPI document. When
-	// empty, Laravel uses APP_URL if configured.
+	// empty, Laravel uses API_SERVER, then APP_URL if configured.
 	Servers []Server
-	// DocsPath sets the local-only Scalar documentation URL path, defaulting
-	// to "/docs/api" when APP_ENV is local and API endpoints are registered.
-	// Set DocsPath to "-" to disable the mounted documentation route.
-	DocsPath string
 }
 
 // Server describes an API server entry in the generated OpenAPI document.
@@ -65,8 +62,8 @@ type Server struct {
 //
 //	type ProjectResource struct {
 //		api.Resource[models.Project]
-//		ID   int64  `json:"id" api:"sort"`
-//		Name string `json:"name" api:"filter,sort"`
+//		ID   int64  `json:"id" api:"sortable"`
+//		Name string `json:"name" api:"filterable,sortable"`
 //	}
 //
 // Resource adds no JSON fields to the enclosing struct.
@@ -97,7 +94,7 @@ type resourceModelTyper interface {
 //
 //	type ProjectResource struct {
 //		api.Resource[models.Project]
-//		ArchivedBy api.Included[*UserResource] `json:"archived_by,omitzero" api:"include"`
+//		ArchivedBy api.Included[*UserResource] `json:"archived_by,omitzero" api:"includable"`
 //	}
 type Included[T any] struct {
 	Value  T

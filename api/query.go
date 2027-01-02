@@ -72,8 +72,13 @@ func (q Query[R]) Includes() []string {
 	return slices.Clone(q.includes)
 }
 
-// HasInclude reports whether the request asked to include name.
+// HasInclude reports whether the request asked to include name. It panics if R
+// does not declare an api:"includable" field named name.
 func (q Query[R]) HasInclude(name string) bool {
+	meta := mustResourceMeta(reflect.TypeFor[R]())
+	if _, ok := meta.includeByName(name); !ok {
+		panic(fmt.Sprintf("api: %s has no api:\"includable\" field named %q", meta.resType.Name(), name))
+	}
 	return slices.Contains(q.includes, name)
 }
 
@@ -266,14 +271,20 @@ func (Includes[R]) parseAPIInput(r *web.Request, _ *endpointMeta) (any, error) {
 }
 
 // ParseIncludes parses and validates ?include= from r against resource type
-// R's api:"include" fields, returning a 400 Bad Request error on unknown or
-// nested includes.
+// R's api:"includable" fields, returning a 400 Bad Request error on unknown or
+// nested includes, or when filter or sort parameters are passed.
 func ParseIncludes[R any](r *web.Request) (Includes[R], error) {
 	meta, err := resourceMetaFor(reflect.TypeFor[R]())
 	if err != nil {
 		return Includes[R]{}, err
 	}
-	raw, present := r.URL.Query()["include"]
+	values := r.URL.Query()
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if key == "sort" || key == "filter" || strings.HasPrefix(key, "filter[") {
+			return Includes[R]{}, badRequestf("Query parameter %q is not supported on this endpoint; only include is accepted.", key)
+		}
+	}
+	raw, present := values["include"]
 	if !present {
 		return Includes[R]{}, nil
 	}
@@ -289,8 +300,13 @@ func (inc Includes[R]) Names() []string {
 	return slices.Clone(inc.names)
 }
 
-// Has reports whether the request asked to include name.
+// Has reports whether the request asked to include name. It panics if R does
+// not declare an api:"includable" field named name.
 func (inc Includes[R]) Has(name string) bool {
+	meta := mustResourceMeta(reflect.TypeFor[R]())
+	if _, ok := meta.includeByName(name); !ok {
+		panic(fmt.Sprintf("api: %s has no api:\"includable\" field named %q", meta.resType.Name(), name))
+	}
 	return slices.Contains(inc.names, name)
 }
 
@@ -301,7 +317,7 @@ func (inc Includes[R]) Constrain[Rel any](name string, fn func(*model.Builder[Re
 	meta := mustResourceMeta(reflect.TypeFor[R]())
 	field, ok := meta.includeByName(name)
 	if !ok {
-		panic(fmt.Sprintf("api: %s has no api:\"include\" field named %q", meta.resType.Name(), name))
+		panic(fmt.Sprintf("api: %s has no api:\"includable\" field named %q", meta.resType.Name(), name))
 	}
 
 	cp := Includes[R]{
@@ -419,7 +435,7 @@ func (rq *ResourceQuery[R, M]) Filter(name string, fn func(*model.Builder[M], st
 func (rq *ResourceQuery[R, M]) Constrain[Rel any](name string, fn func(*model.Builder[Rel]) *model.Builder[Rel]) *ResourceQuery[R, M] {
 	field, ok := rq.meta.includeByName(name)
 	if !ok {
-		panic(fmt.Sprintf("api: %s has no api:\"include\" field named %q", rq.meta.resType.Name(), name))
+		panic(fmt.Sprintf("api: %s has no api:\"includable\" field named %q", rq.meta.resType.Name(), name))
 	}
 	if rq.constraints == nil {
 		rq.constraints = map[string]func(*model.Builder[M], int) *model.Builder[M]{}

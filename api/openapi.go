@@ -19,6 +19,7 @@ import (
 	"go.laravel.com/internal/routepattern"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
+	"go.laravel.com/str"
 	"go.laravel.com/web"
 )
 
@@ -123,7 +124,7 @@ func buildDocument(router *routing.Router, cfg Config, baseURL, appName, session
 					continue
 				}
 
-				for _, tag := range meta.tags {
+				for _, tag := range effectiveTags(meta) {
 					if !slices.Contains(tagNames, tag) {
 						tagNames = append(tagNames, tag)
 					}
@@ -362,10 +363,61 @@ func routeAcceptsBody(meta *endpointMeta, methods []string) bool {
 	return false
 }
 
+func handlerPackageAndAction(handlerName string) (pkg, action string, ok bool) {
+	if handlerName == "" || strings.Contains(handlerName, ".func") {
+		return "", "", false
+	}
+	seg := handlerName
+	if i := strings.LastIndex(seg, "/"); i >= 0 {
+		seg = seg[i+1:]
+	}
+	pkg, rest, found := strings.Cut(seg, ".")
+	if !found || pkg == "" || pkg == "main" || strings.HasSuffix(pkg, "_test") {
+		return "", "", false
+	}
+	action = rest
+	if i := strings.LastIndex(action, "."); i >= 0 {
+		action = action[i+1:]
+	}
+	if action == "" {
+		return "", "", false
+	}
+	return pkg, action, true
+}
+
+func effectiveTags(meta *endpointMeta) []string {
+	if len(meta.tags) > 0 {
+		return slices.Clone(meta.tags)
+	}
+	if pkg, _, ok := handlerPackageAndAction(meta.handlerName); ok {
+		return []string{str.Headline(pkg)}
+	}
+	return nil
+}
+
 func operationIDFor(r apispec.RouteInfo, meta *endpointMeta, variant openAPIPathVariant, method string, multiMethod bool, variantIndex int, multiVariant bool) string {
 	base := meta.operationID
 	if base == "" {
 		base = r.Name
+	}
+	if base == "" {
+		if pkg, action, ok := handlerPackageAndAction(meta.handlerName); ok {
+			singular := str.Studly(str.Singular(pkg))
+			switch strings.ToLower(action) {
+			case "index":
+				base = "list" + str.Studly(pkg)
+			case "show":
+				base = "get" + singular
+			case "store":
+				base = "create" + singular
+			case "update":
+				base = "update" + singular
+			case "destroy":
+				base = "delete" + singular
+			default:
+				base = str.Camel(action)
+			}
+		}
 	}
 	if base != "" {
 		id := base
@@ -416,8 +468,8 @@ func buildOperation(
 		op["summary"] = meta.summary
 	}
 	description := meta.description
-	if len(meta.tags) > 0 {
-		op["tags"] = slices.Clone(meta.tags)
+	if tags := effectiveTags(meta); len(tags) > 0 {
+		op["tags"] = tags
 	}
 	if meta.deprecated {
 		op["deprecated"] = true

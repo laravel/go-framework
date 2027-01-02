@@ -73,6 +73,8 @@ type sortField struct {
 	column apispec.ColumnInfo
 }
 
+const defaultIncludeLimit = 100
+
 var (
 	resourceCache      sync.Map // reflect.Type -> *resourceCacheEntry
 	resourceMarkerType = reflect.TypeFor[resourceModelTyper]()
@@ -183,9 +185,9 @@ func buildResourceMeta(t reflect.Type, building map[reflect.Type]bool) (*resourc
 			return nil, err
 		}
 
-		if opts.include {
-			if opts.filter || opts.sort || opts.computed {
-				return nil, fmt.Errorf("api: %s.%s cannot combine include with filter, sort, or computed", t.Name(), f.Name)
+		if opts.includable {
+			if opts.filterable || opts.sortable || opts.computed || opts.manual {
+				return nil, fmt.Errorf("api: %s.%s cannot combine includable with filterable, sortable, computed, or manual", t.Name(), f.Name)
 			}
 			inc, err := buildIncludeField(t, f, jsonName, opts, info, building)
 			if err != nil {
@@ -196,15 +198,22 @@ func buildResourceMeta(t reflect.Type, building map[reflect.Type]bool) (*resourc
 		}
 
 		if opts.limit > 0 {
-			return nil, fmt.Errorf("api: %s.%s sets limit=%d without include", t.Name(), f.Name, opts.limit)
+			return nil, fmt.Errorf("api: %s.%s sets limit=%d without includable", t.Name(), f.Name, opts.limit)
 		}
 		if opts.relation != "" {
-			return nil, fmt.Errorf("api: %s.%s sets relation=%q without include", t.Name(), f.Name, opts.relation)
+			return nil, fmt.Errorf("api: %s.%s sets relation=%q without includable", t.Name(), f.Name, opts.relation)
+		}
+
+		if opts.manual {
+			if opts.filterable || opts.sortable || opts.computed || opts.column != "" {
+				return nil, fmt.Errorf("api: %s.%s is manual, so it cannot combine with filterable, sortable, computed, or column", t.Name(), f.Name)
+			}
+			continue
 		}
 
 		if opts.computed {
-			if opts.filter || opts.sort {
-				return nil, fmt.Errorf("api: %s.%s is computed, so it cannot be tagged filter or sort; use ResourceQuery.Filter for custom filters", t.Name(), f.Name)
+			if opts.filterable || opts.sortable {
+				return nil, fmt.Errorf("api: %s.%s is computed, so it cannot be tagged filterable or sortable; use ResourceQuery.Filter for custom filters", t.Name(), f.Name)
 			}
 			computedFields = append(computedFields, f.Name)
 			continue
@@ -212,7 +221,7 @@ func buildResourceMeta(t reflect.Type, building map[reflect.Type]bool) (*resourc
 
 		col, found := matchColumn(info, f, jsonName, opts.column)
 		if !found {
-			return nil, fmt.Errorf("api: %s.%s does not match any column on %s (tag it api:\"computed\" or api:\"column=...\")", t.Name(), f.Name, mt.Name())
+			return nil, fmt.Errorf("api: %s.%s does not match any column on %s (tag it api:\"computed\", api:\"manual\", or api:\"column=...\")", t.Name(), f.Name, mt.Name())
 		}
 		if !compatibleFieldType(col.Type, f.Type) {
 			return nil, fmt.Errorf("api: %s.%s has type %s, which cannot project from %s.%s (%s)", t.Name(), f.Name, f.Type, mt.Name(), col.FieldName, col.Type)
@@ -224,11 +233,11 @@ func buildResourceMeta(t reflect.Type, building map[reflect.Type]bool) (*resourc
 			modelType: col.Type,
 		})
 
-		if opts.filter {
+		if opts.filterable {
 			meta.filters[jsonName] = filterField{name: jsonName, column: col}
 			meta.filterOrd = append(meta.filterOrd, jsonName)
 		}
-		if opts.sort {
+		if opts.sortable {
 			meta.sorts[jsonName] = sortField{name: jsonName, column: col}
 			meta.sortOrd = append(meta.sortOrd, jsonName)
 		}
@@ -242,13 +251,14 @@ func buildResourceMeta(t reflect.Type, building map[reflect.Type]bool) (*resourc
 }
 
 type apiTagOpts struct {
-	filter   bool
-	sort     bool
-	include  bool
-	computed bool
-	limit    int
-	column   string
-	relation string
+	filterable bool
+	sortable   bool
+	includable bool
+	computed   bool
+	manual     bool
+	limit      int
+	column     string
+	relation   string
 }
 
 func parseAPITag(t reflect.Type, f reflect.StructField) (apiTagOpts, error) {
@@ -268,26 +278,31 @@ func parseAPITag(t reflect.Type, f reflect.StructField) (apiTagOpts, error) {
 		val = strings.TrimSpace(val)
 
 		switch key {
-		case "filter":
+		case "filterable":
 			if hasVal {
-				return apiTagOpts{}, fmt.Errorf("api: %s.%s: filter takes no value", t.Name(), f.Name)
+				return apiTagOpts{}, fmt.Errorf("api: %s.%s: filterable takes no value", t.Name(), f.Name)
 			}
-			opts.filter = true
-		case "sort":
+			opts.filterable = true
+		case "sortable":
 			if hasVal {
-				return apiTagOpts{}, fmt.Errorf("api: %s.%s: sort takes no value", t.Name(), f.Name)
+				return apiTagOpts{}, fmt.Errorf("api: %s.%s: sortable takes no value", t.Name(), f.Name)
 			}
-			opts.sort = true
-		case "include":
+			opts.sortable = true
+		case "includable":
 			if hasVal {
-				return apiTagOpts{}, fmt.Errorf("api: %s.%s: include takes no value (use relation=... to rename)", t.Name(), f.Name)
+				return apiTagOpts{}, fmt.Errorf("api: %s.%s: includable takes no value (use relation=... to rename)", t.Name(), f.Name)
 			}
-			opts.include = true
+			opts.includable = true
 		case "computed":
 			if hasVal {
 				return apiTagOpts{}, fmt.Errorf("api: %s.%s: computed takes no value", t.Name(), f.Name)
 			}
 			opts.computed = true
+		case "manual":
+			if hasVal {
+				return apiTagOpts{}, fmt.Errorf("api: %s.%s: manual takes no value", t.Name(), f.Name)
+			}
+			opts.manual = true
 		case "limit":
 			n, err := strconv.Atoi(val)
 			if !hasVal || err != nil || n <= 0 {
@@ -334,10 +349,15 @@ func buildIncludeField(t reflect.Type, f reflect.StructField, jsonName string, o
 		return includeField{}, fmt.Errorf("api: %s.%s includes %q, but %s's relationships are %s", t.Name(), f.Name, relName, info.Name, strings.Join(names, ", "))
 	}
 	if rel.MorphTo {
-		return includeField{}, fmt.Errorf("api: %s.%s includes polymorphic morph_to relationship %q, which is not supported by api:\"include\"", t.Name(), f.Name, relName)
+		return includeField{}, fmt.Errorf("api: %s.%s includes polymorphic morph_to relationship %q, which is not supported by api:\"includable\"", t.Name(), f.Name, relName)
 	}
 	if opts.limit > 0 && !rel.Many {
 		return includeField{}, fmt.Errorf("api: %s.%s sets limit=%d on single relationship %q; limit only applies to collection relationships", t.Name(), f.Name, opts.limit, relName)
+	}
+
+	limit := opts.limit
+	if rel.Many && limit == 0 {
+		limit = defaultIncludeLimit
 	}
 
 	ft := f.Type
@@ -369,7 +389,7 @@ func buildIncludeField(t reflect.Type, f reflect.StructField, jsonName string, o
 		resIndex:   f.Index,
 		resType:    f.Type,
 		relInfo:    rel,
-		limit:      opts.limit,
+		limit:      limit,
 		isIncluded: isIncluded,
 		elemType:   elemType,
 	}

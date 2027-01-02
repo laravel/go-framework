@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"go.laravel.com/api"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -68,13 +67,6 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 	mountDisks(router, cfg.Filesystems)
 	if len(packages.workflows)+len(options.Workflows) > 0 {
 		workflow.Routes(router)
-	}
-	if cfg.App.Env == config.Local && options.API.DocsPath != "-" && api.HasEndpoints(router) {
-		docsPath := "/" + strings.Trim(cmp.Or(options.API.DocsPath, "/docs/api"), "/")
-		specPath := docsPath + "/openapi.json"
-		title := cmp.Or(options.API.Title, cfg.App.Name, "API") + " Reference"
-		router.Get(docsPath, api.DocsHandler(title, specPath))
-		router.Get(specPath, api.SpecHandler(router, options.API, cfg.App.URL, cfg.App.Name))
 	}
 
 	router.Static(cfg.App.PublicPath())

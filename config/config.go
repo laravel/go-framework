@@ -58,10 +58,24 @@ type Config struct {
 	Tracing     Tracing
 	Workflow    Workflow
 	AI          AI
+	API         API
 
 	// Cloud holds the endpoints and reporting settings that Laravel Cloud uses
 	// for log lines and errors.
 	Cloud LaravelCloud
+}
+
+// API holds OpenAPI specification metadata.
+type API struct {
+	// Title is the API title shown in the OpenAPI info block, read from
+	// API_TITLE. When empty, Laravel uses [App.Name].
+	Title string
+	// Version is the API version string in the OpenAPI info block, read from
+	// API_VERSION. It defaults to "1.0.0".
+	Version string
+	// Server is the API server URL included in the OpenAPI document, read from
+	// API_SERVER without a trailing slash. When empty, Laravel uses [App.URL].
+	Server string
 }
 
 // Cache holds the cache configuration.
@@ -374,6 +388,11 @@ func FromEnv(env *Env) *Config {
 		Tracing:     tracingFromEnv(env),
 		Workflow:    workflowFromEnv(env),
 		AI:          aiFromEnv(env),
+		API: API{
+			Title:   env.String("API_TITLE", ""),
+			Version: env.String("API_VERSION", "1.0.0"),
+			Server:  strings.TrimRight(env.String("API_SERVER", ""), "/"),
+		},
 
 		Cloud: cloudFromEnv(env),
 	}
